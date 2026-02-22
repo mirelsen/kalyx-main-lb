@@ -85,7 +85,6 @@ export default function DashboardPage() {
   const overviewRows = useMemo(() => {
     const now = Date.now();
     const in72h = now + 72 * 60 * 60 * 1000;
-    const in24h = now + 24 * 60 * 60 * 1000;
     if (overviewTab === "expired") {
       return lines.filter((line) => {
         if (line.status === "EXPIRED") return true;
