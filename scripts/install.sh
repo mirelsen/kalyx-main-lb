@@ -46,6 +46,7 @@ require_cmd() {
 
 install_docker_if_missing() {
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    green "$(t "Docker este deja instalat. Sar peste pasul de instalare Docker." "Docker is already installed. Skipping Docker installation step.")"
     return 0
   fi
 
@@ -169,10 +170,11 @@ prompt_secret_or_generate() {
 
 select_mode() {
   echo
-  green "$(t "=== Kalyx installer interactiv ===" "=== Kalyx interactive installer ===")"
-  echo "$(t "Alege modul de instalare:" "Choose installation mode:")"
-  echo "  1) MAIN ($(t "control plane" "control plane"))"
-  echo "  2) LB ($(t "nod de delivery" "delivery node"))"
+  green "$(t "=== Pas 1/4: Alege modul de instalare ===" "=== Step 1/4: Choose installation mode ===")"
+  echo "$(t "Optiunea 1 = MAIN: instaleaza API + DB + Redis + Nginx (server central/control plane)." "Option 1 = MAIN: installs API + DB + Redis + Nginx (central/control plane server).")"
+  echo "$(t "Optiunea 2 = LB: instaleaza doar nodul de delivery (LB agent + Nginx + Redis local)." "Option 2 = LB: installs only the delivery node (LB agent + Nginx + local Redis).")"
+  echo "  1) MAIN"
+  echo "  2) LB"
   local choice=""
   while [[ "${choice}" != "1" && "${choice}" != "2" ]]; do
     read -r -p "$(t "Optiune" "Option") [1/2]: " choice
@@ -589,6 +591,7 @@ main() {
   mode="$(select_mode)"
 
   echo
+  green "$(t "=== Pas 2/4: Secrete si credentiale ===" "=== Step 2/4: Secrets and credentials ===")"
   read -r -p "$(t "Vrei generare automata pentru parole/secrete?" "Auto-generate secure passwords/secrets?") [Y/n]: " auto_gen
   auto_gen="${auto_gen:-Y}"
   auto_gen="$(echo "${auto_gen}" | tr '[:upper:]' '[:lower:]')"
@@ -608,7 +611,7 @@ main() {
   fi
 
   if [[ "${mode}" == "main" ]]; then
-    green "$(t "Configurare MAIN..." "MAIN setup...")"
+    green "$(t "=== Pas 3/4: Configurare MAIN ===" "=== Step 3/4: MAIN configuration ===")"
     app_env="$(prompt_default "APP_ENV ($(t "mediu" "environment"))" "production")"
     app_port="$(prompt_default "APP_PORT" "8080")"
     db_password="$(prompt_secret_or_generate "DB_PASSWORD" "${auto_gen}")"
@@ -651,6 +654,7 @@ main() {
     render_main_nginx_conf "${public_domain}" "n"
 
     green "$(t ".env generat pentru MAIN." ".env generated for MAIN.")"
+    echo "$(t "Optiune: daca alegi Y, scriptul porneste containerele MAIN acum." "Option: if you choose Y, the script starts MAIN containers now.")"
     read -r -p "$(t "Pornesc acum stack MAIN" "Start MAIN stack now") (docker compose up -d --build)? [Y/n]: " start_main
     start_main="${start_main:-Y}"
     start_main="$(to_lower "${start_main}")"
@@ -664,7 +668,7 @@ main() {
       green "$(t "MAIN pornit." "MAIN started.")"
     fi
   else
-    green "$(t "Configurare LB..." "LB setup...")"
+    green "$(t "=== Pas 3/4: Configurare LB ===" "=== Step 3/4: LB configuration ===")"
     app_env="$(prompt_default "APP_ENV ($(t "mediu" "environment"))" "production")"
     app_port="$(prompt_default "APP_PORT" "8080")"
     redis_addr="$(prompt_default "REDIS_ADDR" "redis:6379")"
@@ -702,6 +706,7 @@ main() {
     render_lb_nginx_conf "${public_domain}" "n"
 
     green "$(t ".env generat pentru LB." ".env generated for LB.")"
+    echo "$(t "Optiune: daca alegi Y, scriptul porneste containerele LB acum." "Option: if you choose Y, the script starts LB containers now.")"
     read -r -p "$(t "Pornesc acum stack LB" "Start LB stack now") (docker compose -f docker-compose.lb.yml up -d --build)? [Y/n]: " start_lb
     start_lb="${start_lb:-Y}"
     start_lb="$(to_lower "${start_lb}")"
@@ -719,6 +724,7 @@ main() {
   save_env_report "${mode}"
 
   echo
+  green "$(t "=== Pas 4/4: Final ===" "=== Step 4/4: Completed ===")"
   green "$(t "Instalare interactiva finalizata." "Interactive installation completed.")"
   yellow "$(t "Recomandat: salveaza .env intr-un vault securizat." "Recommended: store .env in a secure vault.")"
 }
