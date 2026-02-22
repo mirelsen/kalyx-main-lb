@@ -1618,6 +1618,7 @@ func (s *Server) runProvisionLB(jobID string, host string, sshPort int, rootPass
 
 	sshTarget := "root@" + host
 	sshPortStr := strconv.Itoa(sshPort)
+	useKeyAuth := false
 
 	if err := os.MkdirAll("/app/deploy/ssh", 0o700); err != nil {
 		s.finalizeProvisionJob(jobID, fmt.Errorf("prepare ssh dir: %w", err))
@@ -1653,6 +1654,28 @@ func (s *Server) runProvisionLB(jobID string, host string, sshPort int, rootPass
 	); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
+	}
+	if err := run(
+		"validate key auth",
+		"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes", "-p", sshPortStr, sshTarget,
+		"echo key-auth-ok",
+	); err == nil {
+		useKeyAuth = true
+	} else {
+		s.appendProvisionLog(jobID, "Key auth unavailable, continuing with password auth for this run")
+	}
+
+	remoteSSH := func(label string, remoteCmd string) error {
+		if useKeyAuth {
+			return run(label, "ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget, remoteCmd)
+		}
+		return run(label, "sshpass", "-p", rootPassword, "ssh", "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget, remoteCmd)
+	}
+	remoteSCP := func(label string, localPath string, remotePath string) error {
+		if useKeyAuth {
+			return run(label, "scp", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-P", sshPortStr, localPath, sshTarget+":"+remotePath)
+		}
+		return run(label, "sshpass", "-p", rootPassword, "scp", "-P", sshPortStr, "-o", "StrictHostKeyChecking=no", localPath, sshTarget+":"+remotePath)
 	}
 
 	mainHeartbeatURL := s.cfg.MainHeartbeatURL
@@ -1703,11 +1726,7 @@ ENABLE_SSL=false
 	bundlePath := strings.TrimSuffix(tmpPath, ".env") + ".tar.gz"
 	defer os.Remove(bundlePath)
 
-	if err := run(
-		"install docker if missing",
-		"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
-		"bash -lc 'if ! command -v docker >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-plugin git && systemctl enable --now docker || true; fi'",
-	); err != nil {
+	if err := remoteSSH("install docker if missing", "bash -lc 'if ! command -v docker >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-plugin git && systemctl enable --now docker || true; fi'"); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
@@ -1718,41 +1737,23 @@ ENABLE_SSL=false
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
-	if err := run(
-		"prepare remote workspace",
-		"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
-		"bash -lc 'rm -rf /root/kalyx && mkdir -p /root/kalyx'",
-	); err != nil {
+	if err := remoteSSH("prepare remote workspace", "bash -lc 'rm -rf /root/kalyx && mkdir -p /root/kalyx'"); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
-	if err := run(
-		"upload source bundle",
-		"scp", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-P", sshPortStr, bundlePath, sshTarget+":/root/kalyx-bundle.tar.gz",
-	); err != nil {
+	if err := remoteSCP("upload source bundle", bundlePath, "/root/kalyx-bundle.tar.gz"); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
-	if err := run(
-		"extract source bundle",
-		"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
-		"bash -lc 'tar -xzf /root/kalyx-bundle.tar.gz -C /root/kalyx && rm -f /root/kalyx-bundle.tar.gz'",
-	); err != nil {
+	if err := remoteSSH("extract source bundle", "bash -lc 'tar -xzf /root/kalyx-bundle.tar.gz -C /root/kalyx && rm -f /root/kalyx-bundle.tar.gz'"); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
-	if err := run(
-		"upload lb env",
-		"scp", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-P", sshPortStr, tmpPath, sshTarget+":/root/kalyx/.env",
-	); err != nil {
+	if err := remoteSCP("upload lb env", tmpPath, "/root/kalyx/.env"); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
-	if err := run(
-		"run reconcile on lb",
-		"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
-		"bash -lc 'cd /root/kalyx && bash scripts/reconcile.sh'",
-	); err != nil {
+	if err := remoteSSH("run reconcile on lb", "bash -lc 'cd /root/kalyx && bash scripts/reconcile.sh'"); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
