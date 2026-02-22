@@ -26,6 +26,7 @@ type Config struct {
 	StreamSourceTpl  string
 	LBIdleTimeoutSec int
 	LBSlotsTotal     int
+	MainSlotsTotal   int
 	PublicDomain     string
 	StreamHTTPPort   string
 	StreamHTTPSPort  string
@@ -56,6 +57,7 @@ func Load() Config {
 		StreamSourceTpl:  getEnv("STREAM_SOURCE_TEMPLATE", ""),
 		LBIdleTimeoutSec: getEnvInt("LB_IDLE_TIMEOUT_SEC", 90),
 		LBSlotsTotal:     getEnvInt("LB_SLOTS_TOTAL", 500),
+		MainSlotsTotal:   getEnvInt("MAIN_SLOTS_TOTAL", 5000),
 		PublicDomain:     getEnv("PUBLIC_DOMAIN", ""),
 		StreamHTTPPort:   getEnv("STREAM_HTTP_PORT", "80"),
 		StreamHTTPSPort:  getEnv("STREAM_HTTPS_PORT", "443"),

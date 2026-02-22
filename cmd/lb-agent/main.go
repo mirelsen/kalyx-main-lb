@@ -267,6 +267,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		"capacity_score": capacityScore,
 		"metadata": map[string]any{
 			"source":        "lb-agent",
+			"cpu_cores":     runtime.NumCPU(),
 			"cpu_percent":   math.Round(cpuPct*10) / 10,
 			"ram_used_mb":   ramUsedMB,
 			"ram_total_mb":  ramTotalMB,

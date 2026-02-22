@@ -42,8 +42,29 @@ type Repository struct {
 	db *sql.DB
 }
 
+type LineCapacityMetrics struct {
+	ActiveLines int `json:"active_lines"`
+	SlotsUsed   int `json:"slots_used"`
+	SlotsTotal  int `json:"slots_total"`
+}
+
 func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
+}
+
+func (r *Repository) GetLineCapacityMetrics(ctx context.Context) (LineCapacityMetrics, error) {
+	var m LineCapacityMetrics
+	err := r.db.QueryRowContext(ctx, `
+SELECT
+    COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS active_lines,
+    COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS slots_used,
+    COALESCE(SUM(max_connections), 0)::int AS slots_total
+FROM lines
+`).Scan(&m.ActiveLines, &m.SlotsUsed, &m.SlotsTotal)
+	if err != nil {
+		return LineCapacityMetrics{}, err
+	}
+	return m, nil
 }
 
 func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64) ([]Line, error) {

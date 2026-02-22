@@ -1,61 +1,37 @@
 import { useEffect, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
-import { apiGet } from "../lib/api";
+import { apiGet, apiPost } from "../lib/api";
 
 type Node = {
-  id: number;
+  id: string;
   name: string;
+  role: string;
+  dns: string;
   public_ip: string;
   status: string;
-  capacity_score?: number;
-  metadata?: string;
+  cpu_cores: number;
+  cpu_percent: string;
+  ram_used_mb: number;
+  ram_total_mb: number;
+  disk_used_gb: number;
+  disk_total_gb: number;
+  slots_used: number;
+  slots_free: number;
+  slots_total: number;
   last_heartbeat_at?: string;
 };
-
-type NodeMetrics = {
-  cpuPercent: string;
-  ram: string;
-  disk: string;
-  slots: string;
-};
-
-function parseNodeMetrics(node: Node): NodeMetrics {
-  let metadata: Record<string, unknown> = {};
-  if (node.metadata) {
-    try {
-      metadata = JSON.parse(node.metadata) as Record<string, unknown>;
-    } catch {
-      metadata = {};
-    }
-  }
-  const cpu = typeof metadata.cpu_percent === "number" ? `${metadata.cpu_percent}%` : "-";
-  const ramUsed = typeof metadata.ram_used_mb === "number" ? metadata.ram_used_mb : null;
-  const ramTotal = typeof metadata.ram_total_mb === "number" ? metadata.ram_total_mb : null;
-  const diskUsed = typeof metadata.disk_used_gb === "number" ? metadata.disk_used_gb : null;
-  const diskTotal = typeof metadata.disk_total_gb === "number" ? metadata.disk_total_gb : null;
-  const slotsUsed = typeof metadata.slots_used === "number" ? metadata.slots_used : null;
-  const slotsTotal =
-    typeof metadata.slots_total === "number" ? metadata.slots_total : typeof node.capacity_score === "number" ? node.capacity_score : null;
-  const slotsFree = typeof metadata.slots_free === "number" ? metadata.slots_free : slotsTotal !== null && slotsUsed !== null ? Math.max(slotsTotal - slotsUsed, 0) : null;
-
-  return {
-    cpuPercent: cpu,
-    ram: ramUsed !== null && ramTotal !== null ? `${ramUsed}/${ramTotal} MB` : "-",
-    disk: diskUsed !== null && diskTotal !== null ? `${diskUsed}/${diskTotal} GB` : "-",
-    slots: slotsUsed !== null && slotsTotal !== null && slotsFree !== null ? `${slotsUsed} used / ${slotsFree} free / ${slotsTotal} total` : "-"
-  };
-}
 
 export default function NodesPage() {
   const [items, setItems] = useState<Node[]>([]);
   const [error, setError] = useState("");
+  const [busyServerID, setBusyServerID] = useState("");
 
   useEffect(() => {
     let mounted = true;
     async function load() {
       try {
-        const resp = await apiGet<{ items: Node[] }>("/api/admin/nodes");
+        const resp = await apiGet<{ items: Node[] }>("/api/admin/servers");
         if (!mounted) return;
         setItems(resp.items ?? []);
       } catch (err) {
@@ -68,6 +44,18 @@ export default function NodesPage() {
       mounted = false;
     };
   }, []);
+
+  const onUpdateFFmpeg = async (serverID: string) => {
+    try {
+      setBusyServerID(serverID);
+      const resp = await apiPost<{ message: string; command: string }>("/api/admin/servers/ffmpeg/update", { server_id: serverID });
+      alert(`${resp.message}\n\n${resp.command}`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to prepare ffmpeg update");
+    } finally {
+      setBusyServerID("");
+    }
+  };
 
   return (
     <>
@@ -82,45 +70,44 @@ export default function NodesPage() {
                 <th>DNS</th>
                 <th>Public IP</th>
                 <th>Status</th>
+                <th>Cores</th>
                 <th>CPU</th>
                 <th>RAM</th>
                 <th>Disk</th>
                 <th>Slots</th>
                 <th>Last Heartbeat</th>
+                <th>Manage</th>
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td>Main Server</td>
-                <td>{window.location.hostname}</td>
-                <td>{window.location.hostname}</td>
-                <td>
-                  <StatusBadge value="active" />
-                </td>
-                <td>-</td>
-                <td>-</td>
-                <td>-</td>
-                <td>-</td>
-                <td>local</td>
-              </tr>
-              {items.map((node) => {
-                const m = parseNodeMetrics(node);
-                return (
-                  <tr key={node.id}>
-                    <td>{node.name}</td>
-                    <td>-</td>
-                    <td>{node.public_ip}</td>
-                    <td>
-                      <StatusBadge value={node.status} />
-                    </td>
-                    <td>{m.cpuPercent}</td>
-                    <td>{m.ram}</td>
-                    <td>{m.disk}</td>
-                    <td>{m.slots}</td>
-                    <td>{node.last_heartbeat_at ?? "-"}</td>
-                  </tr>
-                );
-              })}
+              {items.map((node) => (
+                <tr key={node.id}>
+                  <td>{node.name}</td>
+                  <td>{node.dns || "-"}</td>
+                  <td>{node.public_ip || "-"}</td>
+                  <td>
+                    <StatusBadge value={node.status} />
+                  </td>
+                  <td>{node.cpu_cores > 0 ? node.cpu_cores : "-"}</td>
+                  <td>{node.cpu_percent || "-"}</td>
+                  <td>{node.ram_total_mb > 0 ? `${node.ram_used_mb}/${node.ram_total_mb} MB` : "-"}</td>
+                  <td>{node.disk_total_gb > 0 ? `${node.disk_used_gb}/${node.disk_total_gb} GB` : "-"}</td>
+                  <td>{node.slots_total > 0 ? `${node.slots_used} used / ${node.slots_free} free / ${node.slots_total}` : "-"}</td>
+                  <td>{node.last_heartbeat_at ?? "-"}</td>
+                  <td className="actions">
+                    <button className="btn btn-secondary" onClick={() => (window.location.href = "/infrastructure/ip-pool")}>
+                      Settings
+                    </button>
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => void onUpdateFFmpeg(node.id)}
+                      disabled={busyServerID === node.id}
+                    >
+                      Update
+                    </button>
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

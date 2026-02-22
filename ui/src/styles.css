@@ -263,6 +263,16 @@ select {
   color: #ff9f9f;
 }
 
+.status-offline {
+  background: #5a2323;
+  color: #ff9f9f;
+}
+
+.status-online {
+  background: #1a4630;
+  color: #7cf0b2;
+}
+
 .status-cooldown {
   background: #163a52;
   color: #8bd4ff;

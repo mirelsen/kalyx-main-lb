@@ -7,8 +7,12 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log"
+	"math"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -77,6 +81,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/revocations", s.authMiddleware(http.HandlerFunc(s.handleAdminRevocations)))
 	s.mux.Handle("/api/admin/migrations", s.authMiddleware(http.HandlerFunc(s.handleAdminMigrations)))
 	s.mux.Handle("/api/admin/nodes", s.authMiddleware(http.HandlerFunc(s.handleAdminNodes)))
+	s.mux.Handle("/api/admin/servers", s.authMiddleware(http.HandlerFunc(s.handleAdminServers)))
+	s.mux.Handle("/api/admin/servers/ffmpeg/update", s.authMiddleware(http.HandlerFunc(s.handleAdminServerFFmpegUpdate)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/ip-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPool)))
@@ -388,6 +394,186 @@ func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 		"count": len(items),
+	})
+}
+
+type AdminServerItem struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Role            string `json:"role"`
+	DNS             string `json:"dns"`
+	PublicIP        string `json:"public_ip"`
+	Status          string `json:"status"`
+	CPUCores        int    `json:"cpu_cores"`
+	CPUPercent      string `json:"cpu_percent"`
+	RAMUsedMB       int    `json:"ram_used_mb"`
+	RAMTotalMB      int    `json:"ram_total_mb"`
+	DiskUsedGB      int    `json:"disk_used_gb"`
+	DiskTotalGB     int    `json:"disk_total_gb"`
+	SlotsUsed       int    `json:"slots_used"`
+	SlotsFree       int    `json:"slots_free"`
+	SlotsTotal      int    `json:"slots_total"`
+	LastHeartbeatAt string `json:"last_heartbeat_at,omitempty"`
+}
+
+func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	nodes, err := s.repo.ListLBNodes(r.Context())
+	if err != nil {
+		http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
+		return
+	}
+	dnsEntries, err := s.repo.ListDNSEntries(r.Context())
+	if err != nil {
+		http.Error(w, "failed to list dns entries", http.StatusInternalServerError)
+		return
+	}
+	capacity, err := s.repo.GetLineCapacityMetrics(r.Context())
+	if err != nil {
+		http.Error(w, "failed to read line capacity", http.StatusInternalServerError)
+		return
+	}
+
+	dnsByNode := map[int64][]string{}
+	for _, d := range dnsEntries {
+		host := strings.TrimSpace(d.Hostname)
+		if host == "" {
+			continue
+		}
+		dnsByNode[d.LBNodeID] = append(dnsByNode[d.LBNodeID], host)
+	}
+	for id := range dnsByNode {
+		sort.Strings(dnsByNode[id])
+	}
+
+	mainDNS := strings.TrimSpace(s.cfg.PublicDomain)
+	if mainDNS == "" {
+		mainDNS = strings.TrimSpace(r.Host)
+	}
+	mainIP := resolveHostIPv4(mainDNS)
+	mainCores := runtime.NumCPU()
+	mainCPUPercent := calculateCPUPercent(mainCores)
+	mainRAMUsed, mainRAMTotal := readMemInfoMB()
+	mainDiskUsed, mainDiskTotal := readDiskInfoGB(s.cfg.FFMPEGOutputRoot)
+	mainSlotsTotal := s.cfg.MainSlotsTotal
+	if mainSlotsTotal <= 0 {
+		mainSlotsTotal = capacity.SlotsTotal
+	}
+	mainSlotsUsed := capacity.SlotsUsed
+	if mainSlotsUsed < 0 {
+		mainSlotsUsed = 0
+	}
+	mainSlotsFree := mainSlotsTotal - mainSlotsUsed
+	if mainSlotsFree < 0 {
+		mainSlotsFree = 0
+	}
+
+	items := []AdminServerItem{
+		{
+			ID:              "main",
+			Name:            "Main Server",
+			Role:            "MAIN",
+			DNS:             mainDNS,
+			PublicIP:        mainIP,
+			Status:          "ACTIVE",
+			CPUCores:        mainCores,
+			CPUPercent:      fmt.Sprintf("%.1f%%", mainCPUPercent),
+			RAMUsedMB:       mainRAMUsed,
+			RAMTotalMB:      mainRAMTotal,
+			DiskUsedGB:      mainDiskUsed,
+			DiskTotalGB:     mainDiskTotal,
+			SlotsUsed:       mainSlotsUsed,
+			SlotsFree:       mainSlotsFree,
+			SlotsTotal:      mainSlotsTotal,
+			LastHeartbeatAt: "local",
+		},
+	}
+
+	for _, n := range nodes {
+		md := parseServerMetadata(n.Metadata)
+		dns := strings.Join(dnsByNode[n.ID], ", ")
+		slotsTotal := md.SlotsTotal
+		if slotsTotal <= 0 {
+			slotsTotal = n.CapacityScore
+		}
+		if slotsTotal < 0 {
+			slotsTotal = 0
+		}
+		slotsUsed := md.SlotsUsed
+		if slotsUsed < 0 {
+			slotsUsed = 0
+		}
+		slotsFree := md.SlotsFree
+		if slotsFree < 0 && slotsTotal > 0 {
+			slotsFree = slotsTotal - slotsUsed
+		}
+		if slotsFree < 0 {
+			slotsFree = 0
+		}
+		items = append(items, AdminServerItem{
+			ID:              fmt.Sprintf("lb:%d", n.ID),
+			Name:            n.Name,
+			Role:            "LB",
+			DNS:             dns,
+			PublicIP:        n.PublicIP,
+			Status:          mapNodeStatus(n.Status),
+			CPUCores:        md.CPUCores,
+			CPUPercent:      md.CPUPercent,
+			RAMUsedMB:       md.RAMUsedMB,
+			RAMTotalMB:      md.RAMTotalMB,
+			DiskUsedGB:      md.DiskUsedGB,
+			DiskTotalGB:     md.DiskTotalGB,
+			SlotsUsed:       slotsUsed,
+			SlotsFree:       slotsFree,
+			SlotsTotal:      slotsTotal,
+			LastHeartbeatAt: n.LastHeartbeatAt,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+		"count": len(items),
+	})
+}
+
+func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ServerID string `json:"server_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.TrimSpace(req.ServerID)
+	if target == "" {
+		target = "main"
+	}
+	command := "git pull && bash scripts/reconcile-main.sh"
+	if strings.HasPrefix(target, "lb:") {
+		command = "git pull && docker compose -f docker-compose.lb.yml up -d --build --force-recreate kalyx-lb-agent nginx"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "queued",
+		"message": "Run the command on target server to apply ffmpeg binary update.",
+		"command": command,
 	})
 }
 
@@ -1041,4 +1227,202 @@ func (s *Server) resolvePublicAddress(address string, sslEnabled bool) string {
 		return addr
 	}
 	return net.JoinHostPort(addr, port)
+}
+
+type serverMetadata struct {
+	CPUCores    int
+	CPUPercent  string
+	RAMUsedMB   int
+	RAMTotalMB  int
+	DiskUsedGB  int
+	DiskTotalGB int
+	SlotsUsed   int
+	SlotsFree   int
+	SlotsTotal  int
+}
+
+func parseServerMetadata(raw string) serverMetadata {
+	out := serverMetadata{
+		CPUPercent: "-",
+		SlotsFree:  -1,
+	}
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	var v map[string]any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return out
+	}
+	if n, ok := numberFromAny(v["cpu_cores"]); ok {
+		out.CPUCores = n
+	}
+	if p, ok := floatFromAny(v["cpu_percent"]); ok {
+		out.CPUPercent = fmt.Sprintf("%.1f%%", p)
+	}
+	if n, ok := numberFromAny(v["ram_used_mb"]); ok {
+		out.RAMUsedMB = n
+	}
+	if n, ok := numberFromAny(v["ram_total_mb"]); ok {
+		out.RAMTotalMB = n
+	}
+	if n, ok := numberFromAny(v["disk_used_gb"]); ok {
+		out.DiskUsedGB = n
+	}
+	if n, ok := numberFromAny(v["disk_total_gb"]); ok {
+		out.DiskTotalGB = n
+	}
+	if n, ok := numberFromAny(v["slots_used"]); ok {
+		out.SlotsUsed = n
+	}
+	if n, ok := numberFromAny(v["slots_free"]); ok {
+		out.SlotsFree = n
+	}
+	if n, ok := numberFromAny(v["slots_total"]); ok {
+		out.SlotsTotal = n
+	}
+	return out
+}
+
+func numberFromAny(v any) (int, bool) {
+	switch t := v.(type) {
+	case float64:
+		return int(t), true
+	case int:
+		return t, true
+	case int64:
+		return int(t), true
+	case json.Number:
+		i, err := t.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(i), true
+	default:
+		return 0, false
+	}
+}
+
+func floatFromAny(v any) (float64, bool) {
+	switch t := v.(type) {
+	case float64:
+		return t, true
+	case int:
+		return float64(t), true
+	case int64:
+		return float64(t), true
+	case json.Number:
+		f, err := t.Float64()
+		if err != nil {
+			return 0, false
+		}
+		return f, true
+	default:
+		return 0, false
+	}
+}
+
+func mapNodeStatus(status string) string {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "ONLINE", "ACTIVE":
+		return "ACTIVE"
+	case "OFFLINE", "DISABLED":
+		return "OFFLINE"
+	default:
+		return "COOLDOWN"
+	}
+}
+
+func calculateCPUPercent(cores int) float64 {
+	if cores <= 0 {
+		return 0
+	}
+	load1 := readLoadAverage1()
+	return math.Min((load1/float64(cores))*100.0, 100.0)
+}
+
+func readLoadAverage1() float64 {
+	b, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0
+	}
+	parts := strings.Fields(string(b))
+	if len(parts) < 1 {
+		return 0
+	}
+	f, err := strconv.ParseFloat(parts[0], 64)
+	if err != nil {
+		return 0
+	}
+	return f
+}
+
+func readMemInfoMB() (used int, total int) {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, 0
+	}
+	var totalKB int
+	var availKB int
+	for _, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "MemTotal:":
+			totalKB, _ = strconv.Atoi(fields[1])
+		case "MemAvailable:":
+			availKB, _ = strconv.Atoi(fields[1])
+		}
+	}
+	if totalKB <= 0 {
+		return 0, 0
+	}
+	usedKB := totalKB - availKB
+	if usedKB < 0 {
+		usedKB = 0
+	}
+	return usedKB / 1024, totalKB / 1024
+}
+
+func readDiskInfoGB(path string) (used int, total int) {
+	target := strings.TrimSpace(path)
+	if target == "" {
+		target = "/"
+	}
+	out, err := exec.Command("df", "-k", target).Output()
+	if err != nil {
+		return 0, 0
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) < 2 {
+		return 0, 0
+	}
+	fields := strings.Fields(lines[len(lines)-1])
+	if len(fields) < 3 {
+		return 0, 0
+	}
+	totalKB, _ := strconv.Atoi(fields[1])
+	usedKB, _ := strconv.Atoi(fields[2])
+	return usedKB / (1024 * 1024), totalKB / (1024 * 1024)
+}
+
+func resolveHostIPv4(host string) string {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return "-"
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return h
+	}
+	ips, err := net.LookupIP(h)
+	if err != nil || len(ips) == 0 {
+		return "-"
+	}
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String()
+		}
+	}
+	return ips[0].String()
 }
