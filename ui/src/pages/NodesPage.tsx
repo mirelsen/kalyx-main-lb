@@ -26,6 +26,16 @@ export default function NodesPage() {
   const [items, setItems] = useState<Node[]>([]);
   const [error, setError] = useState("");
   const [busyServerID, setBusyServerID] = useState("");
+  const [showAddLB, setShowAddLB] = useState(false);
+  const [lbHost, setLBHost] = useState("");
+  const [lbSSHPort, setLBSSHPort] = useState(22);
+  const [lbRootPassword, setLBRootPassword] = useState("");
+  const [lbNodeName, setLBNodeName] = useState("");
+  const [lbPublicIP, setLBPublicIP] = useState("");
+  const [provisionJobID, setProvisionJobID] = useState("");
+  const [provisionStatus, setProvisionStatus] = useState("");
+  const [provisionError, setProvisionError] = useState("");
+  const [provisionLogs, setProvisionLogs] = useState<string[]>([]);
 
   useEffect(() => {
     let mounted = true;
@@ -50,6 +60,45 @@ export default function NodesPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!provisionJobID) return;
+    let cancelled = false;
+
+    async function pollJob() {
+      try {
+        const job = await apiGet<{
+          id: string;
+          status: string;
+          logs: string[];
+          error?: string;
+        }>(`/api/admin/servers/provision-lb/${provisionJobID}`);
+        if (cancelled) return;
+        setProvisionStatus(job.status ?? "");
+        setProvisionLogs(job.logs ?? []);
+        setProvisionError(job.error ?? "");
+        if (job.status === "success") {
+          setShowAddLB(false);
+          setLBRootPassword("");
+          setProvisionJobID("");
+          await apiGet<{ items: Node[] }>("/api/admin/servers").then((resp) => setItems(resp.items ?? []));
+          return;
+        }
+        if (job.status === "failed") {
+          return;
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setProvisionError(err instanceof Error ? err.message : "Failed to read job status");
+      }
+      window.setTimeout(() => void pollJob(), 2000);
+    }
+
+    void pollJob();
+    return () => {
+      cancelled = true;
+    };
+  }, [provisionJobID]);
+
   const onUpdateFFmpeg = async (serverID: string) => {
     try {
       setBusyServerID(serverID);
@@ -62,9 +111,42 @@ export default function NodesPage() {
     }
   };
 
+  const onProvisionLB = async () => {
+    if (!lbHost.trim() || !lbRootPassword.trim()) {
+      setProvisionError("Host and root password are required.");
+      return;
+    }
+    try {
+      setProvisionError("");
+      setProvisionLogs([]);
+      setProvisionStatus("starting");
+      const resp = await apiPost<{ job_id: string; status: string }>("/api/admin/servers/provision-lb", {
+        host: lbHost.trim(),
+        ssh_port: lbSSHPort,
+        root_password: lbRootPassword,
+        lb_node_name: lbNodeName.trim(),
+        lb_public_ip: lbPublicIP.trim()
+      });
+      setProvisionJobID(resp.job_id);
+      setProvisionStatus(resp.status ?? "running");
+    } catch (err) {
+      setProvisionError(err instanceof Error ? err.message : "Failed to start LB provisioning");
+    }
+  };
+
   return (
     <>
-      <PageHeader title="Servers" rightSlot={<span className="role-badge">Auto refresh: 3s</span>} />
+      <PageHeader
+        title="Servers"
+        rightSlot={
+          <div className="actions">
+            <span className="role-badge">Auto refresh: 3s</span>
+            <button className="btn btn-primary" onClick={() => setShowAddLB(true)}>
+              Add LB
+            </button>
+          </div>
+        }
+      />
       {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
         <div className="table-wrap">
@@ -117,6 +199,39 @@ export default function NodesPage() {
           </table>
         </div>
       </section>
+
+      {showAddLB ? (
+        <section className="card">
+          <h2>Add LB</h2>
+          <div className="inline-form">
+            <input placeholder="LB host or IP" value={lbHost} onChange={(e) => setLBHost(e.target.value)} />
+            <input
+              type="number"
+              min={1}
+              max={65535}
+              value={lbSSHPort}
+              onChange={(e) => setLBSSHPort(Number(e.target.value) || 22)}
+            />
+            <input
+              type="password"
+              placeholder="root password (one-time)"
+              value={lbRootPassword}
+              onChange={(e) => setLBRootPassword(e.target.value)}
+            />
+            <input placeholder="LB node name (optional)" value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} />
+            <input placeholder="LB public IP (optional)" value={lbPublicIP} onChange={(e) => setLBPublicIP(e.target.value)} />
+            <button className="btn btn-primary" onClick={() => void onProvisionLB()}>
+              Start Install
+            </button>
+            <button className="btn btn-secondary" onClick={() => setShowAddLB(false)}>
+              Close
+            </button>
+          </div>
+          {provisionStatus ? <p className="page-note">Status: {provisionStatus}</p> : null}
+          {provisionError ? <p className="error-text">{provisionError}</p> : null}
+          <textarea className="log-view" value={provisionLogs.join("\n")} readOnly />
+        </section>
+      ) : null}
     </>
   );
 }

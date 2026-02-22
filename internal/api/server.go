@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"kalyx/internal/config"
@@ -24,9 +25,21 @@ import (
 )
 
 type Server struct {
-	cfg  config.Config
-	mux  *http.ServeMux
-	repo *storage.Repository
+	cfg             config.Config
+	mux             *http.ServeMux
+	repo            *storage.Repository
+	provisionMu     sync.Mutex
+	provisionJobs   map[string]*ProvisionJob
+	provisionSSHKey string
+}
+
+type ProvisionJob struct {
+	ID        string   `json:"id"`
+	Status    string   `json:"status"`
+	Logs      []string `json:"logs"`
+	Error     string   `json:"error,omitempty"`
+	CreatedAt string   `json:"created_at"`
+	UpdatedAt string   `json:"updated_at"`
 }
 
 type Role string
@@ -49,9 +62,11 @@ const requestUserKey contextKey = "requestUser"
 
 func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	s := &Server{
-		cfg:  cfg,
-		mux:  http.NewServeMux(),
-		repo: repo,
+		cfg:             cfg,
+		mux:             http.NewServeMux(),
+		repo:            repo,
+		provisionJobs:   map[string]*ProvisionJob{},
+		provisionSSHKey: "/app/deploy/ssh/main_lb_ed25519",
 	}
 	s.routes()
 	return s
@@ -83,6 +98,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/nodes", s.authMiddleware(http.HandlerFunc(s.handleAdminNodes)))
 	s.mux.Handle("/api/admin/servers", s.authMiddleware(http.HandlerFunc(s.handleAdminServers)))
 	s.mux.Handle("/api/admin/servers/ffmpeg/update", s.authMiddleware(http.HandlerFunc(s.handleAdminServerFFmpegUpdate)))
+	s.mux.Handle("/api/admin/servers/provision-lb", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLB)))
+	s.mux.Handle("/api/admin/servers/provision-lb/", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLBByID)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/ip-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPool)))
@@ -575,6 +592,78 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		"message": "Run the command on target server to apply ffmpeg binary update.",
 		"command": command,
 	})
+}
+
+func (s *Server) handleAdminProvisionLB(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	var req struct {
+		Host       string `json:"host"`
+		SSHPort    int    `json:"ssh_port"`
+		RootPass   string `json:"root_password"`
+		LBNodeName string `json:"lb_node_name"`
+		LBPublicIP string `json:"lb_public_ip"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.Host = strings.TrimSpace(req.Host)
+	req.RootPass = strings.TrimSpace(req.RootPass)
+	req.LBNodeName = strings.TrimSpace(req.LBNodeName)
+	req.LBPublicIP = strings.TrimSpace(req.LBPublicIP)
+	if req.Host == "" || req.RootPass == "" {
+		http.Error(w, "host and root_password are required", http.StatusBadRequest)
+		return
+	}
+	if req.SSHPort <= 0 {
+		req.SSHPort = 22
+	}
+	if req.LBNodeName == "" {
+		req.LBNodeName = "lb-" + strings.ReplaceAll(req.Host, ".", "-")
+	}
+	if req.LBPublicIP == "" {
+		req.LBPublicIP = req.Host
+	}
+
+	job := s.newProvisionJob()
+	go s.runProvisionLB(job.ID, req.Host, req.SSHPort, req.RootPass, req.LBNodeName, req.LBPublicIP)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job_id": job.ID,
+		"status": job.Status,
+	})
+}
+
+func (s *Server) handleAdminProvisionLBByID(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/servers/provision-lb/"), "/")
+	if id == "" {
+		http.Error(w, "missing job id", http.StatusBadRequest)
+		return
+	}
+	job, found := s.getProvisionJob(id)
+	if !found {
+		http.Error(w, "job not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
 }
 
 func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
@@ -1442,4 +1531,231 @@ func resolveHostIPv4(host string) string {
 		}
 	}
 	return ips[0].String()
+}
+
+func (s *Server) newProvisionJob() *ProvisionJob {
+	id := fmt.Sprintf("lb-%d", time.Now().UnixNano())
+	now := time.Now().UTC().Format(time.RFC3339)
+	job := &ProvisionJob{
+		ID:        id,
+		Status:    "running",
+		Logs:      []string{"Provision job created"},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	s.provisionMu.Lock()
+	s.provisionJobs[id] = job
+	s.provisionMu.Unlock()
+	return job
+}
+
+func (s *Server) getProvisionJob(id string) (ProvisionJob, bool) {
+	s.provisionMu.Lock()
+	defer s.provisionMu.Unlock()
+	j, ok := s.provisionJobs[id]
+	if !ok {
+		return ProvisionJob{}, false
+	}
+	clone := *j
+	clone.Logs = append([]string{}, j.Logs...)
+	return clone, true
+}
+
+func (s *Server) appendProvisionLog(jobID string, line string) {
+	s.provisionMu.Lock()
+	defer s.provisionMu.Unlock()
+	j, ok := s.provisionJobs[jobID]
+	if !ok {
+		return
+	}
+	stamp := time.Now().UTC().Format("15:04:05")
+	j.Logs = append(j.Logs, "["+stamp+"] "+line)
+	if len(j.Logs) > 600 {
+		j.Logs = j.Logs[len(j.Logs)-600:]
+	}
+	j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+}
+
+func (s *Server) finalizeProvisionJob(jobID string, err error) {
+	s.provisionMu.Lock()
+	defer s.provisionMu.Unlock()
+	j, ok := s.provisionJobs[jobID]
+	if !ok {
+		return
+	}
+	if err != nil {
+		j.Status = "failed"
+		j.Error = err.Error()
+	} else {
+		j.Status = "success"
+	}
+	j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+}
+
+func (s *Server) runProvisionLB(jobID string, host string, sshPort int, rootPassword, lbNodeName, lbPublicIP string) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.finalizeProvisionJob(jobID, fmt.Errorf("panic: %v", r))
+		}
+	}()
+
+	run := func(label string, args ...string) error {
+		s.appendProvisionLog(jobID, "$ "+label)
+		cmd := exec.Command(args[0], args[1:]...)
+		out, err := cmd.CombinedOutput()
+		if len(out) > 0 {
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				if strings.TrimSpace(line) != "" {
+					s.appendProvisionLog(jobID, line)
+				}
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("%s failed: %w", label, err)
+		}
+		return nil
+	}
+
+	sshTarget := "root@" + host
+	sshPortStr := strconv.Itoa(sshPort)
+
+	if err := os.MkdirAll("/app/deploy/ssh", 0o700); err != nil {
+		s.finalizeProvisionJob(jobID, fmt.Errorf("prepare ssh dir: %w", err))
+		return
+	}
+	if _, err := os.Stat(s.provisionSSHKey); os.IsNotExist(err) {
+		if err := run("generate provisioning ssh key", "ssh-keygen", "-t", "ed25519", "-N", "", "-f", s.provisionSSHKey); err != nil {
+			s.finalizeProvisionJob(jobID, err)
+			return
+		}
+	}
+	pubPath := s.provisionSSHKey + ".pub"
+
+	if err := run(
+		"connect by password",
+		"sshpass", "-p", rootPassword, "ssh", "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
+		"mkdir -p /root/.ssh && chmod 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"upload public key",
+		"sshpass", "-p", rootPassword, "scp", "-P", sshPortStr, "-o", "StrictHostKeyChecking=no", pubPath, sshTarget+":/tmp/kalyx_main.pub",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"activate key auth",
+		"sshpass", "-p", rootPassword, "ssh", "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
+		"cat /tmp/kalyx_main.pub >> /root/.ssh/authorized_keys && sort -u /root/.ssh/authorized_keys -o /root/.ssh/authorized_keys && rm -f /tmp/kalyx_main.pub",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+
+	mainHeartbeatURL := s.cfg.MainHeartbeatURL
+	if strings.TrimSpace(s.cfg.PublicDomain) != "" {
+		scheme := "http"
+		if s.cfg.EnableSSL {
+			scheme = "https"
+		}
+		mainHeartbeatURL = scheme + "://" + strings.TrimSpace(s.cfg.PublicDomain) + "/api/internal/nodes/heartbeat"
+	}
+	envContent := fmt.Sprintf(`DEPLOY_MODE=lb
+APP_ENV=production
+APP_PORT=8080
+DATABASE_URL=
+REDIS_ADDR=redis:6379
+ENC_KEY=
+JWT_SIGN_KEY=%s
+DB_PASSWORD=
+INTERNAL_API_TOKEN=%s
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=
+LB_NODE_NAME=%s
+LB_PUBLIC_IP=%s
+LB_ID=%s
+MAIN_HEARTBEAT_URL=%s
+MAIN_LB_REVOKE_URL=
+LB_IDLE_TIMEOUT_SEC=90
+LB_SLOTS_TOTAL=%d
+MAIN_SLOTS_TOTAL=0
+FFMPEG_BIN=/opt/kalyx/bin/ffmpeg
+FFMPEG_OUTPUT_ROOT=/tmp/kalyx-streams
+STREAM_SOURCE_TEMPLATE=
+STREAM_HTTP_PORT=80
+STREAM_HTTPS_PORT=443
+PUBLIC_DOMAIN=%s
+ENABLE_SSL=false
+`, s.cfg.JWTSignKey, s.cfg.InternalAPIToken, lbNodeName, lbPublicIP, lbNodeName, mainHeartbeatURL, s.cfg.LBSlotsTotal, lbPublicIP)
+
+	tmpFile, err := os.CreateTemp("", "kalyx-lb-env-*.env")
+	if err != nil {
+		s.finalizeProvisionJob(jobID, fmt.Errorf("create temp env: %w", err))
+		return
+	}
+	tmpPath := tmpFile.Name()
+	_, _ = tmpFile.WriteString(envContent)
+	_ = tmpFile.Close()
+	defer os.Remove(tmpPath)
+	bundlePath := strings.TrimSuffix(tmpPath, ".env") + ".tar.gz"
+	defer os.Remove(bundlePath)
+
+	if err := run(
+		"install docker if missing",
+		"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
+		"bash -lc 'if ! command -v docker >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-plugin git && systemctl enable --now docker || true; fi'",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"create source bundle",
+		"tar", "-czf", bundlePath, "-C", "/app", "--exclude=.git", "--exclude=.env", ".",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"prepare remote workspace",
+		"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
+		"bash -lc 'rm -rf /root/kalyx && mkdir -p /root/kalyx'",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"upload source bundle",
+		"scp", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-P", sshPortStr, bundlePath, sshTarget+":/root/kalyx-bundle.tar.gz",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"extract source bundle",
+		"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
+		"bash -lc 'tar -xzf /root/kalyx-bundle.tar.gz -C /root/kalyx && rm -f /root/kalyx-bundle.tar.gz'",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"upload lb env",
+		"scp", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-P", sshPortStr, tmpPath, sshTarget+":/root/kalyx/.env",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"run reconcile on lb",
+		"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
+		"bash -lc 'cd /root/kalyx && bash scripts/reconcile.sh'",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	s.appendProvisionLog(jobID, "LB provisioning completed successfully")
+	s.finalizeProvisionJob(jobID, nil)
 }

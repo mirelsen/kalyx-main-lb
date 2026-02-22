@@ -36,6 +36,8 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    volumes:
+      - ./deploy/ssh:/app/deploy/ssh
     depends_on:
       - postgres
       - redis

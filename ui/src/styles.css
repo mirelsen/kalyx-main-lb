@@ -317,6 +317,20 @@ select {
   color: #9bb0d4;
 }
 
+.log-view {
+  width: 100%;
+  min-height: 220px;
+  margin-top: 8px;
+  resize: vertical;
+  background: #0c1423;
+  border: 1px solid #2a3858;
+  color: #d7def3;
+  border-radius: 8px;
+  padding: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
 @media (max-width: 860px) {
   .top-nav {
     gap: 10px;

@@ -9,9 +9,9 @@ RUN go build -o /bin/kalyx-api ./cmd/api
 
 FROM alpine:3.20
 RUN adduser -D -u 10001 appuser
+RUN apk add --no-cache bash openssh-client sshpass git
 WORKDIR /app
-COPY db ./db
-USER appuser
+COPY . /app
 COPY --from=builder /bin/kalyx-api /usr/local/bin/kalyx-api
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/kalyx-api"]

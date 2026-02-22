@@ -67,7 +67,7 @@ is_ssl_enabled() {
 }
 
 ensure_dirs() {
-  mkdir -p "${CERTS_DIR}" "${ACME_DIR}" "${ROOT_DIR}/deploy/nginx"
+  mkdir -p "${CERTS_DIR}" "${ACME_DIR}" "${ROOT_DIR}/deploy/nginx" "${ROOT_DIR}/deploy/ssh"
 }
 
 wait_for_postgres_healthy() {
