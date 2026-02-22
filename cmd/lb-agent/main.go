@@ -253,7 +253,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		cpuPct = math.Min((load1/float64(cores))*100.0, 100.0)
 	}
 	ramUsedMB, ramTotalMB := readMemInfoMB()
-	diskUsedGB, diskTotalGB := readDiskInfoGB(cfg.FFMPEGOutputRoot)
+	diskUsedGB, diskTotalGB := readDiskInfoGB("/")
 
 	capacityScore := totalSlots
 	if capacityScore == 0 {

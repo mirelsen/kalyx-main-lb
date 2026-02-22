@@ -463,7 +463,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	mainCores := runtime.NumCPU()
 	mainCPUPercent := calculateCPUPercent(mainCores)
 	mainRAMUsed, mainRAMTotal := readMemInfoMB()
-	mainDiskUsed, mainDiskTotal := readDiskInfoGB(s.cfg.FFMPEGOutputRoot)
+	mainDiskUsed, mainDiskTotal := readDiskInfoGB("/")
 	mainSlotsTotal := s.cfg.MainSlotsTotal
 	if mainSlotsTotal <= 0 {
 		mainSlotsTotal = capacity.SlotsTotal
@@ -1390,21 +1390,38 @@ func readDiskInfoGB(path string) (used int, total int) {
 	if target == "" {
 		target = "/"
 	}
+	used, total, ok := readDiskFromTarget(target)
+	if ok {
+		return used, total
+	}
+	if target != "/" {
+		used, total, ok = readDiskFromTarget("/")
+		if ok {
+			return used, total
+		}
+	}
+	return 0, 0
+}
+
+func readDiskFromTarget(target string) (used int, total int, ok bool) {
 	out, err := exec.Command("df", "-k", target).Output()
 	if err != nil {
-		return 0, 0
+		return 0, 0, false
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if len(lines) < 2 {
-		return 0, 0
+		return 0, 0, false
 	}
 	fields := strings.Fields(lines[len(lines)-1])
 	if len(fields) < 3 {
-		return 0, 0
+		return 0, 0, false
 	}
-	totalKB, _ := strconv.Atoi(fields[1])
-	usedKB, _ := strconv.Atoi(fields[2])
-	return usedKB / (1024 * 1024), totalKB / (1024 * 1024)
+	totalKB, err1 := strconv.Atoi(fields[1])
+	usedKB, err2 := strconv.Atoi(fields[2])
+	if err1 != nil || err2 != nil || totalKB <= 0 || usedKB < 0 {
+		return 0, 0, false
+	}
+	return usedKB / (1024 * 1024), totalKB / (1024 * 1024), true
 }
 
 func resolveHostIPv4(host string) string {

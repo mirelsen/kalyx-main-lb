@@ -34,14 +34,19 @@ export default function NodesPage() {
         const resp = await apiGet<{ items: Node[] }>("/api/admin/servers");
         if (!mounted) return;
         setItems(resp.items ?? []);
+        setError("");
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : "Failed to load nodes");
       }
     }
     void load();
+    const interval = window.setInterval(() => {
+      void load();
+    }, 3000);
     return () => {
       mounted = false;
+      window.clearInterval(interval);
     };
   }, []);
 
@@ -59,7 +64,7 @@ export default function NodesPage() {
 
   return (
     <>
-      <PageHeader title="Servers" />
+      <PageHeader title="Servers" rightSlot={<span className="role-badge">Auto refresh: 3s</span>} />
       {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
         <div className="table-wrap">
