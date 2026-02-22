@@ -566,9 +566,9 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 	if target == "" {
 		target = "main"
 	}
-	command := "git pull && bash scripts/reconcile-main.sh"
+	command := "git pull && bash scripts/reconcile.sh"
 	if strings.HasPrefix(target, "lb:") {
-		command = "git pull && docker compose -f docker-compose.lb.yml up -d --build --force-recreate kalyx-lb-agent nginx"
+		command = "git pull && bash scripts/reconcile.sh"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "queued",

@@ -9,6 +9,7 @@ ACME_DIR="${ROOT_DIR}/deploy/acme"
 ENABLE_SSL=""
 PUBLIC_DOMAIN=""
 DB_PASSWORD=""
+DEPLOY_MODE=""
 
 to_lower() {
   echo "${1:-}" | tr '[:upper:]' '[:lower:]'
@@ -38,10 +39,25 @@ read_env_value() {
 }
 
 load_env_values() {
+  DEPLOY_MODE="$(to_lower "$(read_env_value "DEPLOY_MODE")")"
   PUBLIC_DOMAIN="$(read_env_value "PUBLIC_DOMAIN")"
   ENABLE_SSL="$(read_env_value "ENABLE_SSL")"
   DB_PASSWORD="$(read_env_value "DB_PASSWORD")"
   export DB_PASSWORD
+}
+
+detect_mode() {
+  if [[ "${DEPLOY_MODE}" == "main" || "${DEPLOY_MODE}" == "lb" ]]; then
+    echo "${DEPLOY_MODE}"
+    return
+  fi
+  local db_url
+  db_url="$(read_env_value "DATABASE_URL")"
+  if [[ -n "${db_url}" ]]; then
+    echo "main"
+  else
+    echo "lb"
+  fi
 }
 
 is_ssl_enabled() {
@@ -94,6 +110,22 @@ wait_for_upstreams() {
 
   echo "api/ui upstream checks failed in nginx" >&2
   docker compose logs --tail=120 kalyx-api kalyx-ui nginx || true
+  exit 1
+}
+
+wait_for_lb_upstreams() {
+  local max_tries=45
+  local try=1
+  while (( try <= max_tries )); do
+    if docker compose -f docker-compose.lb.yml exec -T nginx sh -lc 'wget -q -O- http://kalyx-lb-agent:8080/metrics >/dev/null'; then
+      return 0
+    fi
+    sleep 2
+    try=$((try + 1))
+  done
+
+  echo "lb upstream checks failed in nginx" >&2
+  docker compose -f docker-compose.lb.yml logs --tail=120 kalyx-lb-agent nginx || true
   exit 1
 }
 
@@ -175,6 +207,15 @@ main() {
   require_env_file
   load_env_values
   ensure_dirs
+  local mode
+  mode="$(detect_mode)"
+
+  if [[ "${mode}" == "lb" ]]; then
+    docker compose -f docker-compose.lb.yml up -d --build --force-recreate redis kalyx-lb-agent ffmpeg-placeholder nginx
+    wait_for_lb_upstreams
+    echo "LB reconcile complete"
+    return 0
+  fi
 
   local domain="${PUBLIC_DOMAIN}"
   if [[ -z "${domain}" ]]; then
@@ -191,6 +232,7 @@ main() {
   docker compose up -d --build --force-recreate postgres redis kalyx-api kalyx-ui nginx
   wait_for_postgres_healthy
   wait_for_upstreams
+  echo "MAIN reconcile complete"
 }
 
 main "$@"

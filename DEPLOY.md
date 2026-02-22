@@ -51,12 +51,7 @@ curl -s http://localhost:8081/metrics
 
 ## 5) Update ulterior
 
-MAIN (stabil, regenereaza automat Nginx din `.env` + SSL):
+Update unificat (MAIN/LB detectat automat din `.env`):
 ```bash
-git pull && bash scripts/reconcile-main.sh
-```
-
-LB:
-```bash
-git pull && docker compose -f docker-compose.lb.yml up -d --build
+git pull && bash scripts/reconcile.sh
 ```

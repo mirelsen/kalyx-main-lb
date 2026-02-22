@@ -613,6 +613,7 @@ write_env_file_main() {
   local ssl_enabled="${21}"
 
   cat >"${ENV_FILE}" <<EOF
+DEPLOY_MODE=main
 APP_ENV=${app_env}
 APP_PORT=${app_port}
 DATABASE_URL=postgres://kalyx:\${DB_PASSWORD}@postgres:5432/kalyx?sslmode=disable
@@ -661,6 +662,7 @@ write_env_file_lb() {
   local ssl_enabled="${17}"
 
   cat >"${ENV_FILE}" <<EOF
+DEPLOY_MODE=lb
 APP_ENV=${app_env}
 APP_PORT=${app_port}
 DATABASE_URL=
