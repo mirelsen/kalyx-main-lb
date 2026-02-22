@@ -122,3 +122,7 @@
   - `GET /api/admin/migrations`
   - citește din `schema_migrations` (version + applied_at)
   - acces restricționat la `ADMIN`
+- Adăugat deploy helper:
+  - `DEPLOY.md` cu pași scurți de instalare/update
+  - `scripts/install.sh` (installer interactiv bash pentru MAIN/LB)
+  - scriptul poate genera automat secrete sigure și pornește stackul ales

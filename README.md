@@ -2,6 +2,8 @@
 
 Backend skeleton pentru platforma Kalyx, conform specificației din `Arhitectura.md`.
 
+Deploy rapid: vezi `DEPLOY.md`.
+
 ## Start rapid
 
 1. Copiază `.env.example` în `.env` și completează valorile necesare.
