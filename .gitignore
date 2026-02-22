@@ -28,6 +28,7 @@ logs/
 # Temp
 tmp/
 data/
+node_modules/
 
 # Local SSH key files
 id_user1*

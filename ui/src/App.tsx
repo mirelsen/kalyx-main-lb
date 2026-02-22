@@ -1,0 +1,97 @@
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import AppShell from "./components/AppShell";
+import { getRole, getToken, type Role } from "./lib/auth";
+import DashboardPage from "./pages/DashboardPage";
+import DNSPoolPage from "./pages/DNSPoolPage";
+import IPPoolPage from "./pages/IPPoolPage";
+import LinesPage from "./pages/LinesPage";
+import LoginPage from "./pages/LoginPage";
+import MigrationsPage from "./pages/MigrationsPage";
+import NodesPage from "./pages/NodesPage";
+import NotFoundPage from "./pages/NotFoundPage";
+import RevocationsPage from "./pages/RevocationsPage";
+
+function RequireAuth({ children }: { children: React.ReactNode }) {
+  const location = useLocation();
+  if (!getToken()) {
+    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  }
+  return <>{children}</>;
+}
+
+function RequireRole({ allowed, children }: { allowed: Role[]; children: React.ReactNode }) {
+  const role = getRole();
+  if (!allowed.includes(role)) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return <>{children}</>;
+}
+
+function ProtectedApp() {
+  return (
+    <AppShell>
+      <Routes>
+        <Route path="/dashboard" element={<DashboardPage />} />
+        <Route path="/lines" element={<LinesPage />} />
+        <Route
+          path="/infrastructure/dns-pool"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <DNSPoolPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/infrastructure/ip-pool"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <IPPoolPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/infrastructure/nodes"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <NodesPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/infrastructure/migrations"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <MigrationsPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/revocations"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <RevocationsPage />
+            </RequireRole>
+          }
+        />
+        <Route path="/" element={<Navigate to="/dashboard" replace />} />
+        <Route path="*" element={<NotFoundPage />} />
+      </Routes>
+    </AppShell>
+  );
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route
+        path="*"
+        element={
+          <RequireAuth>
+            <ProtectedApp />
+          </RequireAuth>
+        }
+      />
+    </Routes>
+  );
+}

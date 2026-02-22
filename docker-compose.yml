@@ -68,6 +68,13 @@ services:
       - postgres
       - redis
 
+  kalyx-ui:
+    build:
+      context: .
+      dockerfile: ui/Dockerfile
+    container_name: kalyx-ui
+    restart: unless-stopped
+
   nginx:
     image: nginx:1.27-alpine
     container_name: kalyx-nginx
@@ -81,6 +88,7 @@ services:
       - ./deploy/acme:/var/www/certbot
     depends_on:
       - kalyx-api
+      - kalyx-ui
 
 volumes:
   postgres_data:

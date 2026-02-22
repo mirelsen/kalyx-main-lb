@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -11,6 +12,16 @@ type HeartbeatInput struct {
 	Status        string `json:"status"`
 	CapacityScore int    `json:"capacity_score"`
 	Metadata      string `json:"metadata"`
+}
+
+type LBNode struct {
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	PublicIP        string `json:"public_ip"`
+	Status          string `json:"status"`
+	LastHeartbeatAt string `json:"last_heartbeat_at,omitempty"`
+	CapacityScore   int    `json:"capacity_score"`
+	Metadata        string `json:"metadata"`
 }
 
 func (r *Repository) UpsertLBHeartbeat(ctx context.Context, in HeartbeatInput) error {
@@ -37,4 +48,38 @@ SET public_ip = EXCLUDED.public_ip,
 		return fmt.Errorf("upsert lb heartbeat: %w", err)
 	}
 	return nil
+}
+
+func (r *Repository) ListLBNodes(ctx context.Context) ([]LBNode, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id, name, host(public_ip), status, last_heartbeat_at, capacity_score, metadata::text
+FROM lb_nodes
+ORDER BY id DESC
+`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []LBNode
+	for rows.Next() {
+		var item LBNode
+		var lastHeartbeat sql.NullTime
+		if err := rows.Scan(
+			&item.ID,
+			&item.Name,
+			&item.PublicIP,
+			&item.Status,
+			&lastHeartbeat,
+			&item.CapacityScore,
+			&item.Metadata,
+		); err != nil {
+			return nil, err
+		}
+		if lastHeartbeat.Valid {
+			item.LastHeartbeatAt = lastHeartbeat.Time.UTC().Format("2006-01-02T15:04:05Z")
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
