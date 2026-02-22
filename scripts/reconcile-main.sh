@@ -6,6 +6,9 @@ ENV_FILE="${ROOT_DIR}/.env"
 CONF_FILE="${ROOT_DIR}/deploy/nginx/main.conf"
 CERTS_DIR="${ROOT_DIR}/deploy/letsencrypt"
 ACME_DIR="${ROOT_DIR}/deploy/acme"
+ENABLE_SSL=""
+PUBLIC_DOMAIN=""
+DB_PASSWORD=""
 
 to_lower() {
   echo "${1:-}" | tr '[:upper:]' '[:lower:]'
@@ -18,11 +21,27 @@ require_env_file() {
   fi
 }
 
-load_env() {
-  set -a
-  # shellcheck disable=SC1090
-  source "${ENV_FILE}"
-  set +a
+read_env_value() {
+  local key="$1"
+  awk -F= -v k="${key}" '
+    $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+      line=$0
+      sub(/^[[:space:]]*[^=]+=[[:space:]]*/, "", line)
+      sub(/\r$/, "", line)
+      if (line ~ /^".*"$/) {
+        line = substr(line, 2, length(line) - 2)
+      }
+      print line
+      exit
+    }
+  ' "${ENV_FILE}"
+}
+
+load_env_values() {
+  PUBLIC_DOMAIN="$(read_env_value "PUBLIC_DOMAIN")"
+  ENABLE_SSL="$(read_env_value "ENABLE_SSL")"
+  DB_PASSWORD="$(read_env_value "DB_PASSWORD")"
+  export DB_PASSWORD
 }
 
 is_ssl_enabled() {
@@ -33,6 +52,49 @@ is_ssl_enabled() {
 
 ensure_dirs() {
   mkdir -p "${CERTS_DIR}" "${ACME_DIR}" "${ROOT_DIR}/deploy/nginx"
+}
+
+wait_for_postgres_healthy() {
+  local cid=""
+  local status=""
+  local max_tries=45
+  local try=1
+
+  cid="$(docker compose ps -q postgres)"
+  if [[ -z "${cid}" ]]; then
+    echo "postgres container not found" >&2
+    exit 1
+  fi
+
+  while (( try <= max_tries )); do
+    status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "${cid}")"
+    if [[ "${status}" == "healthy" || "${status}" == "running" ]]; then
+      return 0
+    fi
+    sleep 2
+    try=$((try + 1))
+  done
+
+  echo "postgres did not become healthy in time" >&2
+  docker compose logs --tail=80 postgres || true
+  exit 1
+}
+
+wait_for_upstreams() {
+  local max_tries=45
+  local try=1
+
+  while (( try <= max_tries )); do
+    if docker compose exec -T nginx sh -lc 'wget -q -O- http://kalyx-api:8080/healthz >/dev/null && wget -q -O- http://kalyx-ui:80 >/dev/null'; then
+      return 0
+    fi
+    sleep 2
+    try=$((try + 1))
+  done
+
+  echo "api/ui upstream checks failed in nginx" >&2
+  docker compose logs --tail=120 kalyx-api kalyx-ui nginx || true
+  exit 1
 }
 
 restore_certs_if_missing() {
@@ -111,10 +173,10 @@ EOF
 
 main() {
   require_env_file
-  load_env
+  load_env_values
   ensure_dirs
 
-  local domain="${PUBLIC_DOMAIN:-}"
+  local domain="${PUBLIC_DOMAIN}"
   if [[ -z "${domain}" ]]; then
     domain="_"
   fi
@@ -126,7 +188,9 @@ main() {
     render_main_conf_http "${domain}"
   fi
 
-  docker compose up -d --build kalyx-api kalyx-ui nginx
+  docker compose up -d --build --force-recreate postgres redis kalyx-api kalyx-ui nginx
+  wait_for_postgres_healthy
+  wait_for_upstreams
 }
 
 main "$@"
