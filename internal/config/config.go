@@ -1,0 +1,69 @@
+package config
+
+import (
+	"os"
+	"strconv"
+)
+
+type Config struct {
+	Env              string
+	Port             string
+	DatabaseURL      string
+	RedisAddr        string
+	JWTSignKey       string
+	EncKey           string
+	AdminUser        string
+	AdminPass        string
+	InternalAPIToken string
+	LBNodeName       string
+	LBPublicIP       string
+	LBID             string
+	MainHeartbeatURL string
+	MainLBRevokeURL  string
+	FFMPEGBin        string
+	FFMPEGOutputRoot string
+	StreamSourceTpl  string
+	LBIdleTimeoutSec int
+}
+
+func Load() Config {
+	return Config{
+		Env:              getEnv("APP_ENV", "development"),
+		Port:             getEnv("APP_PORT", "8080"),
+		DatabaseURL:      getEnv("DATABASE_URL", ""),
+		RedisAddr:        getEnv("REDIS_ADDR", "redis:6379"),
+		JWTSignKey:       getEnv("JWT_SIGN_KEY", ""),
+		EncKey:           getEnv("ENC_KEY", ""),
+		AdminUser:        getEnv("ADMIN_USERNAME", ""),
+		AdminPass:        getEnv("ADMIN_PASSWORD", ""),
+		InternalAPIToken: getEnv("INTERNAL_API_TOKEN", ""),
+		LBNodeName:       getEnv("LB_NODE_NAME", "lb-1"),
+		LBPublicIP:       getEnv("LB_PUBLIC_IP", "127.0.0.1"),
+		LBID:             getEnv("LB_ID", ""),
+		MainHeartbeatURL: getEnv("MAIN_HEARTBEAT_URL", "http://kalyx-api:8080/api/internal/nodes/heartbeat"),
+		MainLBRevokeURL:  getEnv("MAIN_LB_REVOKE_URL", "http://kalyx-lb-agent:8080/internal/revoke"),
+		FFMPEGBin:        getEnv("FFMPEG_BIN", "ffmpeg"),
+		FFMPEGOutputRoot: getEnv("FFMPEG_OUTPUT_ROOT", "/tmp/kalyx-streams"),
+		StreamSourceTpl:  getEnv("STREAM_SOURCE_TEMPLATE", ""),
+		LBIdleTimeoutSec: getEnvInt("LB_IDLE_TIMEOUT_SEC", 90),
+	}
+}
+
+func getEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(v)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}

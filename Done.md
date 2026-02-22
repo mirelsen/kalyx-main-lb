@@ -1,0 +1,124 @@
+# Done - Kalyx
+
+## 2026-02-22
+
+- Citită și analizată arhitectura din `Arhitectura.md`.
+- Creat `ToDo.md` cu plan executabil pentru Phase 1.
+- Inițializat tracking de progres în `Done.md`.
+- Creat schelet proiect Go (`cmd/api`, `cmd/worker`, `cmd/main-agent`, `internal/config`, `internal/api`).
+- Implementat endpointuri MVP:
+  - `GET /healthz`
+  - `GET /metrics`
+  - `GET /player_api.php`
+  - `GET /get.php`
+  - `GET /xmltv.php`
+  - `GET /p/{playlist_key}`
+  - `/api/lines` și `/api/lines/{id}` (placeholder CRUD + placeholder show password)
+- Adăugat `docker-compose.yml` pentru MAIN (`postgres`, `redis`, `kalyx-api`, `kalyx-worker`, `kalyx-main-agent`, `nginx`).
+- Adăugat config Nginx skeleton în `deploy/nginx/main.conf`.
+- Adăugat `.env.example` și `.gitignore`.
+- Adăugată migrarea DB `db/migrations/0001_init.sql` pentru tabelele core din Phase 1.
+- Adăugat middleware auth/RBAC placeholder cu context user (`X-Role`, `X-Owner-Reseller-ID`, `X-User-ID`).
+- Adăugat reseller scoping placeholder pe endpointurile de lines.
+- Adăugat parsing `line_id` și ramură dedicată pentru `GET /api/lines/{id}/password` (cu audit placeholder).
+- Validare locală: `go fmt ./...` și `go build ./...` trecute fără erori.
+- Conectat API la Postgres (`internal/storage/db.go`) și injectat repository în server.
+- Implementat repository real pentru lines (`internal/storage/lines.go`):
+  - list/create/update/disable
+  - generare `password_hash` (bcrypt)
+  - criptare/decriptare `password_enc` (AES-GCM derivat din `ENC_KEY`)
+  - generare `playlist_key` + stocare `key_hash`
+  - validare credentials pentru endpointuri Xtream-like
+  - validare playlist key opac
+  - audit insert pentru `SHOW_PASSWORD`
+- Endpointurile `player_api.php`, `get.php`, `/p/{playlist_key}` validează acum status/expirare/credentials din DB.
+- Endpointul `GET /api/lines/{id}/password` returnează parola decriptată și scrie audit în DB.
+- Aliniere versiune Go la `1.24` în Dockerfiles și `go.mod`; dependențe adăugate:
+  - `github.com/jackc/pgx/v5/stdlib`
+  - `golang.org/x/crypto/bcrypt`
+- `docker-compose.yml` montează migrarea inițială în `docker-entrypoint-initdb.d`.
+- Implementată autentificare reală pentru endpointurile admin/reseller:
+  - Basic Auth validat din tabela `users`
+  - bootstrap automat admin din `ADMIN_USERNAME` + `ADMIN_PASSWORD`
+- Adăugat fallback header-based doar pentru dev local (până la endpoint login dedicat).
+- Implementate restricții ownership pe operații la nivel de line (`password`, `patch`, `delete`, `extend`).
+- Adăugat endpoint `POST /api/lines/{id}/extend`:
+  - suport `months` în {1,2,3,6,12}
+  - suport `test_24h`
+  - limitare expirare la maxim 1 an (în SQL + validare API)
+- Adăugat utilitar de securitate pentru `password_enc` (`internal/security/crypto.go`).
+- Adăugat rate-limit baseline în `deploy/nginx/main.conf` pentru:
+  - `/player_api.php`
+  - `/get.php`
+  - `/p/`
+  - `/live/` (plus `limit_conn` per IP)
+- Inițializat skeleton LB:
+  - `cmd/lb-agent/main.go` cu endpointuri `/auth` și `/metrics`
+  - `services/lb-agent/Dockerfile`
+  - `docker-compose.lb.yml`
+  - `deploy/nginx/lb.conf` cu `auth_request` către lb-agent
+- Implementată validare JWT playback în `lb-agent` pe endpointul `/auth`:
+  - extragere token din ruta `/live/{jwt}/{stream}`
+  - verificare semnătură HMAC cu `JWT_SIGN_KEY`
+  - verificare `lb_id` (opțional, dacă este prezent în token și configurat local)
+- Implementat heartbeat LB -> MAIN:
+  - `lb-agent` trimite periodic POST la `MAIN_HEARTBEAT_URL`
+  - autentificare internă cu `INTERNAL_API_TOKEN`
+  - payload heartbeat persistat în `lb_nodes`
+- Implementat endpoint intern MAIN `POST /api/internal/nodes/heartbeat` (token-protected).
+- Adăugat `internal/storage/nodes.go` pentru upsert heartbeat în `lb_nodes`.
+- Ajustat Nginx LB (`deploy/nginx/lb.conf`) pentru `auth_request` corect (`X-Original-URI`).
+- Implementat stream-manager în `lb-agent` pentru on-demand skeleton:
+  - `Touch(stream_id)` la request validat
+  - start/stop logic pe idle timeout (placeholder pentru `ffmpeg` real)
+  - cleanup periodic al streamurilor inactive
+  - metrică `kalyx_lb_running_streams`
+- Extins stream-manager la proces `ffmpeg` real:
+  - single instance per `stream_id`
+  - start on first request (on-demand)
+  - stop pe idle timeout (`LB_IDLE_TIMEOUT_SEC`)
+  - cleanup output directory la stop (`FFMPEG_OUTPUT_ROOT/<stream_id>`)
+  - fallback skeleton mode când `STREAM_SOURCE_TEMPLATE` este gol
+- Întărite validările JWT în `lb-agent`:
+  - claims obligatorii `line_id` și `stream_id`
+  - verificare `stream_id` claim vs stream din URL
+  - hook de revocare token (placeholder pentru Redis în Phase 3)
+- Implementat authorizer Redis pentru playback (`internal/edge/playback_authz.go`):
+  - max-connections enforcement cu chei `lease:{line_id}:{session_id}` (TTL 90s)
+  - refresh lease la requesturi repetate
+  - block new sessions când se depășește `max_connections` (din claim, fallback 1)
+  - revocation check real pentru `revoked:jti:{jti}` sau `revoked:token:{sha256}`
+- `lb-agent` folosește authorizer-ul Redis în `/auth`:
+  - răspuns `429` la depășire conexiuni
+  - răspuns `403` la token revocat
+  - metrică `kalyx_lb_rejected_sessions`
+- Adăugat endpoint intern `POST /internal/revoke` în `lb-agent` pentru a scrie revocări în Redis (protejat cu `INTERNAL_API_TOKEN`).
+- Extins `docker-compose.lb.yml` cu serviciu Redis local (`kalyx-lb-redis`) pentru rulare standalone LB.
+- Adăugat endpoint admin MAIN pentru management revocări:
+  - `POST /api/admin/revocations` (RBAC: doar `ADMIN`)
+  - forward securizat către `MAIN_LB_REVOKE_URL` cu `INTERNAL_API_TOKEN`
+  - audit log `REVOKE_PLAYBACK_TOKEN`
+- Adăugată telemetrie playback activă din Redis:
+  - metrică totală `kalyx_lb_active_sessions`
+  - metrică per line `kalyx_lb_active_sessions_per_line{line_id=...}` (top N)
+  - calcul pe baza cheilor lease active `lease:{line_id}:{session_id}`
+- Extins modelul și implementarea de routing cu IP Pool (pe lângă DNS Pool):
+  - migrare nouă `db/migrations/0002_ip_pool.sql` pentru `ip_pool_entries`
+  - API admin pentru IP pool:
+    - `GET/POST /api/admin/ip-pool`
+    - `PATCH /api/admin/ip-pool/{id}`
+  - resolver unificat `ListActiveDeliveryTargets()` din DNS + IP pool
+  - selecție sticky + weighted pentru targetul playback
+- `/get.php` și `/p/{playlist_key}` generează acum link playback real semnat JWT:
+  - model `http://{target}/live/{jwt}/{stream_id}.m3u8`
+  - claims includ `line_id`, `stream_id`, `exp`, `lb_id` (când există), `max_connections`
+- Adăugat migrator DB la startup API:
+  - `internal/storage/migrate.go`
+  - tabel `schema_migrations` pentru tracking versiuni aplicate
+  - aplicare ordonată a fișierelor `.sql` din `db/migrations` la pornire
+  - `cmd/api/main.go` rulează migrările înainte de bootstrap admin și startup HTTP
+- Ajustat `services/api/Dockerfile` pentru a include `db/migrations` în imaginea API.
+- Adăugat endpoint admin pentru istoric migrări:
+  - `GET /api/admin/migrations`
+  - citește din `schema_migrations` (version + applied_at)
+  - acces restricționat la `ADMIN`

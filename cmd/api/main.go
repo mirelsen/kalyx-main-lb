@@ -1,0 +1,40 @@
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"time"
+
+	"kalyx/internal/api"
+	"kalyx/internal/config"
+	"kalyx/internal/storage"
+)
+
+func main() {
+	cfg := config.Load()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	db, err := storage.OpenPostgres(ctx, cfg.DatabaseURL)
+	if err != nil {
+		log.Fatalf("failed to connect postgres: %v", err)
+	}
+	defer db.Close()
+
+	if err := storage.RunMigrations(context.Background(), db, "db/migrations"); err != nil {
+		log.Fatalf("failed to run migrations: %v", err)
+	}
+
+	repo := storage.NewRepository(db)
+	if err := repo.EnsureAdmin(context.Background(), cfg.AdminUser, cfg.AdminPass); err != nil {
+		log.Fatalf("failed to ensure admin user: %v", err)
+	}
+	srv := api.NewServer(cfg, repo)
+
+	addr := ":" + cfg.Port
+	log.Printf("kalyx-api starting on %s", addr)
+	if err := http.ListenAndServe(addr, srv.Handler()); err != nil {
+		log.Fatalf("api server failed: %v", err)
+	}
+}

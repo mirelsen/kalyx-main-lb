@@ -1,0 +1,236 @@
+package edge
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/redis/go-redis/v9"
+)
+
+type PlaybackAuthorizer struct {
+	rdb *redis.Client
+	ttl time.Duration
+}
+
+func NewPlaybackAuthorizer(redisAddr string) *PlaybackAuthorizer {
+	rdb := redis.NewClient(&redis.Options{
+		Addr: redisAddr,
+	})
+	return &PlaybackAuthorizer{
+		rdb: rdb,
+		ttl: 90 * time.Second,
+	}
+}
+
+func (a *PlaybackAuthorizer) Close() error {
+	return a.rdb.Close()
+}
+
+func (a *PlaybackAuthorizer) Enforce(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP string) (int, error) {
+	lineID, err := readInt64Claim(claims, "line_id")
+	if err != nil {
+		return 0, fmt.Errorf("invalid line_id: %w", err)
+	}
+	maxConn := readIntClaimOrDefault(claims, "max_connections", 1)
+	if maxConn <= 0 {
+		maxConn = 1
+	}
+	sessionID := buildSessionID(claims, tokenString, clientIP)
+	leaseKey := fmt.Sprintf("lease:%d:%s", lineID, sessionID)
+
+	exists, err := a.rdb.Exists(ctx, leaseKey).Result()
+	if err != nil {
+		return 0, err
+	}
+	if exists > 0 {
+		if err := a.rdb.Expire(ctx, leaseKey, a.ttl).Err(); err != nil {
+			return 0, err
+		}
+		active, err := a.countActiveSessions(ctx, lineID)
+		return active, err
+	}
+
+	active, err := a.countActiveSessions(ctx, lineID)
+	if err != nil {
+		return 0, err
+	}
+	if active >= maxConn {
+		return active, fmt.Errorf("max connections exceeded")
+	}
+
+	ok, err := a.rdb.SetNX(ctx, leaseKey, "1", a.ttl).Result()
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		if err := a.rdb.Expire(ctx, leaseKey, a.ttl).Err(); err != nil {
+			return 0, err
+		}
+	}
+	return active + 1, nil
+}
+
+func (a *PlaybackAuthorizer) IsRevoked(ctx context.Context, claims jwt.MapClaims, tokenString string) (bool, error) {
+	if jti, _ := claims["jti"].(string); strings.TrimSpace(jti) != "" {
+		exists, err := a.rdb.Exists(ctx, "revoked:jti:"+jti).Result()
+		if err != nil {
+			return false, err
+		}
+		return exists > 0, nil
+	}
+
+	hash := sha256.Sum256([]byte(tokenString))
+	key := "revoked:token:" + hex.EncodeToString(hash[:])
+	exists, err := a.rdb.Exists(ctx, key).Result()
+	if err != nil {
+		return false, err
+	}
+	return exists > 0, nil
+}
+
+func (a *PlaybackAuthorizer) RevokeJTI(ctx context.Context, jti string, ttl time.Duration) error {
+	key := "revoked:jti:" + strings.TrimSpace(jti)
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	return a.rdb.Set(ctx, key, "1", ttl).Err()
+}
+
+func (a *PlaybackAuthorizer) RevokeToken(ctx context.Context, tokenString string, ttl time.Duration) error {
+	hash := sha256.Sum256([]byte(tokenString))
+	key := "revoked:token:" + hex.EncodeToString(hash[:])
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	return a.rdb.Set(ctx, key, "1", ttl).Err()
+}
+
+func (a *PlaybackAuthorizer) countActiveSessions(ctx context.Context, lineID int64) (int, error) {
+	pattern := fmt.Sprintf("lease:%d:*", lineID)
+	var cursor uint64
+	total := 0
+	for {
+		keys, nextCursor, err := a.rdb.Scan(ctx, cursor, pattern, 200).Result()
+		if err != nil {
+			return 0, err
+		}
+		total += len(keys)
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+	return total, nil
+}
+
+func (a *PlaybackAuthorizer) ActiveSessionsMetrics(ctx context.Context, perLineLimit int) (int, map[int64]int, error) {
+	if perLineLimit <= 0 {
+		perLineLimit = 10
+	}
+	var cursor uint64
+	total := 0
+	perLine := map[int64]int{}
+	for {
+		keys, nextCursor, err := a.rdb.Scan(ctx, cursor, "lease:*", 500).Result()
+		if err != nil {
+			return 0, nil, err
+		}
+		for _, key := range keys {
+			total++
+			lineID, ok := parseLineIDFromLeaseKey(key)
+			if ok {
+				perLine[lineID]++
+			}
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+
+	// Keep only top N lines by active sessions to limit metrics cardinality.
+	type kv struct {
+		lineID int64
+		count  int
+	}
+	var pairs []kv
+	for lineID, count := range perLine {
+		pairs = append(pairs, kv{lineID: lineID, count: count})
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		return pairs[i].count > pairs[j].count
+	})
+	top := map[int64]int{}
+	for i := 0; i < len(pairs) && i < perLineLimit; i++ {
+		top[pairs[i].lineID] = pairs[i].count
+	}
+	return total, top, nil
+}
+
+func readInt64Claim(claims jwt.MapClaims, key string) (int64, error) {
+	v, ok := claims[key]
+	if !ok {
+		return 0, fmt.Errorf("missing claim")
+	}
+	switch t := v.(type) {
+	case float64:
+		return int64(t), nil
+	case int64:
+		return t, nil
+	case string:
+		return strconv.ParseInt(strings.TrimSpace(t), 10, 64)
+	default:
+		return 0, fmt.Errorf("unsupported type")
+	}
+}
+
+func readIntClaimOrDefault(claims jwt.MapClaims, key string, fallback int) int {
+	v, ok := claims[key]
+	if !ok {
+		return fallback
+	}
+	switch t := v.(type) {
+	case float64:
+		return int(t)
+	case int64:
+		return int(t)
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(t))
+		if err != nil {
+			return fallback
+		}
+		return parsed
+	default:
+		return fallback
+	}
+}
+
+func buildSessionID(claims jwt.MapClaims, tokenString, clientIP string) string {
+	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
+		return sid
+	}
+	if jti, _ := claims["jti"].(string); strings.TrimSpace(jti) != "" {
+		return jti + ":" + strings.TrimSpace(clientIP)
+	}
+	hash := sha256.Sum256([]byte(tokenString + "|" + clientIP))
+	return hex.EncodeToString(hash[:16])
+}
+
+func parseLineIDFromLeaseKey(key string) (int64, bool) {
+	parts := strings.Split(key, ":")
+	if len(parts) < 3 || parts[0] != "lease" {
+		return 0, false
+	}
+	lineID, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return lineID, true
+}

@@ -1,0 +1,436 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"kalyx/internal/config"
+	"kalyx/internal/edge"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+func main() {
+	cfg := config.Load()
+	log.Printf("kalyx-lb-agent started env=%s", cfg.Env)
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	streams := newStreamManager(cfg)
+	authz := edge.NewPlaybackAuthorizer(cfg.RedisAddr)
+	defer authz.Close()
+	var rejectedSessions atomic.Int64
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
+		originalURI := r.Header.Get("X-Original-URI")
+		if originalURI == "" {
+			originalURI = r.URL.Query().Get("uri")
+		}
+		token := extractJWTFromURI(originalURI)
+		if token == "" {
+			http.Error(w, "missing token", http.StatusUnauthorized)
+			return
+		}
+
+		claims, err := validatePlaybackJWT(token, cfg.JWTSignKey)
+		if err != nil {
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+			return
+		}
+		_, streamID := extractJWTAndStreamIDFromURI(originalURI)
+		if !hasRequiredClaims(claims, streamID) {
+			rejectedSessions.Add(1)
+			http.Error(w, "invalid claims", http.StatusForbidden)
+			return
+		}
+		revoked, err := authz.IsRevoked(r.Context(), claims, token)
+		if err != nil {
+			http.Error(w, "auth backend unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if revoked {
+			rejectedSessions.Add(1)
+			http.Error(w, "token revoked", http.StatusForbidden)
+			return
+		}
+		clientIP := requestClientIP(r)
+		if _, err := authz.Enforce(r.Context(), claims, token, clientIP); err != nil {
+			rejectedSessions.Add(1)
+			http.Error(w, "max connections reached", http.StatusTooManyRequests)
+			return
+		}
+		if streamID != "" {
+			streams.Touch(streamID, claims)
+		}
+		if cfg.LBID != "" {
+			if lbClaim, _ := claims["lb_id"].(string); lbClaim != "" && lbClaim != cfg.LBID {
+				rejectedSessions.Add(1)
+				http.Error(w, "token lb mismatch", http.StatusForbidden)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		defer cancel()
+		activeSessions, topLines, err := authz.ActiveSessionsMetrics(ctx, 20)
+		if err != nil {
+			log.Printf("metrics active sessions failed: %v", err)
+			activeSessions = 0
+			topLines = map[int64]int{}
+		}
+
+		var perLineMetrics strings.Builder
+		for lineID, count := range topLines {
+			perLineMetrics.WriteString("kalyx_lb_active_sessions_per_line{line_id=\"")
+			perLineMetrics.WriteString(strconv.FormatInt(lineID, 10))
+			perLineMetrics.WriteString("\"} ")
+			perLineMetrics.WriteString(strconv.Itoa(count))
+			perLineMetrics.WriteString("\n")
+		}
+
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(
+			"kalyx_lb_agent_up 1\n" +
+				"kalyx_lb_running_streams " + strconv.Itoa(streams.Count()) + "\n" +
+				"kalyx_lb_rejected_sessions " + strconv.FormatInt(rejectedSessions.Load(), 10) + "\n" +
+				"kalyx_lb_active_sessions " + strconv.Itoa(activeSessions) + "\n" +
+				perLineMetrics.String(),
+		))
+	})
+	mux.HandleFunc("/internal/revoke", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !validateInternalToken(r, cfg.InternalAPIToken) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		var req struct {
+			JTI        string `json:"jti"`
+			Token      string `json:"token"`
+			TTLSeconds int    `json:"ttl_seconds"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		ttl := time.Duration(req.TTLSeconds) * time.Second
+		if strings.TrimSpace(req.JTI) == "" && strings.TrimSpace(req.Token) == "" {
+			http.Error(w, "jti or token is required", http.StatusBadRequest)
+			return
+		}
+		if strings.TrimSpace(req.JTI) != "" {
+			if err := authz.RevokeJTI(r.Context(), req.JTI, ttl); err != nil {
+				http.Error(w, "failed to revoke jti", http.StatusInternalServerError)
+				return
+			}
+		}
+		if strings.TrimSpace(req.Token) != "" {
+			if err := authz.RevokeToken(r.Context(), req.Token, ttl); err != nil {
+				http.Error(w, "failed to revoke token", http.StatusInternalServerError)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	go func() {
+		if err := http.ListenAndServe(":8080", mux); err != nil {
+			log.Fatalf("lb-agent http server failed: %v", err)
+		}
+	}()
+
+	heartbeatTicker := time.NewTicker(15 * time.Second)
+	defer heartbeatTicker.Stop()
+	cleanupTicker := time.NewTicker(10 * time.Second)
+	defer cleanupTicker.Stop()
+
+	for {
+		select {
+		case <-heartbeatTicker.C:
+			if err := sendHeartbeat(httpClient, cfg); err != nil {
+				log.Printf("lb-agent heartbeat failed: %v", err)
+				continue
+			}
+			log.Printf("lb-agent heartbeat sent")
+		case <-cleanupTicker.C:
+			streams.Cleanup()
+		}
+	}
+}
+
+func validatePlaybackJWT(tokenString, signKey string) (jwt.MapClaims, error) {
+	if strings.TrimSpace(signKey) == "" {
+		return nil, fmt.Errorf("missing jwt sign key")
+	}
+
+	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (any, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method")
+		}
+		return []byte(signKey), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok || !token.Valid {
+		return nil, fmt.Errorf("invalid claims")
+	}
+	return claims, nil
+}
+
+func extractJWTAndStreamIDFromURI(uri string) (string, string) {
+	trimmed := strings.TrimSpace(uri)
+	if trimmed == "" {
+		return "", ""
+	}
+	parts := strings.Split(trimmed, "/")
+	// Expected: /live/{jwt}/{stream_id}.m3u8
+	for i := 0; i < len(parts)-1; i++ {
+		if parts[i] == "live" {
+			jwtToken := strings.TrimSpace(parts[i+1])
+			streamID := ""
+			if i+2 < len(parts) {
+				streamID = strings.TrimSuffix(strings.TrimSpace(parts[i+2]), ".m3u8")
+			}
+			return jwtToken, streamID
+		}
+	}
+	return "", ""
+}
+
+func extractJWTFromURI(uri string) string {
+	token, _ := extractJWTAndStreamIDFromURI(uri)
+	return token
+}
+
+func sendHeartbeat(client *http.Client, cfg config.Config) error {
+	if strings.TrimSpace(cfg.MainHeartbeatURL) == "" {
+		return fmt.Errorf("missing MAIN_HEARTBEAT_URL")
+	}
+	if strings.TrimSpace(cfg.InternalAPIToken) == "" {
+		return fmt.Errorf("missing INTERNAL_API_TOKEN")
+	}
+
+	payload := map[string]any{
+		"name":           cfg.LBNodeName,
+		"public_ip":      cfg.LBPublicIP,
+		"status":         "ONLINE",
+		"capacity_score": 100,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, cfg.MainHeartbeatURL, bytes.NewBuffer(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.InternalAPIToken)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "kalyx-lb-agent/"+strconv.FormatInt(time.Now().Unix(), 10))
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("unexpected status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+type streamManager struct {
+	mu          sync.Mutex
+	cfg         config.Config
+	idleTimeout time.Duration
+	streams     map[string]*streamProc
+}
+
+type streamProc struct {
+	lastSeen time.Time
+	cancel   context.CancelFunc
+	cmd      *exec.Cmd
+	outDir   string
+}
+
+func newStreamManager(cfg config.Config) *streamManager {
+	idle := time.Duration(cfg.LBIdleTimeoutSec) * time.Second
+	if idle <= 0 {
+		idle = 90 * time.Second
+	}
+	return &streamManager{
+		cfg:         cfg,
+		idleTimeout: idle,
+		streams:     map[string]*streamProc{},
+	}
+}
+
+func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	proc, exists := m.streams[streamID]
+	if !exists {
+		started, err := m.startFFmpegProcess(streamID, claims)
+		if err != nil {
+			log.Printf("stream start failed stream_id=%s err=%v", streamID, err)
+			return
+		}
+		proc = started
+		m.streams[streamID] = proc
+	}
+	proc.lastSeen = time.Now()
+}
+
+func (m *streamManager) Cleanup() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for streamID, proc := range m.streams {
+		if now.Sub(proc.lastSeen) > m.idleTimeout {
+			m.stopFFmpegProcess(streamID, proc, "idle_timeout")
+			delete(m.streams, streamID)
+		}
+	}
+}
+
+func (m *streamManager) Count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.streams)
+}
+
+func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims) (*streamProc, error) {
+	source := renderSource(m.cfg.StreamSourceTpl, streamID)
+	if strings.TrimSpace(source) == "" {
+		// Safe fallback for skeleton mode: track stream lifecycle even without ffmpeg source.
+		log.Printf("stream start skeleton mode stream_id=%s", streamID)
+		return &streamProc{lastSeen: time.Now()}, nil
+	}
+
+	outDir := filepath.Join(m.cfg.FFMPEGOutputRoot, streamID)
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, err
+	}
+	listFile := filepath.Join(outDir, "index.m3u8")
+	segmentPattern := filepath.Join(outDir, "%05d.ts")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx,
+		m.cfg.FFMPEGBin,
+		"-hide_banner",
+		"-loglevel", "error",
+		"-i", source,
+		"-c", "copy",
+		"-f", "segment",
+		"-segment_time", "10",
+		"-segment_list_size", "6",
+		"-segment_list_type", "m3u8",
+		"-segment_list_flags", "+live+delete",
+		"-segment_list", listFile,
+		segmentPattern,
+	)
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, err
+	}
+	log.Printf("stream start stream_id=%s pid=%d", streamID, cmd.Process.Pid)
+	go func(localCmd *exec.Cmd, localStreamID string) {
+		if err := localCmd.Wait(); err != nil {
+			log.Printf("stream process exited stream_id=%s err=%v", localStreamID, err)
+			return
+		}
+		log.Printf("stream process exited stream_id=%s", localStreamID)
+	}(cmd, streamID)
+
+	_ = claims
+	return &streamProc{
+		lastSeen: time.Now(),
+		cancel:   cancel,
+		cmd:      cmd,
+		outDir:   outDir,
+	}, nil
+}
+
+func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, reason string) {
+	if proc.cancel != nil {
+		proc.cancel()
+	}
+	if proc.cmd != nil && proc.cmd.Process != nil {
+		_ = proc.cmd.Process.Kill()
+	}
+	if proc.outDir != "" {
+		_ = os.RemoveAll(proc.outDir)
+	}
+	log.Printf("stream stop stream_id=%s reason=%s", streamID, reason)
+}
+
+func renderSource(tpl, streamID string) string {
+	return strings.TrimSpace(strings.ReplaceAll(tpl, "{stream_id}", streamID))
+}
+
+func hasRequiredClaims(claims jwt.MapClaims, streamID string) bool {
+	lineID, ok := claims["line_id"]
+	if !ok {
+		return false
+	}
+	switch v := lineID.(type) {
+	case float64:
+		if int64(v) <= 0 {
+			return false
+		}
+	case int64:
+		if v <= 0 {
+			return false
+		}
+	default:
+		return false
+	}
+
+	claimStream, _ := claims["stream_id"].(string)
+	if strings.TrimSpace(claimStream) == "" || claimStream != streamID {
+		return false
+	}
+	return true
+}
+
+func requestClientIP(r *http.Request) string {
+	if v := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(r.Header.Get("X-Real-IP")); v != "" {
+		return v
+	}
+	hostPart := strings.Split(r.RemoteAddr, ":")
+	if len(hostPart) > 0 {
+		return hostPart[0]
+	}
+	return ""
+}
+
+func validateInternalToken(r *http.Request, expected string) bool {
+	if strings.TrimSpace(expected) == "" {
+		return false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	return token != "" && token == expected
+}
