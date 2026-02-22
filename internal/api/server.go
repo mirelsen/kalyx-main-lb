@@ -1726,7 +1726,7 @@ ENABLE_SSL=false
 	bundlePath := strings.TrimSuffix(tmpPath, ".env") + ".tar.gz"
 	defer os.Remove(bundlePath)
 
-	if err := remoteSSH("install docker if missing", "bash -lc 'if ! command -v docker >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-plugin git && systemctl enable --now docker || true; fi'"); err != nil {
+	if err := remoteSSH("install docker if missing", "bash -lc 'if ! command -v docker >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io git && systemctl enable --now docker || true; fi; if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin || apt-get install -y docker-compose; fi'"); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}

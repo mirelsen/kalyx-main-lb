@@ -10,6 +10,7 @@ ENABLE_SSL=""
 PUBLIC_DOMAIN=""
 DB_PASSWORD=""
 DEPLOY_MODE=""
+COMPOSE_BIN=()
 
 to_lower() {
   echo "${1:-}" | tr '[:upper:]' '[:lower:]'
@@ -46,6 +47,38 @@ load_env_values() {
   export DB_PASSWORD
 }
 
+detect_compose_bin() {
+  if docker compose version >/dev/null 2>&1; then
+    COMPOSE_BIN=("docker" "compose")
+    return 0
+  fi
+  if command -v docker-compose >/dev/null 2>&1; then
+    COMPOSE_BIN=("docker-compose")
+    return 0
+  fi
+
+  if command -v apt-get >/dev/null 2>&1 && [[ "$(id -u)" -eq 0 ]]; then
+    apt-get update >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose >/dev/null 2>&1 || true
+    if docker compose version >/dev/null 2>&1; then
+      COMPOSE_BIN=("docker" "compose")
+      return 0
+    fi
+    if command -v docker-compose >/dev/null 2>&1; then
+      COMPOSE_BIN=("docker-compose")
+      return 0
+    fi
+  fi
+
+  echo "docker compose is not available (plugin or docker-compose)" >&2
+  exit 1
+}
+
+compose_run() {
+  "${COMPOSE_BIN[@]}" "$@"
+}
+
 detect_mode() {
   if [[ "${DEPLOY_MODE}" == "main" || "${DEPLOY_MODE}" == "lb" ]]; then
     echo "${DEPLOY_MODE}"
@@ -76,7 +109,7 @@ wait_for_postgres_healthy() {
   local max_tries=45
   local try=1
 
-  cid="$(docker compose ps -q postgres)"
+  cid="$(compose_run ps -q postgres)"
   if [[ -z "${cid}" ]]; then
     echo "postgres container not found" >&2
     exit 1
@@ -92,7 +125,7 @@ wait_for_postgres_healthy() {
   done
 
   echo "postgres did not become healthy in time" >&2
-  docker compose logs --tail=80 postgres || true
+  compose_run logs --tail=80 postgres || true
   exit 1
 }
 
@@ -101,7 +134,7 @@ wait_for_upstreams() {
   local try=1
 
   while (( try <= max_tries )); do
-    if docker compose exec -T nginx sh -lc 'wget -q -O- http://kalyx-api:8080/healthz >/dev/null && wget -q -O- http://kalyx-ui:80 >/dev/null'; then
+    if compose_run exec -T nginx sh -lc 'wget -q -O- http://kalyx-api:8080/healthz >/dev/null && wget -q -O- http://kalyx-ui:80 >/dev/null'; then
       return 0
     fi
     sleep 2
@@ -109,7 +142,7 @@ wait_for_upstreams() {
   done
 
   echo "api/ui upstream checks failed in nginx" >&2
-  docker compose logs --tail=120 kalyx-api kalyx-ui nginx || true
+  compose_run logs --tail=120 kalyx-api kalyx-ui nginx || true
   exit 1
 }
 
@@ -117,7 +150,7 @@ wait_for_lb_upstreams() {
   local max_tries=45
   local try=1
   while (( try <= max_tries )); do
-    if docker compose -f docker-compose.lb.yml exec -T nginx sh -lc 'wget -q -O- http://kalyx-lb-agent:8080/metrics >/dev/null'; then
+    if compose_run -f docker-compose.lb.yml exec -T nginx sh -lc 'wget -q -O- http://kalyx-lb-agent:8080/metrics >/dev/null'; then
       return 0
     fi
     sleep 2
@@ -125,7 +158,7 @@ wait_for_lb_upstreams() {
   done
 
   echo "lb upstream checks failed in nginx" >&2
-  docker compose -f docker-compose.lb.yml logs --tail=120 kalyx-lb-agent nginx || true
+  compose_run -f docker-compose.lb.yml logs --tail=120 kalyx-lb-agent nginx || true
   exit 1
 }
 
@@ -206,12 +239,13 @@ EOF
 main() {
   require_env_file
   load_env_values
+  detect_compose_bin
   ensure_dirs
   local mode
   mode="$(detect_mode)"
 
   if [[ "${mode}" == "lb" ]]; then
-    docker compose -f docker-compose.lb.yml up -d --build --force-recreate redis kalyx-lb-agent ffmpeg-placeholder nginx
+    compose_run -f docker-compose.lb.yml up -d --build --force-recreate redis kalyx-lb-agent ffmpeg-placeholder nginx
     wait_for_lb_upstreams
     echo "LB reconcile complete"
     return 0
@@ -229,7 +263,7 @@ main() {
     render_main_conf_http "${domain}"
   fi
 
-  docker compose up -d --build --force-recreate postgres redis kalyx-api kalyx-ui nginx
+  compose_run up -d --build --force-recreate postgres redis kalyx-api kalyx-ui nginx
   wait_for_postgres_healthy
   wait_for_upstreams
   echo "MAIN reconcile complete"
