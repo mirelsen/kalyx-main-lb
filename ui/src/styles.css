@@ -331,6 +331,34 @@ select {
   font-size: 12px;
 }
 
+.users-overview {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 14px;
+}
+
+.users-overview-side h3 {
+  margin: 0 0 10px;
+  font-size: 16px;
+}
+
+.overview-tab {
+  width: 100%;
+  text-align: left;
+  margin-bottom: 8px;
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  background: #111a2d;
+  color: #d7def3;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.overview-tab.active {
+  border-color: #3a8dca;
+  background: #133252;
+}
+
 @media (max-width: 860px) {
   .top-nav {
     gap: 10px;
@@ -357,6 +385,10 @@ select {
   .table th,
   .table td {
     white-space: nowrap;
+  }
+
+  .users-overview {
+    grid-template-columns: 1fr;
   }
 }
 

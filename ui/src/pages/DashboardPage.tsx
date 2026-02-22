@@ -5,10 +5,19 @@ import StatusBadge from "../components/StatusBadge";
 import { apiGet } from "../lib/api";
 import { getRole } from "../lib/auth";
 
-type Line = { status: string };
+type Line = {
+  id: number;
+  owner_reseller_id: number;
+  username: string;
+  status: string;
+  expires_at?: string;
+  max_connections: number;
+  created_at?: string;
+};
 type IPPoolEntry = { state: string };
 type ServerItem = { id: string; name: string; role: string; status: string; public_ip: string; last_heartbeat_at?: string };
 type MetricCard = { label: string; value: string; hint?: string; to: string };
+type OverviewTab = "expiring" | "expired" | "trial" | "restreaming";
 
 export default function DashboardPage() {
   const navigate = useNavigate();
@@ -16,6 +25,7 @@ export default function DashboardPage() {
   const [pool, setPool] = useState<IPPoolEntry[]>([]);
   const [servers, setServers] = useState<ServerItem[]>([]);
   const [error, setError] = useState("");
+  const [overviewTab, setOverviewTab] = useState<OverviewTab>("expiring");
   const role = getRole();
 
   useEffect(() => {
@@ -72,6 +82,51 @@ export default function DashboardPage() {
   }, [lines, servers, pool]);
 
   const lbServers = useMemo(() => servers.filter((server) => server.role === "LB"), [servers]);
+  const overviewRows = useMemo(() => {
+    const now = Date.now();
+    const in72h = now + 72 * 60 * 60 * 1000;
+    const in24h = now + 24 * 60 * 60 * 1000;
+    if (overviewTab === "expired") {
+      return lines.filter((line) => {
+        if (line.status === "EXPIRED") return true;
+        if (!line.expires_at) return false;
+        return new Date(line.expires_at).getTime() < now;
+      });
+    }
+    if (overviewTab === "trial") {
+      return lines.filter((line) => {
+        if (!line.created_at || !line.expires_at) return false;
+        const created = new Date(line.created_at).getTime();
+        const expires = new Date(line.expires_at).getTime();
+        return expires > now && expires - created <= 24 * 60 * 60 * 1000;
+      });
+    }
+    if (overviewTab === "restreaming") {
+      return [];
+    }
+    return lines.filter((line) => {
+      if (!line.expires_at) return false;
+      const expires = new Date(line.expires_at).getTime();
+      return expires >= now && expires <= in72h && line.status === "ACTIVE";
+    });
+  }, [lines, overviewTab]);
+
+  const tabItems: Array<{ id: OverviewTab; label: string }> = [
+    { id: "expiring", label: "Expiring Lines" },
+    { id: "expired", label: "Expired Lines" },
+    { id: "trial", label: "Trial Lines" },
+    { id: "restreaming", label: "Restreaming Lines" }
+  ];
+
+  const renderNote = (line: Line) => {
+    if (!line.expires_at) return "-";
+    const now = Date.now();
+    const expires = new Date(line.expires_at).getTime();
+    const hoursLeft = Math.floor((expires - now) / (1000 * 60 * 60));
+    if (overviewTab === "expired") return "expired";
+    if (hoursLeft <= 0) return "expiring now";
+    return `${hoursLeft}h left`;
+  };
 
   return (
     <>
@@ -137,40 +192,59 @@ export default function DashboardPage() {
         ))}
       </div>
 
-      <section className="card">
-        <h2>System Overview</h2>
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Category</th>
-              <th>Value</th>
-              <th>State</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>LB Nodes</td>
-              <td>{lbServers.length}</td>
-              <td>
-                <StatusBadge value={lbServers.length ? "online" : "disabled"} />
-              </td>
-            </tr>
-            <tr>
-              <td>Active Lines</td>
-              <td>{lines.filter((line) => line.status === "ACTIVE").length}</td>
-              <td>
-                <StatusBadge value="active" />
-              </td>
-            </tr>
-            <tr>
-              <td>IP Pool Active</td>
-              <td>{pool.filter((entry) => entry.state === "ACTIVE").length}</td>
-              <td>
-                <StatusBadge value={pool.length ? "active" : "cooldown"} />
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <section className="card users-overview">
+        <aside className="users-overview-side">
+          <h3>Users Overview</h3>
+          {tabItems.map((tab) => (
+            <button
+              key={tab.id}
+              className={overviewTab === tab.id ? "overview-tab active" : "overview-tab"}
+              onClick={() => setOverviewTab(tab.id)}
+              type="button"
+            >
+              {tab.label}
+            </button>
+          ))}
+        </aside>
+        <div className="users-overview-table">
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Status</th>
+                  <th>Notes</th>
+                  <th>Username</th>
+                  <th>Expiration</th>
+                  <th>Reseller</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {overviewRows.map((line) => (
+                  <tr key={line.id}>
+                    <td>
+                      <StatusBadge value={line.status} />
+                    </td>
+                    <td>{renderNote(line)}</td>
+                    <td>{line.username}</td>
+                    <td>{line.expires_at ?? "-"}</td>
+                    <td>{line.owner_reseller_id}</td>
+                    <td className="actions">
+                      <button className="btn btn-secondary" onClick={() => navigate("/lines")} type="button">
+                        Edit
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {overviewRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6}>No lines in this category.</td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
     </>
   );
