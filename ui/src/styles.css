@@ -106,6 +106,10 @@ a {
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
 }
 
+.kpi-grid.compact {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
 .kpi-label {
   color: #9bb0d4;
   font-size: 13px;
@@ -115,6 +119,21 @@ a {
   margin-top: 6px;
   font-size: 24px;
   font-weight: 700;
+}
+
+.kpi-card-link {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.kpi-card-link:hover {
+  border-color: #3a8dca;
+  transform: translateY(-1px);
+}
+
+.kpi-card-link:focus-visible {
+  outline: 2px solid #7bc6ff;
+  outline-offset: 2px;
 }
 
 .kpi-hint {
@@ -180,6 +199,11 @@ select {
 .table {
   width: 100%;
   border-collapse: collapse;
+}
+
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
 }
 
 .table th,
@@ -276,4 +300,38 @@ select {
 .error-text {
   margin: 0;
   color: #ff9f9f;
+}
+
+.page-note {
+  margin-top: 0;
+  color: #9bb0d4;
+}
+
+@media (max-width: 860px) {
+  .top-nav {
+    gap: 10px;
+    padding: 10px;
+  }
+
+  .menu-link {
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+
+  .content {
+    padding: 12px;
+  }
+
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi-value {
+    font-size: 20px;
+  }
+
+  .table th,
+  .table td {
+    white-space: nowrap;
+  }
 }

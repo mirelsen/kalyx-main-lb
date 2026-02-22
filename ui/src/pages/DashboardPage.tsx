@@ -7,14 +7,13 @@ import { getRole } from "../lib/auth";
 
 type Line = { status: string };
 type IPPoolEntry = { state: string };
-type MigrationItem = { version: string; applied_at: string };
 type Node = { id: number; name: string; status: string; public_ip: string; last_heartbeat_at?: string };
+type MetricCard = { label: string; value: string; hint?: string; to: string };
 
 export default function DashboardPage() {
   const navigate = useNavigate();
   const [lines, setLines] = useState<Line[]>([]);
   const [pool, setPool] = useState<IPPoolEntry[]>([]);
-  const [migrations, setMigrations] = useState<MigrationItem[]>([]);
   const [nodes, setNodes] = useState<Node[]>([]);
   const [error, setError] = useState("");
   const role = getRole();
@@ -28,14 +27,12 @@ export default function DashboardPage() {
         setLines(linesResp.items ?? []);
 
         if (role === "ADMIN") {
-          const [poolResp, migResp, nodesResp] = await Promise.all([
+          const [poolResp, nodesResp] = await Promise.all([
             apiGet<{ items: IPPoolEntry[] }>("/api/admin/ip-pool"),
-            apiGet<{ items: MigrationItem[] }>("/api/admin/migrations"),
             apiGet<{ items: Node[] }>("/api/admin/nodes")
           ]);
           if (!mounted) return;
           setPool(poolResp.items ?? []);
-          setMigrations(migResp.items ?? []);
           setNodes(nodesResp.items ?? []);
         }
       } catch (err) {
@@ -49,32 +46,30 @@ export default function DashboardPage() {
     };
   }, [role]);
 
-  const metricCards = useMemo(() => {
+  const metricCards = useMemo<MetricCard[]>(() => {
     const activeLines = lines.filter((line) => line.status === "ACTIVE").length;
     const onlineNodes = nodes.filter((node) => node.status === "ACTIVE").length;
     const offlineNodes = Math.max(nodes.length - onlineNodes, 0);
     const activePool = pool.filter((entry) => entry.state === "ACTIVE").length;
     return [
-      { label: "Open Connections", value: String(activeLines) },
-      { label: "Online Users", value: String(activeLines) },
-      { label: "Online Streams", value: "0" },
-      { label: "Offline Streams", value: "0" },
-      { label: "Bandwidth Input", value: "0 Mbps" },
-      { label: "Bandwidth Output", value: "0 Mbps" },
-      { label: "Lines", value: String(lines.length), hint: `${activeLines} active` },
-      { label: "Devices", value: "0", hint: "0 active / 0 trials" },
-      { label: "Channels", value: "0" },
-      { label: "Movies", value: "0" },
-      { label: "Series", value: "0" },
-      { label: "Episodes", value: "0" },
-      { label: "Radio Stations", value: "0" },
-      { label: "Servers", value: String(nodes.length), hint: `${onlineNodes} online / ${offlineNodes} offline` },
-      { label: "Resellers", value: "0" },
-      { label: "Restream URLs", value: "0" },
-      { label: "IP Pool Active", value: String(activePool) },
-      { label: "Migrations", value: String(migrations.length) }
+      { label: "Open Connections", value: String(activeLines), to: "/connections?view=open" },
+      { label: "Online Users", value: String(activeLines), to: "/connections?view=users" },
+      { label: "Online Streams", value: "0", to: "/streams?state=online" },
+      { label: "Offline Streams", value: "0", to: "/streams?state=offline" },
+      { label: "Bandwidth Input", value: "0 Mbps", to: "/streams" },
+      { label: "Bandwidth Output", value: "0 Mbps", to: "/streams" },
+      { label: "Lines", value: String(lines.length), hint: `${activeLines} active`, to: "/lines" },
+      { label: "Channels", value: "0", to: "/catalog/channels" },
+      { label: "Movies", value: "0", to: "/catalog/movies" },
+      { label: "Series", value: "0", to: "/catalog/series" },
+      { label: "Episodes", value: "0", to: "/catalog/episodes" },
+      { label: "Radio Stations", value: "0", to: "/catalog/radio" },
+      { label: "Servers", value: String(nodes.length), hint: `${onlineNodes} online / ${offlineNodes} offline`, to: "/infrastructure/nodes" },
+      { label: "Resellers", value: "0", to: "/catalog/resellers" },
+      { label: "Restream URLs", value: "0", to: "/catalog/restreams" },
+      { label: "IP Pool Active", value: String(activePool), to: "/infrastructure/ip-pool" }
     ];
-  }, [lines, nodes, pool, migrations.length]);
+  }, [lines, nodes, pool]);
 
   return (
     <>
@@ -120,7 +115,19 @@ export default function DashboardPage() {
 
       <div className="kpi-grid">
         {metricCards.map((card) => (
-          <article className="card kpi-card" key={card.label}>
+          <article
+            className="card kpi-card kpi-card-link"
+            key={card.label}
+            onClick={() => navigate(card.to)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                navigate(card.to);
+              }
+            }}
+            title={`Open ${card.label}`}
+          >
             <div className="kpi-label">{card.label}</div>
             <div className="kpi-value">{card.value}</div>
             {card.hint ? <div className="kpi-hint">{card.hint}</div> : null}
@@ -154,10 +161,10 @@ export default function DashboardPage() {
               </td>
             </tr>
             <tr>
-              <td>Last Migration</td>
-              <td>{migrations[0]?.version ?? "No migration history"}</td>
+              <td>IP Pool Active</td>
+              <td>{pool.filter((entry) => entry.state === "ACTIVE").length}</td>
               <td>
-                <StatusBadge value={migrations[0] ? "active" : "cooldown"} />
+                <StatusBadge value={pool.length ? "active" : "cooldown"} />
               </td>
             </tr>
           </tbody>

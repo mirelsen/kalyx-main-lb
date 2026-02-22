@@ -38,28 +38,38 @@ export default function NodesPage() {
       <PageHeader title="Nodes" />
       {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Node Name</th>
-              <th>Public IP</th>
-              <th>Status</th>
-              <th>Last Heartbeat</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((node) => (
-              <tr key={node.id}>
-                <td>{node.name}</td>
-                <td>{node.public_ip}</td>
-                <td>
-                  <StatusBadge value={node.status} />
-                </td>
-                <td>{node.last_heartbeat_at ?? "-"}</td>
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Node Name</th>
+                <th>Public IP</th>
+                <th>Status</th>
+                <th>Last Heartbeat</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Main Server</td>
+                <td>{window.location.hostname}</td>
+                <td>
+                  <StatusBadge value="active" />
+                </td>
+                <td>local</td>
+              </tr>
+              {items.map((node) => (
+                <tr key={node.id}>
+                  <td>{node.name}</td>
+                  <td>{node.public_ip}</td>
+                  <td>
+                    <StatusBadge value={node.status} />
+                  </td>
+                  <td>{node.last_heartbeat_at ?? "-"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
     </>
   );

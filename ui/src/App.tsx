@@ -1,6 +1,8 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import AppShell from "./components/AppShell";
 import { getRole, getToken, type Role } from "./lib/auth";
+import CatalogPage from "./pages/CatalogPage";
+import ConnectionsPage from "./pages/ConnectionsPage";
 import DashboardPage from "./pages/DashboardPage";
 import DNSPoolPage from "./pages/DNSPoolPage";
 import IPPoolPage from "./pages/IPPoolPage";
@@ -10,6 +12,7 @@ import MigrationsPage from "./pages/MigrationsPage";
 import NodesPage from "./pages/NodesPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import RevocationsPage from "./pages/RevocationsPage";
+import StreamsPage from "./pages/StreamsPage";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const location = useLocation();
@@ -32,6 +35,9 @@ function ProtectedApp() {
     <AppShell>
       <Routes>
         <Route path="/dashboard" element={<DashboardPage />} />
+        <Route path="/connections" element={<ConnectionsPage />} />
+        <Route path="/streams" element={<StreamsPage />} />
+        <Route path="/catalog/:type" element={<CatalogPage />} />
         <Route path="/lines" element={<LinesPage />} />
         <Route
           path="/infrastructure/dns-pool"
