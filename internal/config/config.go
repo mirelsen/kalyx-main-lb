@@ -32,10 +32,13 @@ type Config struct {
 }
 
 func Load() Config {
+	rawDatabaseURL := getEnv("DATABASE_URL", "")
+	resolvedDatabaseURL := os.ExpandEnv(rawDatabaseURL)
+
 	return Config{
 		Env:              getEnv("APP_ENV", "development"),
 		Port:             getEnv("APP_PORT", "8080"),
-		DatabaseURL:      getEnv("DATABASE_URL", ""),
+		DatabaseURL:      resolvedDatabaseURL,
 		RedisAddr:        getEnv("REDIS_ADDR", "redis:6379"),
 		JWTSignKey:       getEnv("JWT_SIGN_KEY", ""),
 		EncKey:           getEnv("ENC_KEY", ""),

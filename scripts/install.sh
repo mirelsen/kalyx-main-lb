@@ -169,6 +169,45 @@ prompt_secret_or_generate() {
   printf "%s" "${out}"
 }
 
+get_existing_env_value() {
+  local key="$1"
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    printf ""
+    return
+  fi
+  awk -F= -v k="${key}" '$1==k {sub(/^[^=]*=/,""); print; exit}' "${ENV_FILE}"
+}
+
+prompt_secret_keep_existing_or_generate() {
+  local label="$1"
+  local auto_gen="$2"
+  local existing="$3"
+  local out=""
+  local generated=""
+
+  if [[ -n "${existing}" ]]; then
+    read -r -p "${label} [ENTER = keep existing]: " out
+    if [[ -z "${out}" ]]; then
+      out="${existing}"
+    fi
+    printf "%s" "${out}"
+    return
+  fi
+
+  if [[ "${auto_gen}" == "y" ]]; then
+    generated="$(random_secret 48)"
+    read -r -p "${label} [ENTER = auto-generate]: " out
+    if [[ -z "${out}" ]]; then
+      out="${generated}"
+    fi
+  else
+    while [[ -z "${out}" ]]; do
+      read -r -p "${label}: " out
+    done
+  fi
+  printf "%s" "${out}"
+}
+
 select_mode() {
   echo
   green "$(t "=== Pas 1/4: Alege modul de instalare ===" "=== Step 1/4: Choose installation mode ===")"
@@ -657,6 +696,7 @@ main() {
   local mode
   select_mode
   mode="${SELECTED_MODE}"
+  local existing_db_password=""
 
   echo
   green "$(t "=== Pas 2/4: Secrete si credentiale ===" "=== Step 2/4: Secrets and credentials ===")"
@@ -682,7 +722,8 @@ main() {
     green "$(t "=== Pas 3/4: Configurare MAIN ===" "=== Step 3/4: MAIN configuration ===")"
     app_env="$(prompt_default "APP_ENV ($(t "mediu" "environment"))" "production")"
     app_port="$(prompt_default "APP_PORT" "8080")"
-    db_password="$(prompt_secret_or_generate "DB_PASSWORD" "${auto_gen}")"
+    existing_db_password="$(get_existing_env_value "DB_PASSWORD")"
+    db_password="$(prompt_secret_keep_existing_or_generate "DB_PASSWORD" "${auto_gen}" "${existing_db_password}")"
     enc_key="$(prompt_secret_or_generate "ENC_KEY" "${auto_gen}")"
     jwt_sign_key="$(prompt_secret_or_generate "JWT_SIGN_KEY" "${auto_gen}")"
     internal_api_token="$(prompt_secret_or_generate "INTERNAL_API_TOKEN" "${auto_gen}")"
