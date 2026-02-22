@@ -138,3 +138,6 @@
 - URL playback aliniat la config de deploy:
   - `internal/api/server.go` folosește `https` când `ENABLE_SSL=true`
   - fallback target `localhost` este înlocuit cu `PUBLIC_DOMAIN[:port]` la generarea linkurilor
+- Installer extins pentru bootstrap server:
+  - dacă Docker lipsește, scriptul poate instala automat Docker + Docker Compose plugin
+  - suport automat pentru sisteme apt-based (Ubuntu/Debian)

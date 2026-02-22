@@ -18,6 +18,7 @@ Installerul interactiv cere și:
 - DNS/domain public (`PUBLIC_DOMAIN`)
 - porturi stream HTTP/HTTPS (`STREAM_HTTP_PORT`, `STREAM_HTTPS_PORT`)
 - opțional setup SSL Let's Encrypt (automat)
+- dacă lipsesc, poate instala automat Docker + Docker Compose plugin (Ubuntu/Debian)
 
 Pentru skeleton LB (Phase 2):
 

@@ -44,6 +44,53 @@ require_cmd() {
   fi
 }
 
+install_docker_if_missing() {
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    return 0
+  fi
+
+  yellow "$(t "Docker nu este instalat." "Docker is not installed.")"
+  read -r -p "$(t "Vrei sa instalez automat Docker + Docker Compose plugin?" "Install Docker + Docker Compose plugin automatically?") [Y/n]: " install_docker
+  install_docker="${install_docker:-Y}"
+  install_docker="$(to_lower "${install_docker}")"
+  if [[ "${install_docker}" == "n" ]]; then
+    red "$(t "Instalare oprita: Docker este necesar." "Installation stopped: Docker is required.")"
+    exit 1
+  fi
+
+  if command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y ca-certificates curl gnupg lsb-release
+    install -m 0755 -d /etc/apt/keyrings
+
+    if [[ ! -f /etc/apt/keyrings/docker.gpg ]]; then
+      curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+      chmod a+r /etc/apt/keyrings/docker.gpg
+    fi
+
+    local codename=""
+    codename="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"
+    if [[ -z "${codename}" ]]; then
+      red "$(t "Nu pot detecta codename-ul distro pentru repo Docker." "Cannot detect distro codename for Docker repo.")"
+      exit 1
+    fi
+
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu ${codename} stable" > /etc/apt/sources.list.d/docker.list
+    apt-get update
+    apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    systemctl enable --now docker || true
+  else
+    red "$(t "Instalare automata Docker suportata momentan doar pe sisteme cu apt (Ubuntu/Debian)." "Automatic Docker install is currently supported only on apt-based systems (Ubuntu/Debian).")"
+    exit 1
+  fi
+
+  if ! command -v docker >/dev/null 2>&1; then
+    red "$(t "Docker nu s-a instalat corect." "Docker installation failed.")"
+    exit 1
+  fi
+}
+
 random_secret() {
   local len="${1:-48}"
   if command -v openssl >/dev/null 2>&1; then
@@ -115,7 +162,7 @@ select_mode() {
 }
 
 check_prereq() {
-  require_cmd docker
+  install_docker_if_missing
   if docker compose version >/dev/null 2>&1; then
     COMPOSE_BIN=("docker" "compose")
   elif command -v docker-compose >/dev/null 2>&1; then

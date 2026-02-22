@@ -17,6 +17,7 @@ chmod +x scripts/install.sh
 Scriptul:
 - intreaba daca instalezi `MAIN` sau `LB`
 - intreaba limba `RO/EN`
+- daca lipseste Docker, poate instala automat dependintele necesare (Ubuntu/Debian)
 - genereaza `.env` interactiv
 - poate genera automat parole/secrete sigure
 - cere DNS/domain public si porturile de stream (HTTP/HTTPS)

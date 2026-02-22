@@ -63,3 +63,4 @@
 - [x] Migrator DB la startup API (`schema_migrations` + aplicare fișiere SQL ordonate)
 - [x] Endpoint admin pentru migration history (`GET /api/admin/migrations`)
 - [x] Installer interactiv RO/EN cu DNS + SSL Let's Encrypt + porturi stream configurabile
+- [x] Installer poate instala automat Docker/Compose când lipsesc (apt-based)
