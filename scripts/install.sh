@@ -101,6 +101,29 @@ random_secret() {
   fi
 }
 
+save_env_report() {
+  local mode="$1"
+  local ts
+  ts="$(date +%Y%m%d_%H%M%S)"
+  local out_dir="/root"
+  if [[ ! -w "${out_dir}" ]]; then
+    out_dir="${HOME}"
+  fi
+  local report_file="${out_dir}/kalyx_install_${mode}_${ts}.txt"
+
+  {
+    echo "Kalyx install report"
+    echo "mode=${mode}"
+    echo "generated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo
+    echo "=== .env ==="
+    cat "${ENV_FILE}"
+  } > "${report_file}"
+
+  chmod 600 "${report_file}" || true
+  green "$(t "Fisierul cu parametri a fost salvat in" "Parameters file saved to"): ${report_file}"
+}
+
 to_lower() {
   echo "$1" | tr '[:upper:]' '[:lower:]'
 }
@@ -645,8 +668,8 @@ main() {
     app_env="$(prompt_default "APP_ENV ($(t "mediu" "environment"))" "production")"
     app_port="$(prompt_default "APP_PORT" "8080")"
     redis_addr="$(prompt_default "REDIS_ADDR" "redis:6379")"
-    jwt_sign_key="$(prompt_required "JWT_SIGN_KEY ($(t "trebuie sa fie acelasi ca pe MAIN" "must match MAIN"))")"
-    internal_api_token="$(prompt_required "INTERNAL_API_TOKEN ($(t "trebuie sa fie acelasi ca pe MAIN" "must match MAIN"))")"
+    jwt_sign_key="$(prompt_secret_or_generate "JWT_SIGN_KEY ($(t "trebuie sa fie acelasi ca pe MAIN; ENTER=auto" "must match MAIN; ENTER=auto"))" "${auto_gen}")"
+    internal_api_token="$(prompt_secret_or_generate "INTERNAL_API_TOKEN ($(t "trebuie sa fie acelasi ca pe MAIN; ENTER=auto" "must match MAIN; ENTER=auto"))" "${auto_gen}")"
     lb_node_name="$(prompt_default "LB_NODE_NAME" "lb-1")"
     lb_public_ip="$(prompt_required "LB_PUBLIC_IP ($(t "IP public al acestui LB" "public IP of this LB"))")"
     lb_id="$(prompt_default "LB_ID" "${lb_node_name}")"
@@ -692,6 +715,8 @@ main() {
       green "$(t "LB pornit." "LB started.")"
     fi
   fi
+
+  save_env_report "${mode}"
 
   echo
   green "$(t "Instalare interactiva finalizata." "Interactive installation completed.")"

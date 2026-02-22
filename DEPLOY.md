@@ -23,6 +23,7 @@ Scriptul:
 - cere DNS/domain public si porturile de stream (HTTP/HTTPS)
 - poate instala automat certificat SSL Let's Encrypt (webroot)
 - poate porni direct stackul Docker potrivit
+- la final salveaza un raport cu tot `.env` in `/root/kalyx_install_<mode>_<timestamp>.txt` (fallback `$HOME`)
 
 ## 3) Comenzi manuale (optional)
 
