@@ -6,26 +6,47 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const [username, setUsername] = useState("admin@kalyx.local");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<Role>("ADMIN");
-  const [ownerResellerId, setOwnerResellerId] = useState(0);
-  const [userId, setUserId] = useState(1);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const onSubmit = (event: FormEvent) => {
+  const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!username || !password) {
       setError("Username and password are required.");
       return;
     }
-    setError("");
-    const authorization = `Basic ${window.btoa(`${username}:${password}`)}`;
-    setSession({
-      authorization,
-      role,
-      ownerResellerId,
-      userId
-    });
-    navigate("/dashboard");
+    try {
+      setBusy(true);
+      setError("");
+      const authorization = `Basic ${window.btoa(`${username}:${password}`)}`;
+      const resp = await fetch("/api/auth/me", {
+        method: "GET",
+        headers: {
+          Authorization: authorization
+        }
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        throw new Error(text || "Invalid credentials");
+      }
+      const data = (await resp.json()) as {
+        user: { id: number; role: Role; owner_reseller_id: number };
+      };
+      if (!data?.user?.role) {
+        throw new Error("Missing role from API");
+      }
+      setSession({
+        authorization,
+        role: data.user.role,
+        ownerResellerId: data.user.owner_reseller_id ?? 0,
+        userId: data.user.id ?? 0
+      });
+      navigate("/dashboard");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Login failed");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -40,28 +61,8 @@ export default function LoginPage() {
           Password
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
-        <label>
-          Role (demo)
-          <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
-            <option value="ADMIN">ADMIN</option>
-            <option value="RESELLER">RESELLER</option>
-            <option value="SUBRESELLER">SUBRESELLER</option>
-          </select>
-        </label>
-        <label>
-          Owner Reseller ID (fallback)
-          <input
-            type="number"
-            value={ownerResellerId}
-            onChange={(e) => setOwnerResellerId(Number(e.target.value))}
-          />
-        </label>
-        <label>
-          User ID (fallback)
-          <input type="number" value={userId} onChange={(e) => setUserId(Number(e.target.value))} />
-        </label>
         {error ? <p className="error-text">{error}</p> : null}
-        <button className="btn btn-primary" type="submit">
+        <button className="btn btn-primary" type="submit" disabled={busy}>
           Sign in
         </button>
       </form>

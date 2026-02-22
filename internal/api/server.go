@@ -69,6 +69,7 @@ func (s *Server) routes() {
 	// Opaque playlist endpoint.
 	s.mux.HandleFunc("/p/", s.handleOpaquePlaylist)
 	s.mux.HandleFunc("/api/internal/nodes/heartbeat", s.handleInternalNodeHeartbeat)
+	s.mux.Handle("/api/auth/me", s.authMiddleware(http.HandlerFunc(s.handleAuthMe)))
 
 	// Admin/reseller protected placeholders.
 	s.mux.Handle("/api/lines", s.authMiddleware(http.HandlerFunc(s.handleLines)))
@@ -248,6 +249,25 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": map[string]any{
+			"id":                user.ID,
+			"role":              user.Role,
+			"owner_reseller_id": user.OwnerResellerID,
+		},
+	})
 }
 
 func (s *Server) handleAdminRevocations(w http.ResponseWriter, r *http.Request) {

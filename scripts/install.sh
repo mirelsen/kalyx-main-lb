@@ -230,7 +230,8 @@ server {
 }
 
 server {
-    listen 443 ssl http2;
+    listen 443 ssl;
+    http2 on;
     server_name ${domain};
 
     ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
@@ -435,7 +436,8 @@ server {
 }
 
 server {
-    listen 443 ssl http2;
+    listen 443 ssl;
+    http2 on;
     server_name ${domain};
 
     ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
@@ -517,12 +519,22 @@ EOF
 obtain_letsencrypt_cert() {
   local domain="$1"
   local email="$2"
+  local compose_file="${3:-}"
   yellow "$(t "Rulez obtinerea certificatului Let's Encrypt..." "Running Let's Encrypt certificate request...")"
+
+  # Ensure port 80 is free for standalone ACME challenge.
+  if [[ -n "${compose_file}" ]]; then
+    (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" -f "${compose_file}" stop nginx >/dev/null 2>&1 || true)
+  else
+    (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" stop nginx >/dev/null 2>&1 || true)
+  fi
+
   docker run --rm \
     -v "${ROOT_DIR}/deploy/letsencrypt:/etc/letsencrypt" \
-    -v "${ROOT_DIR}/deploy/acme:/var/www/certbot" \
+    -p 80:80 \
     certbot/certbot:latest certonly \
-    --webroot -w /var/www/certbot \
+    --standalone \
+    --preferred-challenges http \
     -d "${domain}" \
     --email "${email}" \
     --agree-tos \
@@ -715,12 +727,13 @@ main() {
     start_main="${start_main:-Y}"
     start_main="$(to_lower "${start_main}")"
     if [[ "${start_main}" != "n" ]]; then
-      compose_up_main
       if [[ "${ssl_enabled}" == "y" ]]; then
         obtain_letsencrypt_cert "${public_domain}" "${cert_email}"
         render_main_nginx_conf "${public_domain}" "y"
-        compose_up_main
+      else
+        render_main_nginx_conf "${public_domain}" "n"
       fi
+      compose_up_main
       green "$(t "MAIN pornit." "MAIN started.")"
     fi
   else
@@ -767,12 +780,13 @@ main() {
     start_lb="${start_lb:-Y}"
     start_lb="$(to_lower "${start_lb}")"
     if [[ "${start_lb}" != "n" ]]; then
-      compose_up_lb
       if [[ "${ssl_enabled}" == "y" ]]; then
-        obtain_letsencrypt_cert "${public_domain}" "${cert_email}"
+        obtain_letsencrypt_cert "${public_domain}" "${cert_email}" "docker-compose.lb.yml"
         render_lb_nginx_conf "${public_domain}" "y"
-        compose_up_lb
+      else
+        render_lb_nginx_conf "${public_domain}" "n"
       fi
+      compose_up_lb
       green "$(t "LB pornit." "LB started.")"
     fi
   fi
