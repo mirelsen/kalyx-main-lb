@@ -7,14 +7,14 @@ import { getRole } from "../lib/auth";
 
 type Line = { status: string };
 type IPPoolEntry = { state: string };
-type Node = { id: number; name: string; status: string; public_ip: string; last_heartbeat_at?: string };
+type ServerItem = { id: string; name: string; role: string; status: string; public_ip: string; last_heartbeat_at?: string };
 type MetricCard = { label: string; value: string; hint?: string; to: string };
 
 export default function DashboardPage() {
   const navigate = useNavigate();
   const [lines, setLines] = useState<Line[]>([]);
   const [pool, setPool] = useState<IPPoolEntry[]>([]);
-  const [nodes, setNodes] = useState<Node[]>([]);
+  const [servers, setServers] = useState<ServerItem[]>([]);
   const [error, setError] = useState("");
   const role = getRole();
 
@@ -27,13 +27,13 @@ export default function DashboardPage() {
         setLines(linesResp.items ?? []);
 
         if (role === "ADMIN") {
-          const [poolResp, nodesResp] = await Promise.all([
+          const [poolResp, serversResp] = await Promise.all([
             apiGet<{ items: IPPoolEntry[] }>("/api/admin/ip-pool"),
-            apiGet<{ items: Node[] }>("/api/admin/nodes")
+            apiGet<{ items: ServerItem[] }>("/api/admin/servers")
           ]);
           if (!mounted) return;
           setPool(poolResp.items ?? []);
-          setNodes(nodesResp.items ?? []);
+          setServers(serversResp.items ?? []);
         }
       } catch (err) {
         if (!mounted) return;
@@ -48,8 +48,8 @@ export default function DashboardPage() {
 
   const metricCards = useMemo<MetricCard[]>(() => {
     const activeLines = lines.filter((line) => line.status === "ACTIVE").length;
-    const onlineNodes = nodes.filter((node) => node.status === "ACTIVE").length;
-    const offlineNodes = Math.max(nodes.length - onlineNodes, 0);
+    const onlineServers = servers.filter((server) => server.status === "ONLINE" || server.status === "ACTIVE").length;
+    const offlineServers = Math.max(servers.length - onlineServers, 0);
     const activePool = pool.filter((entry) => entry.state === "ACTIVE").length;
     return [
       { label: "Open Connections", value: String(activeLines), to: "/connections?view=open" },
@@ -64,12 +64,14 @@ export default function DashboardPage() {
       { label: "Series", value: "0", to: "/catalog/series" },
       { label: "Episodes", value: "0", to: "/catalog/episodes" },
       { label: "Radio Stations", value: "0", to: "/catalog/radio" },
-      { label: "Servers", value: String(nodes.length + 1), hint: `${onlineNodes + 1} online / ${offlineNodes} offline`, to: "/infrastructure/servers" },
+      { label: "Servers", value: String(servers.length), hint: `${onlineServers} online / ${offlineServers} offline`, to: "/infrastructure/servers" },
       { label: "Resellers", value: "0", to: "/catalog/resellers" },
       { label: "Restream URLs", value: "0", to: "/catalog/restreams" },
       { label: "IP Pool Active", value: String(activePool), to: "/infrastructure/ip-pool" }
     ];
-  }, [lines, nodes, pool]);
+  }, [lines, servers, pool]);
+
+  const lbServers = useMemo(() => servers.filter((server) => server.role === "LB"), [servers]);
 
   return (
     <>
@@ -78,8 +80,8 @@ export default function DashboardPage() {
 
       {role === "ADMIN" ? (
         <section className="lb-grid">
-          {nodes.length ? (
-            nodes.map((node) => (
+          {lbServers.length ? (
+            lbServers.map((node) => (
               <article
                 className="card lb-card"
                 key={node.id}
@@ -107,7 +109,7 @@ export default function DashboardPage() {
                 <strong>No LB nodes registered</strong>
                 <StatusBadge value="disabled" />
               </div>
-              <div className="lb-card-meta">Click to open nodes configuration</div>
+              <div className="lb-card-meta">Click to open servers configuration</div>
             </article>
           )}
         </section>
@@ -148,9 +150,9 @@ export default function DashboardPage() {
           <tbody>
             <tr>
               <td>LB Nodes</td>
-              <td>{nodes.length}</td>
+              <td>{lbServers.length}</td>
               <td>
-                <StatusBadge value={nodes.length ? "active" : "disabled"} />
+                <StatusBadge value={lbServers.length ? "online" : "disabled"} />
               </td>
             </tr>
             <tr>

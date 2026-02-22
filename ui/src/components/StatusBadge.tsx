@@ -4,5 +4,6 @@ type StatusBadgeProps = {
 
 export default function StatusBadge({ value }: StatusBadgeProps) {
   const normalized = value.toUpperCase();
-  return <span className={`status status-${normalized.toLowerCase()}`}>{normalized}</span>;
+  const display = normalized === "ACTIVE" ? "ONLINE" : normalized;
+  return <span className={`status status-${display.toLowerCase()}`}>{display}</span>;
 }
