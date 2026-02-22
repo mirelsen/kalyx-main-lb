@@ -73,9 +73,12 @@ services:
     container_name: kalyx-nginx
     restart: unless-stopped
     ports:
-      - "80:80"
+      - "${STREAM_HTTP_PORT:-80}:80"
+      - "${STREAM_HTTPS_PORT:-443}:443"
     volumes:
       - ./deploy/nginx/main.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/letsencrypt:/etc/letsencrypt
+      - ./deploy/acme:/var/www/certbot
     depends_on:
       - kalyx-api
 

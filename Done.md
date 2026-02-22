@@ -126,3 +126,15 @@
   - `DEPLOY.md` cu pași scurți de instalare/update
   - `scripts/install.sh` (installer interactiv bash pentru MAIN/LB)
   - scriptul poate genera automat secrete sigure și pornește stackul ales
+- Extins installer/deploy pentru producție:
+  - prompt RO/EN la start în `scripts/install.sh`
+  - colectare `PUBLIC_DOMAIN` + porturi stream configurabile (`STREAM_HTTP_PORT`, `STREAM_HTTPS_PORT`)
+  - setup automat SSL Let's Encrypt (webroot) și generare config Nginx HTTP/HTTPS
+  - generare automată `deploy/nginx/main.conf` / `deploy/nginx/lb.conf` în funcție de opțiuni
+  - mount pentru cert-uri/acme în `docker-compose.yml` și `docker-compose.lb.yml`
+- Extins config runtime:
+  - `.env.example` include variabilele de domain/ports/ssl
+  - `internal/config/config.go` citește `PUBLIC_DOMAIN`, `STREAM_HTTP_PORT`, `STREAM_HTTPS_PORT`, `ENABLE_SSL`
+- URL playback aliniat la config de deploy:
+  - `internal/api/server.go` folosește `https` când `ENABLE_SSL=true`
+  - fallback target `localhost` este înlocuit cu `PUBLIC_DOMAIN[:port]` la generarea linkurilor

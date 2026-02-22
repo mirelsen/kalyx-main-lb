@@ -14,6 +14,10 @@ docker compose up -d --build
 ```
 
 `kalyx-api` rulează automat migrațiile SQL la startup (`db/migrations` -> `schema_migrations`).
+Installerul interactiv cere și:
+- DNS/domain public (`PUBLIC_DOMAIN`)
+- porturi stream HTTP/HTTPS (`STREAM_HTTP_PORT`, `STREAM_HTTPS_PORT`)
+- opțional setup SSL Let's Encrypt (automat)
 
 Pentru skeleton LB (Phase 2):
 

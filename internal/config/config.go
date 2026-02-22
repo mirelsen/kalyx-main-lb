@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 )
 
 type Config struct {
@@ -24,6 +25,10 @@ type Config struct {
 	FFMPEGOutputRoot string
 	StreamSourceTpl  string
 	LBIdleTimeoutSec int
+	PublicDomain     string
+	StreamHTTPPort   string
+	StreamHTTPSPort  string
+	EnableSSL        bool
 }
 
 func Load() Config {
@@ -46,6 +51,10 @@ func Load() Config {
 		FFMPEGOutputRoot: getEnv("FFMPEG_OUTPUT_ROOT", "/tmp/kalyx-streams"),
 		StreamSourceTpl:  getEnv("STREAM_SOURCE_TEMPLATE", ""),
 		LBIdleTimeoutSec: getEnvInt("LB_IDLE_TIMEOUT_SEC", 90),
+		PublicDomain:     getEnv("PUBLIC_DOMAIN", ""),
+		StreamHTTPPort:   getEnv("STREAM_HTTP_PORT", "80"),
+		StreamHTTPSPort:  getEnv("STREAM_HTTPS_PORT", "443"),
+		EnableSSL:        getEnvBool("ENABLE_SSL", false),
 	}
 }
 
@@ -66,4 +75,12 @@ func getEnvInt(key string, fallback int) int {
 		return fallback
 	}
 	return parsed
+}
+
+func getEnvBool(key string, fallback bool) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	if v == "" {
+		return fallback
+	}
+	return v == "1" || v == "true" || v == "yes" || v == "y"
 }

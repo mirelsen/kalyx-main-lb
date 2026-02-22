@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ENV_FILE="${ROOT_DIR}/.env"
 UI_LANG="ro"
+COMPOSE_BIN=()
 
 green() { printf "\033[32m%s\033[0m\n" "$1"; }
 yellow() { printf "\033[33m%s\033[0m\n" "$1"; }
@@ -51,6 +52,10 @@ random_secret() {
     tr -dc 'A-Za-z0-9' </dev/urandom | head -c "${len}"
     echo
   fi
+}
+
+to_lower() {
+  echo "$1" | tr '[:upper:]' '[:lower:]'
 }
 
 prompt_default() {
@@ -121,6 +126,291 @@ check_prereq() {
   fi
 }
 
+ensure_dirs() {
+  mkdir -p "${ROOT_DIR}/deploy/letsencrypt"
+  mkdir -p "${ROOT_DIR}/deploy/acme"
+}
+
+render_main_nginx_conf() {
+  local domain="$1"
+  local ssl_enabled="$2"
+  local conf_file="${ROOT_DIR}/deploy/nginx/main.conf"
+
+  if [[ "${ssl_enabled}" == "y" ]]; then
+    cat >"${conf_file}" <<EOF
+limit_req_zone \$binary_remote_addr zone=api_auth:10m rate=10r/s;
+limit_req_zone \$binary_remote_addr zone=playlist_req:10m rate=20r/s;
+limit_req_zone \$binary_remote_addr zone=playback_req:10m rate=40r/s;
+limit_conn_zone \$binary_remote_addr zone=per_ip_conn:10m;
+
+server {
+    listen 80;
+    server_name ${domain};
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    server_name ${domain};
+
+    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
+
+    client_max_body_size 10m;
+
+    location = /player_api.php {
+        limit_req zone=api_auth burst=20 nodelay;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location = /get.php {
+        limit_req zone=api_auth burst=20 nodelay;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /p/ {
+        limit_req zone=playlist_req burst=30 nodelay;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /live/ {
+        limit_req zone=playback_req burst=60 nodelay;
+        limit_conn per_ip_conn 30;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location / {
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+EOF
+  else
+    cat >"${conf_file}" <<EOF
+limit_req_zone \$binary_remote_addr zone=api_auth:10m rate=10r/s;
+limit_req_zone \$binary_remote_addr zone=playlist_req:10m rate=20r/s;
+limit_req_zone \$binary_remote_addr zone=playback_req:10m rate=40r/s;
+limit_conn_zone \$binary_remote_addr zone=per_ip_conn:10m;
+
+server {
+    listen 80;
+    server_name ${domain};
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    client_max_body_size 10m;
+
+    location = /player_api.php {
+        limit_req zone=api_auth burst=20 nodelay;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location = /get.php {
+        limit_req zone=api_auth burst=20 nodelay;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /p/ {
+        limit_req zone=playlist_req burst=30 nodelay;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /live/ {
+        limit_req zone=playback_req burst=60 nodelay;
+        limit_conn per_ip_conn 30;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location / {
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+EOF
+  fi
+}
+
+render_lb_nginx_conf() {
+  local domain="$1"
+  local ssl_enabled="$2"
+  local conf_file="${ROOT_DIR}/deploy/nginx/lb.conf"
+
+  if [[ "${ssl_enabled}" == "y" ]]; then
+    cat >"${conf_file}" <<EOF
+server {
+    listen 80;
+    server_name ${domain};
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    server_name ${domain};
+
+    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
+
+    client_max_body_size 10m;
+
+    location /live/ {
+        auth_request /_auth;
+        proxy_pass http://ffmpeg-placeholder:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location = /_auth {
+        internal;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_pass http://kalyx-lb-agent:8080/auth;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /metrics {
+        proxy_pass http://kalyx-lb-agent:8080/metrics;
+    }
+}
+EOF
+  else
+    cat >"${conf_file}" <<EOF
+server {
+    listen 80;
+    server_name ${domain};
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    client_max_body_size 10m;
+
+    location /live/ {
+        auth_request /_auth;
+        proxy_pass http://ffmpeg-placeholder:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location = /_auth {
+        internal;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_pass http://kalyx-lb-agent:8080/auth;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /metrics {
+        proxy_pass http://kalyx-lb-agent:8080/metrics;
+    }
+}
+EOF
+  fi
+}
+
+obtain_letsencrypt_cert() {
+  local domain="$1"
+  local email="$2"
+  yellow "$(t "Rulez obtinerea certificatului Let's Encrypt..." "Running Let's Encrypt certificate request...")"
+  docker run --rm \
+    -v "${ROOT_DIR}/deploy/letsencrypt:/etc/letsencrypt" \
+    -v "${ROOT_DIR}/deploy/acme:/var/www/certbot" \
+    certbot/certbot:latest certonly \
+    --webroot -w /var/www/certbot \
+    -d "${domain}" \
+    --email "${email}" \
+    --agree-tos \
+    --no-eff-email \
+    --non-interactive
+}
+
+compose_up_main() {
+  (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" up -d --build)
+}
+
+compose_up_lb() {
+  (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" -f docker-compose.lb.yml up -d --build)
+}
+
 write_env_file_main() {
   local app_env="$1"
   local app_port="$2"
@@ -139,6 +429,10 @@ write_env_file_main() {
   local ffmpeg_bin="${15}"
   local ffmpeg_output_root="${16}"
   local stream_source_tpl="${17}"
+  local stream_http_port="${18}"
+  local stream_https_port="${19}"
+  local public_domain="${20}"
+  local ssl_enabled="${21}"
 
   cat >"${ENV_FILE}" <<EOF
 APP_ENV=${app_env}
@@ -162,6 +456,10 @@ LB_IDLE_TIMEOUT_SEC=${idle_timeout}
 FFMPEG_BIN=${ffmpeg_bin}
 FFMPEG_OUTPUT_ROOT=${ffmpeg_output_root}
 STREAM_SOURCE_TEMPLATE=${stream_source_tpl}
+STREAM_HTTP_PORT=${stream_http_port}
+STREAM_HTTPS_PORT=${stream_https_port}
+PUBLIC_DOMAIN=${public_domain}
+ENABLE_SSL=${ssl_enabled}
 EOF
 }
 
@@ -179,6 +477,10 @@ write_env_file_lb() {
   local ffmpeg_bin="${11}"
   local ffmpeg_output_root="${12}"
   local stream_source_tpl="${13}"
+  local stream_http_port="${14}"
+  local stream_https_port="${15}"
+  local public_domain="${16}"
+  local ssl_enabled="${17}"
 
   cat >"${ENV_FILE}" <<EOF
 APP_ENV=${app_env}
@@ -202,12 +504,17 @@ LB_IDLE_TIMEOUT_SEC=${idle_timeout}
 FFMPEG_BIN=${ffmpeg_bin}
 FFMPEG_OUTPUT_ROOT=${ffmpeg_output_root}
 STREAM_SOURCE_TEMPLATE=${stream_source_tpl}
+STREAM_HTTP_PORT=${stream_http_port}
+STREAM_HTTPS_PORT=${stream_https_port}
+PUBLIC_DOMAIN=${public_domain}
+ENABLE_SSL=${ssl_enabled}
 EOF
 }
 
 main() {
   select_language
   check_prereq
+  ensure_dirs
   local mode
   mode="$(select_mode)"
 
@@ -245,6 +552,20 @@ main() {
     lb_id="$(prompt_default "LB_ID" "lb-1")"
     heartbeat_url="$(prompt_default "MAIN_HEARTBEAT_URL" "http://kalyx-api:8080/api/internal/nodes/heartbeat")"
     main_lb_revoke_url="$(prompt_default "MAIN_LB_REVOKE_URL" "http://kalyx-lb-agent:8080/internal/revoke")"
+    public_domain="$(prompt_required "$(t "PUBLIC_DOMAIN (DNS valid pentru acest server)" "PUBLIC_DOMAIN (valid DNS for this server)")")"
+    stream_http_port="$(prompt_default "$(t "STREAM_HTTP_PORT (port stream HTTP)" "STREAM_HTTP_PORT (HTTP stream port)")" "80")"
+    stream_https_port="$(prompt_default "$(t "STREAM_HTTPS_PORT (port stream HTTPS)" "STREAM_HTTPS_PORT (HTTPS stream port)")" "443")"
+    read -r -p "$(t "Activez SSL Let's Encrypt?" "Enable Let's Encrypt SSL?") [Y/n]: " ssl_enabled
+    ssl_enabled="${ssl_enabled:-Y}"
+    ssl_enabled="$(to_lower "${ssl_enabled}")"
+    if [[ "${ssl_enabled}" != "n" ]]; then
+      ssl_enabled="y"
+      cert_email="$(prompt_required "$(t "Email pentru Let's Encrypt" "Email for Let's Encrypt")")"
+      if [[ "${stream_http_port}" != "80" ]]; then
+        red "$(t "Let's Encrypt HTTP-01 necesita STREAM_HTTP_PORT=80." "Let's Encrypt HTTP-01 requires STREAM_HTTP_PORT=80.")"
+        exit 1
+      fi
+    fi
     idle_timeout="$(prompt_default "LB_IDLE_TIMEOUT_SEC" "90")"
     ffmpeg_bin="$(prompt_default "FFMPEG_BIN" "ffmpeg")"
     ffmpeg_output_root="$(prompt_default "FFMPEG_OUTPUT_ROOT" "/tmp/kalyx-streams")"
@@ -254,14 +575,22 @@ main() {
       "${app_env}" "${app_port}" "${db_password}" "${enc_key}" "${jwt_sign_key}" \
       "${internal_api_token}" "${admin_username}" "${admin_password}" "${lb_node_name}" \
       "${lb_public_ip}" "${lb_id}" "${heartbeat_url}" "${main_lb_revoke_url}" \
-      "${idle_timeout}" "${ffmpeg_bin}" "${ffmpeg_output_root}" "${stream_source_tpl}"
+      "${idle_timeout}" "${ffmpeg_bin}" "${ffmpeg_output_root}" "${stream_source_tpl}" \
+      "${stream_http_port}" "${stream_https_port}" "${public_domain}" "${ssl_enabled}"
+
+    render_main_nginx_conf "${public_domain}" "n"
 
     green "$(t ".env generat pentru MAIN." ".env generated for MAIN.")"
     read -r -p "$(t "Pornesc acum stack MAIN" "Start MAIN stack now") (docker compose up -d --build)? [Y/n]: " start_main
     start_main="${start_main:-Y}"
-    start_main="$(echo "${start_main}" | tr '[:upper:]' '[:lower:]')"
+    start_main="$(to_lower "${start_main}")"
     if [[ "${start_main}" != "n" ]]; then
-      (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" up -d --build)
+      compose_up_main
+      if [[ "${ssl_enabled}" == "y" ]]; then
+        obtain_letsencrypt_cert "${public_domain}" "${cert_email}"
+        render_main_nginx_conf "${public_domain}" "y"
+        compose_up_main
+      fi
       green "$(t "MAIN pornit." "MAIN started.")"
     fi
   else
@@ -275,6 +604,20 @@ main() {
     lb_public_ip="$(prompt_required "LB_PUBLIC_IP ($(t "IP public al acestui LB" "public IP of this LB"))")"
     lb_id="$(prompt_default "LB_ID" "${lb_node_name}")"
     heartbeat_url="$(prompt_required "MAIN_HEARTBEAT_URL ($(t "ex:" "e.g.") http://MAIN_IP:8080/api/internal/nodes/heartbeat)")"
+    public_domain="$(prompt_required "$(t "PUBLIC_DOMAIN (DNS valid pentru acest LB)" "PUBLIC_DOMAIN (valid DNS for this LB)")")"
+    stream_http_port="$(prompt_default "$(t "STREAM_HTTP_PORT (port stream HTTP)" "STREAM_HTTP_PORT (HTTP stream port)")" "80")"
+    stream_https_port="$(prompt_default "$(t "STREAM_HTTPS_PORT (port stream HTTPS)" "STREAM_HTTPS_PORT (HTTPS stream port)")" "443")"
+    read -r -p "$(t "Activez SSL Let's Encrypt?" "Enable Let's Encrypt SSL?") [Y/n]: " ssl_enabled
+    ssl_enabled="${ssl_enabled:-Y}"
+    ssl_enabled="$(to_lower "${ssl_enabled}")"
+    if [[ "${ssl_enabled}" != "n" ]]; then
+      ssl_enabled="y"
+      cert_email="$(prompt_required "$(t "Email pentru Let's Encrypt" "Email for Let's Encrypt")")"
+      if [[ "${stream_http_port}" != "80" ]]; then
+        red "$(t "Let's Encrypt HTTP-01 necesita STREAM_HTTP_PORT=80." "Let's Encrypt HTTP-01 requires STREAM_HTTP_PORT=80.")"
+        exit 1
+      fi
+    fi
     idle_timeout="$(prompt_default "LB_IDLE_TIMEOUT_SEC" "90")"
     ffmpeg_bin="$(prompt_default "FFMPEG_BIN" "ffmpeg")"
     ffmpeg_output_root="$(prompt_default "FFMPEG_OUTPUT_ROOT" "/tmp/kalyx-streams")"
@@ -283,14 +626,22 @@ main() {
     write_env_file_lb \
       "${app_env}" "${app_port}" "${redis_addr}" "${jwt_sign_key}" "${internal_api_token}" \
       "${lb_node_name}" "${lb_public_ip}" "${lb_id}" "${heartbeat_url}" "${idle_timeout}" \
-      "${ffmpeg_bin}" "${ffmpeg_output_root}" "${stream_source_tpl}"
+      "${ffmpeg_bin}" "${ffmpeg_output_root}" "${stream_source_tpl}" \
+      "${stream_http_port}" "${stream_https_port}" "${public_domain}" "${ssl_enabled}"
+
+    render_lb_nginx_conf "${public_domain}" "n"
 
     green "$(t ".env generat pentru LB." ".env generated for LB.")"
     read -r -p "$(t "Pornesc acum stack LB" "Start LB stack now") (docker compose -f docker-compose.lb.yml up -d --build)? [Y/n]: " start_lb
     start_lb="${start_lb:-Y}"
-    start_lb="$(echo "${start_lb}" | tr '[:upper:]' '[:lower:]')"
+    start_lb="$(to_lower "${start_lb}")"
     if [[ "${start_lb}" != "n" ]]; then
-      (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" -f docker-compose.lb.yml up -d --build)
+      compose_up_lb
+      if [[ "${ssl_enabled}" == "y" ]]; then
+        obtain_letsencrypt_cert "${public_domain}" "${cert_email}"
+        render_lb_nginx_conf "${public_domain}" "y"
+        compose_up_lb
+      fi
       green "$(t "LB pornit." "LB started.")"
     fi
   fi

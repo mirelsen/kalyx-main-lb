@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log"
+	"net"
 	"net/http"
 	"sort"
 	"strconv"
@@ -820,7 +821,12 @@ func (s *Server) buildPlaybackURL(line storage.Line, streamID string, targets []
 	if err != nil {
 		return "", err
 	}
-	return "http://" + target.Address + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
+	scheme := "http"
+	if s.cfg.EnableSSL {
+		scheme = "https"
+	}
+	address := s.resolvePublicAddress(target.Address, s.cfg.EnableSSL)
+	return scheme + "://" + address + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
 }
 
 func selectStickyWeightedTarget(lineID int64, streamID string, targets []storage.DeliveryTarget) storage.DeliveryTarget {
@@ -863,4 +869,41 @@ func selectStickyWeightedTarget(lineID int64, streamID string, targets []storage
 		}
 	}
 	return ordered[len(ordered)-1]
+}
+
+func (s *Server) resolvePublicAddress(address string, sslEnabled bool) string {
+	addr := strings.TrimSpace(address)
+	port := s.cfg.StreamHTTPPort
+	defaultPort := "80"
+	if sslEnabled {
+		port = s.cfg.StreamHTTPSPort
+		defaultPort = "443"
+	}
+	if strings.TrimSpace(port) == "" {
+		port = defaultPort
+	}
+
+	if addr == "" || addr == "localhost" {
+		host := strings.TrimSpace(s.cfg.PublicDomain)
+		if host == "" {
+			host = "localhost"
+		}
+		if port == defaultPort {
+			return host
+		}
+		return net.JoinHostPort(host, port)
+	}
+
+	// If target already contains explicit port, keep it as is.
+	if _, _, err := net.SplitHostPort(addr); err == nil {
+		return addr
+	}
+	if strings.HasPrefix(addr, "[") && strings.Contains(addr, "]:") {
+		return addr
+	}
+
+	if port == defaultPort {
+		return addr
+	}
+	return net.JoinHostPort(addr, port)
 }

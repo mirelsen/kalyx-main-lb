@@ -16,8 +16,11 @@ chmod +x scripts/install.sh
 
 Scriptul:
 - intreaba daca instalezi `MAIN` sau `LB`
+- intreaba limba `RO/EN`
 - genereaza `.env` interactiv
 - poate genera automat parole/secrete sigure
+- cere DNS/domain public si porturile de stream (HTTP/HTTPS)
+- poate instala automat certificat SSL Let's Encrypt (webroot)
 - poate porni direct stackul Docker potrivit
 
 ## 3) Comenzi manuale (optional)
