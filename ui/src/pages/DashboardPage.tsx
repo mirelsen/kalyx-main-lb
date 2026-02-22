@@ -127,6 +127,31 @@ export default function DashboardPage() {
     return `${hoursLeft}h left`;
   };
 
+  const formatExpiration = (value?: string) => {
+    if (!value) return "-";
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return "-";
+    const dd = String(d.getDate()).padStart(2, "0");
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const yyyy = d.getFullYear();
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mi = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return `${dd}-${mm}-${yyyy} ${hh}:${mi}:${ss}`;
+  };
+
+  const expirationChip = (line: Line) => {
+    if (!line.expires_at) return null;
+    const now = Date.now();
+    const expires = new Date(line.expires_at).getTime();
+    if (Number.isNaN(expires)) return null;
+    const diffHours = Math.ceil((expires - now) / (1000 * 60 * 60));
+    if (diffHours <= 0 || line.status === "EXPIRED") {
+      return <span className="time-left-chip expired">Expired</span>;
+    }
+    return <span className="time-left-chip">{diffHours} Hours left</span>;
+  };
+
   return (
     <>
       <PageHeader title="Dashboard" />
@@ -226,7 +251,10 @@ export default function DashboardPage() {
                     </td>
                     <td>{renderNote(line)}</td>
                     <td>{line.username}</td>
-                    <td>{line.expires_at ?? "-"}</td>
+                    <td>
+                      <div>{formatExpiration(line.expires_at)}</div>
+                      {expirationChip(line)}
+                    </td>
                     <td>{line.owner_reseller_id}</td>
                     <td className="actions">
                       <button className="btn btn-secondary" onClick={() => navigate("/lines")} type="button">
