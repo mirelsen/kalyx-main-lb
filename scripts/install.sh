@@ -6,6 +6,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ENV_FILE="${ROOT_DIR}/.env"
 UI_LANG="ro"
 COMPOSE_BIN=()
+SELECTED_MODE=""
 
 green() { printf "\033[32m%s\033[0m\n" "$1"; }
 yellow() { printf "\033[33m%s\033[0m\n" "$1"; }
@@ -180,9 +181,9 @@ select_mode() {
     read -r -p "$(t "Optiune" "Option") [1/2]: " choice
   done
   if [[ "${choice}" == "1" ]]; then
-    printf "main"
+    SELECTED_MODE="main"
   else
-    printf "lb"
+    SELECTED_MODE="lb"
   fi
 }
 
@@ -588,7 +589,8 @@ main() {
   check_prereq
   ensure_dirs
   local mode
-  mode="$(select_mode)"
+  select_mode
+  mode="${SELECTED_MODE}"
 
   echo
   green "$(t "=== Pas 2/4: Secrete si credentiale ===" "=== Step 2/4: Secrets and credentials ===")"
