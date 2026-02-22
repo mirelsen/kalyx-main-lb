@@ -11,7 +11,7 @@ export const navItems: NavItem[] = [
   { label: "Lines", path: "/lines", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { label: "DNS Pool", path: "/infrastructure/dns-pool", roles: ["ADMIN"] },
   { label: "IP Pool", path: "/infrastructure/ip-pool", roles: ["ADMIN"] },
-  { label: "Nodes", path: "/infrastructure/nodes", roles: ["ADMIN"] },
+  { label: "Servers", path: "/infrastructure/servers", roles: ["ADMIN"] },
   { label: "Migrations", path: "/infrastructure/migrations", roles: ["ADMIN"] },
   { label: "Revocations", path: "/admin/revocations", roles: ["ADMIN"] }
 ];

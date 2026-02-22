@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -164,7 +166,7 @@ func main() {
 	for {
 		select {
 		case <-heartbeatTicker.C:
-			if err := sendHeartbeat(httpClient, cfg); err != nil {
+			if err := sendHeartbeat(httpClient, cfg, authz); err != nil {
 				log.Printf("lb-agent heartbeat failed: %v", err)
 				continue
 			}
@@ -221,7 +223,7 @@ func extractJWTFromURI(uri string) string {
 	return token
 }
 
-func sendHeartbeat(client *http.Client, cfg config.Config) error {
+func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer) error {
 	if strings.TrimSpace(cfg.MainHeartbeatURL) == "" {
 		return fmt.Errorf("missing MAIN_HEARTBEAT_URL")
 	}
@@ -229,11 +231,51 @@ func sendHeartbeat(client *http.Client, cfg config.Config) error {
 		return fmt.Errorf("missing INTERNAL_API_TOKEN")
 	}
 
+	activeSessions := 0
+	if authz != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		defer cancel()
+		if total, _, err := authz.ActiveSessionsMetrics(ctx, 10); err == nil {
+			activeSessions = total
+		}
+	}
+	totalSlots := cfg.LBSlotsTotal
+	if totalSlots < 0 {
+		totalSlots = 0
+	}
+	freeSlots := totalSlots - activeSessions
+	if freeSlots < 0 {
+		freeSlots = 0
+	}
+	load1 := readLoadAverage1()
+	cpuPct := 0.0
+	if cores := runtime.NumCPU(); cores > 0 {
+		cpuPct = math.Min((load1/float64(cores))*100.0, 100.0)
+	}
+	ramUsedMB, ramTotalMB := readMemInfoMB()
+	diskUsedGB, diskTotalGB := readDiskInfoGB(cfg.FFMPEGOutputRoot)
+
+	capacityScore := totalSlots
+	if capacityScore == 0 {
+		capacityScore = 100
+	}
+
 	payload := map[string]any{
 		"name":           cfg.LBNodeName,
 		"public_ip":      cfg.LBPublicIP,
 		"status":         "ONLINE",
-		"capacity_score": 100,
+		"capacity_score": capacityScore,
+		"metadata": map[string]any{
+			"source":        "lb-agent",
+			"cpu_percent":   math.Round(cpuPct*10) / 10,
+			"ram_used_mb":   ramUsedMB,
+			"ram_total_mb":  ramTotalMB,
+			"disk_used_gb":  diskUsedGB,
+			"disk_total_gb": diskTotalGB,
+			"slots_total":   totalSlots,
+			"slots_used":    activeSessions,
+			"slots_free":    freeSlots,
+		},
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -257,6 +299,73 @@ func sendHeartbeat(client *http.Client, cfg config.Config) error {
 		return fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func readLoadAverage1() float64 {
+	b, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0
+	}
+	parts := strings.Fields(string(b))
+	if len(parts) < 1 {
+		return 0
+	}
+	v, err := strconv.ParseFloat(parts[0], 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func readMemInfoMB() (used int, total int) {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, 0
+	}
+	var totalKB int
+	var availKB int
+	for _, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "MemTotal:":
+			totalKB, _ = strconv.Atoi(fields[1])
+		case "MemAvailable:":
+			availKB, _ = strconv.Atoi(fields[1])
+		}
+	}
+	if totalKB == 0 {
+		return 0, 0
+	}
+	usedKB := totalKB - availKB
+	if usedKB < 0 {
+		usedKB = 0
+	}
+	return usedKB / 1024, totalKB / 1024
+}
+
+func readDiskInfoGB(path string) (used int, total int) {
+	target := strings.TrimSpace(path)
+	if target == "" {
+		target = "/"
+	}
+	out, err := exec.Command("df", "-k", target).Output()
+	if err != nil {
+		return 0, 0
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) < 2 {
+		return 0, 0
+	}
+	fields := strings.Fields(lines[len(lines)-1])
+	if len(fields) < 3 {
+		return 0, 0
+	}
+	totalKB, _ := strconv.Atoi(fields[1])
+	usedKB, _ := strconv.Atoi(fields[2])
+	return usedKB / (1024 * 1024), totalKB / (1024 * 1024)
 }
 
 type streamManager struct {

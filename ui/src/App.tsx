@@ -56,13 +56,14 @@ function ProtectedApp() {
           }
         />
         <Route
-          path="/infrastructure/nodes"
+          path="/infrastructure/servers"
           element={
             <RequireRole allowed={["ADMIN"]}>
               <NodesPage />
             </RequireRole>
           }
         />
+        <Route path="/infrastructure/nodes" element={<Navigate to="/infrastructure/servers" replace />} />
         <Route
           path="/infrastructure/migrations"
           element={

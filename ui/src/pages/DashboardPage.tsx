@@ -64,7 +64,7 @@ export default function DashboardPage() {
       { label: "Series", value: "0", to: "/catalog/series" },
       { label: "Episodes", value: "0", to: "/catalog/episodes" },
       { label: "Radio Stations", value: "0", to: "/catalog/radio" },
-      { label: "Servers", value: String(nodes.length), hint: `${onlineNodes} online / ${offlineNodes} offline`, to: "/infrastructure/nodes" },
+      { label: "Servers", value: String(nodes.length + 1), hint: `${onlineNodes + 1} online / ${offlineNodes} offline`, to: "/infrastructure/servers" },
       { label: "Resellers", value: "0", to: "/catalog/resellers" },
       { label: "Restream URLs", value: "0", to: "/catalog/restreams" },
       { label: "IP Pool Active", value: String(activePool), to: "/infrastructure/ip-pool" }
@@ -83,12 +83,12 @@ export default function DashboardPage() {
               <article
                 className="card lb-card"
                 key={node.id}
-                onClick={() => navigate("/infrastructure/nodes")}
+                onClick={() => navigate("/infrastructure/servers")}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
-                    navigate("/infrastructure/nodes");
+                    navigate("/infrastructure/servers");
                   }
                 }}
                 title="Open LB settings"
@@ -102,7 +102,7 @@ export default function DashboardPage() {
               </article>
             ))
           ) : (
-            <article className="card lb-card lb-card-empty" onClick={() => navigate("/infrastructure/nodes")} role="button" tabIndex={0}>
+            <article className="card lb-card lb-card-empty" onClick={() => navigate("/infrastructure/servers")} role="button" tabIndex={0}>
               <div className="lb-card-header">
                 <strong>No LB nodes registered</strong>
                 <StatusBadge value="disabled" />

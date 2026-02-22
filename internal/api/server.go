@@ -227,6 +227,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		PublicIP      string `json:"public_ip"`
 		Status        string `json:"status"`
 		CapacityScore int    `json:"capacity_score"`
+		Metadata      any    `json:"metadata"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -237,12 +238,19 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	metadataJSON := `{"source":"lb-agent"}`
+	if req.Metadata != nil {
+		if b, err := json.Marshal(req.Metadata); err == nil && len(b) > 0 {
+			metadataJSON = string(b)
+		}
+	}
+
 	err := s.repo.UpsertLBHeartbeat(r.Context(), storage.HeartbeatInput{
 		Name:          strings.TrimSpace(req.Name),
 		PublicIP:      strings.TrimSpace(req.PublicIP),
 		Status:        strings.ToUpper(strings.TrimSpace(req.Status)),
 		CapacityScore: req.CapacityScore,
-		Metadata:      `{"source":"lb-agent"}`,
+		Metadata:      metadataJSON,
 	})
 	if err != nil {
 		http.Error(w, "failed to save heartbeat", http.StatusInternalServerError)
