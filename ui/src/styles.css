@@ -117,6 +117,50 @@ a {
   font-weight: 700;
 }
 
+.kpi-hint {
+  margin-top: 4px;
+  color: #8ea8d4;
+  font-size: 12px;
+}
+
+.lb-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.lb-card {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.lb-card:hover {
+  border-color: #3a8dca;
+  transform: translateY(-1px);
+}
+
+.lb-card:focus-visible {
+  outline: 2px solid #7bc6ff;
+  outline-offset: 2px;
+}
+
+.lb-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.lb-card-meta {
+  margin-top: 8px;
+  color: #9bb0d4;
+  font-size: 13px;
+}
+
+.lb-card-empty {
+  min-height: 96px;
+}
+
 .filter-bar {
   display: flex;
   gap: 8px;
