@@ -21,7 +21,7 @@ Scriptul:
 - genereaza `.env` interactiv
 - poate genera automat parole/secrete sigure
 - cere DNS/domain public si porturile de stream (HTTP/HTTPS)
-- poate instala automat certificat SSL Let's Encrypt (webroot)
+- poate instala automat certificat SSL Let's Encrypt (standalone)
 - poate porni direct stackul Docker potrivit
 - la final salveaza un raport cu tot `.env` in `/root/kalyx_install_<mode>_<timestamp>.txt` (fallback `$HOME`)
 
@@ -51,8 +51,12 @@ curl -s http://localhost:8081/metrics
 
 ## 5) Update ulterior
 
+MAIN (stabil, regenereaza automat Nginx din `.env` + SSL):
 ```bash
-git pull
-docker compose up -d --build
-docker compose -f docker-compose.lb.yml up -d --build
+git pull && bash scripts/reconcile-main.sh
+```
+
+LB:
+```bash
+git pull && docker compose -f docker-compose.lb.yml up -d --build
 ```
