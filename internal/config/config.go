@@ -32,6 +32,8 @@ type Config struct {
 	PublicDomain     string
 	StreamHTTPPort   string
 	StreamHTTPSPort  string
+	UIPort           string
+	UIWhitelist      string
 	EnableSSL        bool
 }
 
@@ -65,6 +67,8 @@ func Load() Config {
 		PublicDomain:     getEnv("PUBLIC_DOMAIN", ""),
 		StreamHTTPPort:   getEnv("STREAM_HTTP_PORT", "80"),
 		StreamHTTPSPort:  getEnv("STREAM_HTTPS_PORT", "443"),
+		UIPort:           getEnv("UI_PORT", "8443"),
+		UIWhitelist:      getEnv("UI_WHITELIST", ""),
 		EnableSSL:        getEnvBool("ENABLE_SSL", false),
 	}
 }

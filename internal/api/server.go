@@ -101,6 +101,9 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/servers/provision-lb", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLB)))
 	s.mux.Handle("/api/admin/servers/provision-lb/", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLBByID)))
 	s.mux.Handle("/api/admin/servers/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerByID)))
+	s.mux.Handle("/api/admin/settings/main", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsMain)))
+	s.mux.Handle("/api/admin/settings/lb", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsLB)))
+	s.mux.Handle("/api/admin/settings/command", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsCommand)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/ip-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPool)))
@@ -643,6 +646,54 @@ func (s *Server) handleAdminServerByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Uninstall LB via SSH, then remove from DB.
+	node, err := s.repo.GetLBNodeByID(r.Context(), lbID)
+	if err != nil {
+		http.Error(w, "failed to find lb node", http.StatusInternalServerError)
+		return
+	}
+	host := strings.TrimSpace(node.PublicIP)
+	if host == "" {
+		http.Error(w, "lb public ip is missing", http.StatusBadRequest)
+		return
+	}
+	sshPort := node.SSHPort
+	if sshPort <= 0 {
+		sshPort = 22
+	}
+	if _, err := os.Stat(s.provisionSSHKey); err != nil {
+		http.Error(w, "missing provisioning ssh key on main", http.StatusInternalServerError)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	sshTarget := "root@" + host
+	remoteCmd := "bash -lc 'set -e; " +
+		"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null || true; " +
+		"compose(){ if docker compose version >/dev/null 2>&1; then docker compose \"$@\"; elif command -v docker-compose >/dev/null 2>&1; then docker-compose \"$@\"; else return 0; fi; }; " +
+		"if [ -f docker-compose.lb.yml ]; then compose -f docker-compose.lb.yml down -v --remove-orphans || true; fi; " +
+		"if [ -f docker-compose.yml ]; then compose down -v --remove-orphans || true; fi; " +
+		"rm -rf \"$HOME/kalyx\" /root/kalyx || true; " +
+		"echo UNINSTALL_OK'"
+	cmd := exec.CommandContext(ctx,
+		"ssh",
+		"-i", s.provisionSSHKey,
+		"-o", "StrictHostKeyChecking=no",
+		"-p", strconv.Itoa(sshPort),
+		sshTarget,
+		remoteCmd,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		http.Error(w, "uninstall via ssh failed: "+msg, http.StatusBadGateway)
+		return
+	}
+
 	if err := s.repo.DeleteLBNodeByID(r.Context(), lbID); err != nil {
 		http.Error(w, "failed to delete lb node", http.StatusInternalServerError)
 		return
@@ -664,6 +715,7 @@ func (s *Server) handleAdminProvisionLB(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Host       string `json:"host"`
 		SSHPort    int    `json:"ssh_port"`
+		NewSSHPort int    `json:"new_ssh_port"`
 		RootPass   string `json:"root_password"`
 		LBNodeName string `json:"lb_node_name"`
 		LBPublicIP string `json:"lb_public_ip"`
@@ -683,6 +735,10 @@ func (s *Server) handleAdminProvisionLB(w http.ResponseWriter, r *http.Request) 
 	if req.SSHPort <= 0 {
 		req.SSHPort = 22
 	}
+	if req.NewSSHPort < 0 || req.NewSSHPort > 65535 {
+		http.Error(w, "invalid new_ssh_port", http.StatusBadRequest)
+		return
+	}
 	if req.LBNodeName == "" {
 		req.LBNodeName = "lb-" + strings.ReplaceAll(req.Host, ".", "-")
 	}
@@ -691,7 +747,7 @@ func (s *Server) handleAdminProvisionLB(w http.ResponseWriter, r *http.Request) 
 	}
 
 	job := s.newProvisionJob()
-	go s.runProvisionLB(job.ID, req.Host, req.SSHPort, req.RootPass, req.LBNodeName, req.LBPublicIP)
+	go s.runProvisionLB(job.ID, req.Host, req.SSHPort, req.NewSSHPort, req.RootPass, req.LBNodeName, req.LBPublicIP)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"job_id": job.ID,
@@ -896,6 +952,147 @@ func (s *Server) handleAdminIPPoolByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
+}
+
+func (s *Server) handleAdminSettingsMain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"public_domain":      strings.TrimSpace(s.cfg.PublicDomain),
+		"enable_ssl":         s.cfg.EnableSSL,
+		"stream_http_port":   strings.TrimSpace(s.cfg.StreamHTTPPort),
+		"stream_https_port":  strings.TrimSpace(s.cfg.StreamHTTPSPort),
+		"ui_port":            strings.TrimSpace(s.cfg.UIPort),
+		"ui_whitelist":       strings.TrimSpace(s.cfg.UIWhitelist),
+		"ui_external_port":   strings.TrimSpace(s.cfg.UIPort),
+		"ui_container_port":  "8443",
+		"stream_container_ports": map[string]string{
+			"http":  "80",
+			"https": "443",
+		},
+	})
+}
+
+func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	nodes, err := s.repo.ListLBNodes(r.Context())
+	if err != nil {
+		http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
+		return
+	}
+	// We store ssh_port in lb_nodes.metadata (implemented in provisioning step).
+	type Item struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		PublicIP  string `json:"public_ip"`
+		SSHPort   int    `json:"ssh_port"`
+		LastSeen  string `json:"last_heartbeat_at,omitempty"`
+		Status    string `json:"status"`
+		Metadata  any    `json:"metadata,omitempty"`
+	}
+	var out []Item
+	for _, n := range nodes {
+		out = append(out, Item{
+			ID:       fmt.Sprintf("lb:%d", n.ID),
+			Name:     n.Name,
+			PublicIP: n.PublicIP,
+			SSHPort:  n.SSHPort,
+			LastSeen: n.LastHeartbeatAt,
+			Status:   mapNodeStatus(n.Status),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ServerID        string `json:"server_id"` // main | lb:<id>
+		PublicDomain    string `json:"public_domain"`
+		EnableSSL       *bool  `json:"enable_ssl"`
+		StreamHTTPPort  string `json:"stream_http_port"`
+		StreamHTTPSPort string `json:"stream_https_port"`
+		UIPort          string `json:"ui_port"`
+		UIWhitelist     string `json:"ui_whitelist"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.TrimSpace(req.ServerID)
+	if target == "" {
+		target = "main"
+	}
+
+	// Values are injected as literals; keep this to simple ASCII strings.
+	upserts := map[string]string{}
+	if strings.TrimSpace(req.PublicDomain) != "" {
+		upserts["PUBLIC_DOMAIN"] = strings.TrimSpace(req.PublicDomain)
+	}
+	if strings.TrimSpace(req.StreamHTTPPort) != "" {
+		upserts["STREAM_HTTP_PORT"] = strings.TrimSpace(req.StreamHTTPPort)
+	}
+	if strings.TrimSpace(req.StreamHTTPSPort) != "" {
+		upserts["STREAM_HTTPS_PORT"] = strings.TrimSpace(req.StreamHTTPSPort)
+	}
+	if req.EnableSSL != nil {
+		if *req.EnableSSL {
+			upserts["ENABLE_SSL"] = "true"
+		} else {
+			upserts["ENABLE_SSL"] = "false"
+		}
+	}
+	if target == "main" {
+		if strings.TrimSpace(req.UIPort) != "" {
+			upserts["UI_PORT"] = strings.TrimSpace(req.UIPort)
+		}
+		// Whitelist can be empty to mean allow-all.
+		upserts["UI_WHITELIST"] = strings.TrimSpace(req.UIWhitelist)
+	}
+
+	// Build an apply command to run on the target server.
+	// We keep this as a bash snippet with an upsert() helper.
+	var b strings.Builder
+	b.WriteString("cd ~/kalyx && bash -lc 'set -e; f=.env; ")
+	b.WriteString("upsert(){ k=\"$1\"; v=\"$2\"; ")
+	b.WriteString("if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then ")
+	b.WriteString("sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; ")
+	b.WriteString("else echo \"${k}=${v}\" >> \"$f\"; fi; }; ")
+	for k, v := range upserts {
+		// Avoid single quotes in values; current UI inputs don't need them.
+		v = strings.ReplaceAll(v, "'", "")
+		b.WriteString(fmt.Sprintf("upsert %s %s; ", k, v))
+	}
+	b.WriteString("chmod +x scripts/*.sh; bash scripts/reconcile.sh'")
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"server_id": target,
+		"command":   b.String(),
+		"note":      "Run on target server to apply .env changes + reconcile.",
+	})
 }
 
 func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
@@ -1384,6 +1581,7 @@ type serverMetadata struct {
 	SlotsUsed   int
 	SlotsFree   int
 	SlotsTotal  int
+	SSHPort     int
 }
 
 func parseServerMetadata(raw string) serverMetadata {
@@ -1424,6 +1622,9 @@ func parseServerMetadata(raw string) serverMetadata {
 	}
 	if n, ok := numberFromAny(v["slots_total"]); ok {
 		out.SlotsTotal = n
+	}
+	if n, ok := numberFromAny(v["ssh_port"]); ok {
+		out.SSHPort = n
 	}
 	return out
 }
@@ -1648,7 +1849,7 @@ func (s *Server) finalizeProvisionJob(jobID string, err error) {
 	j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 }
 
-func (s *Server) runProvisionLB(jobID string, host string, sshPort int, rootPassword, lbNodeName, lbPublicIP string) {
+func (s *Server) runProvisionLB(jobID string, host string, sshPort int, newSSHPort int, rootPassword, lbNodeName, lbPublicIP string) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.finalizeProvisionJob(jobID, fmt.Errorf("panic: %v", r))
@@ -1675,6 +1876,15 @@ func (s *Server) runProvisionLB(jobID string, host string, sshPort int, rootPass
 	sshTarget := "root@" + host
 	sshPortStr := strconv.Itoa(sshPort)
 	useKeyAuth := false
+
+	// Ensure the LB node exists in DB early, so we can persist ssh_port and show it in UI.
+	_ = s.repo.UpsertLBHeartbeat(context.Background(), storage.HeartbeatInput{
+		Name:          lbNodeName,
+		PublicIP:      lbPublicIP,
+		Status:        "OFFLINE",
+		CapacityScore: 0,
+		Metadata:      "{}",
+	})
 
 	if err := os.MkdirAll("/app/deploy/ssh", 0o700); err != nil {
 		s.finalizeProvisionJob(jobID, fmt.Errorf("prepare ssh dir: %w", err))
@@ -1732,6 +1942,25 @@ func (s *Server) runProvisionLB(jobID string, host string, sshPort int, rootPass
 			return run(label, "scp", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-P", sshPortStr, localPath, sshTarget+":"+remotePath)
 		}
 		return run(label, "sshpass", "-p", rootPassword, "scp", "-P", sshPortStr, "-o", "StrictHostKeyChecking=no", localPath, sshTarget+":"+remotePath)
+	}
+
+	// Optional: add an extra SSH port (keeps 22 open, just adds a new Port line).
+	if newSSHPort > 0 && newSSHPort != sshPort {
+		newPortStr := strconv.Itoa(newSSHPort)
+		cmd := fmt.Sprintf("bash -lc 'set -e; p=%s; if command -v ufw >/dev/null 2>&1; then ufw allow ${p}/tcp >/dev/null 2>&1 || true; fi; if ! grep -qE \"^[[:space:]]*Port[[:space:]]+22[[:space:]]*$\" /etc/ssh/sshd_config; then echo \"Port 22\" >> /etc/ssh/sshd_config; fi; if ! grep -qE \"^[[:space:]]*Port[[:space:]]+${p}[[:space:]]*$\" /etc/ssh/sshd_config; then echo \"Port ${p}\" >> /etc/ssh/sshd_config; fi; systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || service ssh restart 2>/dev/null || true; sleep 2' ", newPortStr)
+		if err := remoteSSH("configure ssh port", cmd); err != nil {
+			s.appendProvisionLog(jobID, "SSH port change failed; continuing on original port")
+		} else if err := run(
+			"validate ssh on new port",
+			"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes", "-p", newPortStr, sshTarget,
+			"echo ssh-port-ok",
+		); err == nil {
+			sshPortStr = newPortStr
+			_ = s.repo.SetLBNodeSSHPortByName(context.Background(), lbNodeName, newSSHPort)
+			s.appendProvisionLog(jobID, "SSH port updated; continuing on new port")
+		} else {
+			s.appendProvisionLog(jobID, "New SSH port not reachable with key; continuing on original port")
+		}
 	}
 
 	mainHeartbeatURL := s.cfg.MainHeartbeatURL

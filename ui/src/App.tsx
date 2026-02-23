@@ -12,6 +12,7 @@ import MigrationsPage from "./pages/MigrationsPage";
 import NodesPage from "./pages/NodesPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import RevocationsPage from "./pages/RevocationsPage";
+import ServerSettingsPage from "./pages/ServerSettingsPage";
 import StreamsPage from "./pages/StreamsPage";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -60,6 +61,14 @@ function ProtectedApp() {
           element={
             <RequireRole allowed={["ADMIN"]}>
               <NodesPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/infrastructure/servers/:id/settings"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <ServerSettingsPage />
             </RequireRole>
           }
         />

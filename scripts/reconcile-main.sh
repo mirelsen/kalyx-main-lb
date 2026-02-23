@@ -8,6 +8,7 @@ CERTS_DIR="${ROOT_DIR}/deploy/letsencrypt"
 ACME_DIR="${ROOT_DIR}/deploy/acme"
 ENABLE_SSL=""
 PUBLIC_DOMAIN=""
+UI_WHITELIST=""
 DB_PASSWORD=""
 DEPLOY_MODE=""
 COMPOSE_BIN=()
@@ -43,8 +44,29 @@ load_env_values() {
   DEPLOY_MODE="$(to_lower "$(read_env_value "DEPLOY_MODE")")"
   PUBLIC_DOMAIN="$(read_env_value "PUBLIC_DOMAIN")"
   ENABLE_SSL="$(read_env_value "ENABLE_SSL")"
+  UI_WHITELIST="$(read_env_value "UI_WHITELIST")"
   DB_PASSWORD="$(read_env_value "DB_PASSWORD")"
   export DB_PASSWORD
+}
+
+nginx_allowlist_lines() {
+  # UI_WHITELIST: comma-separated list of IP/CIDR entries.
+  # Empty: allow all (no deny rules).
+  local raw="${UI_WHITELIST:-}"
+  raw="${raw// /}"
+  if [[ -z "${raw}" ]]; then
+    echo ""
+    return 0
+  fi
+  local out=""
+  IFS=',' read -r -a parts <<< "${raw}"
+  for p in "${parts[@]}"; do
+    if [[ -n "${p}" ]]; then
+      out="${out}    allow ${p};"$'\n'
+    fi
+  done
+  out="${out}    deny all;"$'\n'
+  printf "%s" "${out}"
 }
 
 detect_compose_bin() {
@@ -174,6 +196,8 @@ restore_certs_if_missing() {
 
 render_main_conf_ssl() {
   local domain="$1"
+  local allowlist
+  allowlist="$(nginx_allowlist_lines)"
   cat > "${CONF_FILE}" <<EOF
 limit_req_zone \$binary_remote_addr zone=api_auth:10m rate=10r/s;
 limit_req_zone \$binary_remote_addr zone=playlist_req:10m rate=20r/s;
@@ -185,7 +209,12 @@ server {
     server_name ${domain};
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
-    location / { return 301 https://\$host\$request_uri; }
+
+    # Streaming endpoints (HTTP)
+    location = /player_api.php { proxy_pass http://kalyx-api:8080; }
+    location = /get.php        { proxy_pass http://kalyx-api:8080; }
+    location /p/               { proxy_pass http://kalyx-api:8080; }
+    location /live/            { proxy_pass http://kalyx-api:8080; }
 }
 
 server {
@@ -198,20 +227,37 @@ server {
 
     client_max_body_size 10m;
 
+    # Streaming endpoints (HTTPS)
     location = /player_api.php { proxy_pass http://kalyx-api:8080; }
     location = /get.php        { proxy_pass http://kalyx-api:8080; }
     location /p/               { proxy_pass http://kalyx-api:8080; }
     location /live/            { proxy_pass http://kalyx-api:8080; }
-    location = /healthz        { proxy_pass http://kalyx-api:8080; }
-    location = /metrics        { proxy_pass http://kalyx-api:8080; }
-    location /api/             { proxy_pass http://kalyx-api:8080; }
-    location /                 { proxy_pass http://kalyx-ui:80; }
+}
+
+server {
+    listen 8443 ssl;
+    http2 on;
+    server_name ${domain};
+
+    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
+
+    client_max_body_size 10m;
+${allowlist}
+
+    # UI + Admin/API only on UI port
+    location = /healthz { proxy_pass http://kalyx-api:8080; }
+    location = /metrics { proxy_pass http://kalyx-api:8080; }
+    location /api/      { proxy_pass http://kalyx-api:8080; }
+    location /          { proxy_pass http://kalyx-ui:80; }
 }
 EOF
 }
 
 render_main_conf_http() {
   local domain="$1"
+  local allowlist
+  allowlist="$(nginx_allowlist_lines)"
   cat > "${CONF_FILE}" <<EOF
 limit_req_zone \$binary_remote_addr zone=api_auth:10m rate=10r/s;
 limit_req_zone \$binary_remote_addr zone=playlist_req:10m rate=20r/s;
@@ -224,14 +270,24 @@ server {
 
     client_max_body_size 10m;
 
+    # Streaming endpoints only on streaming port(s)
     location = /player_api.php { proxy_pass http://kalyx-api:8080; }
     location = /get.php        { proxy_pass http://kalyx-api:8080; }
     location /p/               { proxy_pass http://kalyx-api:8080; }
     location /live/            { proxy_pass http://kalyx-api:8080; }
-    location = /healthz        { proxy_pass http://kalyx-api:8080; }
-    location = /metrics        { proxy_pass http://kalyx-api:8080; }
-    location /api/             { proxy_pass http://kalyx-api:8080; }
-    location /                 { proxy_pass http://kalyx-ui:80; }
+}
+
+server {
+    listen 8443;
+    server_name ${domain};
+
+    client_max_body_size 10m;
+${allowlist}
+
+    location = /healthz { proxy_pass http://kalyx-api:8080; }
+    location = /metrics { proxy_pass http://kalyx-api:8080; }
+    location /api/      { proxy_pass http://kalyx-api:8080; }
+    location /          { proxy_pass http://kalyx-ui:80; }
 }
 EOF
 }

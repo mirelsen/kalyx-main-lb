@@ -150,6 +150,45 @@ prompt_required() {
   printf "%s" "${out}"
 }
 
+read_env_quick() {
+  local key="$1"
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    printf ""
+    return 0
+  fi
+  awk -F= -v k="${key}" '
+    $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+      line=$0
+      sub(/^[[:space:]]*[^=]+=[[:space:]]*/, "", line)
+      sub(/\r$/, "", line)
+      if (line ~ /^".*"$/) { line = substr(line, 2, length(line) - 2) }
+      print line
+      exit
+    }
+  ' "${ENV_FILE}"
+}
+
+nginx_allowlist_lines() {
+  # UI_WHITELIST: comma-separated list of IP/CIDR entries.
+  # Empty: allow all (no deny rules).
+  local raw
+  raw="$(read_env_quick "UI_WHITELIST")"
+  raw="${raw// /}"
+  if [[ -z "${raw}" ]]; then
+    echo ""
+    return 0
+  fi
+  local out=""
+  IFS=',' read -r -a parts <<< "${raw}"
+  for p in "${parts[@]}"; do
+    if [[ -n "${p}" ]]; then
+      out="${out}    allow ${p};"$'\n'
+    fi
+  done
+  out="${out}    deny all;"$'\n'
+  printf "%s" "${out}"
+}
+
 is_github_ssh_repo_url() {
   local url="$1"
   # Typical SSH formats:
@@ -377,6 +416,8 @@ render_main_nginx_conf() {
   local domain="$1"
   local ssl_enabled="$2"
   local conf_file="${ROOT_DIR}/deploy/nginx/main.conf"
+  local allowlist
+  allowlist="$(nginx_allowlist_lines)"
 
   if [[ "${ssl_enabled}" == "y" ]]; then
     cat >"${conf_file}" <<EOF
@@ -393,9 +434,11 @@ server {
         root /var/www/certbot;
     }
 
-    location / {
-        return 301 https://\$host\$request_uri;
-    }
+    # Streaming endpoints (HTTP)
+    location = /player_api.php { limit_req zone=api_auth burst=20 nodelay; proxy_pass http://kalyx-api:8080; }
+    location = /get.php        { limit_req zone=api_auth burst=20 nodelay; proxy_pass http://kalyx-api:8080; }
+    location /p/               { limit_req zone=playlist_req burst=30 nodelay; proxy_pass http://kalyx-api:8080; }
+    location /live/            { limit_req zone=playback_req burst=60 nodelay; limit_conn per_ip_conn 30; proxy_pass http://kalyx-api:8080; }
 }
 
 server {
@@ -408,82 +451,29 @@ server {
 
     client_max_body_size 10m;
 
-    location = /player_api.php {
-        limit_req zone=api_auth burst=20 nodelay;
-        proxy_pass http://kalyx-api:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+    # Streaming endpoints (HTTPS)
+    location = /player_api.php { limit_req zone=api_auth burst=20 nodelay; proxy_pass http://kalyx-api:8080; }
+    location = /get.php        { limit_req zone=api_auth burst=20 nodelay; proxy_pass http://kalyx-api:8080; }
+    location /p/               { limit_req zone=playlist_req burst=30 nodelay; proxy_pass http://kalyx-api:8080; }
+    location /live/            { limit_req zone=playback_req burst=60 nodelay; limit_conn per_ip_conn 30; proxy_pass http://kalyx-api:8080; }
+}
 
-    location = /get.php {
-        limit_req zone=api_auth burst=20 nodelay;
-        proxy_pass http://kalyx-api:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+server {
+    listen 8443 ssl;
+    http2 on;
+    server_name ${domain};
 
-    location /p/ {
-        limit_req zone=playlist_req burst=30 nodelay;
-        proxy_pass http://kalyx-api:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
 
-    location /live/ {
-        limit_req zone=playback_req burst=60 nodelay;
-        limit_conn per_ip_conn 30;
-        proxy_pass http://kalyx-api:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+    client_max_body_size 10m;
+${allowlist}
 
-    location = /healthz {
-        proxy_pass http://kalyx-api:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-
-    location = /metrics {
-        proxy_pass http://kalyx-api:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-
-    location /api/ {
-        proxy_pass http://kalyx-api:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-
-    location / {
-        proxy_pass http://kalyx-ui:80;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+    # UI + Admin/API only on UI port
+    location = /healthz { proxy_pass http://kalyx-api:8080; }
+    location = /metrics { proxy_pass http://kalyx-api:8080; }
+    location /api/      { proxy_pass http://kalyx-api:8080; }
+    location /          { proxy_pass http://kalyx-ui:80; }
 }
 EOF
   else
@@ -543,42 +533,19 @@ server {
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
+}
 
-    location = /healthz {
-        proxy_pass http://kalyx-api:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+server {
+    listen 8443;
+    server_name ${domain};
 
-    location = /metrics {
-        proxy_pass http://kalyx-api:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+    client_max_body_size 10m;
+${allowlist}
 
-    location /api/ {
-        proxy_pass http://kalyx-api:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-
-    location / {
-        proxy_pass http://kalyx-ui:80;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+    location = /healthz { proxy_pass http://kalyx-api:8080; }
+    location = /metrics { proxy_pass http://kalyx-api:8080; }
+    location /api/      { proxy_pass http://kalyx-api:8080; }
+    location /          { proxy_pass http://kalyx-ui:80; }
 }
 EOF
   fi
@@ -741,8 +708,10 @@ write_env_file_main() {
   local stream_source_tpl="${19}"
   local stream_http_port="${20}"
   local stream_https_port="${21}"
-  local public_domain="${22}"
-  local ssl_enabled="${23}"
+  local ui_port="${22}"
+  local ui_whitelist="${23}"
+  local public_domain="${24}"
+  local ssl_enabled="${25}"
 
   cat >"${ENV_FILE}" <<EOF
 DEPLOY_MODE=main
@@ -771,6 +740,8 @@ FFMPEG_OUTPUT_ROOT=${ffmpeg_output_root}
 STREAM_SOURCE_TEMPLATE=${stream_source_tpl}
 STREAM_HTTP_PORT=${stream_http_port}
 STREAM_HTTPS_PORT=${stream_https_port}
+UI_PORT=${ui_port}
+UI_WHITELIST=${ui_whitelist}
 PUBLIC_DOMAIN=${public_domain}
 ENABLE_SSL=${ssl_enabled}
 EOF
@@ -878,6 +849,8 @@ main() {
     public_domain="$(prompt_required "$(t "PUBLIC_DOMAIN (DNS valid pentru acest server)" "PUBLIC_DOMAIN (valid DNS for this server)")")"
     stream_http_port="$(prompt_default "$(t "STREAM_HTTP_PORT (port stream HTTP)" "STREAM_HTTP_PORT (HTTP stream port)")" "80")"
     stream_https_port="$(prompt_default "$(t "STREAM_HTTPS_PORT (port stream HTTPS)" "STREAM_HTTPS_PORT (HTTPS stream port)")" "443")"
+    ui_port="$(prompt_default "$(t "UI_PORT (port panel UI/admin HTTPS)" "UI_PORT (UI/admin HTTPS port)")" "8443")"
+    read -r -p "$(t "UI_WHITELIST (lista IP/CIDR separata prin virgula; gol=allow all)" "UI_WHITELIST (comma-separated IP/CIDR; empty=allow all)") []: " ui_whitelist
     read -r -p "$(t "Activez SSL Let's Encrypt?" "Enable Let's Encrypt SSL?") [Y/n]: " ssl_enabled
     ssl_enabled="${ssl_enabled:-Y}"
     ssl_enabled="$(to_lower "${ssl_enabled}")"
@@ -901,7 +874,7 @@ main() {
       "${internal_api_token}" "${admin_username}" "${admin_password}" "${lb_node_name}" \
       "${lb_public_ip}" "${lb_id}" "${heartbeat_url}" "${main_lb_revoke_url}" \
       "${idle_timeout}" "${heartbeat_interval}" "${heartbeat_timeout}" "${ffmpeg_bin}" "${ffmpeg_output_root}" "${stream_source_tpl}" \
-      "${stream_http_port}" "${stream_https_port}" "${public_domain}" "${ssl_enabled}"
+      "${stream_http_port}" "${stream_https_port}" "${ui_port}" "${ui_whitelist}" "${public_domain}" "${ssl_enabled}"
 
     render_main_nginx_conf "${public_domain}" "n"
 

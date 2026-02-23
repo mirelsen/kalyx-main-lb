@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 type HeartbeatInput struct {
@@ -21,6 +22,7 @@ type LBNode struct {
 	Status          string `json:"status"`
 	LastHeartbeatAt string `json:"last_heartbeat_at,omitempty"`
 	CapacityScore   int    `json:"capacity_score"`
+	SSHPort         int    `json:"ssh_port"`
 	Metadata        string `json:"metadata"`
 }
 
@@ -52,7 +54,7 @@ SET public_ip = EXCLUDED.public_ip,
 
 func (r *Repository) ListLBNodes(ctx context.Context) ([]LBNode, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT id, name, host(public_ip), status, last_heartbeat_at, capacity_score, metadata::text
+SELECT id, name, host(public_ip), status, last_heartbeat_at, capacity_score, ssh_port, metadata::text
 FROM lb_nodes
 ORDER BY id DESC
 `)
@@ -72,6 +74,7 @@ ORDER BY id DESC
 			&item.Status,
 			&lastHeartbeat,
 			&item.CapacityScore,
+			&item.SSHPort,
 			&item.Metadata,
 		); err != nil {
 			return nil, err
@@ -82,6 +85,54 @@ ORDER BY id DESC
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (r *Repository) GetLBNodeByID(ctx context.Context, id int64) (LBNode, error) {
+	if id <= 0 {
+		return LBNode{}, fmt.Errorf("invalid lb node id")
+	}
+	var item LBNode
+	var lastHeartbeat sql.NullTime
+	err := r.db.QueryRowContext(ctx, `
+SELECT id, name, host(public_ip), status, last_heartbeat_at, capacity_score, ssh_port, metadata::text
+FROM lb_nodes
+WHERE id = $1
+`, id).Scan(
+		&item.ID,
+		&item.Name,
+		&item.PublicIP,
+		&item.Status,
+		&lastHeartbeat,
+		&item.CapacityScore,
+		&item.SSHPort,
+		&item.Metadata,
+	)
+	if err != nil {
+		return LBNode{}, err
+	}
+	if lastHeartbeat.Valid {
+		item.LastHeartbeatAt = lastHeartbeat.Time.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	return item, nil
+}
+
+func (r *Repository) SetLBNodeSSHPortByName(ctx context.Context, name string, sshPort int) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("name is required")
+	}
+	if sshPort <= 0 || sshPort > 65535 {
+		return fmt.Errorf("invalid ssh port")
+	}
+	_, err := r.db.ExecContext(ctx, `
+UPDATE lb_nodes
+SET ssh_port = $2
+WHERE name = $1
+`, name, sshPort)
+	if err != nil {
+		return fmt.Errorf("set lb ssh port: %w", err)
+	}
+	return nil
 }
 
 func (r *Repository) DeleteLBNodeByID(ctx context.Context, id int64) error {

@@ -30,6 +30,7 @@ export default function NodesPage() {
   const [showAddLB, setShowAddLB] = useState(false);
   const [lbHost, setLBHost] = useState("");
   const [lbSSHPort, setLBSSHPort] = useState(22);
+  const [lbNewSSHPort, setLBNewSSHPort] = useState(0);
   const [lbRootPassword, setLBRootPassword] = useState("");
   const [lbNodeName, setLBNodeName] = useState("");
   const [lbPublicIP, setLBPublicIP] = useState("");
@@ -124,6 +125,7 @@ export default function NodesPage() {
       const resp = await apiPost<{ job_id: string; status: string }>("/api/admin/servers/provision-lb", {
         host: lbHost.trim(),
         ssh_port: lbSSHPort,
+        new_ssh_port: lbNewSSHPort,
         root_password: lbRootPassword,
         lb_node_name: lbNodeName.trim(),
         lb_public_ip: lbPublicIP.trim()
@@ -137,8 +139,12 @@ export default function NodesPage() {
 
   const onDeleteLB = async (serverID: string, serverName: string) => {
     if (!serverID.startsWith("lb:")) return;
-    const ok = window.confirm(`Delete LB "${serverName}" from MAIN?\n\nThis removes it from the servers list (database).`);
-    if (!ok) return;
+    const ok1 = window.confirm(
+      `Delete LB "${serverName}"?\n\nThis will UNINSTALL it via SSH (docker compose down + remove ~/kalyx) and also remove it from MAIN database.`
+    );
+    if (!ok1) return;
+    const ok2 = window.confirm(`Last confirmation:\n\nAre you sure you want to DELETE "${serverName}"?`);
+    if (!ok2) return;
     try {
       setBusyDeleteServerID(serverID);
       await apiDelete(`/api/admin/servers/${encodeURIComponent(serverID)}`);
@@ -199,7 +205,10 @@ export default function NodesPage() {
                   <td>{node.slots_total > 0 ? `${node.slots_used} used / ${node.slots_free} free / ${node.slots_total}` : "-"}</td>
                   <td>{node.last_heartbeat_at ?? "-"}</td>
                   <td className="actions">
-                    <button className="btn btn-secondary" onClick={() => (window.location.href = "/infrastructure/ip-pool")}>
+                    <button
+                      className="btn btn-secondary"
+                      onClick={() => (window.location.href = `/infrastructure/servers/${encodeURIComponent(node.id)}/settings`)}
+                    >
                       Settings
                     </button>
                     <button
@@ -237,6 +246,14 @@ export default function NodesPage() {
               max={65535}
               value={lbSSHPort}
               onChange={(e) => setLBSSHPort(Number(e.target.value) || 22)}
+            />
+            <input
+              type="number"
+              min={0}
+              max={65535}
+              placeholder="new SSH port (optional)"
+              value={lbNewSSHPort || ""}
+              onChange={(e) => setLBNewSSHPort(Number(e.target.value) || 0)}
             />
             <input
               type="password"

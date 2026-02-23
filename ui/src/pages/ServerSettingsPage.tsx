@@ -1,0 +1,164 @@
+import { useEffect, useMemo, useState } from "react";
+import { useParams } from "react-router-dom";
+import PageHeader from "../components/PageHeader";
+import { apiGet, apiPost } from "../lib/api";
+
+type MainSettings = {
+  public_domain: string;
+  enable_ssl: boolean;
+  stream_http_port: string;
+  stream_https_port: string;
+  ui_port: string;
+  ui_whitelist: string;
+};
+
+type LBItem = {
+  id: string; // lb:<id>
+  name: string;
+  public_ip: string;
+  ssh_port: number;
+  last_heartbeat_at?: string;
+  status: string;
+};
+
+export default function ServerSettingsPage() {
+  const params = useParams();
+  const serverID = decodeURIComponent(params.id ?? "main");
+  const isMain = serverID === "main";
+
+  const [error, setError] = useState("");
+  const [command, setCommand] = useState("");
+
+  const [publicDomain, setPublicDomain] = useState("");
+  const [enableSSL, setEnableSSL] = useState(true);
+  const [streamHTTPPort, setStreamHTTPPort] = useState("80");
+  const [streamHTTPSPort, setStreamHTTPSPort] = useState("443");
+  const [uiPort, setUIPort] = useState("8443");
+  const [uiWhitelist, setUIWhitelist] = useState("");
+
+  const [lbInfo, setLBInfo] = useState<LBItem | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    async function load() {
+      try {
+        setError("");
+        setCommand("");
+        if (isMain) {
+          const resp = await apiGet<MainSettings>("/api/admin/settings/main");
+          if (!mounted) return;
+          setPublicDomain(resp.public_domain ?? "");
+          setEnableSSL(Boolean(resp.enable_ssl));
+          setStreamHTTPPort(resp.stream_http_port ?? "80");
+          setStreamHTTPSPort(resp.stream_https_port ?? "443");
+          setUIPort(resp.ui_port ?? "8443");
+          setUIWhitelist(resp.ui_whitelist ?? "");
+          setLBInfo(null);
+          return;
+        }
+
+        const lbs = await apiGet<{ items: LBItem[] }>("/api/admin/settings/lb");
+        if (!mounted) return;
+        const found = (lbs.items ?? []).find((x) => x.id === serverID) ?? null;
+        setLBInfo(found);
+
+        // For now, LB settings are taken from current MAIN env defaults; user can override.
+        // If you later want per-LB values, we can extend LB agent/env storage.
+        setPublicDomain("");
+        setEnableSSL(true);
+        setStreamHTTPPort("80");
+        setStreamHTTPSPort("443");
+      } catch (err) {
+        if (!mounted) return;
+        setError(err instanceof Error ? err.message : "Failed to load settings");
+      }
+    }
+    void load();
+    return () => {
+      mounted = false;
+    };
+  }, [isMain, serverID]);
+
+  const title = useMemo(() => {
+    if (isMain) return "Main Settings";
+    return lbInfo ? `LB Settings: ${lbInfo.name}` : `LB Settings: ${serverID}`;
+  }, [isMain, lbInfo, serverID]);
+
+  const onGenerateCommand = async () => {
+    try {
+      setError("");
+      const resp = await apiPost<{ command: string }>("/api/admin/settings/command", {
+        server_id: serverID,
+        public_domain: publicDomain,
+        enable_ssl: enableSSL,
+        stream_http_port: streamHTTPPort,
+        stream_https_port: streamHTTPSPort,
+        ui_port: isMain ? uiPort : "",
+        ui_whitelist: isMain ? uiWhitelist : ""
+      });
+      setCommand(resp.command ?? "");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate command");
+    }
+  };
+
+  return (
+    <>
+      <PageHeader title={title} />
+      {error ? <p className="error-text">{error}</p> : null}
+
+      <section className="card">
+        {!isMain && lbInfo ? (
+          <p className="page-note">
+            Status: {lbInfo.status} | Public IP: {lbInfo.public_ip || "-"} | SSH Port: {lbInfo.ssh_port || 22}
+          </p>
+        ) : null}
+
+        <div className="inline-form">
+          <input
+            placeholder="PUBLIC_DOMAIN (DNS)"
+            value={publicDomain}
+            onChange={(e) => setPublicDomain(e.target.value)}
+          />
+          <input
+            placeholder="STREAM_HTTP_PORT"
+            value={streamHTTPPort}
+            onChange={(e) => setStreamHTTPPort(e.target.value)}
+            style={{ width: 140 }}
+          />
+          <input
+            placeholder="STREAM_HTTPS_PORT"
+            value={streamHTTPSPort}
+            onChange={(e) => setStreamHTTPSPort(e.target.value)}
+            style={{ width: 140 }}
+          />
+          {isMain ? (
+            <>
+              <input placeholder="UI_PORT" value={uiPort} onChange={(e) => setUIPort(e.target.value)} style={{ width: 120 }} />
+              <input
+                placeholder="UI_WHITELIST (comma separated IP/CIDR; empty=allow all)"
+                value={uiWhitelist}
+                onChange={(e) => setUIWhitelist(e.target.value)}
+              />
+            </>
+          ) : null}
+          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input type="checkbox" checked={enableSSL} onChange={(e) => setEnableSSL(e.target.checked)} />
+            SSL
+          </label>
+          <button className="btn btn-primary" type="button" onClick={() => void onGenerateCommand()}>
+            Generate Apply Command
+          </button>
+        </div>
+
+        {command ? (
+          <>
+            <p className="page-note">Rulează comanda asta pe serverul țintă (MAIN sau LB) ca să aplice `.env` + `reconcile`.</p>
+            <textarea className="log-view" readOnly value={command} />
+          </>
+        ) : null}
+      </section>
+    </>
+  );
+}
+
