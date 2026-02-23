@@ -24,6 +24,7 @@ Scriptul:
 - poate instala automat certificat SSL Let's Encrypt (standalone)
 - poate porni direct stackul Docker potrivit
 - la final salveaza un raport cu tot `.env` in `/root/kalyx_install_<mode>_<timestamp>.txt` (fallback `$HOME`)
+- PostgreSQL/Redis raman accesibile doar intern in reteaua Docker (nu se expun public)
 
 ## 3) Comenzi manuale (optional)
 

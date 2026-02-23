@@ -141,3 +141,58 @@
 - Installer extins pentru bootstrap server:
   - dacă Docker lipsește, scriptul poate instala automat Docker + Docker Compose plugin
   - suport automat pentru sisteme apt-based (Ubuntu/Debian)
+- Stabilizare deploy MAIN după update:
+  - creat `scripts/reconcile-main.sh` pentru regenerare config Nginx din `.env`
+  - sincronizare automată certuri Let's Encrypt în `deploy/letsencrypt`
+  - recreare controlată stack + validare upstream (`kalyx-api`, `kalyx-ui`)
+- Unificare update MAIN/LB:
+  - `scripts/reconcile.sh` ca entrypoint unic
+  - `DEPLOY_MODE` adăugat în `.env` și scris de installer (`main` / `lb`)
+  - detectare automată mod din `.env` în reconcile
+- Hardening compatibilitate Docker Compose:
+  - fallback automat între `docker compose` (plugin) și `docker-compose` (binary)
+  - auto-install compose tooling dacă lipsește pe host
+- Stabilizare password/config DB:
+  - parsing robust `.env` în reconcile (fără `source`)
+  - export explicit `DB_PASSWORD` pentru compose
+  - wait pentru `postgres` healthy înainte de pornirea componentelor dependente
+- UI autentificare:
+  - login fără valoare precompletată la username
+  - role-ul userului este detectat din API (`/api/auth/me`)
+- UI Dashboard extins:
+  - carduri KPI clickabile către paginile relevante
+  - carduri LB sus (click către `Servers`)
+  - eliminat cardurile nefolosite (`Devices`, `Migrations`)
+  - layout responsive îmbunătățit pentru mobil
+- Renaming și extindere `Nodes` -> `Servers`:
+  - meniu/rută principală: `/infrastructure/servers`
+  - redirect backward-compatible de la `/infrastructure/nodes`
+  - tabel extins cu coloane: DNS, IP, CPU cores/usage, RAM, Disk, Slots, heartbeat, acțiuni
+  - status text în UI normalizat `ACTIVE` -> `ONLINE`
+- Telemetrie servere:
+  - endpoint nou `GET /api/admin/servers` (MAIN + LB agregat)
+  - LB heartbeat extins cu metadata (cpu, ram, disk, slots)
+  - metrici MAIN calculate server-side (CPU/RAM/Disk/Slots)
+  - disk health mutat explicit pe filesystem `/` (nu pe path ffmpeg)
+  - auto-refresh UI pe pagina `Servers` la 3 secunde
+- Management binare streaming:
+  - `bin/` urmărit în git (nu mai este ignorat)
+  - imaginea `lb-agent` include `bin/` și îl adaugă în `PATH`
+- Provisioning LB din MAIN (MVP):
+  - buton `Add LB` în pagina `Servers`
+  - formular cu host/ssh port/root password + nume/IP LB
+  - job async cu log live în UI (polling status/log)
+  - bootstrap key SSH MAIN->LB (cheie persistentă)
+  - root password folosit one-time, fără persistare în DB
+  - fallback automat pe autentificare cu parolă când key auth nu este încă disponibil
+  - upload cod + `.env` LB și execuție `scripts/reconcile.sh` remote
+- Dashboard Users Overview (stil panel):
+  - meniu stânga cu categorii: Expiring / Expired / Trial / Restreaming
+  - tabel dinamic în funcție de selecție
+  - coloană `Expiration` formatată `dd-mm-yyyy hh:mm:ss` + badge `X Hours left` / `Expired`
+- Remedieri build:
+  - eliminată variabilă TypeScript nefolosită care bloca build-ul UI (`TS6133`)
+- Incident response operațional (runtime):
+  - investigat consum CPU ridicat și identificat proces malware (`.16`)
+  - documentat și aplicat pași de cleanup persistență cron + fișiere temporare
+  - curățat artefacte `ld.so.preload` care afectau networking/docker

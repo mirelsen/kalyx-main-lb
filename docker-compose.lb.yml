@@ -3,8 +3,6 @@ services:
     image: redis:7-alpine
     container_name: kalyx-lb-redis
     restart: unless-stopped
-    ports:
-      - "6380:6379"
 
   kalyx-lb-agent:
     build:
