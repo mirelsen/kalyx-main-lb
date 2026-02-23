@@ -342,6 +342,17 @@ select {
   gap: 14px;
 }
 
+.users-overview-table {
+  /* Keep dashboard compact: show ~7-8 rows then scroll */
+  max-height: clamp(280px, 42vh, 420px);
+}
+
+.users-overview-table .table-wrap {
+  max-height: inherit;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .users-overview-side h3 {
   margin: 0 0 10px;
   font-size: 16px;
