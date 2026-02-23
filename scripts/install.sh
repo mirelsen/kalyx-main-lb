@@ -350,6 +350,24 @@ check_prereq() {
   fi
 }
 
+load_env_for_compose() {
+  # docker compose does variable substitution from the process environment.
+  # Export DB_PASSWORD from .env to avoid "variable is not set" warnings.
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    return 0
+  fi
+  local v=""
+  v="$(awk -F= '/^[[:space:]]*DB_PASSWORD[[:space:]]*=/{sub(/^[^=]*=/,""); sub(/\r$/, ""); print; exit}' "${ENV_FILE}")"
+  if [[ -n "${v}" ]]; then
+    export DB_PASSWORD="${v}"
+  fi
+}
+
+compose_in_root() {
+  load_env_for_compose
+  (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" "$@")
+}
+
 ensure_dirs() {
   mkdir -p "${ROOT_DIR}/deploy/letsencrypt"
   mkdir -p "${ROOT_DIR}/deploy/acme"
@@ -675,9 +693,9 @@ obtain_letsencrypt_cert() {
 
   # Ensure port 80 is free for standalone ACME challenge.
   if [[ -n "${compose_file}" ]]; then
-    (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" -f "${compose_file}" stop nginx >/dev/null 2>&1 || true)
+    compose_in_root -f "${compose_file}" stop nginx >/dev/null 2>&1 || true
   else
-    (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" stop nginx >/dev/null 2>&1 || true)
+    compose_in_root stop nginx >/dev/null 2>&1 || true
   fi
 
   docker run --rm \
@@ -694,11 +712,11 @@ obtain_letsencrypt_cert() {
 }
 
 compose_up_main() {
-  (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" up -d --build)
+  compose_in_root up -d --build
 }
 
 compose_up_lb() {
-  (cd "${ROOT_DIR}" && "${COMPOSE_BIN[@]}" -f docker-compose.lb.yml up -d --build)
+  compose_in_root -f docker-compose.lb.yml up -d --build
 }
 
 write_env_file_main() {
