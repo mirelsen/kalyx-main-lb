@@ -28,6 +28,29 @@ docker compose -f docker-compose.lb.yml up -d --build
 
 Notă: `docker-compose.lb.yml` pornește și un Redis local pentru lease/revocation.
 
+## Server nou: cheie SSH pentru GitHub (repo privat)
+
+Dacă repo-ul e privat, pe un server nou ai nevoie de o cheie SSH ca să poți face `git clone`/`git pull` fără user/parolă.
+
+Installer-ul `scripts/install.sh` are acum suport: dacă alegi un URL de tip SSH (ex: `git@github.com:mirelsen/kalyx.git`) și nu există cheie, o generează automat și îți afișează `id_ed25519.pub` ca să o adaugi în GitHub.
+
+Manual (dacă vrei tu):
+
+```bash
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+ssh-keygen -t ed25519 -C "kalyx@$(hostname)" -f ~/.ssh/id_ed25519 -N ""
+cat ~/.ssh/id_ed25519.pub
+```
+
+Apoi în GitHub:
+- `Settings` -> `SSH and GPG keys` -> `New SSH key` -> lipești cheia publică.
+
+Verificare (opțional):
+
+```bash
+ssh -T git@github.com
+```
+
 3. Verifică:
 - `GET http://localhost/healthz`
 - Creează un admin bootstrap în `.env`:

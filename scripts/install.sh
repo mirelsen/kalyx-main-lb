@@ -150,6 +150,65 @@ prompt_required() {
   printf "%s" "${out}"
 }
 
+is_github_ssh_repo_url() {
+  local url="$1"
+  # Typical SSH formats:
+  # - git@github.com:owner/repo.git
+  # - ssh://git@github.com/owner/repo.git
+  [[ "${url}" == git@github.com:* ]] || [[ "${url}" == ssh://git@github.com/* ]]
+}
+
+ensure_cmd_or_install_apt() {
+  local cmd="$1"
+  local apt_pkg="$2"
+  if command -v "${cmd}" >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    yellow "$(t "Instalez pachetul lipsa" "Installing missing package"): ${apt_pkg}"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y "${apt_pkg}"
+    return 0
+  fi
+  red "$(t "Lipseste comanda necesara" "Missing required command"): ${cmd}"
+  exit 1
+}
+
+ensure_github_ssh_key_if_needed() {
+  local repo_url="$1"
+  if ! is_github_ssh_repo_url "${repo_url}"; then
+    return 0
+  fi
+
+  ensure_cmd_or_install_apt "ssh" "openssh-client"
+  ensure_cmd_or_install_apt "ssh-keygen" "openssh-client"
+
+  local key_file="${HOME}/.ssh/id_ed25519"
+  local pub_file="${key_file}.pub"
+
+  mkdir -p "${HOME}/.ssh"
+  chmod 700 "${HOME}/.ssh" || true
+
+  if [[ ! -f "${key_file}" || ! -f "${pub_file}" ]]; then
+    echo
+    yellow "$(t "Nu exista cheie SSH pe acest server pentru GitHub." "No SSH key found on this server for GitHub.")"
+    green "$(t "Generez automat o cheie ed25519 (fara parola)..." "Generating an ed25519 key (no passphrase)...")"
+    ssh-keygen -t ed25519 -C "kalyx@$(hostname)" -f "${key_file}" -N ""
+  fi
+
+  echo
+  yellow "$(t "Adauga aceasta cheie publica in GitHub -> Settings -> SSH and GPG keys." "Add this public key in GitHub -> Settings -> SSH and GPG keys.")"
+  echo "-----BEGIN GITHUB SSH PUBLIC KEY-----"
+  cat "${pub_file}"
+  echo "-----END GITHUB SSH PUBLIC KEY-----"
+  echo
+  read -r -p "$(t "Apasa ENTER dupa ce ai adaugat cheia in GitHub." "Press ENTER after you added the key in GitHub.")" _
+
+  # Best-effort connectivity check; don't hard-fail because some environments block outbound 22.
+  ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes -T git@github.com >/dev/null 2>&1 || true
+}
+
 bootstrap_repo_if_missing() {
   # This installer normally lives inside the repo. On a fresh server, users often
   # download/copy only this script first. If repo files are missing, clone into
@@ -166,7 +225,7 @@ bootstrap_repo_if_missing() {
   install_dir="$(prompt_default "$(t "Folder instalare" "Install folder")" "${HOME}/kalyx")"
 
   local repo_url
-  repo_url="$(prompt_default "$(t "Git repo URL" "Git repo URL")" "https://github.com/mirelsen/kalyx.git")"
+  repo_url="$(prompt_default "$(t "Git repo URL (recomandat SSH pentru repo privat)" "Git repo URL (SSH recommended for private repo)")" "git@github.com:mirelsen/kalyx.git")"
 
   mkdir -p "${install_dir}"
 
@@ -183,6 +242,8 @@ bootstrap_repo_if_missing() {
       exit 1
     fi
   fi
+
+  ensure_github_ssh_key_if_needed "${repo_url}"
 
   if [[ -d "${install_dir}/.git" ]]; then
     yellow "$(t "Repo-ul exista deja, fac git pull." "Repo already exists, running git pull.")"
