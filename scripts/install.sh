@@ -150,6 +150,57 @@ prompt_required() {
   printf "%s" "${out}"
 }
 
+bootstrap_repo_if_missing() {
+  # This installer normally lives inside the repo. On a fresh server, users often
+  # download/copy only this script first. If repo files are missing, clone into
+  # a stable folder and re-exec the installer from there.
+  if [[ -f "${ROOT_DIR}/docker-compose.yml" && -f "${ROOT_DIR}/scripts/reconcile.sh" ]]; then
+    return 0
+  fi
+
+  echo
+  yellow "$(t "Nu gasesc repo-ul Kalyx in folderul curent al scriptului." "Kalyx repo not found next to this script.")"
+  yellow "$(t "O sa creez automat folderul si o sa fac git clone, apoi continui instalarea." "I will auto-create the folder and git clone, then continue installation.")"
+
+  local install_dir
+  install_dir="$(prompt_default "$(t "Folder instalare" "Install folder")" "${HOME}/kalyx")"
+
+  local repo_url
+  repo_url="$(prompt_default "$(t "Git repo URL" "Git repo URL")" "https://github.com/mirelsen/kalyx.git")"
+
+  mkdir -p "${install_dir}"
+
+  if command -v git >/dev/null 2>&1; then
+    true
+  else
+    if command -v apt-get >/dev/null 2>&1; then
+      yellow "$(t "Instalez git (lipseste)..." "Installing git (missing)...")"
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update
+      apt-get install -y git
+    else
+      red "$(t "Lipseste comanda necesara: git" "Missing required command: git")"
+      exit 1
+    fi
+  fi
+
+  if [[ -d "${install_dir}/.git" ]]; then
+    yellow "$(t "Repo-ul exista deja, fac git pull." "Repo already exists, running git pull.")"
+    (cd "${install_dir}" && git pull)
+  else
+    green "$(t "Clonez repo-ul..." "Cloning repo...")"
+    git clone "${repo_url}" "${install_dir}"
+  fi
+
+  if [[ ! -f "${install_dir}/scripts/install.sh" ]]; then
+    red "$(t "Nu gasesc scripts/install.sh in repo-ul clonat." "scripts/install.sh not found in cloned repo.")"
+    exit 1
+  fi
+
+  green "$(t "Pornesc instalarea din repo." "Starting installer from repo.")"
+  exec bash "${install_dir}/scripts/install.sh" "$@"
+}
+
 prompt_secret_or_generate() {
   local label="$1"
   local auto_gen="$2"
@@ -701,6 +752,7 @@ EOF
 
 main() {
   select_language
+  bootstrap_repo_if_missing "$@"
   check_prereq
   ensure_dirs
   local mode
