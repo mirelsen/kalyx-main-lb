@@ -604,13 +604,15 @@ write_env_file_main() {
   local heartbeat_url="${12}"
   local main_lb_revoke_url="${13}"
   local idle_timeout="${14}"
-  local ffmpeg_bin="${15}"
-  local ffmpeg_output_root="${16}"
-  local stream_source_tpl="${17}"
-  local stream_http_port="${18}"
-  local stream_https_port="${19}"
-  local public_domain="${20}"
-  local ssl_enabled="${21}"
+  local heartbeat_interval="${15}"
+  local heartbeat_timeout="${16}"
+  local ffmpeg_bin="${17}"
+  local ffmpeg_output_root="${18}"
+  local stream_source_tpl="${19}"
+  local stream_http_port="${20}"
+  local stream_https_port="${21}"
+  local public_domain="${22}"
+  local ssl_enabled="${23}"
 
   cat >"${ENV_FILE}" <<EOF
 DEPLOY_MODE=main
@@ -632,6 +634,8 @@ LB_ID=${lb_id}
 MAIN_HEARTBEAT_URL=${heartbeat_url}
 MAIN_LB_REVOKE_URL=${main_lb_revoke_url}
 LB_IDLE_TIMEOUT_SEC=${idle_timeout}
+LB_HEARTBEAT_INTERVAL_SEC=${heartbeat_interval}
+LB_HEARTBEAT_TIMEOUT_SEC=${heartbeat_timeout}
 FFMPEG_BIN=${ffmpeg_bin}
 FFMPEG_OUTPUT_ROOT=${ffmpeg_output_root}
 STREAM_SOURCE_TEMPLATE=${stream_source_tpl}
@@ -653,13 +657,15 @@ write_env_file_lb() {
   local lb_id="$8"
   local heartbeat_url="$9"
   local idle_timeout="${10}"
-  local ffmpeg_bin="${11}"
-  local ffmpeg_output_root="${12}"
-  local stream_source_tpl="${13}"
-  local stream_http_port="${14}"
-  local stream_https_port="${15}"
-  local public_domain="${16}"
-  local ssl_enabled="${17}"
+  local heartbeat_interval="${11}"
+  local heartbeat_timeout="${12}"
+  local ffmpeg_bin="${13}"
+  local ffmpeg_output_root="${14}"
+  local stream_source_tpl="${15}"
+  local stream_http_port="${16}"
+  local stream_https_port="${17}"
+  local public_domain="${18}"
+  local ssl_enabled="${19}"
 
   cat >"${ENV_FILE}" <<EOF
 DEPLOY_MODE=lb
@@ -681,6 +687,8 @@ LB_ID=${lb_id}
 MAIN_HEARTBEAT_URL=${heartbeat_url}
 MAIN_LB_REVOKE_URL=
 LB_IDLE_TIMEOUT_SEC=${idle_timeout}
+LB_HEARTBEAT_INTERVAL_SEC=${heartbeat_interval}
+LB_HEARTBEAT_TIMEOUT_SEC=${heartbeat_timeout}
 FFMPEG_BIN=${ffmpeg_bin}
 FFMPEG_OUTPUT_ROOT=${ffmpeg_output_root}
 STREAM_SOURCE_TEMPLATE=${stream_source_tpl}
@@ -751,6 +759,8 @@ main() {
       fi
     fi
     idle_timeout="$(prompt_default "LB_IDLE_TIMEOUT_SEC" "90")"
+    heartbeat_interval="$(prompt_default "LB_HEARTBEAT_INTERVAL_SEC" "2")"
+    heartbeat_timeout="$(prompt_default "LB_HEARTBEAT_TIMEOUT_SEC" "5")"
     ffmpeg_bin="$(prompt_default "FFMPEG_BIN" "ffmpeg")"
     ffmpeg_output_root="$(prompt_default "FFMPEG_OUTPUT_ROOT" "/tmp/kalyx-streams")"
     read -r -p "STREAM_SOURCE_TEMPLATE ($(t "ex:" "e.g.") udp://source/{stream_id}) []: " stream_source_tpl
@@ -759,7 +769,7 @@ main() {
       "${app_env}" "${app_port}" "${db_password}" "${enc_key}" "${jwt_sign_key}" \
       "${internal_api_token}" "${admin_username}" "${admin_password}" "${lb_node_name}" \
       "${lb_public_ip}" "${lb_id}" "${heartbeat_url}" "${main_lb_revoke_url}" \
-      "${idle_timeout}" "${ffmpeg_bin}" "${ffmpeg_output_root}" "${stream_source_tpl}" \
+      "${idle_timeout}" "${heartbeat_interval}" "${heartbeat_timeout}" "${ffmpeg_bin}" "${ffmpeg_output_root}" "${stream_source_tpl}" \
       "${stream_http_port}" "${stream_https_port}" "${public_domain}" "${ssl_enabled}"
 
     render_main_nginx_conf "${public_domain}" "n"
@@ -805,6 +815,8 @@ main() {
       fi
     fi
     idle_timeout="$(prompt_default "LB_IDLE_TIMEOUT_SEC" "90")"
+    heartbeat_interval="$(prompt_default "LB_HEARTBEAT_INTERVAL_SEC" "2")"
+    heartbeat_timeout="$(prompt_default "LB_HEARTBEAT_TIMEOUT_SEC" "5")"
     ffmpeg_bin="$(prompt_default "FFMPEG_BIN" "ffmpeg")"
     ffmpeg_output_root="$(prompt_default "FFMPEG_OUTPUT_ROOT" "/tmp/kalyx-streams")"
     read -r -p "STREAM_SOURCE_TEMPLATE ($(t "ex:" "e.g.") udp://source/{stream_id}) []: " stream_source_tpl
@@ -812,7 +824,7 @@ main() {
     write_env_file_lb \
       "${app_env}" "${app_port}" "${redis_addr}" "${jwt_sign_key}" "${internal_api_token}" \
       "${lb_node_name}" "${lb_public_ip}" "${lb_id}" "${heartbeat_url}" "${idle_timeout}" \
-      "${ffmpeg_bin}" "${ffmpeg_output_root}" "${stream_source_tpl}" \
+      "${heartbeat_interval}" "${heartbeat_timeout}" "${ffmpeg_bin}" "${ffmpeg_output_root}" "${stream_source_tpl}" \
       "${stream_http_port}" "${stream_https_port}" "${public_domain}" "${ssl_enabled}"
 
     render_lb_nginx_conf "${public_domain}" "n"

@@ -71,5 +71,12 @@ export async function apiDelete<T>(path: string): Promise<T> {
     const text = await resp.text();
     throw new Error(text || `DELETE ${path} failed`);
   }
+  if (resp.status === 204) {
+    return {} as T;
+  }
+  const contentType = resp.headers.get("content-type") ?? "";
+  if (!contentType.includes("application/json")) {
+    return {} as T;
+  }
   return (await resp.json()) as T;
 }

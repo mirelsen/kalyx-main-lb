@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
-import { apiGet, apiPost } from "../lib/api";
+import { apiDelete, apiGet, apiPost } from "../lib/api";
 
 type Node = {
   id: string;
@@ -26,6 +26,7 @@ export default function NodesPage() {
   const [items, setItems] = useState<Node[]>([]);
   const [error, setError] = useState("");
   const [busyServerID, setBusyServerID] = useState("");
+  const [busyDeleteServerID, setBusyDeleteServerID] = useState("");
   const [showAddLB, setShowAddLB] = useState(false);
   const [lbHost, setLBHost] = useState("");
   const [lbSSHPort, setLBSSHPort] = useState(22);
@@ -134,6 +135,22 @@ export default function NodesPage() {
     }
   };
 
+  const onDeleteLB = async (serverID: string, serverName: string) => {
+    if (!serverID.startsWith("lb:")) return;
+    const ok = window.confirm(`Delete LB "${serverName}" from MAIN?\n\nThis removes it from the servers list (database).`);
+    if (!ok) return;
+    try {
+      setBusyDeleteServerID(serverID);
+      await apiDelete(`/api/admin/servers/${encodeURIComponent(serverID)}`);
+      const resp = await apiGet<{ items: Node[] }>("/api/admin/servers");
+      setItems(resp.items ?? []);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to delete LB");
+    } finally {
+      setBusyDeleteServerID("");
+    }
+  };
+
   return (
     <>
       <PageHeader
@@ -192,6 +209,15 @@ export default function NodesPage() {
                     >
                       Update
                     </button>
+                    {node.role === "LB" ? (
+                      <button
+                        className="btn btn-danger"
+                        onClick={() => void onDeleteLB(node.id, node.name)}
+                        disabled={busyDeleteServerID === node.id}
+                      >
+                        Delete
+                      </button>
+                    ) : null}
                   </td>
                 </tr>
               ))}

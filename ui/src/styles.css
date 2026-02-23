@@ -238,6 +238,11 @@ select {
   background: #1a2740;
 }
 
+.btn-danger {
+  border-color: #c95c5c;
+  background: #4a1f1f;
+}
+
 .status {
   border-radius: 999px;
   padding: 4px 8px;

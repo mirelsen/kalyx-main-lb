@@ -83,3 +83,14 @@ ORDER BY id DESC
 	}
 	return out, rows.Err()
 }
+
+func (r *Repository) DeleteLBNodeByID(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return fmt.Errorf("invalid lb node id")
+	}
+	_, err := r.db.ExecContext(ctx, `DELETE FROM lb_nodes WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete lb node: %w", err)
+	}
+	return nil
+}

@@ -100,6 +100,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/servers/ffmpeg/update", s.authMiddleware(http.HandlerFunc(s.handleAdminServerFFmpegUpdate)))
 	s.mux.Handle("/api/admin/servers/provision-lb", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLB)))
 	s.mux.Handle("/api/admin/servers/provision-lb/", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLBByID)))
+	s.mux.Handle("/api/admin/servers/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerByID)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/ip-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPool)))
@@ -481,6 +482,11 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	mainCPUPercent := calculateCPUPercent(mainCores)
 	mainRAMUsed, mainRAMTotal := readMemInfoMB()
 	mainDiskUsed, mainDiskTotal := readDiskInfoGB("/")
+	timeoutSec := s.cfg.LBHeartbeatTimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = 5
+	}
+	now := time.Now().UTC()
 	mainSlotsTotal := s.cfg.MainSlotsTotal
 	if mainSlotsTotal <= 0 {
 		mainSlotsTotal = capacity.SlotsTotal
@@ -501,7 +507,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			Role:            "MAIN",
 			DNS:             mainDNS,
 			PublicIP:        mainIP,
-			Status:          "ACTIVE",
+			Status:          "ONLINE",
 			CPUCores:        mainCores,
 			CPUPercent:      fmt.Sprintf("%.1f%%", mainCPUPercent),
 			RAMUsedMB:       mainRAMUsed,
@@ -536,13 +542,25 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		if slotsFree < 0 {
 			slotsFree = 0
 		}
+		effectiveStatus := "OFFLINE"
+		if strings.TrimSpace(n.LastHeartbeatAt) != "" {
+			if t, err := time.Parse(time.RFC3339, n.LastHeartbeatAt); err == nil {
+				if now.Sub(t) <= time.Duration(timeoutSec)*time.Second {
+					effectiveStatus = "ONLINE"
+				}
+			}
+		}
+		// Respect explicit OFFLINE when node reports it.
+		if strings.ToUpper(strings.TrimSpace(n.Status)) == "OFFLINE" {
+			effectiveStatus = "OFFLINE"
+		}
 		items = append(items, AdminServerItem{
 			ID:              fmt.Sprintf("lb:%d", n.ID),
 			Name:            n.Name,
 			Role:            "LB",
 			DNS:             dns,
 			PublicIP:        n.PublicIP,
-			Status:          mapNodeStatus(n.Status),
+			Status:          effectiveStatus,
 			CPUCores:        md.CPUCores,
 			CPUPercent:      md.CPUPercent,
 			RAMUsedMB:       md.RAMUsedMB,
@@ -592,6 +610,44 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		"message": "Run the command on target server to apply ffmpeg binary update.",
 		"command": command,
 	})
+}
+
+func (s *Server) handleAdminServerByID(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/servers/"), "/")
+	if id == "" {
+		http.Error(w, "missing server id", http.StatusBadRequest)
+		return
+	}
+	if id == "main" {
+		http.Error(w, "main server cannot be deleted", http.StatusBadRequest)
+		return
+	}
+	if !strings.HasPrefix(id, "lb:") {
+		http.Error(w, "unsupported server id", http.StatusBadRequest)
+		return
+	}
+	raw := strings.TrimPrefix(id, "lb:")
+	lbID, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || lbID <= 0 {
+		http.Error(w, "invalid lb id", http.StatusBadRequest)
+		return
+	}
+
+	if err := s.repo.DeleteLBNodeByID(r.Context(), lbID); err != nil {
+		http.Error(w, "failed to delete lb node", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleAdminProvisionLB(w http.ResponseWriter, r *http.Request) {

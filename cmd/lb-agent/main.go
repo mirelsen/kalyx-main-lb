@@ -158,10 +158,19 @@ func main() {
 		}
 	}()
 
-	heartbeatTicker := time.NewTicker(15 * time.Second)
+	interval := time.Duration(cfg.LBHeartbeatIntervalSec) * time.Second
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	heartbeatTicker := time.NewTicker(interval)
 	defer heartbeatTicker.Stop()
 	cleanupTicker := time.NewTicker(10 * time.Second)
 	defer cleanupTicker.Stop()
+
+	// Send first heartbeat immediately for fast ONLINE detection.
+	if err := sendHeartbeat(httpClient, cfg, authz); err != nil {
+		log.Printf("lb-agent initial heartbeat failed: %v", err)
+	}
 
 	for {
 		select {
