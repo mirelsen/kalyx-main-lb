@@ -375,6 +375,19 @@ select {
   color: #ffd37a;
 }
 
+.sort-arrow {
+  margin-left: 4px;
+  border: 1px solid #2a3858;
+  background: #111a2d;
+  color: #d7def3;
+  border-radius: 4px;
+  width: 22px;
+  height: 20px;
+  line-height: 16px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
 @media (max-width: 860px) {
   .top-nav {
     gap: 10px;

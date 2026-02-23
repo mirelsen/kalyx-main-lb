@@ -18,6 +18,7 @@ type IPPoolEntry = { state: string };
 type ServerItem = { id: string; name: string; role: string; status: string; public_ip: string; last_heartbeat_at?: string };
 type MetricCard = { label: string; value: string; hint?: string; to: string };
 type OverviewTab = "expiring" | "expired" | "trial" | "restreaming";
+type SortDirection = "asc" | "desc";
 
 export default function DashboardPage() {
   const navigate = useNavigate();
@@ -26,6 +27,7 @@ export default function DashboardPage() {
   const [servers, setServers] = useState<ServerItem[]>([]);
   const [error, setError] = useState("");
   const [overviewTab, setOverviewTab] = useState<OverviewTab>("expiring");
+  const [expirationSort, setExpirationSort] = useState<SortDirection>("asc");
   const role = getRole();
 
   useEffect(() => {
@@ -85,30 +87,36 @@ export default function DashboardPage() {
   const overviewRows = useMemo(() => {
     const now = Date.now();
     const in72h = now + 72 * 60 * 60 * 1000;
+    let filtered: Line[];
     if (overviewTab === "expired") {
-      return lines.filter((line) => {
+      filtered = lines.filter((line) => {
         if (line.status === "EXPIRED") return true;
         if (!line.expires_at) return false;
         return new Date(line.expires_at).getTime() < now;
       });
-    }
-    if (overviewTab === "trial") {
-      return lines.filter((line) => {
+    } else if (overviewTab === "trial") {
+      filtered = lines.filter((line) => {
         if (!line.created_at || !line.expires_at) return false;
         const created = new Date(line.created_at).getTime();
         const expires = new Date(line.expires_at).getTime();
         return expires > now && expires - created <= 24 * 60 * 60 * 1000;
       });
+    } else if (overviewTab === "restreaming") {
+      filtered = [];
+    } else {
+      filtered = lines.filter((line) => {
+        if (!line.expires_at) return false;
+        const expires = new Date(line.expires_at).getTime();
+        return expires >= now && expires <= in72h && line.status === "ACTIVE";
+      });
     }
-    if (overviewTab === "restreaming") {
-      return [];
-    }
-    return lines.filter((line) => {
-      if (!line.expires_at) return false;
-      const expires = new Date(line.expires_at).getTime();
-      return expires >= now && expires <= in72h && line.status === "ACTIVE";
+
+    return [...filtered].sort((a, b) => {
+      const left = a.expires_at ? new Date(a.expires_at).getTime() : Number.POSITIVE_INFINITY;
+      const right = b.expires_at ? new Date(b.expires_at).getTime() : Number.POSITIVE_INFINITY;
+      return expirationSort === "asc" ? left - right : right - left;
     });
-  }, [lines, overviewTab]);
+  }, [lines, overviewTab, expirationSort]);
 
   const tabItems: Array<{ id: OverviewTab; label: string }> = [
     { id: "expiring", label: "Expiring Lines" },
@@ -238,7 +246,27 @@ export default function DashboardPage() {
                   <th>Status</th>
                   <th>Notes</th>
                   <th>Username</th>
-                  <th>Expiration</th>
+                  <th>
+                    Expiration{" "}
+                    <button
+                      type="button"
+                      className="sort-arrow"
+                      onClick={() => setExpirationSort("asc")}
+                      aria-label="Sort expiration ascending"
+                      title="Sort ascending"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className="sort-arrow"
+                      onClick={() => setExpirationSort("desc")}
+                      aria-label="Sort expiration descending"
+                      title="Sort descending"
+                    >
+                      ↓
+                    </button>
+                  </th>
                   <th>Reseller</th>
                   <th>Action</th>
                 </tr>
