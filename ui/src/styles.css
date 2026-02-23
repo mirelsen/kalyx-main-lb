@@ -312,6 +312,32 @@ select {
   flex-wrap: wrap;
 }
 
+.field {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.field > span {
+  color: #9bb0d4;
+  font-size: 12px;
+}
+
+.field input,
+.field select {
+  min-width: 180px;
+}
+
+.field .checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  background: #0c1423;
+}
+
 .error-text {
   margin: 0;
   color: #ff9f9f;

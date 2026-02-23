@@ -239,30 +239,48 @@ export default function NodesPage() {
         <section className="card">
           <h2>Add LB</h2>
           <div className="inline-form">
-            <input placeholder="LB host or IP" value={lbHost} onChange={(e) => setLBHost(e.target.value)} />
-            <input
-              type="number"
-              min={1}
-              max={65535}
-              value={lbSSHPort}
-              onChange={(e) => setLBSSHPort(Number(e.target.value) || 22)}
-            />
-            <input
-              type="number"
-              min={0}
-              max={65535}
-              placeholder="new SSH port (optional)"
-              value={lbNewSSHPort || ""}
-              onChange={(e) => setLBNewSSHPort(Number(e.target.value) || 0)}
-            />
-            <input
-              type="password"
-              placeholder="root password (one-time)"
-              value={lbRootPassword}
-              onChange={(e) => setLBRootPassword(e.target.value)}
-            />
-            <input placeholder="LB node name (optional)" value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} />
-            <input placeholder="LB public IP (optional)" value={lbPublicIP} onChange={(e) => setLBPublicIP(e.target.value)} />
+            <label className="field">
+              <span>LB Host / IP</span>
+              <input placeholder="213.136.82.117" value={lbHost} onChange={(e) => setLBHost(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>SSH Port (current)</span>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={lbSSHPort}
+                onChange={(e) => setLBSSHPort(Number(e.target.value) || 22)}
+              />
+            </label>
+            <label className="field">
+              <span>New SSH Port (optional)</span>
+              <input
+                type="number"
+                min={0}
+                max={65535}
+                value={lbNewSSHPort || ""}
+                onChange={(e) => setLBNewSSHPort(Number(e.target.value) || 0)}
+                placeholder="e.g. 2222"
+              />
+            </label>
+            <label className="field">
+              <span>Root Password (one-time)</span>
+              <input
+                type="password"
+                placeholder="********"
+                value={lbRootPassword}
+                onChange={(e) => setLBRootPassword(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span>LB Node Name (optional)</span>
+              <input placeholder="lb-1" value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>LB Public IP (optional)</span>
+              <input placeholder="213.136.82.117" value={lbPublicIP} onChange={(e) => setLBPublicIP(e.target.value)} />
+            </label>
             <button className="btn btn-primary" onClick={() => void onProvisionLB()}>
               Start Install
             </button>

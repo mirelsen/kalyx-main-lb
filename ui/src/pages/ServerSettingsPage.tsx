@@ -115,40 +115,53 @@ export default function ServerSettingsPage() {
         ) : null}
 
         <div className="inline-form">
-          <input
-            placeholder="PUBLIC_DOMAIN (DNS)"
-            value={publicDomain}
-            onChange={(e) => setPublicDomain(e.target.value)}
-          />
-          <input
-            placeholder="STREAM_HTTP_PORT"
-            value={streamHTTPPort}
-            onChange={(e) => setStreamHTTPPort(e.target.value)}
-            style={{ width: 140 }}
-          />
-          <input
-            placeholder="STREAM_HTTPS_PORT"
-            value={streamHTTPSPort}
-            onChange={(e) => setStreamHTTPSPort(e.target.value)}
-            style={{ width: 140 }}
-          />
+          <label className="field">
+            <span>DNS (PUBLIC_DOMAIN)</span>
+            <input value={publicDomain} onChange={(e) => setPublicDomain(e.target.value)} placeholder="kalyx.click" />
+          </label>
+
+          <label className="field">
+            <span>Streaming HTTP Port (STREAM_HTTP_PORT)</span>
+            <input value={streamHTTPPort} onChange={(e) => setStreamHTTPPort(e.target.value)} placeholder="80" style={{ width: 140 }} />
+          </label>
+
+          <label className="field">
+            <span>Streaming HTTPS Port (STREAM_HTTPS_PORT)</span>
+            <input value={streamHTTPSPort} onChange={(e) => setStreamHTTPSPort(e.target.value)} placeholder="443" style={{ width: 140 }} />
+          </label>
+
           {isMain ? (
             <>
-              <input placeholder="UI_PORT" value={uiPort} onChange={(e) => setUIPort(e.target.value)} style={{ width: 120 }} />
-              <input
-                placeholder="UI_WHITELIST (comma separated IP/CIDR; empty=allow all)"
-                value={uiWhitelist}
-                onChange={(e) => setUIWhitelist(e.target.value)}
-              />
+              <label className="field">
+                <span>UI/Admin Port (UI_PORT)</span>
+                <input value={uiPort} onChange={(e) => setUIPort(e.target.value)} placeholder="8443" style={{ width: 120 }} />
+              </label>
+
+              <label className="field" style={{ minWidth: 320 }}>
+                <span>UI Whitelist (UI_WHITELIST)</span>
+                <input
+                  value={uiWhitelist}
+                  onChange={(e) => setUIWhitelist(e.target.value)}
+                  placeholder="1.2.3.4,10.0.0.0/8 (empty = allow all)"
+                />
+              </label>
             </>
           ) : null}
-          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <input type="checkbox" checked={enableSSL} onChange={(e) => setEnableSSL(e.target.checked)} />
-            SSL
+
+          <label className="field">
+            <span>SSL (ENABLE_SSL)</span>
+            <span className="checkbox-row">
+              <input type="checkbox" checked={enableSSL} onChange={(e) => setEnableSSL(e.target.checked)} />
+              Enabled
+            </span>
           </label>
-          <button className="btn btn-primary" type="button" onClick={() => void onGenerateCommand()}>
-            Generate Apply Command
-          </button>
+
+          <label className="field">
+            <span>Apply</span>
+            <button className="btn btn-primary" type="button" onClick={() => void onGenerateCommand()}>
+              Generate Apply Command
+            </button>
+          </label>
         </div>
 
         {command ? (
