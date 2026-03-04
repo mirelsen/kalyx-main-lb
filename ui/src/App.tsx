@@ -14,6 +14,7 @@ import NotFoundPage from "./pages/NotFoundPage";
 import RevocationsPage from "./pages/RevocationsPage";
 import ServerSettingsPage from "./pages/ServerSettingsPage";
 import StreamsPage from "./pages/StreamsPage";
+import UserEditPage from "./pages/UserEditPage";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const location = useLocation();
@@ -40,6 +41,7 @@ function ProtectedApp() {
         <Route path="/streams" element={<StreamsPage />} />
         <Route path="/catalog/:type" element={<CatalogPage />} />
         <Route path="/lines" element={<LinesPage />} />
+        <Route path="/lines/:id/edit" element={<UserEditPage />} />
         <Route
           path="/infrastructure/dns-pool"
           element={

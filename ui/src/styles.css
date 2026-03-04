@@ -483,6 +483,50 @@ select {
   filter: brightness(1.1);
 }
 
+.action-menu-wrap {
+  position: relative;
+}
+
+.action-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  min-width: 190px;
+  background: #18243a;
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  padding: 6px;
+  display: grid;
+  gap: 4px;
+}
+
+.action-menu-item {
+  text-align: left;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #d7def3;
+  padding: 8px 10px;
+  cursor: pointer;
+  transition: filter 0.12s ease, transform 0.08s ease, background-color 0.12s ease;
+}
+
+.action-menu-item:hover {
+  background: #213252;
+  filter: brightness(1.05);
+}
+
+.action-menu-item:active {
+  transform: translateY(1px) scale(0.995);
+  filter: brightness(1.1);
+}
+
+.action-menu-item.danger {
+  color: #ffb0b0;
+}
+
 @media (max-width: 860px) {
   .top-nav {
     gap: 10px;

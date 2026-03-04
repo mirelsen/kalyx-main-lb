@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
@@ -15,6 +16,7 @@ type Line = {
 };
 
 export default function LinesPage() {
+  const navigate = useNavigate();
   const role = getRole();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
@@ -26,10 +28,7 @@ export default function LinesPage() {
   const [newPassword, setNewPassword] = useState("");
   const [newMaxConnections, setNewMaxConnections] = useState(1);
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
-  const [editLineId, setEditLineId] = useState<number | null>(null);
-  const [editStatus, setEditStatus] = useState("ACTIVE");
-  const [editMaxConnections, setEditMaxConnections] = useState(1);
-  const [editExpiresAt, setEditExpiresAt] = useState("");
+  const [openActionId, setOpenActionId] = useState<number | null>(null);
 
   async function loadLines() {
     try {
@@ -90,35 +89,6 @@ export default function LinesPage() {
     }
   };
 
-  const startEdit = (line: Line) => {
-    setEditLineId(line.id);
-    setEditStatus(line.status);
-    setEditMaxConnections(line.max_connections);
-    setEditExpiresAt(line.expires_at ? line.expires_at.slice(0, 10) : "");
-  };
-
-  const onSaveEdit = async () => {
-    if (!editLineId) return;
-    try {
-      setBusy(true);
-      setError("");
-      const payload: Record<string, unknown> = {
-        status: editStatus,
-        max_connections: editMaxConnections
-      };
-      if (editExpiresAt) {
-        payload.expires_at = `${editExpiresAt}T00:00:00Z`;
-      }
-      await apiPatch(`/api/lines/${editLineId}`, payload);
-      setEditLineId(null);
-      await loadLines();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update line");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const onExtendOneMonth = async (lineId: number) => {
     try {
       setBusy(true);
@@ -144,20 +114,44 @@ export default function LinesPage() {
     }
   };
 
+  const callFutureAction = async (label: string, path: string, payload?: unknown) => {
+    try {
+      await apiPost(path, payload ?? {});
+      alert(`${label} queued.`);
+      await loadLines();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Request failed";
+      if (msg.includes("404")) {
+        alert(`${label}: endpoint not implemented yet (${path})`);
+        return;
+      }
+      alert(`${label} failed: ${msg}`);
+    }
+  };
+
+  const onAddConnection = async (line: Line) => {
+    try {
+      await apiPatch(`/api/lines/${line.id}`, { max_connections: Math.max(1, line.max_connections + 1) });
+      await loadLines();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to add connection");
+    }
+  };
+
   return (
     <>
       <PageHeader
-        title="Lines"
+        title="Users"
         rightSlot={
           <button className="btn btn-primary" type="button" onClick={() => setShowCreate((old) => !old)}>
-            {showCreate ? "Close Create" : "+ New Line"}
+            {showCreate ? "Close Create" : "+ New User"}
           </button>
         }
       />
       {error ? <p className="error-text">{error}</p> : null}
       {showCreate ? (
         <section className="card">
-          <h2>Create Line</h2>
+          <h2>Create User</h2>
           <form className="inline-form" onSubmit={onCreateLine}>
             <input
               placeholder="Username"
@@ -212,7 +206,7 @@ export default function LinesPage() {
               <th>Expires At</th>
               <th>Max Connections</th>
               <th>Owner</th>
-              <th>Actions</th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody>
@@ -225,22 +219,118 @@ export default function LinesPage() {
                 <td>{line.expires_at ?? "-"}</td>
                 <td>{line.max_connections}</td>
                 <td>{line.owner_reseller_id}</td>
-                <td className="actions">
-                  <button className="btn btn-secondary" onClick={() => startEdit(line)}>
-                    Edit
+                <td className="action-menu-wrap">
+                  <button className="btn btn-secondary" onClick={() => setOpenActionId((old) => (old === line.id ? null : line.id))}>
+                    Action
                   </button>
-                  <button
-                    className="btn btn-secondary"
-                    onClick={() => void onExtendOneMonth(line.id)}
-                    disabled={busy}
-                  >
-                    Extend +1m
-                  </button>
-                  <button className="btn btn-secondary" onClick={() => void onShowPassword(line.id)}>
+                  {openActionId === line.id ? (
+                    <div className="action-menu">
+                      <button
+                        className="action-menu-item"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          navigate(`/lines/${line.id}/edit`);
+                        }}
+                      >
+                        Edit User
+                      </button>
+                      <button
+                        className="action-menu-item"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          void onExtendOneMonth(line.id);
+                        }}
+                        disabled={busy}
+                      >
+                        Extend user
+                      </button>
+                      <button
+                        className="action-menu-item"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          void onAddConnection(line);
+                        }}
+                      >
+                        Add connections
+                      </button>
+                      <button
+                        className="action-menu-item"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          void callFutureAction("Download playlist", `/api/lines/${line.id}/playlist`);
+                        }}
+                      >
+                        Download playlist
+                      </button>
+                      <button
+                        className="action-menu-item"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          void callFutureAction("Kill connection", `/api/lines/${line.id}/connections/kill`);
+                        }}
+                      >
+                        Kill connection
+                      </button>
+                      <button
+                        className="action-menu-item"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          void callFutureAction("Ban user", `/api/lines/${line.id}/ban`);
+                        }}
+                      >
+                        Ban user
+                      </button>
+                      <button
+                        className="action-menu-item"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          void onDisable(line.id);
+                        }}
+                        disabled={busy}
+                      >
+                        Disable user
+                      </button>
+                      <button
+                        className="action-menu-item"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          void callFutureAction("Unlock ISP", `/api/lines/${line.id}/isp/unlock`);
+                        }}
+                      >
+                        Unlock ISP
+                      </button>
+                      <button
+                        className="action-menu-item"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          void callFutureAction("Reset ISP", `/api/lines/${line.id}/isp/reset`);
+                        }}
+                      >
+                        Reset ISP
+                      </button>
+                      <button
+                        className="action-menu-item"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          void callFutureAction("User statistic", `/api/lines/${line.id}/stats`);
+                        }}
+                      >
+                        User statistic
+                      </button>
+                      <button
+                        className="action-menu-item danger"
+                        onClick={() => {
+                          setOpenActionId(null);
+                          void onDisable(line.id);
+                        }}
+                        disabled={busy}
+                      >
+                        Delete user
+                      </button>
+                    </div>
+                  ) : null}
+                  <button className="btn btn-secondary" onClick={() => void onShowPassword(line.id)} style={{ marginLeft: 6 }}>
                     Show Password
-                  </button>
-                  <button className="btn btn-secondary" onClick={() => void onDisable(line.id)} disabled={busy}>
-                    Disable
                   </button>
                 </td>
               </tr>
@@ -248,35 +338,6 @@ export default function LinesPage() {
           </tbody>
         </table>
       </section>
-      {editLineId ? (
-        <section className="card">
-          <h2>Edit Line #{editLineId}</h2>
-          <div className="inline-form">
-            <select value={editStatus} onChange={(e) => setEditStatus(e.target.value)}>
-              <option value="ACTIVE">ACTIVE</option>
-              <option value="SUSPENDED">SUSPENDED</option>
-              <option value="EXPIRED">EXPIRED</option>
-            </select>
-            <input
-              type="number"
-              min={1}
-              value={editMaxConnections}
-              onChange={(e) => setEditMaxConnections(Number(e.target.value))}
-            />
-            <input
-              type="date"
-              value={editExpiresAt}
-              onChange={(e) => setEditExpiresAt(e.target.value)}
-            />
-            <button className="btn btn-primary" onClick={() => void onSaveEdit()} disabled={busy}>
-              Save
-            </button>
-            <button className="btn btn-secondary" onClick={() => setEditLineId(null)}>
-              Cancel
-            </button>
-          </div>
-        </section>
-      ) : null}
     </>
   );
 }
