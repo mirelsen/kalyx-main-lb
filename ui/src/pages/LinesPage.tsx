@@ -33,26 +33,30 @@ export default function LinesPage() {
   const [newPassword, setNewPassword] = useState("");
   const [newMaxConnections, setNewMaxConnections] = useState(1);
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
-  const [newNeverExpires, setNewNeverExpires] = useState(true);
+  const [newNeverExpires, setNewNeverExpires] = useState(false);
   const [newExpiresAt, setNewExpiresAt] = useState("");
   const [openActionId, setOpenActionId] = useState<number | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
   const [extendPeriod, setExtendPeriod] = useState("1m");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
 
+  const randomFromCharset = (length: number, chars: string) => {
+    let out = "";
+    for (let i = 0; i < length; i += 1) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return out;
+  };
+
   const generateUsername = () => {
-    const stamp = Date.now().toString(36);
-    const rand = Math.random().toString(36).slice(2, 7);
-    return `user_${stamp}_${rand}`;
+    const first = randomFromCharset(1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    const rest = randomFromCharset(13, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789");
+    return `${first}${rest}`;
   };
 
   const generatePassword = () => {
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
-    let out = "";
-    for (let i = 0; i < 14; i += 1) {
-      out += chars[Math.floor(Math.random() * chars.length)];
-    }
-    return out;
+    return randomFromCharset(16, chars);
   };
 
   async function loadLines() {
@@ -123,7 +127,7 @@ export default function LinesPage() {
       setNewPassword(password);
       setNewMaxConnections(1);
       setNewOwnerResellerID(0);
-      setNewNeverExpires(true);
+      setNewNeverExpires(false);
       setNewExpiresAt("");
       await loadLines();
     } catch (err) {
