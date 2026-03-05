@@ -196,3 +196,18 @@
   - investigat consum CPU ridicat și identificat proces malware (`.16`)
   - documentat și aplicat pași de cleanup persistență cron + fișiere temporare
   - curățat artefacte `ld.so.preload` care afectau networking/docker
+- UI Users (acțiuni + editare dedicată):
+  - înlocuit acțiunile inline cu meniu `Action` pe fiecare user
+  - adăugat pagină dedicată `User Edit` (`/lines/{id}/edit`)
+  - conectat acțiuni existente și fallback explicit pentru endpoint-uri încă neimplementate
+- UI Extend User:
+  - `Action -> Extend user` deschide modal cu perioade: `1 Day`, `1/3/6/12 Month`
+  - după `Extend`, modalul se închide automat, fără mesaje suplimentare
+- UI Password UX:
+  - `Show Password` în lista de users folosește popup dedicat (nu `alert`)
+  - `Show Password` adăugat și în pagina `User Edit`
+  - popup-ul de parolă are butoane `Copy` + `OK`
+- Dashboard Users Overview:
+  - butonul `Edit` trimite direct la userul selectat (`/lines/{id}/edit`), nu la lista generală
+- Standardizare documentare push:
+  - fiecare push este documentat în repo, în `Done.md`, cu bullets clare despre ce s-a schimbat
