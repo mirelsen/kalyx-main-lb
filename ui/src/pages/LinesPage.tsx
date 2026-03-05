@@ -33,10 +33,27 @@ export default function LinesPage() {
   const [newPassword, setNewPassword] = useState("");
   const [newMaxConnections, setNewMaxConnections] = useState(1);
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
+  const [newNeverExpires, setNewNeverExpires] = useState(true);
+  const [newExpiresAt, setNewExpiresAt] = useState("");
   const [openActionId, setOpenActionId] = useState<number | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
   const [extendPeriod, setExtendPeriod] = useState("1m");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
+
+  const generateUsername = () => {
+    const stamp = Date.now().toString(36);
+    const rand = Math.random().toString(36).slice(2, 7);
+    return `user_${stamp}_${rand}`;
+  };
+
+  const generatePassword = () => {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
+    let out = "";
+    for (let i = 0; i < 14; i += 1) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return out;
+  };
 
   async function loadLines() {
     try {
@@ -86,24 +103,28 @@ export default function LinesPage() {
 
   const onCreateLine = async (event: FormEvent) => {
     event.preventDefault();
-    if (!newUsername.trim() || !newPassword.trim()) {
-      setError("Username and password are required.");
-      return;
+    const username = newUsername.trim() || generateUsername();
+    const password = newPassword.trim() || generatePassword();
+    const payload: Record<string, unknown> = {
+      owner_reseller_id: newOwnerResellerID,
+      username,
+      password,
+      max_connections: newMaxConnections
+    };
+    if (!newNeverExpires && newExpiresAt) {
+      payload.expires_at = `${newExpiresAt}T00:00:00Z`;
     }
     try {
       setBusy(true);
       setError("");
-      await apiPost("/api/lines", {
-        owner_reseller_id: newOwnerResellerID,
-        username: newUsername.trim(),
-        password: newPassword,
-        max_connections: newMaxConnections
-      });
+      await apiPost("/api/lines", payload);
       setShowCreate(false);
-      setNewUsername("");
-      setNewPassword("");
+      setNewUsername(username);
+      setNewPassword(password);
       setNewMaxConnections(1);
       setNewOwnerResellerID(0);
+      setNewNeverExpires(true);
+      setNewExpiresAt("");
       await loadLines();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create line");
@@ -219,30 +240,58 @@ export default function LinesPage() {
         <section className="card">
           <h2>Create User</h2>
           <form className="inline-form" onSubmit={onCreateLine}>
-            <input
-              placeholder="Username"
-              value={newUsername}
-              onChange={(e) => setNewUsername(e.target.value)}
-            />
-            <input
-              placeholder="Password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-            />
-            <input
-              type="number"
-              min={1}
-              value={newMaxConnections}
-              onChange={(e) => setNewMaxConnections(Number(e.target.value))}
-            />
-            {role === "ADMIN" ? (
+            <label className="field">
+              <span>Username</span>
+              <input
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+                placeholder="auto-generate if blank"
+              />
+            </label>
+            <label className="field">
+              <span>Password</span>
+              <input
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="auto-generate if blank"
+              />
+            </label>
+            <label className="field">
+              <span>Max Connections</span>
               <input
                 type="number"
-                min={0}
-                placeholder="Owner reseller id"
-                value={newOwnerResellerID}
-                onChange={(e) => setNewOwnerResellerID(Number(e.target.value))}
+                min={1}
+                value={newMaxConnections}
+                onChange={(e) => setNewMaxConnections(Number(e.target.value))}
               />
+            </label>
+            {role === "ADMIN" ? (
+              <label className="field">
+                <span>Owner Reseller ID</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={newOwnerResellerID}
+                  onChange={(e) => setNewOwnerResellerID(Number(e.target.value))}
+                />
+              </label>
+            ) : null}
+            <label className="field">
+              <span>Never expires</span>
+              <span className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={newNeverExpires}
+                  onChange={(e) => setNewNeverExpires(e.target.checked)}
+                />
+                Enabled
+              </span>
+            </label>
+            {!newNeverExpires ? (
+              <label className="field">
+                <span>Expiration Date</span>
+                <input type="date" value={newExpiresAt} onChange={(e) => setNewExpiresAt(e.target.value)} />
+              </label>
             ) : null}
             <button className="btn btn-primary" type="submit" disabled={busy}>
               Create
