@@ -154,13 +154,27 @@ export default function LinesPage() {
   };
 
   const onDisable = async (lineId: number) => {
-    if (!window.confirm("Disable this line?")) return;
+    if (!window.confirm("Disable this user?")) return;
+    try {
+      setBusy(true);
+      await apiPatch(`/api/lines/${lineId}`, { status: "SUSPENDED" });
+      await loadLines();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to disable line");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDeletePermanent = async (lineId: number) => {
+    if (!window.confirm("Delete this user permanently from database?")) return;
+    if (!window.confirm("Confirm again: this action is irreversible. Continue?")) return;
     try {
       setBusy(true);
       await apiDelete(`/api/lines/${lineId}`);
       await loadLines();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to disable line");
+      setError(err instanceof Error ? err.message : "Failed to delete user");
     } finally {
       setBusy(false);
     }
@@ -373,7 +387,7 @@ export default function LinesPage() {
                         className="action-menu-item danger"
                         onClick={() => {
                           setOpenActionId(null);
-                          void onDisable(line.id);
+                          void onDeletePermanent(line.id);
                         }}
                         disabled={busy}
                       >

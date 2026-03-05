@@ -196,6 +196,14 @@ WHERE id = $1
 	return err
 }
 
+func (r *Repository) DeleteLine(ctx context.Context, lineID int64) error {
+	_, err := r.db.ExecContext(ctx, `
+DELETE FROM lines
+WHERE id = $1
+`, lineID)
+	return err
+}
+
 func (r *Repository) GetLineOwner(ctx context.Context, lineID int64) (int64, error) {
 	var owner int64
 	err := r.db.QueryRowContext(ctx, `SELECT owner_reseller_id FROM lines WHERE id = $1`, lineID).Scan(&owner)

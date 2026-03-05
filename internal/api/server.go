@@ -1302,13 +1302,22 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		if err := s.repo.DisableLine(r.Context(), lineID); err != nil {
-			http.Error(w, "failed to disable line", http.StatusInternalServerError)
+		if err := s.repo.DeleteLine(r.Context(), lineID); err != nil {
+			http.Error(w, "failed to delete line", http.StatusInternalServerError)
 			return
 		}
+		_ = s.repo.InsertAudit(
+			r.Context(),
+			user.ID,
+			"DELETE_LINE",
+			"line",
+			lineID,
+			clientIP(r),
+			r.UserAgent(),
+		)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"line_id": lineID,
-			"message": "line disabled",
+			"message": "line deleted",
 		})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
