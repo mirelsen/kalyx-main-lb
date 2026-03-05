@@ -12,6 +12,11 @@ type Line = {
   max_connections: number;
 };
 
+type PasswordDialog = {
+  username: string;
+  password: string;
+};
+
 export default function UserEditPage() {
   const params = useParams();
   const navigate = useNavigate();
@@ -23,6 +28,7 @@ export default function UserEditPage() {
   const [status, setStatus] = useState("ACTIVE");
   const [maxConnections, setMaxConnections] = useState(1);
   const [expiresAt, setExpiresAt] = useState("");
+  const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -77,6 +83,30 @@ export default function UserEditPage() {
     }
   };
 
+  const onShowPassword = async () => {
+    if (!line) return;
+    try {
+      const resp = await apiGet<{ password: string }>(`/api/lines/${line.id}/password`);
+      setPasswordDialog({
+        username: line.username,
+        password: resp.password
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to read password");
+    }
+  };
+
+  const closePasswordDialog = () => setPasswordDialog(null);
+
+  const copyPassword = async () => {
+    if (!passwordDialog) return;
+    try {
+      await navigator.clipboard.writeText(passwordDialog.password);
+    } catch {
+      // Silent fallback, no popup messages.
+    }
+  };
+
   return (
     <>
       <PageHeader title={line ? `Edit User: ${line.username}` : "Edit User"} />
@@ -112,6 +142,9 @@ export default function UserEditPage() {
             </label>
 
             <div className="actions" style={{ alignSelf: "end" }}>
+              <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword()} disabled={busy}>
+                Show Password
+              </button>
               <button className="btn btn-primary" type="submit" disabled={busy}>
                 Save
               </button>
@@ -122,6 +155,26 @@ export default function UserEditPage() {
           </form>
         ) : null}
       </section>
+      {passwordDialog ? (
+        <div className="modal-overlay" onClick={closePasswordDialog}>
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Password for user : {passwordDialog.username}</h3>
+            </div>
+            <div className="modal-body">
+              <div className="secret-box">{passwordDialog.password}</div>
+            </div>
+            <div className="actions">
+              <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>
+                Copy
+              </button>
+              <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>
+                OK
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
     </>
   );
 }

@@ -285,7 +285,7 @@ export default function DashboardPage() {
                     </td>
                     <td>{line.owner_reseller_id}</td>
                     <td className="actions">
-                      <button className="btn btn-secondary" onClick={() => navigate("/lines")} type="button">
+                      <button className="btn btn-secondary" onClick={() => navigate(`/lines/${line.id}/edit`)} type="button">
                         Edit
                       </button>
                     </td>

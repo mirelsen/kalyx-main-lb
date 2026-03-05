@@ -527,6 +527,63 @@ select {
   color: #ffb0b0;
 }
 
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(5, 10, 18, 0.58);
+  display: grid;
+  place-items: center;
+  padding: 14px;
+}
+
+.modal-card {
+  width: min(560px, 100%);
+  border: 1px solid #3a4b67;
+  border-radius: 8px;
+  background: #121b2d;
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.4);
+}
+
+.modal-card-small {
+  width: min(460px, 100%);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #2a3858;
+}
+
+.modal-header h3 {
+  margin: 0;
+  font-size: 15px;
+  color: #e4eeff;
+}
+
+.modal-body {
+  padding: 14px;
+}
+
+.modal-card .actions {
+  justify-content: flex-end;
+  padding: 0 14px 14px;
+}
+
+.secret-box {
+  width: 100%;
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  background: #0c1423;
+  color: #e4eeff;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+
 @media (max-width: 860px) {
   .top-nav {
     gap: 10px;

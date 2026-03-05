@@ -15,6 +15,11 @@ type Line = {
   max_connections: number;
 };
 
+type PasswordDialog = {
+  username: string;
+  password: string;
+};
+
 export default function LinesPage() {
   const navigate = useNavigate();
   const role = getRole();
@@ -29,6 +34,9 @@ export default function LinesPage() {
   const [newMaxConnections, setNewMaxConnections] = useState(1);
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
   const [openActionId, setOpenActionId] = useState<number | null>(null);
+  const [extendLine, setExtendLine] = useState<Line | null>(null);
+  const [extendPeriod, setExtendPeriod] = useState("1m");
+  const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
 
   async function loadLines() {
     try {
@@ -55,9 +63,24 @@ export default function LinesPage() {
   const onShowPassword = async (lineId: number) => {
     try {
       const resp = await apiGet<{ password: string }>(`/api/lines/${lineId}/password`);
-      alert(`Password: ${resp.password}`);
+      const line = items.find((x) => x.id === lineId);
+      setPasswordDialog({
+        username: line?.username ?? `#${lineId}`,
+        password: resp.password
+      });
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to read password");
+    }
+  };
+
+  const closePasswordDialog = () => setPasswordDialog(null);
+
+  const copyPassword = async () => {
+    if (!passwordDialog) return;
+    try {
+      await navigator.clipboard.writeText(passwordDialog.password);
+    } catch {
+      // Keep silent by request; fallback with no extra message.
     }
   };
 
@@ -89,16 +112,45 @@ export default function LinesPage() {
     }
   };
 
-  const onExtendOneMonth = async (lineId: number) => {
+  const onExtendLine = async (lineId: number, period: string) => {
+    const payload: { months: number; test_24h: boolean } = { months: 1, test_24h: false };
+    if (period === "1d") {
+      payload.months = 0;
+      payload.test_24h = true;
+    } else if (period === "3m") {
+      payload.months = 3;
+    } else if (period === "6m") {
+      payload.months = 6;
+    } else if (period === "12m") {
+      payload.months = 12;
+    }
     try {
       setBusy(true);
-      await apiPost(`/api/lines/${lineId}/extend`, { months: 1, test_24h: false });
+      await apiPost(`/api/lines/${lineId}/extend`, payload);
       await loadLines();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to extend line");
     } finally {
       setBusy(false);
     }
+  };
+
+  const openExtendModal = (line: Line) => {
+    setExtendLine(line);
+    setExtendPeriod("1m");
+  };
+
+  const closeExtendModal = () => {
+    if (busy) return;
+    setExtendLine(null);
+  };
+
+  const onConfirmExtend = async () => {
+    if (!extendLine) return;
+    const lineId = extendLine.id;
+    const period = extendPeriod;
+    setExtendLine(null);
+    await onExtendLine(lineId, period);
   };
 
   const onDisable = async (lineId: number) => {
@@ -238,7 +290,7 @@ export default function LinesPage() {
                         className="action-menu-item"
                         onClick={() => {
                           setOpenActionId(null);
-                          void onExtendOneMonth(line.id);
+                          openExtendModal(line);
                         }}
                         disabled={busy}
                       >
@@ -338,6 +390,55 @@ export default function LinesPage() {
           </tbody>
         </table>
       </section>
+      {extendLine ? (
+        <div className="modal-overlay" onClick={closeExtendModal}>
+          <section className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Extend subscription for user : {extendLine.username}</h3>
+              <button className="btn btn-secondary" type="button" onClick={closeExtendModal} disabled={busy}>
+                x
+              </button>
+            </div>
+            <div className="modal-body">
+              <label className="field">
+                <span>Select Period :</span>
+                <select value={extendPeriod} onChange={(e) => setExtendPeriod(e.target.value)}>
+                  <option value="1d">1 Day</option>
+                  <option value="1m">1 Month</option>
+                  <option value="3m">3 Month</option>
+                  <option value="6m">6 Month</option>
+                  <option value="12m">12 Month</option>
+                </select>
+              </label>
+            </div>
+            <div className="actions">
+              <button className="btn btn-primary" type="button" onClick={() => void onConfirmExtend()} disabled={busy}>
+                Extend
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+      {passwordDialog ? (
+        <div className="modal-overlay" onClick={closePasswordDialog}>
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Password for user : {passwordDialog.username}</h3>
+            </div>
+            <div className="modal-body">
+              <div className="secret-box">{passwordDialog.password}</div>
+            </div>
+            <div className="actions">
+              <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>
+                Copy
+              </button>
+              <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>
+                OK
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
     </>
   );
 }
