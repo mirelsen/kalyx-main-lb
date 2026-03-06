@@ -1665,9 +1665,9 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, e
 	netplanIPs := extractIPv4sFromNetplan(netplanOut)
 
 	// DHCP-only nodes may not have static addresses in netplan; read current runtime IPv4s too.
-	runtimeCmd := "bash -lc 'ip -o -4 addr show scope global 2>/dev/null | awk \"{print $4}\"'"
+	runtimeCmd := "bash -lc 'ip -o -4 addr show scope global 2>/dev/null'"
 	runtimeOut, runtimeErr := s.runLBSSH(ctx, lbID, runtimeCmd, 15*time.Second)
-	runtimeIPs := extractIPv4sFromNetplan(runtimeOut)
+	runtimeIPs := extractIPv4sFromIPAddrOutput(runtimeOut)
 
 	merged := mergeUniqueSortedIPv4(netplanIPs, runtimeIPs)
 	if len(merged) > 0 {
@@ -1687,19 +1687,21 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, e
 
 func discoverIPsFromNetplanLocal() ([]string, error) {
 	netplanIPs := []string{}
-	if raw, err := os.ReadFile("/etc/netplan/00-installer-config.yaml"); err == nil {
+	if raw, err := os.ReadFile("/host-etc-netplan/00-installer-config.yaml"); err == nil {
+		netplanIPs = extractIPv4sFromNetplan(string(raw))
+	} else if raw, err := os.ReadFile("/etc/netplan/00-installer-config.yaml"); err == nil {
 		netplanIPs = extractIPv4sFromNetplan(string(raw))
 	} else {
-		cmd := exec.Command("bash", "-lc", "f=$(ls /etc/netplan/*.yaml 2>/dev/null | head -n1); [ -n \"$f\" ] && cat \"$f\" || true")
+		cmd := exec.Command("bash", "-lc", "f=$(ls /host-etc-netplan/*.yaml /etc/netplan/*.yaml 2>/dev/null | head -n1); [ -n \"$f\" ] && cat \"$f\" || true")
 		if out, cmdErr := cmd.Output(); cmdErr == nil {
 			netplanIPs = extractIPv4sFromNetplan(string(out))
 		}
 	}
 
-	cmdRuntime := exec.Command("bash", "-lc", "ip -o -4 addr show scope global 2>/dev/null | awk '{print $4}'")
+	cmdRuntime := exec.Command("bash", "-lc", "ip -o -4 addr show scope global 2>/dev/null")
 	runtimeIPs := []string{}
 	if runtimeOut, runtimeErr := cmdRuntime.Output(); runtimeErr == nil {
-		runtimeIPs = extractIPv4sFromNetplan(string(runtimeOut))
+		runtimeIPs = extractIPv4sFromIPAddrOutput(string(runtimeOut))
 	}
 
 	merged := mergeUniqueSortedIPv4(netplanIPs, runtimeIPs)
@@ -1710,16 +1712,38 @@ func discoverIPsFromNetplanLocal() ([]string, error) {
 }
 
 func extractIPv4sFromNetplan(raw string) []string {
-	re := regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?\b`)
+	// Keep only CIDR-form addresses from netplan (e.g. 1.2.3.4/24) to avoid
+	// importing gateway/DNS/broadcast values.
+	re := regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})/\d{1,2}\b`)
 	all := re.FindAllString(raw, -1)
 	seen := map[string]bool{}
 	out := []string{}
 	for _, item := range all {
-		ip := strings.TrimSpace(item)
-		if strings.Contains(ip, "/") {
-			ip = strings.TrimSpace(strings.SplitN(ip, "/", 2)[0])
-		}
+		ip := strings.TrimSpace(strings.SplitN(item, "/", 2)[0])
 		if !isValidIPv4(ip) || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		out = append(out, ip)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func extractIPv4sFromIPAddrOutput(raw string) []string {
+	// Example line:
+	// 2: eth0    inet 203.0.113.10/24 brd 203.0.113.255 scope global eth0
+	lineRe := regexp.MustCompile(`(?m)^\d+:\s+([^\s:]+)\s+inet\s+((?:\d{1,3}\.){3}\d{1,3})/\d{1,2}\b`)
+	matches := lineRe.FindAllStringSubmatch(raw, -1)
+	seen := map[string]bool{}
+	out := []string{}
+	for _, m := range matches {
+		if len(m) < 3 {
+			continue
+		}
+		iface := strings.TrimSpace(m[1])
+		ip := strings.TrimSpace(m[2])
+		if !isPublicFacingInterface(iface) || !isValidIPv4(ip) || seen[ip] {
 			continue
 		}
 		seen[ip] = true
@@ -1777,6 +1801,26 @@ func ensureStringSlice(in []string) []string {
 		return []string{}
 	}
 	return in
+}
+
+func isPublicFacingInterface(iface string) bool {
+	v := strings.ToLower(strings.TrimSpace(iface))
+	switch {
+	case v == "":
+		return false
+	case strings.HasPrefix(v, "lo"),
+		strings.HasPrefix(v, "docker"),
+		strings.HasPrefix(v, "br-"),
+		strings.HasPrefix(v, "veth"),
+		strings.HasPrefix(v, "tun"),
+		strings.HasPrefix(v, "tap"),
+		strings.HasPrefix(v, "cni"),
+		strings.HasPrefix(v, "flannel"),
+		strings.HasPrefix(v, "kube"):
+		return false
+	default:
+		return true
+	}
 }
 
 func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
