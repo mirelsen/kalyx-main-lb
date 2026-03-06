@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
@@ -32,10 +32,6 @@ export default function IPPoolPage() {
   const [busy, setBusy] = useState(false);
   const [discoverBusy, setDiscoverBusy] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
-  const [newLabel, setNewLabel] = useState("");
-  const [newIP, setNewIP] = useState("");
-  const [newPort, setNewPort] = useState(80);
-  const [newWeight, setNewWeight] = useState(1);
 
   async function loadEntries() {
     try {
@@ -78,7 +74,7 @@ export default function IPPoolPage() {
       filtered
         .filter((entry) => !entry.lb_node_id)
         .slice()
-        .sort((a, b) => a.ip.localeCompare(b.ip) || a.port - b.port || a.label.localeCompare(b.label)),
+        .sort((a, b) => a.ip.localeCompare(b.ip) || a.label.localeCompare(b.label)),
     [filtered]
   );
   const lbPool = useMemo(
@@ -86,33 +82,9 @@ export default function IPPoolPage() {
       filtered
         .filter((entry) => !!entry.lb_node_id)
         .slice()
-        .sort((a, b) => a.ip.localeCompare(b.ip) || a.port - b.port || a.label.localeCompare(b.label)),
+        .sort((a, b) => a.ip.localeCompare(b.ip) || a.label.localeCompare(b.label)),
     [filtered]
   );
-
-  const onCreate = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!newLabel.trim() || !newIP.trim()) return;
-    try {
-      setBusy(true);
-      await apiPost("/api/admin/ip-pool", {
-        label: newLabel.trim(),
-        ip: newIP.trim(),
-        port: newPort,
-        weight: newWeight,
-        state: "ACTIVE"
-      });
-      setNewLabel("");
-      setNewIP("");
-      setNewPort(80);
-      setNewWeight(1);
-      await loadEntries();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create entry");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const onCycleState = async (entry: Entry) => {
     const states = ["ACTIVE", "DRAIN", "COOLDOWN", "DISABLED"];
@@ -135,8 +107,6 @@ export default function IPPoolPage() {
       setError("");
       await apiPost("/api/admin/ip-pool/import-system", {
         server_id: serverID,
-        port: newPort > 0 ? newPort : 80,
-        weight: newWeight > 0 ? newWeight : 1,
         state: "ACTIVE"
       });
       await Promise.all([loadEntries(), loadSystemIPs()]);
@@ -147,54 +117,9 @@ export default function IPPoolPage() {
     }
   };
 
-  const onAddTestEntries = async () => {
-    const demoIPs = ["198.51.100.11", "198.51.100.12", "198.51.100.13", "198.51.100.14"];
-    const stamp = Date.now().toString().slice(-5);
-    try {
-      setBusy(true);
-      setError("");
-      const results = await Promise.allSettled(
-        demoIPs.map((ip, index) =>
-          apiPost("/api/admin/ip-pool", {
-            label: `main-demo-${stamp}-${index + 1}`,
-            ip,
-            port: 80,
-            weight: index + 1,
-            state: "ACTIVE"
-          })
-        )
-      );
-      const created = results.filter((r) => r.status === "fulfilled").length;
-      if (created === 0) {
-        setError("Nu s-a putut adauga niciun IP demo (posibil duplicate).");
-      }
-      await loadEntries();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add demo IP entries");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <>
-      <PageHeader
-        title="IP Pool"
-        rightSlot={
-          <form className="inline-form" onSubmit={onCreate}>
-            <input placeholder="Label" value={newLabel} onChange={(e) => setNewLabel(e.target.value)} />
-            <input placeholder="IP" value={newIP} onChange={(e) => setNewIP(e.target.value)} />
-            <input type="number" value={newPort} onChange={(e) => setNewPort(Number(e.target.value))} />
-            <input type="number" value={newWeight} onChange={(e) => setNewWeight(Number(e.target.value))} />
-            <button className="btn btn-primary" type="submit" disabled={busy}>
-              + Add Entry
-            </button>
-            <button className="btn btn-secondary" type="button" onClick={() => void onAddTestEntries()} disabled={busy || importBusy || discoverBusy}>
-              + Add Demo IPs
-            </button>
-          </form>
-        }
-      />
+      <PageHeader title="IP Pool" />
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
         <input placeholder="Search label/IP..." value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -283,12 +208,11 @@ export default function IPPoolPage() {
           <table className="table">
             <thead>
               <tr>
-                <th colSpan={7}>MAIN Pool</th>
+                <th colSpan={6}>MAIN Pool</th>
               </tr>
               <tr>
                 <th>Label</th>
                 <th>IP</th>
-                <th>Port</th>
                 <th>State</th>
                 <th>Weight</th>
                 <th>Node</th>
@@ -301,7 +225,6 @@ export default function IPPoolPage() {
                   <tr key={entry.id}>
                     <td>{entry.label}</td>
                     <td>{entry.ip}</td>
-                    <td>{entry.port}</td>
                     <td>
                       <StatusBadge value={entry.state} />
                     </td>
@@ -319,7 +242,7 @@ export default function IPPoolPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={7} className="muted-row">
+                  <td colSpan={6} className="muted-row">
                     No MAIN pool entries found.
                   </td>
                 </tr>
@@ -332,12 +255,11 @@ export default function IPPoolPage() {
           <table className="table">
             <thead>
               <tr>
-                <th colSpan={7}>LB Pool</th>
+                <th colSpan={6}>LB Pool</th>
               </tr>
               <tr>
                 <th>Label</th>
                 <th>IP</th>
-                <th>Port</th>
                 <th>State</th>
                 <th>Weight</th>
                 <th>Node</th>
@@ -350,7 +272,6 @@ export default function IPPoolPage() {
                   <tr key={entry.id}>
                     <td>{entry.label}</td>
                     <td>{entry.ip}</td>
-                    <td>{entry.port}</td>
                     <td>
                       <StatusBadge value={entry.state} />
                     </td>
@@ -368,7 +289,7 @@ export default function IPPoolPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={7} className="muted-row">
+                  <td colSpan={6} className="muted-row">
                     No LB pool entries found.
                   </td>
                 </tr>
