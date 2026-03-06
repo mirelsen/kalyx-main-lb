@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
 import { apiGet } from "../lib/api";
+import { formatDateTimeUniversal } from "../lib/datetime";
 
 type Line = {
   id: number;
@@ -69,7 +70,7 @@ export default function ConnectionsPage() {
                   </td>
                   <td>{line.max_connections}</td>
                   <td>{line.owner_reseller_id}</td>
-                  <td>{line.expires_at ?? "-"}</td>
+                  <td>{formatDateTimeUniversal(line.expires_at)}</td>
                 </tr>
               ))}
               {activeItems.length === 0 ? (

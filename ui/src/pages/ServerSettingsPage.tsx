@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import { apiGet, apiPost } from "../lib/api";
+import { formatDateTimeUniversal, formatLogTime } from "../lib/datetime";
 
 type MainSettings = {
   public_domain: string;
@@ -17,6 +18,10 @@ type LBItem = {
   name: string;
   public_ip: string;
   ssh_port: number;
+  stream_http_port: string;
+  stream_https_port: string;
+  public_domain: string;
+  enable_ssl: boolean;
   last_heartbeat_at?: string;
   status: string;
 };
@@ -40,7 +45,7 @@ export default function ServerSettingsPage() {
   const [lbInfo, setLBInfo] = useState<LBItem | null>(null);
 
   const appendExecLog = (line: string) => {
-    const stamp = new Date().toLocaleTimeString();
+    const stamp = formatLogTime();
     setExecLogs((prev) => [...prev, `[${stamp}] ${line}`]);
   };
 
@@ -68,12 +73,10 @@ export default function ServerSettingsPage() {
         const found = (lbs.items ?? []).find((x) => x.id === serverID) ?? null;
         setLBInfo(found);
 
-        // For now, LB settings are taken from current MAIN env defaults; user can override.
-        // If you later want per-LB values, we can extend LB agent/env storage.
-        setPublicDomain("");
-        setEnableSSL(true);
-        setStreamHTTPPort("80");
-        setStreamHTTPSPort("443");
+        setPublicDomain(found?.public_domain ?? "");
+        setEnableSSL(Boolean(found?.enable_ssl));
+        setStreamHTTPPort(found?.stream_http_port ?? "80");
+        setStreamHTTPSPort(found?.stream_https_port ?? "443");
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : "Failed to load settings");
@@ -155,7 +158,8 @@ export default function ServerSettingsPage() {
       <section className="card">
         {!isMain && lbInfo ? (
           <p className="page-note">
-            Status: {lbInfo.status} | Public IP: {lbInfo.public_ip || "-"} | SSH Port: {lbInfo.ssh_port || 22}
+            Status: {lbInfo.status} | Public IP: {lbInfo.public_ip || "-"} | SSH Port: {lbInfo.ssh_port || 22} | Last heartbeat:{" "}
+            {formatDateTimeUniversal(lbInfo.last_heartbeat_at)}
           </p>
         ) : null}
 

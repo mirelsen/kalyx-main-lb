@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -142,6 +143,28 @@ func (r *Repository) DeleteLBNodeByID(ctx context.Context, id int64) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM lb_nodes WHERE id = $1`, id)
 	if err != nil {
 		return fmt.Errorf("delete lb node: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) MergeLBNodeMetadataByID(ctx context.Context, id int64, patch map[string]any) error {
+	if id <= 0 {
+		return fmt.Errorf("invalid lb node id")
+	}
+	if len(patch) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(patch)
+	if err != nil {
+		return fmt.Errorf("marshal lb metadata patch: %w", err)
+	}
+	_, err = r.db.ExecContext(ctx, `
+UPDATE lb_nodes
+SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+WHERE id = $1
+`, id, string(b))
+	if err != nil {
+		return fmt.Errorf("merge lb node metadata: %w", err)
 	}
 	return nil
 }

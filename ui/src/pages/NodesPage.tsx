@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
 import { apiDelete, apiGet, apiPost } from "../lib/api";
+import { formatDateTimeUniversal, formatLogTime } from "../lib/datetime";
+import type { CSSProperties } from "react";
 
 type Node = {
   id: string;
@@ -19,8 +21,53 @@ type Node = {
   slots_used: number;
   slots_free: number;
   slots_total: number;
+  ssh_port: number;
+  stream_http_port: string;
+  stream_https_port: string;
   last_heartbeat_at?: string;
 };
+
+type UsageRingTone = "cpu" | "ram" | "disk";
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  if (value < 0) return 0;
+  if (value > 100) return 100;
+  return value;
+}
+
+function parsePercent(raw?: string): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace("%", "").trim();
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed)) return null;
+  return clampPercent(parsed);
+}
+
+function UsageRing({
+  percent,
+  totalLabel,
+  detailLabel,
+  tone
+}: {
+  percent: number | null;
+  totalLabel: string;
+  detailLabel?: string;
+  tone: UsageRingTone;
+}) {
+  if (percent === null) return <span>-</span>;
+  const safePercent = clampPercent(percent);
+  const style = { "--ring-percent": `${safePercent}%` } as CSSProperties;
+  return (
+    <div className={`usage-indicator usage-indicator-${tone}`}>
+      <div className="usage-ring" style={style}>
+        <div className="usage-ring-inner">{Math.round(safePercent)}%</div>
+      </div>
+      <div className="usage-total">{totalLabel}</div>
+      {detailLabel ? <div className="usage-detail">{detailLabel}</div> : null}
+    </div>
+  );
+}
 
 export default function NodesPage() {
   const [items, setItems] = useState<Node[]>([]);
@@ -41,7 +88,7 @@ export default function NodesPage() {
   const [actionLogs, setActionLogs] = useState<string[]>([]);
 
   const appendActionLog = (line: string) => {
-    const stamp = new Date().toLocaleTimeString();
+    const stamp = formatLogTime();
     setActionLogs((prev) => [...prev, `[${stamp}] ${line}`]);
   };
 
@@ -218,6 +265,8 @@ export default function NodesPage() {
                 <th>RAM</th>
                 <th>Disk</th>
                 <th>Slots</th>
+                <th>Stream Ports</th>
+                <th>SSH Port</th>
                 <th>Last Heartbeat</th>
                 <th>Manage</th>
               </tr>
@@ -232,11 +281,33 @@ export default function NodesPage() {
                     <StatusBadge value={node.status} />
                   </td>
                   <td>{node.cpu_cores > 0 ? node.cpu_cores : "-"}</td>
-                  <td>{node.cpu_percent || "-"}</td>
-                  <td>{node.ram_total_mb > 0 ? `${node.ram_used_mb}/${node.ram_total_mb} MB` : "-"}</td>
-                  <td>{node.disk_total_gb > 0 ? `${node.disk_used_gb}/${node.disk_total_gb} GB` : "-"}</td>
+                  <td>
+                    <UsageRing
+                      percent={parsePercent(node.cpu_percent)}
+                      totalLabel={node.cpu_cores > 0 ? `${node.cpu_cores} cores` : "-"}
+                      tone="cpu"
+                    />
+                  </td>
+                  <td>
+                    <UsageRing
+                      percent={node.ram_total_mb > 0 ? (node.ram_used_mb / node.ram_total_mb) * 100 : null}
+                      totalLabel={node.ram_total_mb > 0 ? `${node.ram_total_mb} MB` : "-"}
+                      detailLabel={node.ram_total_mb > 0 ? `${node.ram_used_mb} used` : undefined}
+                      tone="ram"
+                    />
+                  </td>
+                  <td>
+                    <UsageRing
+                      percent={node.disk_total_gb > 0 ? (node.disk_used_gb / node.disk_total_gb) * 100 : null}
+                      totalLabel={node.disk_total_gb > 0 ? `${node.disk_total_gb} GB` : "-"}
+                      detailLabel={node.disk_total_gb > 0 ? `${node.disk_used_gb} used` : undefined}
+                      tone="disk"
+                    />
+                  </td>
                   <td>{node.slots_total > 0 ? `${node.slots_used} used / ${node.slots_free} free / ${node.slots_total}` : "-"}</td>
-                  <td>{node.last_heartbeat_at ?? "-"}</td>
+                  <td>{`${node.stream_http_port || "-"} / ${node.stream_https_port || "-"}`}</td>
+                  <td>{node.ssh_port || "-"}</td>
+                  <td>{node.last_heartbeat_at === "local" ? "local" : formatDateTimeUniversal(node.last_heartbeat_at)}</td>
                   <td className="actions">
                     <button
                       className="btn btn-secondary"

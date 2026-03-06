@@ -236,6 +236,69 @@ select {
   font-size: 14px;
 }
 
+.usage-indicator {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 84px;
+}
+
+.usage-ring {
+  --ring-percent: 0%;
+  --ring-color: #58a6ff;
+  position: relative;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: conic-gradient(var(--ring-color) var(--ring-percent), #23324f 0);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.usage-ring::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background: #121b2d;
+  box-shadow: inset 0 0 0 1px #2a3858;
+}
+
+.usage-ring-inner {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ecf4ff;
+}
+
+.usage-total {
+  font-size: 11px;
+  color: #c9d8f4;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.usage-detail {
+  font-size: 10px;
+  color: #8ea8d4;
+  line-height: 1.1;
+}
+
+.usage-indicator-cpu .usage-ring {
+  --ring-color: #6fd0ff;
+}
+
+.usage-indicator-ram .usage-ring {
+  --ring-color: #8fffbe;
+}
+
+.usage-indicator-disk .usage-ring {
+  --ring-color: #ffc676;
+}
+
 .actions {
   display: flex;
   gap: 6px;

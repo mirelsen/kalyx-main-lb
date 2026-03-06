@@ -4,6 +4,7 @@ import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
 import { apiGet } from "../lib/api";
 import { getRole } from "../lib/auth";
+import { formatDateTimeUniversal } from "../lib/datetime";
 
 type Line = {
   id: number;
@@ -15,7 +16,17 @@ type Line = {
   created_at?: string;
 };
 type IPPoolEntry = { state: string };
-type ServerItem = { id: string; name: string; role: string; status: string; public_ip: string; last_heartbeat_at?: string };
+type ServerItem = {
+  id: string;
+  name: string;
+  role: string;
+  status: string;
+  public_ip: string;
+  ssh_port?: number;
+  stream_http_port?: string;
+  stream_https_port?: string;
+  last_heartbeat_at?: string;
+};
 type MetricCard = { label: string; value: string; hint?: string; to: string };
 type OverviewTab = "expiring" | "expired" | "trial" | "restreaming";
 type SortDirection = "asc" | "desc";
@@ -136,16 +147,7 @@ export default function DashboardPage() {
   };
 
   const formatExpiration = (value?: string) => {
-    if (!value) return "-";
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return "-";
-    const dd = String(d.getDate()).padStart(2, "0");
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const yyyy = d.getFullYear();
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mi = String(d.getMinutes()).padStart(2, "0");
-    const ss = String(d.getSeconds()).padStart(2, "0");
-    return `${dd}-${mm}-${yyyy} ${hh}:${mi}:${ss}`;
+    return formatDateTimeUniversal(value);
   };
 
   const expirationChip = (line: Line) => {
@@ -187,7 +189,11 @@ export default function DashboardPage() {
                   <StatusBadge value={node.status} />
                 </div>
                 <div className="lb-card-meta">{node.public_ip}</div>
-                <div className="lb-card-meta">Last heartbeat: {node.last_heartbeat_at ?? "-"}</div>
+                <div className="lb-card-meta">
+                  Stream ports: {node.stream_http_port || "-"} / {node.stream_https_port || "-"}
+                </div>
+                <div className="lb-card-meta">SSH: {node.ssh_port || "-"}</div>
+                <div className="lb-card-meta">Last heartbeat: {formatDateTimeUniversal(node.last_heartbeat_at)}</div>
               </article>
             ))
           ) : (
