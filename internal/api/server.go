@@ -13,6 +13,7 @@ import (
 	neturl "net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -112,6 +113,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/settings/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsApply)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
+	s.mux.Handle("/api/admin/ip-pool/system-discovery", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolSystemDiscovery)))
+	s.mux.Handle("/api/admin/ip-pool/import-system", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolImportSystem)))
 	s.mux.Handle("/api/admin/ip-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPool)))
 	s.mux.Handle("/api/admin/ip-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolByID)))
 }
@@ -1003,6 +1006,154 @@ func (s *Server) handleAdminIPPool(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type SystemIPDiscoveryItem struct {
+	ServerID string   `json:"server_id"`
+	Name     string   `json:"name"`
+	Role     string   `json:"role"`
+	IPs      []string `json:"ips"`
+	Error    string   `json:"error,omitempty"`
+}
+
+func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	out := []SystemIPDiscoveryItem{}
+
+	mainIPs, mainErr := discoverIPsFromNetplanLocal()
+	mainItem := SystemIPDiscoveryItem{
+		ServerID: "main",
+		Name:     "Main Server",
+		Role:     "MAIN",
+		IPs:      mainIPs,
+	}
+	if mainErr != nil {
+		mainItem.Error = mainErr.Error()
+	}
+	out = append(out, mainItem)
+
+	nodes, err := s.repo.ListLBNodes(r.Context())
+	if err != nil {
+		http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
+		return
+	}
+	for _, n := range nodes {
+		id := fmt.Sprintf("lb:%d", n.ID)
+		ips, ipErr := s.discoverIPsFromLB(r.Context(), n.ID)
+		item := SystemIPDiscoveryItem{
+			ServerID: id,
+			Name:     n.Name,
+			Role:     "LB",
+			IPs:      ips,
+		}
+		if ipErr != nil {
+			item.Error = ipErr.Error()
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (s *Server) handleAdminIPPoolImportSystem(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ServerID string `json:"server_id"` // main | lb:<id> | all
+		Port     int    `json:"port"`
+		Weight   int    `json:"weight"`
+		State    string `json:"state"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.TrimSpace(req.ServerID)
+	if target == "" {
+		target = "all"
+	}
+	if req.Port <= 0 {
+		req.Port = 80
+	}
+	if req.Weight <= 0 {
+		req.Weight = 1
+	}
+	req.State = strings.ToUpper(strings.TrimSpace(req.State))
+	if req.State == "" {
+		req.State = "ACTIVE"
+	}
+
+	discovery, err := s.buildSystemIPDiscovery(r.Context(), target)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	existing, err := s.repo.ListIPPoolEntries(r.Context())
+	if err != nil {
+		http.Error(w, "failed to list existing ip pool entries", http.StatusInternalServerError)
+		return
+	}
+	existingKeys := map[string]bool{}
+	for _, e := range existing {
+		existingKeys[buildPoolKey(e.IP, e.LBNodeID)] = true
+	}
+
+	created := 0
+	skipped := 0
+	for _, item := range discovery {
+		var lbNodeID *int64
+		if strings.HasPrefix(item.ServerID, "lb:") {
+			parsedID, parseErr := parseLBServerID(item.ServerID)
+			if parseErr == nil {
+				lbNodeID = &parsedID
+			}
+		}
+		serverSlug := sanitizeLabelSegment(item.Name)
+		if serverSlug == "" {
+			serverSlug = strings.ReplaceAll(item.ServerID, ":", "-")
+		}
+		for _, ip := range item.IPs {
+			key := buildPoolKey(ip, lbNodeID)
+			if existingKeys[key] {
+				skipped++
+				continue
+			}
+			label := fmt.Sprintf("%s-auto-%s", serverSlug, strings.ReplaceAll(ip, ".", "-"))
+			if _, createErr := s.repo.CreateIPPoolEntry(r.Context(), storage.UpsertIPPoolInput{
+				Label:    label,
+				IP:       ip,
+				Port:     req.Port,
+				LBNodeID: lbNodeID,
+				Weight:   req.Weight,
+				State:    req.State,
+				Metadata: `{"source":"system_ip_import","mode":"netplan"}`,
+			}); createErr != nil {
+				http.Error(w, "failed to import system ip: "+createErr.Error(), http.StatusBadRequest)
+				return
+			}
+			existingKeys[key] = true
+			created++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"created": created,
+		"skipped": skipped,
+	})
+}
+
 func (s *Server) handleAdminIPPoolByID(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -1434,6 +1585,159 @@ func parseLBServerID(serverID string) (int64, error) {
 		return 0, fmt.Errorf("invalid lb server id")
 	}
 	return lbID, nil
+}
+
+func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]SystemIPDiscoveryItem, error) {
+	mode := strings.ToLower(strings.TrimSpace(target))
+	switch mode {
+	case "main":
+		ips, err := discoverIPsFromNetplanLocal()
+		item := SystemIPDiscoveryItem{
+			ServerID: "main",
+			Name:     "Main Server",
+			Role:     "MAIN",
+			IPs:      ips,
+		}
+		if err != nil {
+			item.Error = err.Error()
+		}
+		return []SystemIPDiscoveryItem{item}, nil
+	case "all":
+		items := []SystemIPDiscoveryItem{}
+		mainIPs, mainErr := discoverIPsFromNetplanLocal()
+		mainItem := SystemIPDiscoveryItem{
+			ServerID: "main",
+			Name:     "Main Server",
+			Role:     "MAIN",
+			IPs:      mainIPs,
+		}
+		if mainErr != nil {
+			mainItem.Error = mainErr.Error()
+		}
+		items = append(items, mainItem)
+		nodes, err := s.repo.ListLBNodes(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list lb nodes")
+		}
+		for _, n := range nodes {
+			ips, ipErr := s.discoverIPsFromLB(ctx, n.ID)
+			item := SystemIPDiscoveryItem{
+				ServerID: fmt.Sprintf("lb:%d", n.ID),
+				Name:     n.Name,
+				Role:     "LB",
+				IPs:      ips,
+			}
+			if ipErr != nil {
+				item.Error = ipErr.Error()
+			}
+			items = append(items, item)
+		}
+		return items, nil
+	default:
+		if !strings.HasPrefix(mode, "lb:") {
+			return nil, fmt.Errorf("invalid server_id")
+		}
+		lbID, err := parseLBServerID(mode)
+		if err != nil {
+			return nil, fmt.Errorf("invalid server_id")
+		}
+		node, err := s.repo.GetLBNodeByID(ctx, lbID)
+		if err != nil {
+			return nil, fmt.Errorf("lb node not found")
+		}
+		ips, ipErr := s.discoverIPsFromLB(ctx, lbID)
+		item := SystemIPDiscoveryItem{
+			ServerID: mode,
+			Name:     node.Name,
+			Role:     "LB",
+			IPs:      ips,
+		}
+		if ipErr != nil {
+			item.Error = ipErr.Error()
+		}
+		return []SystemIPDiscoveryItem{item}, nil
+	}
+}
+
+func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, error) {
+	cmd := "bash -lc 'if [ -f /etc/netplan/00-installer-config.yaml ]; then cat /etc/netplan/00-installer-config.yaml; else ls /etc/netplan/*.yaml 2>/dev/null | head -n1 | xargs -r cat; fi'"
+	out, err := s.runLBSSH(ctx, lbID, cmd, 20*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return extractIPv4sFromNetplan(out), nil
+}
+
+func discoverIPsFromNetplanLocal() ([]string, error) {
+	candidates := []string{
+		"/etc/netplan/00-installer-config.yaml",
+	}
+	for _, path := range candidates {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			return extractIPv4sFromNetplan(string(raw)), nil
+		}
+	}
+	cmd := exec.Command("bash", "-lc", "ls /etc/netplan/*.yaml 2>/dev/null | head -n1")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("netplan file not found")
+	}
+	path := strings.TrimSpace(string(out))
+	if path == "" {
+		return nil, fmt.Errorf("netplan file not found")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read netplan")
+	}
+	return extractIPv4sFromNetplan(string(raw)), nil
+}
+
+func extractIPv4sFromNetplan(raw string) []string {
+	re := regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?\b`)
+	all := re.FindAllString(raw, -1)
+	seen := map[string]bool{}
+	out := []string{}
+	for _, item := range all {
+		ip := strings.TrimSpace(item)
+		if strings.Contains(ip, "/") {
+			ip = strings.TrimSpace(strings.SplitN(ip, "/", 2)[0])
+		}
+		if !isValidIPv4(ip) || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		out = append(out, ip)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func isValidIPv4(ip string) bool {
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	return parsed != nil && parsed.To4() != nil
+}
+
+func sanitizeLabelSegment(v string) string {
+	raw := strings.ToLower(strings.TrimSpace(v))
+	raw = strings.ReplaceAll(raw, " ", "-")
+	raw = strings.ReplaceAll(raw, "_", "-")
+	var b strings.Builder
+	for _, ch := range raw {
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' {
+			b.WriteRune(ch)
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func buildPoolKey(ip string, lbNodeID *int64) string {
+	scope := "main"
+	if lbNodeID != nil {
+		scope = strconv.FormatInt(*lbNodeID, 10)
+	}
+	return scope + "|" + strings.TrimSpace(ip)
 }
 
 func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {

@@ -470,6 +470,49 @@ select {
   flex-wrap: wrap;
 }
 
+.row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pool-chip {
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.pool-chip-main {
+  background: #143952;
+  color: #8fd2ff;
+}
+
+.pool-chip-lb {
+  background: #2d2357;
+  color: #c6b5ff;
+}
+
+.pool-chip-total {
+  background: #2c3b17;
+  color: #d4f0a7;
+}
+
+.muted-row {
+  color: #9bb0d4;
+}
+
 .field {
   display: grid;
   gap: 6px;

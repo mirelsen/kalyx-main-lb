@@ -14,12 +14,23 @@ type Entry = {
   lb_node_id?: number;
 };
 
+type SystemIPDiscoveryItem = {
+  server_id: string;
+  name: string;
+  role: "MAIN" | "LB";
+  ips: string[];
+  error?: string;
+};
+
 export default function IPPoolPage() {
   const [items, setItems] = useState<Entry[]>([]);
+  const [systemItems, setSystemItems] = useState<SystemIPDiscoveryItem[]>([]);
   const [search, setSearch] = useState("");
   const [state, setState] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [discoverBusy, setDiscoverBusy] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
   const [newLabel, setNewLabel] = useState("");
   const [newIP, setNewIP] = useState("");
   const [newPort, setNewPort] = useState(80);
@@ -35,8 +46,21 @@ export default function IPPoolPage() {
     }
   }
 
+  async function loadSystemIPs() {
+    try {
+      setDiscoverBusy(true);
+      const resp = await apiGet<{ items: SystemIPDiscoveryItem[] }>("/api/admin/ip-pool/system-discovery");
+      setSystemItems(resp.items ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load system IPs");
+    } finally {
+      setDiscoverBusy(false);
+    }
+  }
+
   useEffect(() => {
     void loadEntries();
+    void loadSystemIPs();
   }, []);
 
   const filtered = useMemo(() => {
@@ -47,6 +71,9 @@ export default function IPPoolPage() {
       return entry.label.toLowerCase().includes(q) || entry.ip.toLowerCase().includes(q);
     });
   }, [items, search, state]);
+
+  const mainPool = useMemo(() => filtered.filter((entry) => !entry.lb_node_id), [filtered]);
+  const lbPool = useMemo(() => filtered.filter((entry) => !!entry.lb_node_id), [filtered]);
 
   const onCreate = async (event: FormEvent) => {
     event.preventDefault();
@@ -87,6 +114,53 @@ export default function IPPoolPage() {
     }
   };
 
+  const onImportFromSystem = async (serverID: string) => {
+    try {
+      setImportBusy(true);
+      setError("");
+      await apiPost("/api/admin/ip-pool/import-system", {
+        server_id: serverID,
+        port: newPort > 0 ? newPort : 80,
+        weight: newWeight > 0 ? newWeight : 1,
+        state: "ACTIVE"
+      });
+      await Promise.all([loadEntries(), loadSystemIPs()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to import system IPs");
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const onAddTestEntries = async () => {
+    const demoIPs = ["198.51.100.11", "198.51.100.12", "198.51.100.13", "198.51.100.14"];
+    const stamp = Date.now().toString().slice(-5);
+    try {
+      setBusy(true);
+      setError("");
+      const results = await Promise.allSettled(
+        demoIPs.map((ip, index) =>
+          apiPost("/api/admin/ip-pool", {
+            label: `main-demo-${stamp}-${index + 1}`,
+            ip,
+            port: 80,
+            weight: index + 1,
+            state: "ACTIVE"
+          })
+        )
+      );
+      const created = results.filter((r) => r.status === "fulfilled").length;
+      if (created === 0) {
+        setError("Nu s-a putut adauga niciun IP demo (posibil duplicate).");
+      }
+      await loadEntries();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add demo IP entries");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader
@@ -99,6 +173,9 @@ export default function IPPoolPage() {
             <input type="number" value={newWeight} onChange={(e) => setNewWeight(Number(e.target.value))} />
             <button className="btn btn-primary" type="submit" disabled={busy}>
               + Add Entry
+            </button>
+            <button className="btn btn-secondary" type="button" onClick={() => void onAddTestEntries()} disabled={busy || importBusy || discoverBusy}>
+              + Add Demo IPs
             </button>
           </form>
         }
@@ -115,41 +192,155 @@ export default function IPPoolPage() {
         </select>
       </FilterBar>
       <section className="card">
+        <div className="row-between">
+          <h3>System IP Discovery (netplan)</h3>
+          <div className="inline-actions">
+            <button className="btn btn-secondary" onClick={() => void loadSystemIPs()} disabled={discoverBusy || importBusy}>
+              Refresh
+            </button>
+            <button className="btn btn-primary" onClick={() => void onImportFromSystem("all")} disabled={discoverBusy || importBusy}>
+              Import All
+            </button>
+          </div>
+        </div>
         <table className="table">
           <thead>
             <tr>
-              <th>Label</th>
-              <th>IP</th>
-              <th>Port</th>
-              <th>State</th>
-              <th>Weight</th>
-              <th>LB Node</th>
-              <th>Actions</th>
+              <th>Server</th>
+              <th>Role</th>
+              <th>Discovered IPs</th>
+              <th>Status</th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody>
-            {filtered.map((entry) => (
-              <tr key={entry.id}>
-                <td>{entry.label}</td>
-                <td>{entry.ip}</td>
-                <td>{entry.port}</td>
-                <td>
-                  <StatusBadge value={entry.state} />
-                </td>
-                <td>{entry.weight}</td>
-                <td>{entry.lb_node_id ?? "-"}</td>
+            {systemItems.map((item) => (
+              <tr key={item.server_id}>
+                <td>{item.name}</td>
+                <td>{item.role}</td>
+                <td>{item.ips.length ? item.ips.join(", ") : "-"}</td>
+                <td>{item.error ? item.error : "ok"}</td>
                 <td className="actions">
-                  <button className="btn btn-secondary" disabled>
-                    Edit
-                  </button>
-                  <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
-                    Change State
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => void onImportFromSystem(item.server_id)}
+                    disabled={discoverBusy || importBusy || item.ips.length === 0}
+                  >
+                    Import
                   </button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+      </section>
+      <section className="card">
+        <div className="row-between">
+          <h3>IP Pools Overview</h3>
+          <div className="inline-actions">
+            <span className="pool-chip pool-chip-main">MAIN: {mainPool.length}</span>
+            <span className="pool-chip pool-chip-lb">LB: {lbPool.length}</span>
+            <span className="pool-chip pool-chip-total">TOTAL: {filtered.length}</span>
+          </div>
+        </div>
+
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th colSpan={7}>MAIN Pool</th>
+              </tr>
+              <tr>
+                <th>Label</th>
+                <th>IP</th>
+                <th>Port</th>
+                <th>State</th>
+                <th>Weight</th>
+                <th>Node</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {mainPool.length ? (
+                mainPool.map((entry) => (
+                  <tr key={entry.id}>
+                    <td>{entry.label}</td>
+                    <td>{entry.ip}</td>
+                    <td>{entry.port}</td>
+                    <td>
+                      <StatusBadge value={entry.state} />
+                    </td>
+                    <td>{entry.weight}</td>
+                    <td>MAIN</td>
+                    <td className="actions">
+                      <button className="btn btn-secondary" disabled>
+                        Edit
+                      </button>
+                      <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
+                        Change State
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={7} className="muted-row">
+                    No MAIN pool entries found.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th colSpan={7}>LB Pool</th>
+              </tr>
+              <tr>
+                <th>Label</th>
+                <th>IP</th>
+                <th>Port</th>
+                <th>State</th>
+                <th>Weight</th>
+                <th>Node</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lbPool.length ? (
+                lbPool.map((entry) => (
+                  <tr key={entry.id}>
+                    <td>{entry.label}</td>
+                    <td>{entry.ip}</td>
+                    <td>{entry.port}</td>
+                    <td>
+                      <StatusBadge value={entry.state} />
+                    </td>
+                    <td>{entry.weight}</td>
+                    <td>{entry.lb_node_id ?? "-"}</td>
+                    <td className="actions">
+                      <button className="btn btn-secondary" disabled>
+                        Edit
+                      </button>
+                      <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
+                        Change State
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={7} className="muted-row">
+                    No LB pool entries found.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </section>
     </>
   );
