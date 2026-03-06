@@ -11,6 +11,8 @@ type MainSettings = {
   stream_https_port: string;
   stream_http_enabled: boolean;
   stream_https_enabled: boolean;
+  slots_total: number;
+  bandwidth_mbps: number;
   ui_port: string;
   ui_whitelist: string;
 };
@@ -24,6 +26,11 @@ type LBItem = {
   stream_https_port: string;
   stream_http_enabled: boolean;
   stream_https_enabled: boolean;
+  slots_total: number;
+  bandwidth_mbps: number;
+  heartbeat_online: boolean;
+  offline_reason?: string;
+  last_error?: string;
   public_domain: string;
   enable_ssl: boolean;
   last_heartbeat_at?: string;
@@ -45,6 +52,8 @@ export default function ServerSettingsPage() {
   const [streamHTTPSPort, setStreamHTTPSPort] = useState("443");
   const [streamHTTPEnabled, setStreamHTTPEnabled] = useState(true);
   const [streamHTTPSEnabled, setStreamHTTPSEnabled] = useState(true);
+  const [slotsTotal, setSlotsTotal] = useState(500);
+  const [bandwidthMbps, setBandwidthMbps] = useState(1000);
   const [uiPort, setUIPort] = useState("8443");
   const [uiWhitelist, setUIWhitelist] = useState("");
 
@@ -70,6 +79,8 @@ export default function ServerSettingsPage() {
           setStreamHTTPSPort(resp.stream_https_port ?? "443");
           setStreamHTTPEnabled(resp.stream_http_enabled !== false);
           setStreamHTTPSEnabled(resp.stream_https_enabled !== false);
+          setSlotsTotal(resp.slots_total && resp.slots_total > 0 ? resp.slots_total : 5000);
+          setBandwidthMbps(resp.bandwidth_mbps && resp.bandwidth_mbps > 0 ? resp.bandwidth_mbps : 1000);
           setUIPort(resp.ui_port ?? "8443");
           setUIWhitelist(resp.ui_whitelist ?? "");
           setLBInfo(null);
@@ -87,6 +98,8 @@ export default function ServerSettingsPage() {
         setStreamHTTPSPort(found?.stream_https_port ?? "443");
         setStreamHTTPEnabled(found?.stream_http_enabled !== false);
         setStreamHTTPSEnabled(found?.stream_https_enabled !== false);
+        setSlotsTotal(found?.slots_total && found.slots_total > 0 ? found.slots_total : 500);
+        setBandwidthMbps(found?.bandwidth_mbps && found.bandwidth_mbps > 0 ? found.bandwidth_mbps : 1000);
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : "Failed to load settings");
@@ -114,6 +127,8 @@ export default function ServerSettingsPage() {
         stream_https_port: streamHTTPSPort,
         stream_http_enabled: streamHTTPEnabled,
         stream_https_enabled: streamHTTPSEnabled,
+        slots_total: slotsTotal,
+        bandwidth_mbps: bandwidthMbps,
         ui_port: isMain ? uiPort : "",
         ui_whitelist: isMain ? uiWhitelist : ""
       });
@@ -142,6 +157,8 @@ export default function ServerSettingsPage() {
           stream_https_port: streamHTTPSPort,
           stream_http_enabled: streamHTTPEnabled,
           stream_https_enabled: streamHTTPSEnabled,
+          slots_total: slotsTotal,
+          bandwidth_mbps: bandwidthMbps,
           ui_port: isMain ? uiPort : "",
           ui_whitelist: isMain ? uiWhitelist : ""
         }
@@ -174,6 +191,7 @@ export default function ServerSettingsPage() {
           <p className="page-note">
             Status: {lbInfo.status} | Public IP: {lbInfo.public_ip || "-"} | SSH Port: {lbInfo.ssh_port || 22} | Last heartbeat:{" "}
             {formatDateTimeUniversal(lbInfo.last_heartbeat_at)}
+            {!lbInfo.heartbeat_online ? ` | Offline reason: ${lbInfo.offline_reason || lbInfo.last_error || "heartbeat timeout"}` : ""}
           </p>
         ) : null}
 
@@ -210,6 +228,28 @@ export default function ServerSettingsPage() {
           {isMain ? (
             <>
               <label className="field">
+                <span>Total Slots ({isMain ? "MAIN_SLOTS_TOTAL" : "LB_SLOTS_TOTAL"})</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={slotsTotal}
+                  onChange={(e) => setSlotsTotal(Math.max(1, Number(e.target.value) || 1))}
+                  style={{ width: 140 }}
+                />
+              </label>
+
+              <label className="field">
+                <span>Bandwidth Mbps ({isMain ? "MAIN_BANDWIDTH_MBPS" : "LB_BANDWIDTH_MBPS"})</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={bandwidthMbps}
+                  onChange={(e) => setBandwidthMbps(Math.max(1, Number(e.target.value) || 1))}
+                  style={{ width: 140 }}
+                />
+              </label>
+
+              <label className="field">
                 <span>UI/Admin Port (UI_PORT)</span>
                 <input value={uiPort} onChange={(e) => setUIPort(e.target.value)} placeholder="8443" style={{ width: 120 }} />
               </label>
@@ -223,7 +263,30 @@ export default function ServerSettingsPage() {
                 />
               </label>
             </>
-          ) : null}
+          ) : (
+            <>
+              <label className="field">
+                <span>Total Slots (LB_SLOTS_TOTAL)</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={slotsTotal}
+                  onChange={(e) => setSlotsTotal(Math.max(1, Number(e.target.value) || 1))}
+                  style={{ width: 140 }}
+                />
+              </label>
+              <label className="field">
+                <span>Bandwidth Mbps (LB_BANDWIDTH_MBPS)</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={bandwidthMbps}
+                  onChange={(e) => setBandwidthMbps(Math.max(1, Number(e.target.value) || 1))}
+                  style={{ width: 140 }}
+                />
+              </label>
+            </>
+          )}
 
           <label className="field">
             <span>SSL (ENABLE_SSL)</span>

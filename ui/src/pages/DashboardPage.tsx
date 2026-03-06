@@ -33,11 +33,20 @@ type ServerItem = {
   slots_used?: number;
   slots_free?: number;
   slots_total?: number;
-  ssh_port?: number;
+  network_in_mbps?: string;
+  network_out_mbps?: string;
+  bandwidth_mbps?: number;
+  open_connections?: number;
+  users_total?: number;
+  users_online?: number;
+  users_offline?: number;
   stream_http_port?: string;
   stream_https_port?: string;
   stream_http_enabled?: boolean;
   stream_https_enabled?: boolean;
+  heartbeat_online?: boolean;
+  offline_reason?: string;
+  last_error?: string;
   last_heartbeat_at?: string;
 };
 type MetricCard = { label: string; value: string; hint?: string; to: string };
@@ -59,6 +68,13 @@ function parsePercent(raw?: string): number | null {
   return clampPercent(parsed);
 }
 
+function parseMbps(raw?: string): number | null {
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return null;
+  return clampPercent(parsed);
+}
+
 function UsageRing({
   percent,
   totalLabel,
@@ -68,7 +84,7 @@ function UsageRing({
   percent: number | null;
   totalLabel: string;
   detailLabel?: string;
-  tone: "cpu" | "ram" | "disk";
+  tone: "cpu" | "ram" | "disk" | "slots";
 }) {
   if (percent === null) return <span>-</span>;
   const safePercent = clampPercent(percent);
@@ -262,16 +278,46 @@ export default function DashboardPage() {
                     detailLabel={node.disk_total_gb && node.disk_total_gb > 0 ? `${node.disk_used_gb ?? 0} used` : undefined}
                     tone="disk"
                   />
+                  <UsageRing
+                    percent={node.slots_total && node.slots_total > 0 ? ((node.slots_used ?? 0) / node.slots_total) * 100 : null}
+                    totalLabel={node.slots_total && node.slots_total > 0 ? `${node.slots_total} slots` : "-"}
+                    detailLabel={node.slots_total && node.slots_total > 0 ? `${node.slots_used ?? 0} used` : undefined}
+                    tone="slots"
+                  />
+                  <UsageRing
+                    percent={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? ((parseMbps(node.network_in_mbps) ?? 0) / node.bandwidth_mbps) * 100 : parseMbps(node.network_in_mbps)}
+                    totalLabel={`${node.network_in_mbps ?? "0"} in`}
+                    detailLabel={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? `cap ${node.bandwidth_mbps}` : undefined}
+                    tone="cpu"
+                  />
+                  <UsageRing
+                    percent={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? ((parseMbps(node.network_out_mbps) ?? 0) / node.bandwidth_mbps) * 100 : parseMbps(node.network_out_mbps)}
+                    totalLabel={`${node.network_out_mbps ?? "0"} out`}
+                    detailLabel={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? "Mbps" : undefined}
+                    tone="disk"
+                  />
                 </div>
                 <div className="lb-card-meta">
-                  Stream ports: {node.stream_http_enabled === false ? "off" : node.stream_http_port || "-"} /{" "}
-                  {node.stream_https_enabled === false ? "off" : node.stream_https_port || "-"}
+                  <div className="stream-ports-stack">
+                    <span>HTTP: {node.stream_http_enabled === false ? "off" : node.stream_http_port || "-"}</span>
+                    <span>HTTPS: {node.stream_https_enabled === false ? "off" : node.stream_https_port || "-"}</span>
+                  </div>
                 </div>
                 <div className="lb-card-meta">
                   Slots: {node.slots_total && node.slots_total > 0 ? `${node.slots_used ?? 0} used / ${node.slots_free ?? 0} free / ${node.slots_total}` : "-"}
                 </div>
-                <div className="lb-card-meta">SSH: {node.ssh_port || "-"}</div>
-                <div className="lb-card-meta">Last heartbeat: {formatDateTimeUniversal(node.last_heartbeat_at)}</div>
+                <div className="lb-card-meta">
+                  Connections: {node.open_connections ?? 0} | Users: {node.users_online ?? 0} on / {node.users_offline ?? 0} off / {node.users_total ?? 0}
+                </div>
+                <div className="lb-card-meta">
+                  <span
+                    className={`heartbeat-icon ${node.heartbeat_online !== false ? "online" : "offline"}`}
+                    title={node.heartbeat_online !== false ? "Online heartbeat OK" : node.offline_reason || node.last_error || "Offline / heartbeat missing"}
+                  />
+                  <span style={{ marginLeft: 8 }}>
+                    {node.heartbeat_online !== false ? "online" : "offline"} {node.id === "main" ? "(local)" : ""}
+                  </span>
+                </div>
               </article>
             ))
           ) : (

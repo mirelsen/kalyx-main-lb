@@ -48,6 +48,12 @@ type LineCapacityMetrics struct {
 	SlotsTotal  int `json:"slots_total"`
 }
 
+type LineStatusCounts struct {
+	Total   int `json:"total"`
+	Online  int `json:"online"`
+	Offline int `json:"offline"`
+}
+
 func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
 }
@@ -108,6 +114,24 @@ FROM lines
 		out = append(out, ln)
 	}
 	return out, rows.Err()
+}
+
+func (r *Repository) GetLineStatusCounts(ctx context.Context) (LineStatusCounts, error) {
+	var out LineStatusCounts
+	err := r.db.QueryRowContext(ctx, `
+SELECT
+	COUNT(*)::int AS total,
+	COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS online
+FROM lines
+`).Scan(&out.Total, &out.Online)
+	if err != nil {
+		return LineStatusCounts{}, err
+	}
+	out.Offline = out.Total - out.Online
+	if out.Offline < 0 {
+		out.Offline = 0
+	}
+	return out, nil
 }
 
 func (r *Repository) CreateLine(ctx context.Context, in CreateLineInput, encKey string) (Line, string, error) {

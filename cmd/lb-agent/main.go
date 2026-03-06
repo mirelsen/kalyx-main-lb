@@ -24,6 +24,13 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+var (
+	networkSampleMu   sync.Mutex
+	networkPrevRxByte uint64
+	networkPrevTxByte uint64
+	networkPrevAt     time.Time
+)
+
 func main() {
 	cfg := config.Load()
 	log.Printf("kalyx-lb-agent started env=%s", cfg.Env)
@@ -263,6 +270,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 	}
 	ramUsedMB, ramTotalMB := readMemInfoMB()
 	diskUsedGB, diskTotalGB := readDiskInfoGB("/")
+	networkInMbps, networkOutMbps := readNetworkRatesMbps()
 
 	capacityScore := totalSlots
 	if capacityScore == 0 {
@@ -285,6 +293,13 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			"slots_total":          totalSlots,
 			"slots_used":           activeSessions,
 			"slots_free":           freeSlots,
+			"open_connections":     activeSessions,
+			"users_online":         activeSessions,
+			"users_total":          totalSlots,
+			"users_offline":        freeSlots,
+			"bandwidth_mbps":       cfg.LBBandwidthMbps,
+			"network_in_mbps":      math.Round(networkInMbps*10) / 10,
+			"network_out_mbps":     math.Round(networkOutMbps*10) / 10,
 			"stream_http_port":     strings.TrimSpace(cfg.StreamHTTPPort),
 			"stream_https_port":    strings.TrimSpace(cfg.StreamHTTPSPort),
 			"stream_http_bind":     strings.TrimSpace(cfg.StreamHTTPBind),
@@ -293,6 +308,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			"stream_https_enabled": isPublicBind(cfg.StreamHTTPSBind),
 			"public_domain":        strings.TrimSpace(cfg.PublicDomain),
 			"enable_ssl":           cfg.EnableSSL,
+			"last_error":           "",
 		},
 	}
 	body, err := json.Marshal(payload)
@@ -317,6 +333,69 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		return fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func readNetworkRatesMbps() (inMbps float64, outMbps float64) {
+	rx, tx := readNetworkIOBytes()
+	now := time.Now()
+	networkSampleMu.Lock()
+	defer networkSampleMu.Unlock()
+	if networkPrevAt.IsZero() {
+		networkPrevAt = now
+		networkPrevRxByte = rx
+		networkPrevTxByte = tx
+		return 0, 0
+	}
+	deltaSec := now.Sub(networkPrevAt).Seconds()
+	if deltaSec <= 0 {
+		return 0, 0
+	}
+	var rxDelta uint64
+	var txDelta uint64
+	if rx >= networkPrevRxByte {
+		rxDelta = rx - networkPrevRxByte
+	}
+	if tx >= networkPrevTxByte {
+		txDelta = tx - networkPrevTxByte
+	}
+	networkPrevAt = now
+	networkPrevRxByte = rx
+	networkPrevTxByte = tx
+	return (float64(rxDelta) * 8 / 1_000_000) / deltaSec, (float64(txDelta) * 8 / 1_000_000) / deltaSec
+}
+
+func readNetworkIOBytes() (rxTotal uint64, txTotal uint64) {
+	raw, err := os.ReadFile("/proc/net/dev")
+	if err != nil {
+		return 0, 0
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		item := strings.TrimSpace(line)
+		if item == "" || !strings.Contains(item, ":") {
+			continue
+		}
+		parts := strings.SplitN(item, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		iface := strings.TrimSpace(parts[0])
+		if iface == "" || iface == "lo" {
+			continue
+		}
+		fields := strings.Fields(strings.TrimSpace(parts[1]))
+		// Format: receive bytes ... transmit bytes ...
+		if len(fields) < 9 {
+			continue
+		}
+		rxBytes, errRx := strconv.ParseUint(fields[0], 10, 64)
+		txBytes, errTx := strconv.ParseUint(fields[8], 10, 64)
+		if errRx != nil || errTx != nil {
+			continue
+		}
+		rxTotal += rxBytes
+		txTotal += txBytes
+	}
+	return rxTotal, txTotal
 }
 
 func readLoadAverage1() float64 {

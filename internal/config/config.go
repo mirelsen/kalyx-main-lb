@@ -27,6 +27,8 @@ type Config struct {
 	LBIdleTimeoutSec       int
 	LBSlotsTotal           int
 	MainSlotsTotal         int
+	LBBandwidthMbps        int
+	MainBandwidthMbps      int
 	LBHeartbeatIntervalSec int
 	LBHeartbeatTimeoutSec  int
 	PublicDomain           string
@@ -64,6 +66,8 @@ func Load() Config {
 		LBIdleTimeoutSec:       getEnvInt("LB_IDLE_TIMEOUT_SEC", 90),
 		LBSlotsTotal:           getEnvInt("LB_SLOTS_TOTAL", 500),
 		MainSlotsTotal:         getEnvInt("MAIN_SLOTS_TOTAL", 5000),
+		LBBandwidthMbps:        getEnvInt("LB_BANDWIDTH_MBPS", 1000),
+		MainBandwidthMbps:      getEnvInt("MAIN_BANDWIDTH_MBPS", 1000),
 		LBHeartbeatIntervalSec: getEnvInt("LB_HEARTBEAT_INTERVAL_SEC", 2),
 		LBHeartbeatTimeoutSec:  getEnvInt("LB_HEARTBEAT_TIMEOUT_SEC", 5),
 		PublicDomain:           getEnv("PUBLIC_DOMAIN", ""),

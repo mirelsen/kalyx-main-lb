@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
 import { apiDelete, apiGet, apiPost } from "../lib/api";
-import { formatDateTimeUniversal, formatLogTime } from "../lib/datetime";
+import { formatLogTime } from "../lib/datetime";
 import type { CSSProperties } from "react";
 
 type Node = {
@@ -21,15 +21,24 @@ type Node = {
   slots_used: number;
   slots_free: number;
   slots_total: number;
-  ssh_port: number;
+  network_in_mbps?: string;
+  network_out_mbps?: string;
+  bandwidth_mbps?: number;
+  open_connections?: number;
+  users_total?: number;
+  users_online?: number;
+  users_offline?: number;
   stream_http_port: string;
   stream_https_port: string;
   stream_http_enabled?: boolean;
   stream_https_enabled?: boolean;
+  heartbeat_online?: boolean;
+  offline_reason?: string;
+  last_error?: string;
   last_heartbeat_at?: string;
 };
 
-type UsageRingTone = "cpu" | "ram" | "disk";
+type UsageRingTone = "cpu" | "ram" | "disk" | "slots";
 
 function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -42,6 +51,13 @@ function parsePercent(raw?: string): number | null {
   if (!raw) return null;
   const cleaned = raw.replace("%", "").trim();
   const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed)) return null;
+  return clampPercent(parsed);
+}
+
+function parseMbps(raw?: string): number | null {
+  if (!raw) return null;
+  const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return null;
   return clampPercent(parsed);
 }
@@ -266,9 +282,12 @@ export default function NodesPage() {
                 <th>CPU</th>
                 <th>RAM</th>
                 <th>Disk</th>
+                <th>Net In</th>
+                <th>Net Out</th>
                 <th>Slots</th>
+                <th>Connections</th>
+                <th>Users</th>
                 <th>Stream Ports</th>
-                <th>SSH Port</th>
                 <th>Last Heartbeat</th>
                 <th>Manage</th>
               </tr>
@@ -306,14 +325,49 @@ export default function NodesPage() {
                       tone="disk"
                     />
                   </td>
-                  <td>{node.slots_total > 0 ? `${node.slots_used} used / ${node.slots_free} free / ${node.slots_total}` : "-"}</td>
                   <td>
-                    {`${node.stream_http_enabled === false ? "off" : node.stream_http_port || "-"} / ${
-                      node.stream_https_enabled === false ? "off" : node.stream_https_port || "-"
-                    }`}
+                    <UsageRing
+                      percent={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? ((parseMbps(node.network_in_mbps) ?? 0) / node.bandwidth_mbps) * 100 : parseMbps(node.network_in_mbps)}
+                      totalLabel={`${node.network_in_mbps ?? "0"} Mbps`}
+                      detailLabel={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? `cap ${node.bandwidth_mbps}` : undefined}
+                      tone="cpu"
+                    />
                   </td>
-                  <td>{node.ssh_port || "-"}</td>
-                  <td>{node.last_heartbeat_at === "local" ? "local" : formatDateTimeUniversal(node.last_heartbeat_at)}</td>
+                  <td>
+                    <UsageRing
+                      percent={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? ((parseMbps(node.network_out_mbps) ?? 0) / node.bandwidth_mbps) * 100 : parseMbps(node.network_out_mbps)}
+                      totalLabel={`${node.network_out_mbps ?? "0"} Mbps`}
+                      detailLabel={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? `cap ${node.bandwidth_mbps}` : undefined}
+                      tone="disk"
+                    />
+                  </td>
+                  <td>
+                    <UsageRing
+                      percent={node.slots_total > 0 ? (node.slots_used / node.slots_total) * 100 : null}
+                      totalLabel={node.slots_total > 0 ? `${node.slots_total} total` : "-"}
+                      detailLabel={node.slots_total > 0 ? `${node.slots_used} used` : undefined}
+                      tone="slots"
+                    />
+                  </td>
+                  <td>{node.open_connections ?? node.slots_used ?? 0}</td>
+                  <td>
+                    {node.users_total && node.users_total > 0
+                      ? `${node.users_online ?? 0} on / ${node.users_offline ?? 0} off / ${node.users_total}`
+                      : "-"}
+                  </td>
+                  <td>
+                    <div className="stream-ports-stack">
+                      <span>HTTP: {node.stream_http_enabled === false ? "off" : node.stream_http_port || "-"}</span>
+                      <span>HTTPS: {node.stream_https_enabled === false ? "off" : node.stream_https_port || "-"}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <span
+                      className={`heartbeat-icon ${node.heartbeat_online !== false ? "online" : "offline"}`}
+                      title={node.heartbeat_online !== false ? "Online heartbeat OK" : node.offline_reason || node.last_error || "Offline / heartbeat missing"}
+                      aria-label={node.heartbeat_online !== false ? "online heartbeat" : "offline heartbeat"}
+                    />
+                  </td>
                   <td className="actions">
                     <button
                       className="btn btn-secondary"

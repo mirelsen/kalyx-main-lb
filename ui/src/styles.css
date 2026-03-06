@@ -178,7 +178,7 @@ a {
   margin-top: 8px;
   display: grid;
   gap: 8px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
 }
 
 .lb-card {
@@ -314,6 +314,47 @@ select {
 
 .usage-indicator-disk .usage-ring {
   --ring-color: #ffc676;
+}
+
+.usage-indicator-slots .usage-ring {
+  --ring-color: #c58dff;
+}
+
+.stream-ports-stack {
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.2;
+  color: #c8d7f2;
+}
+
+.heartbeat-icon {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid #2a3858;
+  position: relative;
+  background: #23324f;
+}
+
+.heartbeat-icon::after {
+  content: "";
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid #121b2d;
+}
+
+.heartbeat-icon.online::after {
+  background: #42d98d;
+}
+
+.heartbeat-icon.offline::after {
+  background: #ff6b6b;
 }
 
 .actions {
@@ -697,7 +738,7 @@ select {
   }
 
   .server-overview-metrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
   }
 }
 
@@ -711,7 +752,7 @@ select {
   }
 
   .server-overview-metrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
     gap: 6px;
   }
 }

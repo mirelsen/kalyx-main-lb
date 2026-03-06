@@ -32,6 +32,10 @@ type Server struct {
 	provisionMu     sync.Mutex
 	provisionJobs   map[string]*ProvisionJob
 	provisionSSHKey string
+	networkMu       sync.Mutex
+	networkPrevRx   uint64
+	networkPrevTx   uint64
+	networkPrevAt   time.Time
 }
 
 type ProvisionJob struct {
@@ -427,6 +431,9 @@ type AdminServerItem struct {
 	DNS                string `json:"dns"`
 	PublicIP           string `json:"public_ip"`
 	Status             string `json:"status"`
+	HeartbeatOnline    bool   `json:"heartbeat_online"`
+	OfflineReason      string `json:"offline_reason,omitempty"`
+	LastError          string `json:"last_error,omitempty"`
 	SSHPort            int    `json:"ssh_port"`
 	StreamHTTPPort     string `json:"stream_http_port"`
 	StreamHTTPSPort    string `json:"stream_https_port"`
@@ -441,6 +448,13 @@ type AdminServerItem struct {
 	SlotsUsed          int    `json:"slots_used"`
 	SlotsFree          int    `json:"slots_free"`
 	SlotsTotal         int    `json:"slots_total"`
+	NetworkInMbps      string `json:"network_in_mbps"`
+	NetworkOutMbps     string `json:"network_out_mbps"`
+	BandwidthMbps      int    `json:"bandwidth_mbps"`
+	OpenConnections    int    `json:"open_connections"`
+	UsersTotal         int    `json:"users_total"`
+	UsersOnline        int    `json:"users_online"`
+	UsersOffline       int    `json:"users_offline"`
 	LastHeartbeatAt    string `json:"last_heartbeat_at,omitempty"`
 }
 
@@ -470,6 +484,11 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read line capacity", http.StatusInternalServerError)
 		return
 	}
+	lineCounts, err := s.repo.GetLineStatusCounts(r.Context())
+	if err != nil {
+		http.Error(w, "failed to read line status counts", http.StatusInternalServerError)
+		return
+	}
 
 	dnsByNode := map[int64][]string{}
 	for _, d := range dnsEntries {
@@ -496,6 +515,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	mainCPUPercent := calculateCPUPercent(mainCores)
 	mainRAMUsed, mainRAMTotal := readMemInfoMB()
 	mainDiskUsed, mainDiskTotal := readDiskInfoGB("/")
+	mainNetworkIn, mainNetworkOut := s.sampleMainNetworkMbps()
 	timeoutSec := s.cfg.LBHeartbeatTimeoutSec
 	if timeoutSec <= 0 {
 		timeoutSec = 5
@@ -522,6 +542,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			DNS:                mainDNS,
 			PublicIP:           mainIP,
 			Status:             "ONLINE",
+			HeartbeatOnline:    true,
 			SSHPort:            22,
 			StreamHTTPPort:     mainSettings.StreamHTTPPort,
 			StreamHTTPSPort:    mainSettings.StreamHTTPSPort,
@@ -536,6 +557,13 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			SlotsUsed:          mainSlotsUsed,
 			SlotsFree:          mainSlotsFree,
 			SlotsTotal:         mainSlotsTotal,
+			NetworkInMbps:      fmt.Sprintf("%.1f", mainNetworkIn),
+			NetworkOutMbps:     fmt.Sprintf("%.1f", mainNetworkOut),
+			BandwidthMbps:      mainSettings.BandwidthMbps,
+			OpenConnections:    mainSlotsUsed,
+			UsersTotal:         lineCounts.Total,
+			UsersOnline:        lineCounts.Online,
+			UsersOffline:       lineCounts.Offline,
 			LastHeartbeatAt:    "local",
 		},
 	}
@@ -561,17 +589,16 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		if slotsFree < 0 {
 			slotsFree = 0
 		}
+		heartbeatOnline, offlineReason := computeHeartbeatState(now, n.LastHeartbeatAt, n.Status, timeoutSec, md.LastError)
 		effectiveStatus := "OFFLINE"
-		if strings.TrimSpace(n.LastHeartbeatAt) != "" {
-			if t, err := time.Parse(time.RFC3339, n.LastHeartbeatAt); err == nil {
-				if now.Sub(t) <= time.Duration(timeoutSec)*time.Second {
-					effectiveStatus = "ONLINE"
-				}
-			}
+		if heartbeatOnline {
+			effectiveStatus = "ONLINE"
 		}
-		// Respect explicit OFFLINE when node reports it.
-		if strings.ToUpper(strings.TrimSpace(n.Status)) == "OFFLINE" {
-			effectiveStatus = "OFFLINE"
+		usersTotal := slotsTotal
+		usersOnline := slotsUsed
+		usersOffline := usersTotal - usersOnline
+		if usersOffline < 0 {
+			usersOffline = 0
 		}
 		items = append(items, AdminServerItem{
 			ID:                 fmt.Sprintf("lb:%d", n.ID),
@@ -580,6 +607,9 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			DNS:                dns,
 			PublicIP:           n.PublicIP,
 			Status:             effectiveStatus,
+			HeartbeatOnline:    heartbeatOnline,
+			OfflineReason:      offlineReason,
+			LastError:          md.LastError,
 			SSHPort:            n.SSHPort,
 			StreamHTTPPort:     firstNonEmpty(md.StreamHTTPPort, "80"),
 			StreamHTTPSPort:    firstNonEmpty(md.StreamHTTPSPort, "443"),
@@ -594,6 +624,13 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			SlotsUsed:          slotsUsed,
 			SlotsFree:          slotsFree,
 			SlotsTotal:         slotsTotal,
+			NetworkInMbps:      fmt.Sprintf("%.1f", md.NetworkInMbps),
+			NetworkOutMbps:     fmt.Sprintf("%.1f", md.NetworkOutMbps),
+			BandwidthMbps:      firstPositive(md.BandwidthMbps, s.cfg.LBBandwidthMbps),
+			OpenConnections:    firstPositive(md.OpenConnections, slotsUsed),
+			UsersTotal:         usersTotal,
+			UsersOnline:        usersOnline,
+			UsersOffline:       usersOffline,
 			LastHeartbeatAt:    n.LastHeartbeatAt,
 		})
 	}
@@ -639,9 +676,15 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			"echo UPDATE_OK'"
 		out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 120*time.Second)
 		if err != nil {
+			_ = s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, map[string]any{
+				"last_error": strings.TrimSpace(err.Error()),
+			})
 			http.Error(w, "lb update via ssh failed: "+err.Error(), http.StatusBadGateway)
 			return
 		}
+		_ = s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, map[string]any{
+			"last_error": "",
+		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":           "applied",
 			"mode":             "ssh",
@@ -1017,6 +1060,8 @@ func (s *Server) handleAdminSettingsMain(w http.ResponseWriter, r *http.Request)
 		"stream_https_port":    strings.TrimSpace(current.StreamHTTPSPort),
 		"stream_http_enabled":  current.StreamHTTPEnabled,
 		"stream_https_enabled": current.StreamHTTPSEnabled,
+		"slots_total":          current.SlotsTotal,
+		"bandwidth_mbps":       current.BandwidthMbps,
 		"ui_port":              strings.TrimSpace(current.UIPort),
 		"ui_whitelist":         strings.TrimSpace(current.UIWhitelist),
 		"ui_external_port":     strings.TrimSpace(current.UIPort),
@@ -1053,6 +1098,11 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 		StreamHTTPSPort    string `json:"stream_https_port"`
 		StreamHTTPEnabled  bool   `json:"stream_http_enabled"`
 		StreamHTTPSEnabled bool   `json:"stream_https_enabled"`
+		SlotsTotal         int    `json:"slots_total"`
+		BandwidthMbps      int    `json:"bandwidth_mbps"`
+		HeartbeatOnline    bool   `json:"heartbeat_online"`
+		OfflineReason      string `json:"offline_reason,omitempty"`
+		LastError          string `json:"last_error,omitempty"`
 		PublicDomain       string `json:"public_domain"`
 		EnableSSL          bool   `json:"enable_ssl"`
 		LastSeen           string `json:"last_heartbeat_at,omitempty"`
@@ -1060,8 +1110,14 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 		Metadata           any    `json:"metadata,omitempty"`
 	}
 	var out []Item
+	timeoutSec := s.cfg.LBHeartbeatTimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = 5
+	}
+	now := time.Now().UTC()
 	for _, n := range nodes {
 		md := parseServerMetadata(n.Metadata)
+		heartbeatOnline, offlineReason := computeHeartbeatState(now, n.LastHeartbeatAt, n.Status, timeoutSec, md.LastError)
 		out = append(out, Item{
 			ID:                 fmt.Sprintf("lb:%d", n.ID),
 			Name:               n.Name,
@@ -1071,6 +1127,11 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 			StreamHTTPSPort:    firstNonEmpty(md.StreamHTTPSPort, "443"),
 			StreamHTTPEnabled:  firstNonNilBool(md.StreamHTTPEnabled, true),
 			StreamHTTPSEnabled: firstNonNilBool(md.StreamHTTPSEnabled, true),
+			SlotsTotal:         firstPositive(md.SlotsTotal, n.CapacityScore),
+			BandwidthMbps:      firstPositive(md.BandwidthMbps, s.cfg.LBBandwidthMbps),
+			HeartbeatOnline:    heartbeatOnline,
+			OfflineReason:      offlineReason,
+			LastError:          md.LastError,
 			PublicDomain:       md.PublicDomain,
 			EnableSSL:          md.EnableSSL,
 			LastSeen:           n.LastHeartbeatAt,
@@ -1098,6 +1159,8 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 		StreamHTTPSPort    string `json:"stream_https_port"`
 		StreamHTTPEnabled  *bool  `json:"stream_http_enabled"`
 		StreamHTTPSEnabled *bool  `json:"stream_https_enabled"`
+		SlotsTotal         int    `json:"slots_total"`
+		BandwidthMbps      int    `json:"bandwidth_mbps"`
 		UIPort             string `json:"ui_port"`
 		UIWhitelist        string `json:"ui_whitelist"`
 	}
@@ -1117,6 +1180,8 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 		req.StreamHTTPSPort,
 		req.StreamHTTPEnabled,
 		req.StreamHTTPSEnabled,
+		req.SlotsTotal,
+		req.BandwidthMbps,
 		req.UIPort,
 		req.UIWhitelist,
 	)
@@ -1147,6 +1212,8 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		StreamHTTPSPort    string `json:"stream_https_port"`
 		StreamHTTPEnabled  *bool  `json:"stream_http_enabled"`
 		StreamHTTPSEnabled *bool  `json:"stream_https_enabled"`
+		SlotsTotal         int    `json:"slots_total"`
+		BandwidthMbps      int    `json:"bandwidth_mbps"`
 		UIPort             string `json:"ui_port"`
 		UIWhitelist        string `json:"ui_whitelist"`
 	}
@@ -1166,6 +1233,8 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		req.StreamHTTPSPort,
 		req.StreamHTTPEnabled,
 		req.StreamHTTPSEnabled,
+		req.SlotsTotal,
+		req.BandwidthMbps,
 		req.UIPort,
 		req.UIWhitelist,
 	)
@@ -1193,12 +1262,22 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	remoteCmd := buildSettingsRemoteApplyCommand(upserts)
 	out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 120*time.Second)
 	if err != nil {
+		_ = s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, map[string]any{
+			"last_error": strings.TrimSpace(err.Error()),
+		})
 		http.Error(w, "failed to apply settings via ssh: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	metadataPatch := map[string]any{
 		"stream_http_port":  firstNonEmpty(strings.TrimSpace(req.StreamHTTPPort), "80"),
 		"stream_https_port": firstNonEmpty(strings.TrimSpace(req.StreamHTTPSPort), "443"),
+		"last_error":        "",
+	}
+	if req.SlotsTotal > 0 {
+		metadataPatch["slots_total"] = req.SlotsTotal
+	}
+	if req.BandwidthMbps > 0 {
+		metadataPatch["bandwidth_mbps"] = req.BandwidthMbps
 	}
 	if req.StreamHTTPEnabled != nil {
 		metadataPatch["stream_http_enabled"] = *req.StreamHTTPEnabled
@@ -1232,6 +1311,8 @@ func buildSettingsUpserts(
 	streamHTTPSPort string,
 	streamHTTPEnabled *bool,
 	streamHTTPSEnabled *bool,
+	slotsTotal int,
+	bandwidthMbps int,
 	uiPort string,
 	uiWhitelist string,
 ) map[string]string {
@@ -1264,6 +1345,20 @@ func buildSettingsUpserts(
 			upserts["ENABLE_SSL"] = "true"
 		} else {
 			upserts["ENABLE_SSL"] = "false"
+		}
+	}
+	if slotsTotal > 0 {
+		if target == "main" {
+			upserts["MAIN_SLOTS_TOTAL"] = strconv.Itoa(slotsTotal)
+		} else {
+			upserts["LB_SLOTS_TOTAL"] = strconv.Itoa(slotsTotal)
+		}
+	}
+	if bandwidthMbps > 0 {
+		if target == "main" {
+			upserts["MAIN_BANDWIDTH_MBPS"] = strconv.Itoa(bandwidthMbps)
+		} else {
+			upserts["LB_BANDWIDTH_MBPS"] = strconv.Itoa(bandwidthMbps)
 		}
 	}
 	if target == "main" {
@@ -1883,6 +1978,13 @@ type serverMetadata struct {
 	SlotsUsed          int
 	SlotsFree          int
 	SlotsTotal         int
+	OpenConnections    int
+	UsersTotal         int
+	UsersOnline        int
+	UsersOffline       int
+	NetworkInMbps      float64
+	NetworkOutMbps     float64
+	BandwidthMbps      int
 	SSHPort            int
 	StreamHTTPPort     string
 	StreamHTTPSPort    string
@@ -1890,6 +1992,7 @@ type serverMetadata struct {
 	StreamHTTPSEnabled *bool
 	PublicDomain       string
 	EnableSSL          bool
+	LastError          string
 }
 
 func parseServerMetadata(raw string) serverMetadata {
@@ -1931,6 +2034,27 @@ func parseServerMetadata(raw string) serverMetadata {
 	if n, ok := numberFromAny(v["slots_total"]); ok {
 		out.SlotsTotal = n
 	}
+	if n, ok := numberFromAny(v["open_connections"]); ok {
+		out.OpenConnections = n
+	}
+	if n, ok := numberFromAny(v["users_total"]); ok {
+		out.UsersTotal = n
+	}
+	if n, ok := numberFromAny(v["users_online"]); ok {
+		out.UsersOnline = n
+	}
+	if n, ok := numberFromAny(v["users_offline"]); ok {
+		out.UsersOffline = n
+	}
+	if f, ok := floatFromAny(v["network_in_mbps"]); ok {
+		out.NetworkInMbps = f
+	}
+	if f, ok := floatFromAny(v["network_out_mbps"]); ok {
+		out.NetworkOutMbps = f
+	}
+	if n, ok := numberFromAny(v["bandwidth_mbps"]); ok {
+		out.BandwidthMbps = n
+	}
 	if n, ok := numberFromAny(v["ssh_port"]); ok {
 		out.SSHPort = n
 	}
@@ -1957,6 +2081,9 @@ func parseServerMetadata(raw string) serverMetadata {
 	}
 	if b, ok := boolFromAny(v["enable_ssl"]); ok {
 		out.EnableSSL = b
+	}
+	if s, ok := stringFromAny(v["last_error"]); ok {
+		out.LastError = strings.TrimSpace(s)
 	}
 	return out
 }
@@ -2034,6 +2161,8 @@ type settingsSnapshot struct {
 	StreamHTTPSBind    string
 	StreamHTTPEnabled  bool
 	StreamHTTPSEnabled bool
+	SlotsTotal         int
+	BandwidthMbps      int
 	UIPort             string
 	UIWhitelist        string
 }
@@ -2046,6 +2175,8 @@ func (s *Server) readMainSettingsSnapshot() settingsSnapshot {
 		StreamHTTPSPort: firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPSPort), "443"),
 		StreamHTTPBind:  firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPBind), "0.0.0.0"),
 		StreamHTTPSBind: firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPSBind), "0.0.0.0"),
+		SlotsTotal:      s.cfg.MainSlotsTotal,
+		BandwidthMbps:   s.cfg.MainBandwidthMbps,
 		UIPort:          firstNonEmpty(strings.TrimSpace(s.cfg.UIPort), "8443"),
 		UIWhitelist:     strings.TrimSpace(s.cfg.UIWhitelist),
 	}
@@ -2071,6 +2202,16 @@ func (s *Server) readMainSettingsSnapshot() settingsSnapshot {
 	if v := strings.TrimSpace(envMap["STREAM_HTTPS_BIND"]); v != "" {
 		out.StreamHTTPSBind = v
 		out.StreamHTTPSEnabled = isPublicBind(v)
+	}
+	if v := strings.TrimSpace(envMap["MAIN_SLOTS_TOTAL"]); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed >= 0 {
+			out.SlotsTotal = parsed
+		}
+	}
+	if v := strings.TrimSpace(envMap["MAIN_BANDWIDTH_MBPS"]); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+			out.BandwidthMbps = parsed
+		}
 	}
 	if v := strings.TrimSpace(envMap["UI_PORT"]); v != "" {
 		out.UIPort = v
@@ -2147,6 +2288,108 @@ func isPublicBind(bind string) bool {
 	default:
 		return true
 	}
+}
+
+func firstPositive(value int, fallback int) int {
+	if value > 0 {
+		return value
+	}
+	return fallback
+}
+
+func computeHeartbeatState(now time.Time, lastHeartbeatAt string, reportedStatus string, timeoutSec int, lastError string) (bool, string) {
+	status := strings.ToUpper(strings.TrimSpace(reportedStatus))
+	if status == "OFFLINE" {
+		if strings.TrimSpace(lastError) != "" {
+			return false, strings.TrimSpace(lastError)
+		}
+		return false, "node reported offline"
+	}
+	ts := strings.TrimSpace(lastHeartbeatAt)
+	if ts == "" {
+		if strings.TrimSpace(lastError) != "" {
+			return false, strings.TrimSpace(lastError)
+		}
+		return false, "no heartbeat received"
+	}
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		return false, "invalid heartbeat timestamp"
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = 5
+	}
+	if now.Sub(t) > time.Duration(timeoutSec)*time.Second {
+		if strings.TrimSpace(lastError) != "" {
+			return false, strings.TrimSpace(lastError)
+		}
+		return false, "heartbeat timeout"
+	}
+	return true, ""
+}
+
+func (s *Server) sampleMainNetworkMbps() (float64, float64) {
+	rxBytes, txBytes := readNetworkIOBytes()
+	now := time.Now()
+	s.networkMu.Lock()
+	defer s.networkMu.Unlock()
+	if s.networkPrevAt.IsZero() {
+		s.networkPrevAt = now
+		s.networkPrevRx = rxBytes
+		s.networkPrevTx = txBytes
+		return 0, 0
+	}
+	deltaSec := now.Sub(s.networkPrevAt).Seconds()
+	if deltaSec <= 0 {
+		return 0, 0
+	}
+	var rxDelta uint64
+	var txDelta uint64
+	if rxBytes >= s.networkPrevRx {
+		rxDelta = rxBytes - s.networkPrevRx
+	}
+	if txBytes >= s.networkPrevTx {
+		txDelta = txBytes - s.networkPrevTx
+	}
+	s.networkPrevAt = now
+	s.networkPrevRx = rxBytes
+	s.networkPrevTx = txBytes
+	return (float64(rxDelta) * 8 / 1_000_000) / deltaSec, (float64(txDelta) * 8 / 1_000_000) / deltaSec
+}
+
+func readNetworkIOBytes() (uint64, uint64) {
+	raw, err := os.ReadFile("/proc/net/dev")
+	if err != nil {
+		return 0, 0
+	}
+	var rxTotal uint64
+	var txTotal uint64
+	for _, line := range strings.Split(string(raw), "\n") {
+		item := strings.TrimSpace(line)
+		if item == "" || !strings.Contains(item, ":") {
+			continue
+		}
+		parts := strings.SplitN(item, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		iface := strings.TrimSpace(parts[0])
+		if iface == "" || iface == "lo" {
+			continue
+		}
+		fields := strings.Fields(strings.TrimSpace(parts[1]))
+		if len(fields) < 9 {
+			continue
+		}
+		rxBytes, errRx := strconv.ParseUint(fields[0], 10, 64)
+		txBytes, errTx := strconv.ParseUint(fields[8], 10, 64)
+		if errRx != nil || errTx != nil {
+			continue
+		}
+		rxTotal += rxBytes
+		txTotal += txBytes
+	}
+	return rxTotal, txTotal
 }
 
 func mapNodeStatus(status string) string {
@@ -2506,6 +2749,8 @@ MAIN_LB_REVOKE_URL=
 LB_IDLE_TIMEOUT_SEC=90
 LB_SLOTS_TOTAL=%d
 MAIN_SLOTS_TOTAL=0
+LB_BANDWIDTH_MBPS=%d
+MAIN_BANDWIDTH_MBPS=0
 FFMPEG_BIN=/opt/kalyx/bin/ffmpeg
 FFMPEG_OUTPUT_ROOT=/tmp/kalyx-streams
 STREAM_SOURCE_TEMPLATE=
@@ -2515,7 +2760,7 @@ STREAM_HTTP_BIND=0.0.0.0
 STREAM_HTTPS_BIND=0.0.0.0
 PUBLIC_DOMAIN=%s
 ENABLE_SSL=false
-`, s.cfg.JWTSignKey, s.cfg.InternalAPIToken, lbNodeName, lbPublicIP, lbNodeName, mainHeartbeatURL, s.cfg.LBSlotsTotal, lbPublicIP)
+`, s.cfg.JWTSignKey, s.cfg.InternalAPIToken, lbNodeName, lbPublicIP, lbNodeName, mainHeartbeatURL, s.cfg.LBSlotsTotal, s.cfg.LBBandwidthMbps, lbPublicIP)
 
 	tmpFile, err := os.CreateTemp("", "kalyx-lb-env-*.env")
 	if err != nil {
