@@ -668,9 +668,15 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			http.Error(w, "invalid lb server id", http.StatusBadRequest)
 			return
 		}
+		if err := s.syncLBSourceBundle(r.Context(), lbID); err != nil {
+			_ = s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, map[string]any{
+				"last_error": strings.TrimSpace(err.Error()),
+			})
+			http.Error(w, "lb source sync failed: "+err.Error(), http.StatusBadGateway)
+			return
+		}
 		remoteCmd := "bash -lc 'set -e; " +
 			"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null || { echo KALYX_DIR_MISSING; exit 1; }; " +
-			"if [ -d .git ]; then git pull; else echo NO_GIT_REPO_SKIP_PULL; fi; " +
 			"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
 			"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
 			"echo UPDATE_OK'"
@@ -688,7 +694,7 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":           "applied",
 			"mode":             "ssh",
-			"message":          "FFmpeg update applied on LB via SSH.",
+			"message":          "LB source synced from MAIN and update applied via SSH.",
 			"executed_command": remoteCmd,
 			"output":           out,
 		})
@@ -1428,6 +1434,74 @@ func parseLBServerID(serverID string) (int64, error) {
 		return 0, fmt.Errorf("invalid lb server id")
 	}
 	return lbID, nil
+}
+
+func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
+	node, err := s.repo.GetLBNodeByID(ctx, lbID)
+	if err != nil {
+		return fmt.Errorf("failed to find lb node")
+	}
+	host := strings.TrimSpace(node.PublicIP)
+	if host == "" {
+		return fmt.Errorf("lb public ip is missing")
+	}
+	sshPort := node.SSHPort
+	if sshPort <= 0 {
+		sshPort = 22
+	}
+	if _, err := os.Stat(s.provisionSSHKey); err != nil {
+		return fmt.Errorf("missing provisioning ssh key on main")
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+
+	tmpBundle, err := os.CreateTemp("", "kalyx-lb-sync-*.tar.gz")
+	if err != nil {
+		return fmt.Errorf("create temp bundle: %w", err)
+	}
+	bundlePath := tmpBundle.Name()
+	_ = tmpBundle.Close()
+	defer os.Remove(bundlePath)
+
+	tarCmd := exec.CommandContext(
+		cctx,
+		"tar", "-czf", bundlePath, "-C", "/app",
+		"--exclude=.git",
+		"--exclude=.env",
+		".",
+	)
+	if out, err := tarCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("create source bundle failed: %s", strings.TrimSpace(string(out)))
+	}
+
+	sshTarget := "root@" + host
+	scpCmd := exec.CommandContext(
+		cctx,
+		"scp",
+		"-i", s.provisionSSHKey,
+		"-o", "StrictHostKeyChecking=no",
+		"-P", strconv.Itoa(sshPort),
+		bundlePath,
+		sshTarget+":/root/kalyx-bundle.tar.gz",
+	)
+	if out, err := scpCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("upload source bundle failed: %s", strings.TrimSpace(string(out)))
+	}
+
+	extractCmd := exec.CommandContext(
+		cctx,
+		"ssh",
+		"-i", s.provisionSSHKey,
+		"-o", "StrictHostKeyChecking=no",
+		"-p", strconv.Itoa(sshPort),
+		sshTarget,
+		"bash -lc 'mkdir -p /root/kalyx && tar -xzf /root/kalyx-bundle.tar.gz -C /root/kalyx && rm -f /root/kalyx-bundle.tar.gz'",
+	)
+	if out, err := extractCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("extract source bundle failed: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func (s *Server) runLBSSH(ctx context.Context, lbID int64, remoteCmd string, timeout time.Duration) (string, error) {
