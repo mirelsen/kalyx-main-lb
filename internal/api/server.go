@@ -1027,7 +1027,7 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 	}
 	out := []SystemIPDiscoveryItem{}
 
-	mainIPs, mainSources, mainErr := discoverIPsFromNetplanLocal()
+	mainIPs, mainSources, mainErr := s.discoverIPsFromNetplanLocal()
 	mainItem := SystemIPDiscoveryItem{
 		ServerID: "main",
 		Name:     "Main Server",
@@ -1594,7 +1594,7 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 	mode := strings.ToLower(strings.TrimSpace(target))
 	switch mode {
 	case "main":
-		ips, ipSources, err := discoverIPsFromNetplanLocal()
+		ips, ipSources, err := s.discoverIPsFromNetplanLocal()
 		item := SystemIPDiscoveryItem{
 			ServerID: "main",
 			Name:     "Main Server",
@@ -1608,7 +1608,7 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 		return []SystemIPDiscoveryItem{item}, nil
 	case "all":
 		items := []SystemIPDiscoveryItem{}
-		mainIPs, mainSources, mainErr := discoverIPsFromNetplanLocal()
+		mainIPs, mainSources, mainErr := s.discoverIPsFromNetplanLocal()
 		mainItem := SystemIPDiscoveryItem{
 			ServerID: "main",
 			Name:     "Main Server",
@@ -1701,7 +1701,7 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, m
 	return []string{}, sources, nil
 }
 
-func discoverIPsFromNetplanLocal() ([]string, map[string]string, error) {
+func (s *Server) discoverIPsFromNetplanLocal() ([]string, map[string]string, error) {
 	raw := readAllNetplanLocal()
 	netplanIPs := extractIPv4sFromNetplan(raw)
 
@@ -1711,6 +1711,16 @@ func discoverIPsFromNetplanLocal() ([]string, map[string]string, error) {
 	}
 	if len(netplanIPs) > 0 {
 		return netplanIPs, sources, nil
+	}
+	if netplanHasDHCP4(raw) {
+		domainIPs := resolveDomainIPv4s(strings.TrimSpace(s.cfg.PublicDomain))
+		for _, ip := range domainIPs {
+			sources[ip] = "dhcp"
+		}
+		if len(domainIPs) > 0 {
+			return domainIPs, sources, nil
+		}
+		return []string{}, sources, fmt.Errorf("dhcp4 enabled in netplan, but PUBLIC_DOMAIN has no ipv4")
 	}
 	return []string{}, sources, fmt.Errorf("no ipv4 addresses discovered from host netplan")
 }
@@ -1818,6 +1828,50 @@ func countLeadingSpaces(v string) int {
 		break
 	}
 	return n
+}
+
+func netplanHasDHCP4(raw string) bool {
+	re := regexp.MustCompile(`(?mi)^\s*dhcp4:\s*(true|yes|on|1)\s*$`)
+	return re.MatchString(raw)
+}
+
+func resolveDomainIPv4s(rawHost string) []string {
+	host := strings.TrimSpace(rawHost)
+	if host == "" {
+		return []string{}
+	}
+	if strings.Contains(host, "://") {
+		if u, err := neturl.Parse(host); err == nil && strings.TrimSpace(u.Host) != "" {
+			host = strings.TrimSpace(u.Host)
+		}
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = strings.TrimSpace(h)
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		return []string{}
+	}
+	resolved, err := net.LookupIP(host)
+	if err != nil {
+		return []string{}
+	}
+	out := []string{}
+	seen := map[string]bool{}
+	for _, ip := range resolved {
+		v4 := ip.To4()
+		if v4 == nil {
+			continue
+		}
+		s := strings.TrimSpace(v4.String())
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func extractIPv4sFromIPAddrOutput(raw string) []string {
