@@ -45,7 +45,7 @@ SET public_ip = EXCLUDED.public_ip,
     status = EXCLUDED.status,
     last_heartbeat_at = NOW(),
     capacity_score = EXCLUDED.capacity_score,
-    metadata = EXCLUDED.metadata
+    metadata = COALESCE(lb_nodes.metadata, '{}'::jsonb) || EXCLUDED.metadata
 `, in.Name, in.PublicIP, in.Status, in.CapacityScore, in.Metadata)
 	if err != nil {
 		return fmt.Errorf("upsert lb heartbeat: %w", err)
