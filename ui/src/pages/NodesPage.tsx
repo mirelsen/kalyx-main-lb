@@ -38,6 +38,7 @@ export default function NodesPage() {
   const [provisionStatus, setProvisionStatus] = useState("");
   const [provisionError, setProvisionError] = useState("");
   const [provisionLogs, setProvisionLogs] = useState<string[]>([]);
+  const [provisionMirroredCount, setProvisionMirroredCount] = useState(0);
   const [actionLogs, setActionLogs] = useState<string[]>([]);
 
   const appendActionLog = (line: string) => {
@@ -84,6 +85,12 @@ export default function NodesPage() {
         setProvisionStatus(job.status ?? "");
         setProvisionLogs(job.logs ?? []);
         setProvisionError(job.error ?? "");
+        const logs = job.logs ?? [];
+        if (logs.length > provisionMirroredCount) {
+          const next = logs.slice(provisionMirroredCount);
+          next.forEach((line) => appendActionLog(`[LB INSTALL] ${line}`));
+          setProvisionMirroredCount(logs.length);
+        }
         if (job.status === "success") {
           setShowAddLB(false);
           setLBRootPassword("");
@@ -105,7 +112,7 @@ export default function NodesPage() {
     return () => {
       cancelled = true;
     };
-  }, [provisionJobID]);
+  }, [provisionJobID, provisionMirroredCount]);
 
   const onUpdateFFmpeg = async (serverID: string) => {
     try {
@@ -143,7 +150,9 @@ export default function NodesPage() {
     try {
       setProvisionError("");
       setProvisionLogs([]);
+      setProvisionMirroredCount(0);
       setProvisionStatus("starting");
+      appendActionLog(`Start LB install for host=${lbHost.trim()} ssh_port=${lbSSHPort}`);
       const resp = await apiPost<{ job_id: string; status: string }>("/api/admin/servers/provision-lb", {
         host: lbHost.trim(),
         ssh_port: lbSSHPort,
@@ -155,7 +164,9 @@ export default function NodesPage() {
       setProvisionJobID(resp.job_id);
       setProvisionStatus(resp.status ?? "running");
     } catch (err) {
-      setProvisionError(err instanceof Error ? err.message : "Failed to start LB provisioning");
+      const msg = err instanceof Error ? err.message : "Failed to start LB provisioning";
+      setProvisionError(msg);
+      appendActionLog(`ERROR: ${msg}`);
     }
   };
 

@@ -2167,13 +2167,24 @@ func (s *Server) runProvisionLB(jobID string, host string, sshPort int, newSSHPo
 		}
 	}
 
-	mainHeartbeatURL := s.cfg.MainHeartbeatURL
-	if strings.TrimSpace(s.cfg.PublicDomain) != "" {
+	mainHeartbeatURL := strings.TrimSpace(s.cfg.MainHeartbeatURL)
+	if mainHeartbeatURL == "" && strings.TrimSpace(s.cfg.PublicDomain) != "" {
 		scheme := "http"
+		defaultPort := "80"
 		if s.cfg.EnableSSL {
 			scheme = "https"
+			defaultPort = "443"
 		}
-		mainHeartbeatURL = scheme + "://" + strings.TrimSpace(s.cfg.PublicDomain) + "/api/internal/nodes/heartbeat"
+		uiPort := strings.TrimSpace(s.cfg.UIPort)
+		if uiPort == "" {
+			uiPort = "8443"
+		}
+		host := strings.TrimSpace(s.cfg.PublicDomain)
+		base := scheme + "://" + host
+		if uiPort != defaultPort {
+			base = base + ":" + uiPort
+		}
+		mainHeartbeatURL = base + "/api/internal/nodes/heartbeat"
 	}
 	envContent := fmt.Sprintf(`DEPLOY_MODE=lb
 APP_ENV=production
