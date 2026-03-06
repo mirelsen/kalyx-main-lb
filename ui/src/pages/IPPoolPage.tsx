@@ -73,8 +73,22 @@ export default function IPPoolPage() {
     });
   }, [items, search, state]);
 
-  const mainPool = useMemo(() => filtered.filter((entry) => !entry.lb_node_id), [filtered]);
-  const lbPool = useMemo(() => filtered.filter((entry) => !!entry.lb_node_id), [filtered]);
+  const mainPool = useMemo(
+    () =>
+      filtered
+        .filter((entry) => !entry.lb_node_id)
+        .slice()
+        .sort((a, b) => a.ip.localeCompare(b.ip) || a.port - b.port || a.label.localeCompare(b.label)),
+    [filtered]
+  );
+  const lbPool = useMemo(
+    () =>
+      filtered
+        .filter((entry) => !!entry.lb_node_id)
+        .slice()
+        .sort((a, b) => a.ip.localeCompare(b.ip) || a.port - b.port || a.label.localeCompare(b.label)),
+    [filtered]
+  );
 
   const onCreate = async (event: FormEvent) => {
     event.preventDefault();

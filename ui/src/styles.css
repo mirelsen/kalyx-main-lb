@@ -514,9 +514,9 @@ select {
 }
 
 .ip-source-list {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   gap: 6px;
+  justify-items: start;
 }
 
 .ip-source-item {
