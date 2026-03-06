@@ -37,7 +37,6 @@ export default function NodesPage() {
   const [provisionJobID, setProvisionJobID] = useState("");
   const [provisionStatus, setProvisionStatus] = useState("");
   const [provisionError, setProvisionError] = useState("");
-  const [provisionLogs, setProvisionLogs] = useState<string[]>([]);
   const [provisionMirroredCount, setProvisionMirroredCount] = useState(0);
   const [actionLogs, setActionLogs] = useState<string[]>([]);
 
@@ -83,7 +82,6 @@ export default function NodesPage() {
         }>(`/api/admin/servers/provision-lb/${provisionJobID}`);
         if (cancelled) return;
         setProvisionStatus(job.status ?? "");
-        setProvisionLogs(job.logs ?? []);
         setProvisionError(job.error ?? "");
         const logs = job.logs ?? [];
         if (logs.length > provisionMirroredCount) {
@@ -149,7 +147,6 @@ export default function NodesPage() {
     }
     try {
       setProvisionError("");
-      setProvisionLogs([]);
       setProvisionMirroredCount(0);
       setProvisionStatus("starting");
       appendActionLog(`Start LB install for host=${lbHost.trim()} ssh_port=${lbSSHPort}`);
@@ -326,7 +323,6 @@ export default function NodesPage() {
           </div>
           {provisionStatus ? <p className="page-note">Status: {provisionStatus}</p> : null}
           {provisionError ? <p className="error-text">{provisionError}</p> : null}
-          <textarea className="log-view" value={provisionLogs.join("\n")} readOnly />
         </section>
       ) : null}
       <section className="card">

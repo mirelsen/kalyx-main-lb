@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -612,8 +613,9 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			return
 		}
 		remoteCmd := "bash -lc 'set -e; " +
-			"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null; " +
-			"git pull; chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
+			"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null || { echo KALYX_DIR_MISSING; exit 1; }; " +
+			"if [ -d .git ]; then git pull; else echo NO_GIT_REPO_SKIP_PULL; fi; " +
+			"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
 			"echo UPDATE_OK'"
 		out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 120*time.Second)
 		if err != nil {
@@ -1994,6 +1996,29 @@ func resolveHostIPv4(host string) string {
 	return ips[0].String()
 }
 
+func shouldReplaceInternalHeartbeatURL(raw string) bool {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return true
+	}
+	parsed, err := neturl.Parse(u)
+	if err != nil {
+		// Invalid URL should be replaced by a generated safe one.
+		return true
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	if host == "" {
+		return true
+	}
+	if host == "kalyx-api" || host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	if strings.HasSuffix(host, ".local") {
+		return true
+	}
+	return false
+}
+
 func (s *Server) newProvisionJob() *ProvisionJob {
 	id := fmt.Sprintf("lb-%d", time.Now().UnixNano())
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -2168,7 +2193,7 @@ func (s *Server) runProvisionLB(jobID string, host string, sshPort int, newSSHPo
 	}
 
 	mainHeartbeatURL := strings.TrimSpace(s.cfg.MainHeartbeatURL)
-	if mainHeartbeatURL == "" && strings.TrimSpace(s.cfg.PublicDomain) != "" {
+	if shouldReplaceInternalHeartbeatURL(mainHeartbeatURL) && strings.TrimSpace(s.cfg.PublicDomain) != "" {
 		scheme := "http"
 		defaultPort := "80"
 		if s.cfg.EnableSSL {
