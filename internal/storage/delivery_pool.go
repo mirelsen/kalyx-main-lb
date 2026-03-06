@@ -163,6 +163,11 @@ WHERE id = $1
 	return err
 }
 
+func (r *Repository) DeleteIPPoolEntry(ctx context.Context, id int64) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM ip_pool_entries WHERE id = $1`, id)
+	return err
+}
+
 func (r *Repository) ListActiveDeliveryTargets(ctx context.Context) ([]DeliveryTarget, error) {
 	var out []DeliveryTarget
 

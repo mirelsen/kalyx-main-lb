@@ -1168,6 +1168,14 @@ func (s *Server) handleAdminIPPoolByID(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid id", http.StatusBadRequest)
 		return
 	}
+	if r.Method == http.MethodDelete {
+		if err := s.repo.DeleteIPPoolEntry(r.Context(), id); err != nil {
+			http.Error(w, "failed to delete ip pool entry", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "deleted"})
+		return
+	}
 	if r.Method != http.MethodPatch {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return

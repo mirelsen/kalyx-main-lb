@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
-import { apiGet, apiPatch, apiPost } from "../lib/api";
+import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 
 type Entry = {
   id: number;
@@ -32,6 +32,8 @@ export default function IPPoolPage() {
   const [busy, setBusy] = useState(false);
   const [discoverBusy, setDiscoverBusy] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
+  const [testTarget, setTestTarget] = useState("main");
+  const [testIP, setTestIP] = useState("");
 
   async function loadEntries() {
     try {
@@ -86,16 +88,34 @@ export default function IPPoolPage() {
     [filtered]
   );
 
+  const lbTargets = useMemo(() => {
+    return systemItems.filter((item) => item.role === "LB" && item.server_id.startsWith("lb:"));
+  }, [systemItems]);
+
   const onCycleState = async (entry: Entry) => {
-    const states = ["ACTIVE", "DRAIN", "COOLDOWN", "DISABLED"];
-    const currentIdx = states.indexOf(entry.state);
-    const nextState = states[(currentIdx + 1 + states.length) % states.length];
+    const normalized = String(entry.state ?? "").toUpperCase();
+    const nextState = normalized === "DISABLED" ? "ACTIVE" : "DISABLED";
     try {
       setBusy(true);
       await apiPatch(`/api/admin/ip-pool/${entry.id}`, { state: nextState });
       await loadEntries();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to change state");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDeleteEntry = async (entry: Entry) => {
+    const ok = window.confirm(`Sterg IP-ul ${entry.ip} din pool?`);
+    if (!ok) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiDelete(`/api/admin/ip-pool/${entry.id}`);
+      await loadEntries();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete IP entry");
     } finally {
       setBusy(false);
     }
@@ -117,6 +137,39 @@ export default function IPPoolPage() {
     }
   };
 
+  const onAddTestIP = async () => {
+    const ip = testIP.trim();
+    if (!ip) return;
+
+    let lbNodeID: number | undefined;
+    if (testTarget.startsWith("lb:")) {
+      const parsed = Number(testTarget.replace("lb:", "").trim());
+      if (Number.isFinite(parsed) && parsed > 0) {
+        lbNodeID = parsed;
+      }
+    }
+
+    try {
+      setBusy(true);
+      setError("");
+      const scope = lbNodeID ? `lb-${lbNodeID}` : "main";
+      const label = `test-${scope}-${ip.split(".").join("-")}`;
+      await apiPost("/api/admin/ip-pool", {
+        label,
+        ip,
+        lb_node_id: lbNodeID,
+        state: "ACTIVE",
+        weight: 1
+      });
+      setTestIP("");
+      await loadEntries();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add test IP");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title="IP Pool" />
@@ -125,9 +178,7 @@ export default function IPPoolPage() {
         <input placeholder="Search label/IP..." value={search} onChange={(e) => setSearch(e.target.value)} />
         <select value={state} onChange={(e) => setState(e.target.value)}>
           <option value="">All States</option>
-          <option value="ACTIVE">ACTIVE</option>
-          <option value="DRAIN">DRAIN</option>
-          <option value="COOLDOWN">COOLDOWN</option>
+          <option value="ACTIVE">ENABLED</option>
           <option value="DISABLED">DISABLED</option>
         </select>
       </FilterBar>
@@ -135,6 +186,23 @@ export default function IPPoolPage() {
         <div className="row-between">
           <h3>System IP Discovery (netplan)</h3>
           <div className="inline-actions">
+            <select value={testTarget} onChange={(e) => setTestTarget(e.target.value)} disabled={busy || discoverBusy || importBusy}>
+              <option value="main">Test target: MAIN</option>
+              {lbTargets.map((lb) => (
+                <option key={lb.server_id} value={lb.server_id}>
+                  {`Test target: ${lb.name}`}
+                </option>
+              ))}
+            </select>
+            <input
+              placeholder="Test IP (ex: 203.0.113.10)"
+              value={testIP}
+              onChange={(e) => setTestIP(e.target.value)}
+              disabled={busy || discoverBusy || importBusy}
+            />
+            <button className="btn btn-secondary" onClick={() => void onAddTestIP()} disabled={busy || discoverBusy || importBusy || !testIP.trim()}>
+              Add Test IP
+            </button>
             <button className="btn btn-secondary" onClick={() => void loadSystemIPs()} disabled={discoverBusy || importBusy}>
               Refresh
             </button>
@@ -231,11 +299,11 @@ export default function IPPoolPage() {
                     <td>{entry.weight}</td>
                     <td>MAIN</td>
                     <td className="actions">
-                      <button className="btn btn-secondary" disabled>
-                        Edit
-                      </button>
                       <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
-                        Change State
+                        {String(entry.state).toUpperCase() === "DISABLED" ? "Enable" : "Disable"}
+                      </button>
+                      <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
+                        Delete
                       </button>
                     </td>
                   </tr>
@@ -278,11 +346,11 @@ export default function IPPoolPage() {
                     <td>{entry.weight}</td>
                     <td>{entry.lb_node_id ?? "-"}</td>
                     <td className="actions">
-                      <button className="btn btn-secondary" disabled>
-                        Edit
-                      </button>
                       <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
-                        Change State
+                        {String(entry.state).toUpperCase() === "DISABLED" ? "Enable" : "Disable"}
+                      </button>
+                      <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
+                        Delete
                       </button>
                     </td>
                   </tr>
