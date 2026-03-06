@@ -5,6 +5,7 @@ import StatusBadge from "../components/StatusBadge";
 import { apiGet } from "../lib/api";
 import { getRole } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
+import type { CSSProperties } from "react";
 
 type Line = {
   id: number;
@@ -20,16 +21,68 @@ type ServerItem = {
   id: string;
   name: string;
   role: string;
+  dns?: string;
   status: string;
   public_ip: string;
+  cpu_cores?: number;
+  cpu_percent?: string;
+  ram_used_mb?: number;
+  ram_total_mb?: number;
+  disk_used_gb?: number;
+  disk_total_gb?: number;
+  slots_used?: number;
+  slots_free?: number;
+  slots_total?: number;
   ssh_port?: number;
   stream_http_port?: string;
   stream_https_port?: string;
+  stream_http_enabled?: boolean;
+  stream_https_enabled?: boolean;
   last_heartbeat_at?: string;
 };
 type MetricCard = { label: string; value: string; hint?: string; to: string };
 type OverviewTab = "expiring" | "expired" | "trial" | "restreaming";
 type SortDirection = "asc" | "desc";
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  if (value < 0) return 0;
+  if (value > 100) return 100;
+  return value;
+}
+
+function parsePercent(raw?: string): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace("%", "").trim();
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed)) return null;
+  return clampPercent(parsed);
+}
+
+function UsageRing({
+  percent,
+  totalLabel,
+  detailLabel,
+  tone
+}: {
+  percent: number | null;
+  totalLabel: string;
+  detailLabel?: string;
+  tone: "cpu" | "ram" | "disk";
+}) {
+  if (percent === null) return <span>-</span>;
+  const safePercent = clampPercent(percent);
+  const style = { "--ring-percent": `${safePercent}%` } as CSSProperties;
+  return (
+    <div className={`usage-indicator usage-indicator-${tone}`}>
+      <div className="usage-ring" style={style}>
+        <div className="usage-ring-inner">{Math.round(safePercent)}%</div>
+      </div>
+      <div className="usage-total">{totalLabel}</div>
+      {detailLabel ? <div className="usage-detail">{detailLabel}</div> : null}
+    </div>
+  );
+}
 
 export default function DashboardPage() {
   const navigate = useNavigate();
@@ -94,7 +147,7 @@ export default function DashboardPage() {
     ];
   }, [lines, servers, pool]);
 
-  const lbServers = useMemo(() => servers.filter((server) => server.role === "LB"), [servers]);
+  const serverOverviewItems = useMemo(() => servers, [servers]);
   const overviewRows = useMemo(() => {
     const now = Date.now();
     const in72h = now + 72 * 60 * 60 * 1000;
@@ -168,11 +221,11 @@ export default function DashboardPage() {
       {error ? <p className="error-text">{error}</p> : null}
 
       {role === "ADMIN" ? (
-        <section className="lb-grid">
-          {lbServers.length ? (
-            lbServers.map((node) => (
+        <section className="servers-overview-grid">
+          {serverOverviewItems.length ? (
+            serverOverviewItems.map((node) => (
               <article
-                className="card lb-card"
+                className="card lb-card server-overview-card"
                 key={node.id}
                 onClick={() => navigate("/infrastructure/servers")}
                 role="button"
@@ -185,12 +238,37 @@ export default function DashboardPage() {
                 title="Open LB settings"
               >
                 <div className="lb-card-header">
-                  <strong>{node.name}</strong>
+                  <strong>
+                    {node.name} <span className="role-badge">{node.role}</span>
+                  </strong>
                   <StatusBadge value={node.status} />
                 </div>
-                <div className="lb-card-meta">{node.public_ip}</div>
+                <div className="lb-card-meta">{node.public_ip || node.dns || "-"}</div>
+                <div className="server-overview-metrics">
+                  <UsageRing
+                    percent={parsePercent(node.cpu_percent)}
+                    totalLabel={node.cpu_cores && node.cpu_cores > 0 ? `${node.cpu_cores} cores` : "-"}
+                    tone="cpu"
+                  />
+                  <UsageRing
+                    percent={node.ram_total_mb && node.ram_total_mb > 0 ? ((node.ram_used_mb ?? 0) / node.ram_total_mb) * 100 : null}
+                    totalLabel={node.ram_total_mb && node.ram_total_mb > 0 ? `${node.ram_total_mb} MB` : "-"}
+                    detailLabel={node.ram_total_mb && node.ram_total_mb > 0 ? `${node.ram_used_mb ?? 0} used` : undefined}
+                    tone="ram"
+                  />
+                  <UsageRing
+                    percent={node.disk_total_gb && node.disk_total_gb > 0 ? ((node.disk_used_gb ?? 0) / node.disk_total_gb) * 100 : null}
+                    totalLabel={node.disk_total_gb && node.disk_total_gb > 0 ? `${node.disk_total_gb} GB` : "-"}
+                    detailLabel={node.disk_total_gb && node.disk_total_gb > 0 ? `${node.disk_used_gb ?? 0} used` : undefined}
+                    tone="disk"
+                  />
+                </div>
                 <div className="lb-card-meta">
-                  Stream ports: {node.stream_http_port || "-"} / {node.stream_https_port || "-"}
+                  Stream ports: {node.stream_http_enabled === false ? "off" : node.stream_http_port || "-"} /{" "}
+                  {node.stream_https_enabled === false ? "off" : node.stream_https_port || "-"}
+                </div>
+                <div className="lb-card-meta">
+                  Slots: {node.slots_total && node.slots_total > 0 ? `${node.slots_used ?? 0} used / ${node.slots_free ?? 0} free / ${node.slots_total}` : "-"}
                 </div>
                 <div className="lb-card-meta">SSH: {node.ssh_port || "-"}</div>
                 <div className="lb-card-meta">Last heartbeat: {formatDateTimeUniversal(node.last_heartbeat_at)}</div>

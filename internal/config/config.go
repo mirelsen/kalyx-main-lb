@@ -7,34 +7,36 @@ import (
 )
 
 type Config struct {
-	Env              string
-	Port             string
-	DatabaseURL      string
-	RedisAddr        string
-	JWTSignKey       string
-	EncKey           string
-	AdminUser        string
-	AdminPass        string
-	InternalAPIToken string
-	LBNodeName       string
-	LBPublicIP       string
-	LBID             string
-	MainHeartbeatURL string
-	MainLBRevokeURL  string
-	FFMPEGBin        string
-	FFMPEGOutputRoot string
-	StreamSourceTpl  string
-	LBIdleTimeoutSec int
-	LBSlotsTotal     int
-	MainSlotsTotal   int
+	Env                    string
+	Port                   string
+	DatabaseURL            string
+	RedisAddr              string
+	JWTSignKey             string
+	EncKey                 string
+	AdminUser              string
+	AdminPass              string
+	InternalAPIToken       string
+	LBNodeName             string
+	LBPublicIP             string
+	LBID                   string
+	MainHeartbeatURL       string
+	MainLBRevokeURL        string
+	FFMPEGBin              string
+	FFMPEGOutputRoot       string
+	StreamSourceTpl        string
+	LBIdleTimeoutSec       int
+	LBSlotsTotal           int
+	MainSlotsTotal         int
 	LBHeartbeatIntervalSec int
 	LBHeartbeatTimeoutSec  int
-	PublicDomain     string
-	StreamHTTPPort   string
-	StreamHTTPSPort  string
-	UIPort           string
-	UIWhitelist      string
-	EnableSSL        bool
+	PublicDomain           string
+	StreamHTTPPort         string
+	StreamHTTPSPort        string
+	StreamHTTPBind         string
+	StreamHTTPSBind        string
+	UIPort                 string
+	UIWhitelist            string
+	EnableSSL              bool
 }
 
 func Load() Config {
@@ -42,34 +44,36 @@ func Load() Config {
 	resolvedDatabaseURL := os.ExpandEnv(rawDatabaseURL)
 
 	return Config{
-		Env:              getEnv("APP_ENV", "development"),
-		Port:             getEnv("APP_PORT", "8080"),
-		DatabaseURL:      resolvedDatabaseURL,
-		RedisAddr:        getEnv("REDIS_ADDR", "redis:6379"),
-		JWTSignKey:       getEnv("JWT_SIGN_KEY", ""),
-		EncKey:           getEnv("ENC_KEY", ""),
-		AdminUser:        getEnv("ADMIN_USERNAME", ""),
-		AdminPass:        getEnv("ADMIN_PASSWORD", ""),
-		InternalAPIToken: getEnv("INTERNAL_API_TOKEN", ""),
-		LBNodeName:       getEnv("LB_NODE_NAME", "lb-1"),
-		LBPublicIP:       getEnv("LB_PUBLIC_IP", "127.0.0.1"),
-		LBID:             getEnv("LB_ID", ""),
-		MainHeartbeatURL: getEnv("MAIN_HEARTBEAT_URL", ""),
-		MainLBRevokeURL:  getEnv("MAIN_LB_REVOKE_URL", "http://kalyx-lb-agent:8080/internal/revoke"),
-		FFMPEGBin:        getEnv("FFMPEG_BIN", "ffmpeg"),
-		FFMPEGOutputRoot: getEnv("FFMPEG_OUTPUT_ROOT", "/tmp/kalyx-streams"),
-		StreamSourceTpl:  getEnv("STREAM_SOURCE_TEMPLATE", ""),
-		LBIdleTimeoutSec: getEnvInt("LB_IDLE_TIMEOUT_SEC", 90),
-		LBSlotsTotal:     getEnvInt("LB_SLOTS_TOTAL", 500),
-		MainSlotsTotal:   getEnvInt("MAIN_SLOTS_TOTAL", 5000),
+		Env:                    getEnv("APP_ENV", "development"),
+		Port:                   getEnv("APP_PORT", "8080"),
+		DatabaseURL:            resolvedDatabaseURL,
+		RedisAddr:              getEnv("REDIS_ADDR", "redis:6379"),
+		JWTSignKey:             getEnv("JWT_SIGN_KEY", ""),
+		EncKey:                 getEnv("ENC_KEY", ""),
+		AdminUser:              getEnv("ADMIN_USERNAME", ""),
+		AdminPass:              getEnv("ADMIN_PASSWORD", ""),
+		InternalAPIToken:       getEnv("INTERNAL_API_TOKEN", ""),
+		LBNodeName:             getEnv("LB_NODE_NAME", "lb-1"),
+		LBPublicIP:             getEnv("LB_PUBLIC_IP", "127.0.0.1"),
+		LBID:                   getEnv("LB_ID", ""),
+		MainHeartbeatURL:       getEnv("MAIN_HEARTBEAT_URL", ""),
+		MainLBRevokeURL:        getEnv("MAIN_LB_REVOKE_URL", "http://kalyx-lb-agent:8080/internal/revoke"),
+		FFMPEGBin:              getEnv("FFMPEG_BIN", "ffmpeg"),
+		FFMPEGOutputRoot:       getEnv("FFMPEG_OUTPUT_ROOT", "/tmp/kalyx-streams"),
+		StreamSourceTpl:        getEnv("STREAM_SOURCE_TEMPLATE", ""),
+		LBIdleTimeoutSec:       getEnvInt("LB_IDLE_TIMEOUT_SEC", 90),
+		LBSlotsTotal:           getEnvInt("LB_SLOTS_TOTAL", 500),
+		MainSlotsTotal:         getEnvInt("MAIN_SLOTS_TOTAL", 5000),
 		LBHeartbeatIntervalSec: getEnvInt("LB_HEARTBEAT_INTERVAL_SEC", 2),
 		LBHeartbeatTimeoutSec:  getEnvInt("LB_HEARTBEAT_TIMEOUT_SEC", 5),
-		PublicDomain:     getEnv("PUBLIC_DOMAIN", ""),
-		StreamHTTPPort:   getEnv("STREAM_HTTP_PORT", "80"),
-		StreamHTTPSPort:  getEnv("STREAM_HTTPS_PORT", "443"),
-		UIPort:           getEnv("UI_PORT", "8443"),
-		UIWhitelist:      getEnv("UI_WHITELIST", ""),
-		EnableSSL:        getEnvBool("ENABLE_SSL", false),
+		PublicDomain:           getEnv("PUBLIC_DOMAIN", ""),
+		StreamHTTPPort:         getEnv("STREAM_HTTP_PORT", "80"),
+		StreamHTTPSPort:        getEnv("STREAM_HTTPS_PORT", "443"),
+		StreamHTTPBind:         getEnv("STREAM_HTTP_BIND", "0.0.0.0"),
+		StreamHTTPSBind:        getEnv("STREAM_HTTPS_BIND", "0.0.0.0"),
+		UIPort:                 getEnv("UI_PORT", "8443"),
+		UIWhitelist:            getEnv("UI_WHITELIST", ""),
+		EnableSSL:              getEnvBool("ENABLE_SSL", false),
 	}
 }
 

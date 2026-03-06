@@ -12,8 +12,6 @@ services:
     restart: unless-stopped
     env_file:
       - .env
-    ports:
-      - "8081:8080"
     depends_on:
       - redis
 
@@ -27,8 +25,8 @@ services:
     container_name: kalyx-lb-nginx
     restart: unless-stopped
     ports:
-      - "${STREAM_HTTP_PORT:-80}:80"
-      - "${STREAM_HTTPS_PORT:-443}:443"
+      - "${STREAM_HTTP_BIND:-0.0.0.0}:${STREAM_HTTP_PORT:-80}:80"
+      - "${STREAM_HTTPS_BIND:-0.0.0.0}:${STREAM_HTTPS_PORT:-443}:443"
     volumes:
       - ./deploy/nginx/lb.conf:/etc/nginx/conf.d/default.conf:ro
       - ./deploy/letsencrypt:/etc/letsencrypt

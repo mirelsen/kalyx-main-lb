@@ -9,6 +9,8 @@ type MainSettings = {
   enable_ssl: boolean;
   stream_http_port: string;
   stream_https_port: string;
+  stream_http_enabled: boolean;
+  stream_https_enabled: boolean;
   ui_port: string;
   ui_whitelist: string;
 };
@@ -20,6 +22,8 @@ type LBItem = {
   ssh_port: number;
   stream_http_port: string;
   stream_https_port: string;
+  stream_http_enabled: boolean;
+  stream_https_enabled: boolean;
   public_domain: string;
   enable_ssl: boolean;
   last_heartbeat_at?: string;
@@ -39,6 +43,8 @@ export default function ServerSettingsPage() {
   const [enableSSL, setEnableSSL] = useState(true);
   const [streamHTTPPort, setStreamHTTPPort] = useState("80");
   const [streamHTTPSPort, setStreamHTTPSPort] = useState("443");
+  const [streamHTTPEnabled, setStreamHTTPEnabled] = useState(true);
+  const [streamHTTPSEnabled, setStreamHTTPSEnabled] = useState(true);
   const [uiPort, setUIPort] = useState("8443");
   const [uiWhitelist, setUIWhitelist] = useState("");
 
@@ -62,6 +68,8 @@ export default function ServerSettingsPage() {
           setEnableSSL(Boolean(resp.enable_ssl));
           setStreamHTTPPort(resp.stream_http_port ?? "80");
           setStreamHTTPSPort(resp.stream_https_port ?? "443");
+          setStreamHTTPEnabled(resp.stream_http_enabled !== false);
+          setStreamHTTPSEnabled(resp.stream_https_enabled !== false);
           setUIPort(resp.ui_port ?? "8443");
           setUIWhitelist(resp.ui_whitelist ?? "");
           setLBInfo(null);
@@ -77,6 +85,8 @@ export default function ServerSettingsPage() {
         setEnableSSL(Boolean(found?.enable_ssl));
         setStreamHTTPPort(found?.stream_http_port ?? "80");
         setStreamHTTPSPort(found?.stream_https_port ?? "443");
+        setStreamHTTPEnabled(found?.stream_http_enabled !== false);
+        setStreamHTTPSEnabled(found?.stream_https_enabled !== false);
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : "Failed to load settings");
@@ -102,6 +112,8 @@ export default function ServerSettingsPage() {
         enable_ssl: enableSSL,
         stream_http_port: streamHTTPPort,
         stream_https_port: streamHTTPSPort,
+        stream_http_enabled: streamHTTPEnabled,
+        stream_https_enabled: streamHTTPSEnabled,
         ui_port: isMain ? uiPort : "",
         ui_whitelist: isMain ? uiWhitelist : ""
       });
@@ -128,6 +140,8 @@ export default function ServerSettingsPage() {
           enable_ssl: enableSSL,
           stream_http_port: streamHTTPPort,
           stream_https_port: streamHTTPSPort,
+          stream_http_enabled: streamHTTPEnabled,
+          stream_https_enabled: streamHTTPSEnabled,
           ui_port: isMain ? uiPort : "",
           ui_whitelist: isMain ? uiWhitelist : ""
         }
@@ -173,10 +187,24 @@ export default function ServerSettingsPage() {
             <span>Streaming HTTP Port (STREAM_HTTP_PORT)</span>
             <input value={streamHTTPPort} onChange={(e) => setStreamHTTPPort(e.target.value)} placeholder="80" style={{ width: 140 }} />
           </label>
+          <label className="field">
+            <span>Public HTTP Stream</span>
+            <span className="checkbox-row">
+              <input type="checkbox" checked={streamHTTPEnabled} onChange={(e) => setStreamHTTPEnabled(e.target.checked)} />
+              Enabled
+            </span>
+          </label>
 
           <label className="field">
             <span>Streaming HTTPS Port (STREAM_HTTPS_PORT)</span>
             <input value={streamHTTPSPort} onChange={(e) => setStreamHTTPSPort(e.target.value)} placeholder="443" style={{ width: 140 }} />
+          </label>
+          <label className="field">
+            <span>Public HTTPS Stream</span>
+            <span className="checkbox-row">
+              <input type="checkbox" checked={streamHTTPSEnabled} onChange={(e) => setStreamHTTPSEnabled(e.target.checked)} />
+              Enabled
+            </span>
           </label>
 
           {isMain ? (

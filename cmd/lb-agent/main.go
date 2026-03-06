@@ -275,20 +275,24 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		"status":         "ONLINE",
 		"capacity_score": capacityScore,
 		"metadata": map[string]any{
-			"source":            "lb-agent",
-			"cpu_cores":         runtime.NumCPU(),
-			"cpu_percent":       math.Round(cpuPct*10) / 10,
-			"ram_used_mb":       ramUsedMB,
-			"ram_total_mb":      ramTotalMB,
-			"disk_used_gb":      diskUsedGB,
-			"disk_total_gb":     diskTotalGB,
-			"slots_total":       totalSlots,
-			"slots_used":        activeSessions,
-			"slots_free":        freeSlots,
-			"stream_http_port":  strings.TrimSpace(cfg.StreamHTTPPort),
-			"stream_https_port": strings.TrimSpace(cfg.StreamHTTPSPort),
-			"public_domain":     strings.TrimSpace(cfg.PublicDomain),
-			"enable_ssl":        cfg.EnableSSL,
+			"source":               "lb-agent",
+			"cpu_cores":            runtime.NumCPU(),
+			"cpu_percent":          math.Round(cpuPct*10) / 10,
+			"ram_used_mb":          ramUsedMB,
+			"ram_total_mb":         ramTotalMB,
+			"disk_used_gb":         diskUsedGB,
+			"disk_total_gb":        diskTotalGB,
+			"slots_total":          totalSlots,
+			"slots_used":           activeSessions,
+			"slots_free":           freeSlots,
+			"stream_http_port":     strings.TrimSpace(cfg.StreamHTTPPort),
+			"stream_https_port":    strings.TrimSpace(cfg.StreamHTTPSPort),
+			"stream_http_bind":     strings.TrimSpace(cfg.StreamHTTPBind),
+			"stream_https_bind":    strings.TrimSpace(cfg.StreamHTTPSBind),
+			"stream_http_enabled":  isPublicBind(cfg.StreamHTTPBind),
+			"stream_https_enabled": isPublicBind(cfg.StreamHTTPSBind),
+			"public_domain":        strings.TrimSpace(cfg.PublicDomain),
+			"enable_ssl":           cfg.EnableSSL,
 		},
 	}
 	body, err := json.Marshal(payload)
@@ -556,4 +560,17 @@ func validateInternalToken(r *http.Request, expected string) bool {
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	return token != "" && token == expected
+}
+
+func isPublicBind(bind string) bool {
+	v := strings.TrimSpace(bind)
+	if v == "" {
+		return true
+	}
+	switch v {
+	case "127.0.0.1", "localhost", "::1":
+		return false
+	default:
+		return true
+	}
 }

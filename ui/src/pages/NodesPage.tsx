@@ -24,6 +24,8 @@ type Node = {
   ssh_port: number;
   stream_http_port: string;
   stream_https_port: string;
+  stream_http_enabled?: boolean;
+  stream_https_enabled?: boolean;
   last_heartbeat_at?: string;
 };
 
@@ -305,7 +307,11 @@ export default function NodesPage() {
                     />
                   </td>
                   <td>{node.slots_total > 0 ? `${node.slots_used} used / ${node.slots_free} free / ${node.slots_total}` : "-"}</td>
-                  <td>{`${node.stream_http_port || "-"} / ${node.stream_https_port || "-"}`}</td>
+                  <td>
+                    {`${node.stream_http_enabled === false ? "off" : node.stream_http_port || "-"} / ${
+                      node.stream_https_enabled === false ? "off" : node.stream_https_port || "-"
+                    }`}
+                  </td>
                   <td>{node.ssh_port || "-"}</td>
                   <td>{node.last_heartbeat_at === "local" ? "local" : formatDateTimeUniversal(node.last_heartbeat_at)}</td>
                   <td className="actions">

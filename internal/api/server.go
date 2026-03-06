@@ -421,25 +421,27 @@ func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 type AdminServerItem struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Role            string `json:"role"`
-	DNS             string `json:"dns"`
-	PublicIP        string `json:"public_ip"`
-	Status          string `json:"status"`
-	SSHPort         int    `json:"ssh_port"`
-	StreamHTTPPort  string `json:"stream_http_port"`
-	StreamHTTPSPort string `json:"stream_https_port"`
-	CPUCores        int    `json:"cpu_cores"`
-	CPUPercent      string `json:"cpu_percent"`
-	RAMUsedMB       int    `json:"ram_used_mb"`
-	RAMTotalMB      int    `json:"ram_total_mb"`
-	DiskUsedGB      int    `json:"disk_used_gb"`
-	DiskTotalGB     int    `json:"disk_total_gb"`
-	SlotsUsed       int    `json:"slots_used"`
-	SlotsFree       int    `json:"slots_free"`
-	SlotsTotal      int    `json:"slots_total"`
-	LastHeartbeatAt string `json:"last_heartbeat_at,omitempty"`
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Role               string `json:"role"`
+	DNS                string `json:"dns"`
+	PublicIP           string `json:"public_ip"`
+	Status             string `json:"status"`
+	SSHPort            int    `json:"ssh_port"`
+	StreamHTTPPort     string `json:"stream_http_port"`
+	StreamHTTPSPort    string `json:"stream_https_port"`
+	StreamHTTPEnabled  bool   `json:"stream_http_enabled"`
+	StreamHTTPSEnabled bool   `json:"stream_https_enabled"`
+	CPUCores           int    `json:"cpu_cores"`
+	CPUPercent         string `json:"cpu_percent"`
+	RAMUsedMB          int    `json:"ram_used_mb"`
+	RAMTotalMB         int    `json:"ram_total_mb"`
+	DiskUsedGB         int    `json:"disk_used_gb"`
+	DiskTotalGB        int    `json:"disk_total_gb"`
+	SlotsUsed          int    `json:"slots_used"`
+	SlotsFree          int    `json:"slots_free"`
+	SlotsTotal         int    `json:"slots_total"`
+	LastHeartbeatAt    string `json:"last_heartbeat_at,omitempty"`
 }
 
 func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
@@ -514,25 +516,27 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 
 	items := []AdminServerItem{
 		{
-			ID:              "main",
-			Name:            "Main Server",
-			Role:            "MAIN",
-			DNS:             mainDNS,
-			PublicIP:        mainIP,
-			Status:          "ONLINE",
-			SSHPort:         22,
-			StreamHTTPPort:  mainSettings.StreamHTTPPort,
-			StreamHTTPSPort: mainSettings.StreamHTTPSPort,
-			CPUCores:        mainCores,
-			CPUPercent:      fmt.Sprintf("%.1f%%", mainCPUPercent),
-			RAMUsedMB:       mainRAMUsed,
-			RAMTotalMB:      mainRAMTotal,
-			DiskUsedGB:      mainDiskUsed,
-			DiskTotalGB:     mainDiskTotal,
-			SlotsUsed:       mainSlotsUsed,
-			SlotsFree:       mainSlotsFree,
-			SlotsTotal:      mainSlotsTotal,
-			LastHeartbeatAt: "local",
+			ID:                 "main",
+			Name:               "Main Server",
+			Role:               "MAIN",
+			DNS:                mainDNS,
+			PublicIP:           mainIP,
+			Status:             "ONLINE",
+			SSHPort:            22,
+			StreamHTTPPort:     mainSettings.StreamHTTPPort,
+			StreamHTTPSPort:    mainSettings.StreamHTTPSPort,
+			StreamHTTPEnabled:  mainSettings.StreamHTTPEnabled,
+			StreamHTTPSEnabled: mainSettings.StreamHTTPSEnabled,
+			CPUCores:           mainCores,
+			CPUPercent:         fmt.Sprintf("%.1f%%", mainCPUPercent),
+			RAMUsedMB:          mainRAMUsed,
+			RAMTotalMB:         mainRAMTotal,
+			DiskUsedGB:         mainDiskUsed,
+			DiskTotalGB:        mainDiskTotal,
+			SlotsUsed:          mainSlotsUsed,
+			SlotsFree:          mainSlotsFree,
+			SlotsTotal:         mainSlotsTotal,
+			LastHeartbeatAt:    "local",
 		},
 	}
 
@@ -570,25 +574,27 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			effectiveStatus = "OFFLINE"
 		}
 		items = append(items, AdminServerItem{
-			ID:              fmt.Sprintf("lb:%d", n.ID),
-			Name:            n.Name,
-			Role:            "LB",
-			DNS:             dns,
-			PublicIP:        n.PublicIP,
-			Status:          effectiveStatus,
-			SSHPort:         n.SSHPort,
-			StreamHTTPPort:  firstNonEmpty(md.StreamHTTPPort, "80"),
-			StreamHTTPSPort: firstNonEmpty(md.StreamHTTPSPort, "443"),
-			CPUCores:        md.CPUCores,
-			CPUPercent:      md.CPUPercent,
-			RAMUsedMB:       md.RAMUsedMB,
-			RAMTotalMB:      md.RAMTotalMB,
-			DiskUsedGB:      md.DiskUsedGB,
-			DiskTotalGB:     md.DiskTotalGB,
-			SlotsUsed:       slotsUsed,
-			SlotsFree:       slotsFree,
-			SlotsTotal:      slotsTotal,
-			LastHeartbeatAt: n.LastHeartbeatAt,
+			ID:                 fmt.Sprintf("lb:%d", n.ID),
+			Name:               n.Name,
+			Role:               "LB",
+			DNS:                dns,
+			PublicIP:           n.PublicIP,
+			Status:             effectiveStatus,
+			SSHPort:            n.SSHPort,
+			StreamHTTPPort:     firstNonEmpty(md.StreamHTTPPort, "80"),
+			StreamHTTPSPort:    firstNonEmpty(md.StreamHTTPSPort, "443"),
+			StreamHTTPEnabled:  firstNonNilBool(md.StreamHTTPEnabled, true),
+			StreamHTTPSEnabled: firstNonNilBool(md.StreamHTTPSEnabled, true),
+			CPUCores:           md.CPUCores,
+			CPUPercent:         md.CPUPercent,
+			RAMUsedMB:          md.RAMUsedMB,
+			RAMTotalMB:         md.RAMTotalMB,
+			DiskUsedGB:         md.DiskUsedGB,
+			DiskTotalGB:        md.DiskTotalGB,
+			SlotsUsed:          slotsUsed,
+			SlotsFree:          slotsFree,
+			SlotsTotal:         slotsTotal,
+			LastHeartbeatAt:    n.LastHeartbeatAt,
 		})
 	}
 
@@ -1005,14 +1011,16 @@ func (s *Server) handleAdminSettingsMain(w http.ResponseWriter, r *http.Request)
 	}
 	current := s.readMainSettingsSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"public_domain":     strings.TrimSpace(current.PublicDomain),
-		"enable_ssl":        current.EnableSSL,
-		"stream_http_port":  strings.TrimSpace(current.StreamHTTPPort),
-		"stream_https_port": strings.TrimSpace(current.StreamHTTPSPort),
-		"ui_port":           strings.TrimSpace(current.UIPort),
-		"ui_whitelist":      strings.TrimSpace(current.UIWhitelist),
-		"ui_external_port":  strings.TrimSpace(current.UIPort),
-		"ui_container_port": "8443",
+		"public_domain":        strings.TrimSpace(current.PublicDomain),
+		"enable_ssl":           current.EnableSSL,
+		"stream_http_port":     strings.TrimSpace(current.StreamHTTPPort),
+		"stream_https_port":    strings.TrimSpace(current.StreamHTTPSPort),
+		"stream_http_enabled":  current.StreamHTTPEnabled,
+		"stream_https_enabled": current.StreamHTTPSEnabled,
+		"ui_port":              strings.TrimSpace(current.UIPort),
+		"ui_whitelist":         strings.TrimSpace(current.UIWhitelist),
+		"ui_external_port":     strings.TrimSpace(current.UIPort),
+		"ui_container_port":    "8443",
 		"stream_container_ports": map[string]string{
 			"http":  "80",
 			"https": "443",
@@ -1037,32 +1045,36 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 	}
 	// We store ssh_port in lb_nodes.metadata (implemented in provisioning step).
 	type Item struct {
-		ID              string `json:"id"`
-		Name            string `json:"name"`
-		PublicIP        string `json:"public_ip"`
-		SSHPort         int    `json:"ssh_port"`
-		StreamHTTPPort  string `json:"stream_http_port"`
-		StreamHTTPSPort string `json:"stream_https_port"`
-		PublicDomain    string `json:"public_domain"`
-		EnableSSL       bool   `json:"enable_ssl"`
-		LastSeen        string `json:"last_heartbeat_at,omitempty"`
-		Status          string `json:"status"`
-		Metadata        any    `json:"metadata,omitempty"`
+		ID                 string `json:"id"`
+		Name               string `json:"name"`
+		PublicIP           string `json:"public_ip"`
+		SSHPort            int    `json:"ssh_port"`
+		StreamHTTPPort     string `json:"stream_http_port"`
+		StreamHTTPSPort    string `json:"stream_https_port"`
+		StreamHTTPEnabled  bool   `json:"stream_http_enabled"`
+		StreamHTTPSEnabled bool   `json:"stream_https_enabled"`
+		PublicDomain       string `json:"public_domain"`
+		EnableSSL          bool   `json:"enable_ssl"`
+		LastSeen           string `json:"last_heartbeat_at,omitempty"`
+		Status             string `json:"status"`
+		Metadata           any    `json:"metadata,omitempty"`
 	}
 	var out []Item
 	for _, n := range nodes {
 		md := parseServerMetadata(n.Metadata)
 		out = append(out, Item{
-			ID:              fmt.Sprintf("lb:%d", n.ID),
-			Name:            n.Name,
-			PublicIP:        n.PublicIP,
-			SSHPort:         n.SSHPort,
-			StreamHTTPPort:  firstNonEmpty(md.StreamHTTPPort, "80"),
-			StreamHTTPSPort: firstNonEmpty(md.StreamHTTPSPort, "443"),
-			PublicDomain:    md.PublicDomain,
-			EnableSSL:       md.EnableSSL,
-			LastSeen:        n.LastHeartbeatAt,
-			Status:          mapNodeStatus(n.Status),
+			ID:                 fmt.Sprintf("lb:%d", n.ID),
+			Name:               n.Name,
+			PublicIP:           n.PublicIP,
+			SSHPort:            n.SSHPort,
+			StreamHTTPPort:     firstNonEmpty(md.StreamHTTPPort, "80"),
+			StreamHTTPSPort:    firstNonEmpty(md.StreamHTTPSPort, "443"),
+			StreamHTTPEnabled:  firstNonNilBool(md.StreamHTTPEnabled, true),
+			StreamHTTPSEnabled: firstNonNilBool(md.StreamHTTPSEnabled, true),
+			PublicDomain:       md.PublicDomain,
+			EnableSSL:          md.EnableSSL,
+			LastSeen:           n.LastHeartbeatAt,
+			Status:             mapNodeStatus(n.Status),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
@@ -1079,13 +1091,15 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		ServerID        string `json:"server_id"` // main | lb:<id>
-		PublicDomain    string `json:"public_domain"`
-		EnableSSL       *bool  `json:"enable_ssl"`
-		StreamHTTPPort  string `json:"stream_http_port"`
-		StreamHTTPSPort string `json:"stream_https_port"`
-		UIPort          string `json:"ui_port"`
-		UIWhitelist     string `json:"ui_whitelist"`
+		ServerID           string `json:"server_id"` // main | lb:<id>
+		PublicDomain       string `json:"public_domain"`
+		EnableSSL          *bool  `json:"enable_ssl"`
+		StreamHTTPPort     string `json:"stream_http_port"`
+		StreamHTTPSPort    string `json:"stream_https_port"`
+		StreamHTTPEnabled  *bool  `json:"stream_http_enabled"`
+		StreamHTTPSEnabled *bool  `json:"stream_https_enabled"`
+		UIPort             string `json:"ui_port"`
+		UIWhitelist        string `json:"ui_whitelist"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -1095,7 +1109,17 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 	if target == "" {
 		target = "main"
 	}
-	upserts := buildSettingsUpserts(target, req.PublicDomain, req.EnableSSL, req.StreamHTTPPort, req.StreamHTTPSPort, req.UIPort, req.UIWhitelist)
+	upserts := buildSettingsUpserts(
+		target,
+		req.PublicDomain,
+		req.EnableSSL,
+		req.StreamHTTPPort,
+		req.StreamHTTPSPort,
+		req.StreamHTTPEnabled,
+		req.StreamHTTPSEnabled,
+		req.UIPort,
+		req.UIWhitelist,
+	)
 	cmd := buildSettingsApplyCommand(upserts)
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1116,13 +1140,15 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		ServerID        string `json:"server_id"` // main | lb:<id>
-		PublicDomain    string `json:"public_domain"`
-		EnableSSL       *bool  `json:"enable_ssl"`
-		StreamHTTPPort  string `json:"stream_http_port"`
-		StreamHTTPSPort string `json:"stream_https_port"`
-		UIPort          string `json:"ui_port"`
-		UIWhitelist     string `json:"ui_whitelist"`
+		ServerID           string `json:"server_id"` // main | lb:<id>
+		PublicDomain       string `json:"public_domain"`
+		EnableSSL          *bool  `json:"enable_ssl"`
+		StreamHTTPPort     string `json:"stream_http_port"`
+		StreamHTTPSPort    string `json:"stream_https_port"`
+		StreamHTTPEnabled  *bool  `json:"stream_http_enabled"`
+		StreamHTTPSEnabled *bool  `json:"stream_https_enabled"`
+		UIPort             string `json:"ui_port"`
+		UIWhitelist        string `json:"ui_whitelist"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -1132,7 +1158,17 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	if target == "" {
 		target = "main"
 	}
-	upserts := buildSettingsUpserts(target, req.PublicDomain, req.EnableSSL, req.StreamHTTPPort, req.StreamHTTPSPort, req.UIPort, req.UIWhitelist)
+	upserts := buildSettingsUpserts(
+		target,
+		req.PublicDomain,
+		req.EnableSSL,
+		req.StreamHTTPPort,
+		req.StreamHTTPSPort,
+		req.StreamHTTPEnabled,
+		req.StreamHTTPSEnabled,
+		req.UIPort,
+		req.UIWhitelist,
+	)
 	if target == "main" {
 		localCmd := buildSettingsMainContainerApplyCommand(upserts)
 		out, err := s.runMainLocalApply(r.Context(), localCmd, 180*time.Second)
@@ -1164,6 +1200,12 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		"stream_http_port":  firstNonEmpty(strings.TrimSpace(req.StreamHTTPPort), "80"),
 		"stream_https_port": firstNonEmpty(strings.TrimSpace(req.StreamHTTPSPort), "443"),
 	}
+	if req.StreamHTTPEnabled != nil {
+		metadataPatch["stream_http_enabled"] = *req.StreamHTTPEnabled
+	}
+	if req.StreamHTTPSEnabled != nil {
+		metadataPatch["stream_https_enabled"] = *req.StreamHTTPSEnabled
+	}
 	if strings.TrimSpace(req.PublicDomain) != "" {
 		metadataPatch["public_domain"] = strings.TrimSpace(req.PublicDomain)
 	}
@@ -1188,6 +1230,8 @@ func buildSettingsUpserts(
 	enableSSL *bool,
 	streamHTTPPort string,
 	streamHTTPSPort string,
+	streamHTTPEnabled *bool,
+	streamHTTPSEnabled *bool,
 	uiPort string,
 	uiWhitelist string,
 ) map[string]string {
@@ -1200,6 +1244,20 @@ func buildSettingsUpserts(
 	}
 	if strings.TrimSpace(streamHTTPSPort) != "" {
 		upserts["STREAM_HTTPS_PORT"] = strings.TrimSpace(streamHTTPSPort)
+	}
+	if streamHTTPEnabled != nil {
+		if *streamHTTPEnabled {
+			upserts["STREAM_HTTP_BIND"] = "0.0.0.0"
+		} else {
+			upserts["STREAM_HTTP_BIND"] = "127.0.0.1"
+		}
+	}
+	if streamHTTPSEnabled != nil {
+		if *streamHTTPSEnabled {
+			upserts["STREAM_HTTPS_BIND"] = "0.0.0.0"
+		} else {
+			upserts["STREAM_HTTPS_BIND"] = "127.0.0.1"
+		}
 	}
 	if enableSSL != nil {
 		if *enableSSL {
@@ -1816,20 +1874,22 @@ func (s *Server) resolvePublicAddress(address string, sslEnabled bool) string {
 }
 
 type serverMetadata struct {
-	CPUCores        int
-	CPUPercent      string
-	RAMUsedMB       int
-	RAMTotalMB      int
-	DiskUsedGB      int
-	DiskTotalGB     int
-	SlotsUsed       int
-	SlotsFree       int
-	SlotsTotal      int
-	SSHPort         int
-	StreamHTTPPort  string
-	StreamHTTPSPort string
-	PublicDomain    string
-	EnableSSL       bool
+	CPUCores           int
+	CPUPercent         string
+	RAMUsedMB          int
+	RAMTotalMB         int
+	DiskUsedGB         int
+	DiskTotalGB        int
+	SlotsUsed          int
+	SlotsFree          int
+	SlotsTotal         int
+	SSHPort            int
+	StreamHTTPPort     string
+	StreamHTTPSPort    string
+	StreamHTTPEnabled  *bool
+	StreamHTTPSEnabled *bool
+	PublicDomain       string
+	EnableSSL          bool
 }
 
 func parseServerMetadata(raw string) serverMetadata {
@@ -1879,6 +1939,18 @@ func parseServerMetadata(raw string) serverMetadata {
 	}
 	if s, ok := stringFromAny(v["stream_https_port"]); ok {
 		out.StreamHTTPSPort = strings.TrimSpace(s)
+	}
+	if b, ok := boolFromAny(v["stream_http_enabled"]); ok {
+		out.StreamHTTPEnabled = boolPtr(b)
+	} else if s, ok := stringFromAny(v["stream_http_bind"]); ok {
+		b := isPublicBind(s)
+		out.StreamHTTPEnabled = boolPtr(b)
+	}
+	if b, ok := boolFromAny(v["stream_https_enabled"]); ok {
+		out.StreamHTTPSEnabled = boolPtr(b)
+	} else if s, ok := stringFromAny(v["stream_https_bind"]); ok {
+		b := isPublicBind(s)
+		out.StreamHTTPSEnabled = boolPtr(b)
 	}
 	if s, ok := stringFromAny(v["public_domain"]); ok {
 		out.PublicDomain = strings.TrimSpace(s)
@@ -1954,12 +2026,16 @@ func boolFromAny(v any) (bool, bool) {
 }
 
 type settingsSnapshot struct {
-	PublicDomain    string
-	EnableSSL       bool
-	StreamHTTPPort  string
-	StreamHTTPSPort string
-	UIPort          string
-	UIWhitelist     string
+	PublicDomain       string
+	EnableSSL          bool
+	StreamHTTPPort     string
+	StreamHTTPSPort    string
+	StreamHTTPBind     string
+	StreamHTTPSBind    string
+	StreamHTTPEnabled  bool
+	StreamHTTPSEnabled bool
+	UIPort             string
+	UIWhitelist        string
 }
 
 func (s *Server) readMainSettingsSnapshot() settingsSnapshot {
@@ -1968,9 +2044,13 @@ func (s *Server) readMainSettingsSnapshot() settingsSnapshot {
 		EnableSSL:       s.cfg.EnableSSL,
 		StreamHTTPPort:  firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPPort), "80"),
 		StreamHTTPSPort: firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPSPort), "443"),
+		StreamHTTPBind:  firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPBind), "0.0.0.0"),
+		StreamHTTPSBind: firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPSBind), "0.0.0.0"),
 		UIPort:          firstNonEmpty(strings.TrimSpace(s.cfg.UIPort), "8443"),
 		UIWhitelist:     strings.TrimSpace(s.cfg.UIWhitelist),
 	}
+	out.StreamHTTPEnabled = isPublicBind(out.StreamHTTPBind)
+	out.StreamHTTPSEnabled = isPublicBind(out.StreamHTTPSBind)
 	envMap, err := parseDotEnvFile("/app/.env")
 	if err != nil {
 		return out
@@ -1983,6 +2063,14 @@ func (s *Server) readMainSettingsSnapshot() settingsSnapshot {
 	}
 	if v := strings.TrimSpace(envMap["STREAM_HTTPS_PORT"]); v != "" {
 		out.StreamHTTPSPort = v
+	}
+	if v := strings.TrimSpace(envMap["STREAM_HTTP_BIND"]); v != "" {
+		out.StreamHTTPBind = v
+		out.StreamHTTPEnabled = isPublicBind(v)
+	}
+	if v := strings.TrimSpace(envMap["STREAM_HTTPS_BIND"]); v != "" {
+		out.StreamHTTPSBind = v
+		out.StreamHTTPSEnabled = isPublicBind(v)
 	}
 	if v := strings.TrimSpace(envMap["UI_PORT"]); v != "" {
 		out.UIPort = v
@@ -2035,6 +2123,30 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+func firstNonNilBool(v *bool, fallback bool) bool {
+	if v == nil {
+		return fallback
+	}
+	return *v
+}
+
+func isPublicBind(bind string) bool {
+	v := strings.TrimSpace(bind)
+	if v == "" {
+		return true
+	}
+	switch v {
+	case "127.0.0.1", "localhost", "::1":
+		return false
+	default:
+		return true
+	}
 }
 
 func mapNodeStatus(status string) string {
@@ -2399,6 +2511,8 @@ FFMPEG_OUTPUT_ROOT=/tmp/kalyx-streams
 STREAM_SOURCE_TEMPLATE=
 STREAM_HTTP_PORT=80
 STREAM_HTTPS_PORT=443
+STREAM_HTTP_BIND=0.0.0.0
+STREAM_HTTPS_BIND=0.0.0.0
 PUBLIC_DOMAIN=%s
 ENABLE_SSL=false
 `, s.cfg.JWTSignKey, s.cfg.InternalAPIToken, lbNodeName, lbPublicIP, lbNodeName, mainHeartbeatURL, s.cfg.LBSlotsTotal, lbPublicIP)

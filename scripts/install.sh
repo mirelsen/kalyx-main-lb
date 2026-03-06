@@ -740,6 +740,8 @@ FFMPEG_OUTPUT_ROOT=${ffmpeg_output_root}
 STREAM_SOURCE_TEMPLATE=${stream_source_tpl}
 STREAM_HTTP_PORT=${stream_http_port}
 STREAM_HTTPS_PORT=${stream_https_port}
+STREAM_HTTP_BIND=0.0.0.0
+STREAM_HTTPS_BIND=0.0.0.0
 UI_PORT=${ui_port}
 UI_WHITELIST=${ui_whitelist}
 PUBLIC_DOMAIN=${public_domain}
@@ -795,6 +797,8 @@ FFMPEG_OUTPUT_ROOT=${ffmpeg_output_root}
 STREAM_SOURCE_TEMPLATE=${stream_source_tpl}
 STREAM_HTTP_PORT=${stream_http_port}
 STREAM_HTTPS_PORT=${stream_https_port}
+STREAM_HTTP_BIND=0.0.0.0
+STREAM_HTTPS_BIND=0.0.0.0
 PUBLIC_DOMAIN=${public_domain}
 ENABLE_SSL=${ssl_enabled}
 EOF
