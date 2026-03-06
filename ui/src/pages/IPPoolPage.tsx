@@ -19,6 +19,7 @@ type SystemIPDiscoveryItem = {
   name: string;
   role: "MAIN" | "LB";
   ips?: string[] | null;
+  ip_sources?: Record<string, string> | null;
   error?: string;
 };
 
@@ -216,11 +217,28 @@ export default function IPPoolPage() {
           <tbody>
             {systemItems.map((item) => {
               const ips = Array.isArray(item.ips) ? item.ips : [];
+              const ipSources = item.ip_sources ?? {};
               return (
                 <tr key={item.server_id}>
                   <td>{item.name}</td>
                   <td>{item.role}</td>
-                  <td>{ips.length ? ips.join(", ") : "-"}</td>
+                  <td>
+                    {ips.length ? (
+                      <div className="ip-source-list">
+                        {ips.map((ip) => {
+                          const source = String(ipSources[ip] ?? "").toLowerCase();
+                          return (
+                            <span key={`${item.server_id}-${ip}`} className="ip-source-item">
+                              <span>{ip}</span>
+                              {source ? <span className={`ip-source-badge ip-source-${source}`}>{source}</span> : null}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      "-"
+                    )}
+                  </td>
                   <td>{item.error ? item.error : "ok"}</td>
                   <td className="actions">
                     <button

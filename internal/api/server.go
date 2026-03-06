@@ -1011,6 +1011,7 @@ type SystemIPDiscoveryItem struct {
 	Name     string   `json:"name"`
 	Role     string   `json:"role"`
 	IPs      []string `json:"ips"`
+	IPSources map[string]string `json:"ip_sources,omitempty"`
 	Error    string   `json:"error,omitempty"`
 }
 
@@ -1026,12 +1027,13 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 	}
 	out := []SystemIPDiscoveryItem{}
 
-	mainIPs, mainErr := discoverIPsFromNetplanLocal()
+	mainIPs, mainSources, mainErr := discoverIPsFromNetplanLocal()
 	mainItem := SystemIPDiscoveryItem{
 		ServerID: "main",
 		Name:     "Main Server",
 		Role:     "MAIN",
 		IPs:      ensureStringSlice(mainIPs),
+		IPSources: mainSources,
 	}
 	if mainErr != nil {
 		mainItem.Error = mainErr.Error()
@@ -1045,12 +1047,13 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 	}
 	for _, n := range nodes {
 		id := fmt.Sprintf("lb:%d", n.ID)
-		ips, ipErr := s.discoverIPsFromLB(r.Context(), n.ID)
+		ips, ipSources, ipErr := s.discoverIPsFromLB(r.Context(), n.ID)
 		item := SystemIPDiscoveryItem{
 			ServerID: id,
 			Name:     n.Name,
 			Role:     "LB",
 			IPs:      ensureStringSlice(ips),
+			IPSources: ipSources,
 		}
 		if ipErr != nil {
 			item.Error = ipErr.Error()
@@ -1591,12 +1594,13 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 	mode := strings.ToLower(strings.TrimSpace(target))
 	switch mode {
 	case "main":
-		ips, err := discoverIPsFromNetplanLocal()
+		ips, ipSources, err := discoverIPsFromNetplanLocal()
 		item := SystemIPDiscoveryItem{
 			ServerID: "main",
 			Name:     "Main Server",
 			Role:     "MAIN",
 			IPs:      ensureStringSlice(ips),
+			IPSources: ipSources,
 		}
 		if err != nil {
 			item.Error = err.Error()
@@ -1604,12 +1608,13 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 		return []SystemIPDiscoveryItem{item}, nil
 	case "all":
 		items := []SystemIPDiscoveryItem{}
-		mainIPs, mainErr := discoverIPsFromNetplanLocal()
+		mainIPs, mainSources, mainErr := discoverIPsFromNetplanLocal()
 		mainItem := SystemIPDiscoveryItem{
 			ServerID: "main",
 			Name:     "Main Server",
 			Role:     "MAIN",
 			IPs:      ensureStringSlice(mainIPs),
+			IPSources: mainSources,
 		}
 		if mainErr != nil {
 			mainItem.Error = mainErr.Error()
@@ -1620,12 +1625,13 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 			return nil, fmt.Errorf("failed to list lb nodes")
 		}
 		for _, n := range nodes {
-			ips, ipErr := s.discoverIPsFromLB(ctx, n.ID)
+			ips, ipSources, ipErr := s.discoverIPsFromLB(ctx, n.ID)
 			item := SystemIPDiscoveryItem{
 				ServerID: fmt.Sprintf("lb:%d", n.ID),
 				Name:     n.Name,
 				Role:     "LB",
 				IPs:      ensureStringSlice(ips),
+				IPSources: ipSources,
 			}
 			if ipErr != nil {
 				item.Error = ipErr.Error()
@@ -1645,12 +1651,13 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 		if err != nil {
 			return nil, fmt.Errorf("lb node not found")
 		}
-		ips, ipErr := s.discoverIPsFromLB(ctx, lbID)
+		ips, ipSources, ipErr := s.discoverIPsFromLB(ctx, lbID)
 		item := SystemIPDiscoveryItem{
 			ServerID: mode,
 			Name:     node.Name,
 			Role:     "LB",
 			IPs:      ensureStringSlice(ips),
+			IPSources: ipSources,
 		}
 		if ipErr != nil {
 			item.Error = ipErr.Error()
@@ -1659,7 +1666,7 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 	}
 }
 
-func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, error) {
+func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, map[string]string, error) {
 	netplanCmd := "bash -lc 'if [ -f /etc/netplan/00-installer-config.yaml ]; then cat /etc/netplan/00-installer-config.yaml; else f=$(ls /etc/netplan/*.yaml 2>/dev/null | head -n1); [ -n \"$f\" ] && cat \"$f\" || true; fi'"
 	netplanOut, netplanErr := s.runLBSSH(ctx, lbID, netplanCmd, 20*time.Second)
 	netplanIPs := extractIPv4sFromNetplan(netplanOut)
@@ -1670,22 +1677,31 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, e
 	runtimeIPs := extractIPv4sFromIPAddrOutput(runtimeOut)
 
 	merged := mergeUniqueSortedIPv4(netplanIPs, runtimeIPs)
+	sources := map[string]string{}
+	for _, ip := range netplanIPs {
+		sources[ip] = "yaml"
+	}
+	for _, ip := range runtimeIPs {
+		if _, ok := sources[ip]; !ok {
+			sources[ip] = "dhcp"
+		}
+	}
 	if len(merged) > 0 {
-		return merged, nil
+		return merged, sources, nil
 	}
 	if netplanErr != nil && runtimeErr != nil {
-		return []string{}, fmt.Errorf("failed netplan and runtime ip discovery")
+		return []string{}, sources, fmt.Errorf("failed netplan and runtime ip discovery")
 	}
 	if netplanErr != nil {
-		return []string{}, fmt.Errorf("failed netplan ip discovery")
+		return []string{}, sources, fmt.Errorf("failed netplan ip discovery")
 	}
 	if runtimeErr != nil {
-		return []string{}, fmt.Errorf("failed runtime ip discovery")
+		return []string{}, sources, fmt.Errorf("failed runtime ip discovery")
 	}
-	return []string{}, nil
+	return []string{}, sources, nil
 }
 
-func discoverIPsFromNetplanLocal() ([]string, error) {
+func discoverIPsFromNetplanLocal() ([]string, map[string]string, error) {
 	netplanIPs := []string{}
 	if raw, err := os.ReadFile("/host-etc-netplan/00-installer-config.yaml"); err == nil {
 		netplanIPs = extractIPv4sFromNetplan(string(raw))
@@ -1698,17 +1714,14 @@ func discoverIPsFromNetplanLocal() ([]string, error) {
 		}
 	}
 
-	cmdRuntime := exec.Command("bash", "-lc", "ip -o -4 addr show scope global 2>/dev/null")
-	runtimeIPs := []string{}
-	if runtimeOut, runtimeErr := cmdRuntime.Output(); runtimeErr == nil {
-		runtimeIPs = extractIPv4sFromIPAddrOutput(string(runtimeOut))
+	sources := map[string]string{}
+	for _, ip := range netplanIPs {
+		sources[ip] = "yaml"
 	}
-
-	merged := mergeUniqueSortedIPv4(netplanIPs, runtimeIPs)
-	if len(merged) > 0 {
-		return merged, nil
+	if len(netplanIPs) > 0 {
+		return netplanIPs, sources, nil
 	}
-	return []string{}, fmt.Errorf("no ipv4 addresses discovered from netplan/runtime")
+	return []string{}, sources, fmt.Errorf("no ipv4 addresses discovered from host netplan")
 }
 
 func extractIPv4sFromNetplan(raw string) []string {
