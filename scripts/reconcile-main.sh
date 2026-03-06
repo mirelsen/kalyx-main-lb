@@ -74,26 +74,21 @@ detect_compose_bin() {
     COMPOSE_BIN=("docker" "compose")
     return 0
   fi
-  if command -v docker-compose >/dev/null 2>&1; then
-    COMPOSE_BIN=("docker-compose")
-    return 0
-  fi
 
   if command -v apt-get >/dev/null 2>&1 && [[ "$(id -u)" -eq 0 ]]; then
     apt-get update >/dev/null 2>&1 || true
     DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose >/dev/null 2>&1 || true
+      DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true
     if docker compose version >/dev/null 2>&1; then
       COMPOSE_BIN=("docker" "compose")
       return 0
     fi
-    if command -v docker-compose >/dev/null 2>&1; then
-      COMPOSE_BIN=("docker-compose")
-      return 0
-    fi
   fi
 
-  echo "docker compose is not available (plugin or docker-compose)" >&2
+  echo "docker compose plugin (v2) is required and not available" >&2
+  if command -v docker-compose >/dev/null 2>&1; then
+    echo "docker-compose v1 detected but unsupported for automated reconcile" >&2
+  fi
   exit 1
 }
 

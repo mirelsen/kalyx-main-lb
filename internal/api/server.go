@@ -615,6 +615,7 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		remoteCmd := "bash -lc 'set -e; " +
 			"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null || { echo KALYX_DIR_MISSING; exit 1; }; " +
 			"if [ -d .git ]; then git pull; else echo NO_GIT_REPO_SKIP_PULL; fi; " +
+			"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
 			"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
 			"echo UPDATE_OK'"
 		out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 120*time.Second)
@@ -1206,6 +1207,7 @@ func buildSettingsRemoteApplyCommand(upserts map[string]string) string {
 		v = strings.ReplaceAll(v, "'", "")
 		b.WriteString(fmt.Sprintf("upsert %s %s; ", k, v))
 	}
+	b.WriteString("if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; ")
 	b.WriteString("chmod +x scripts/*.sh; bash scripts/reconcile.sh; echo SETTINGS_APPLIED'")
 	return b.String()
 }
@@ -2251,7 +2253,7 @@ ENABLE_SSL=false
 	bundlePath := strings.TrimSuffix(tmpPath, ".env") + ".tar.gz"
 	defer os.Remove(bundlePath)
 
-	if err := remoteSSH("install docker if missing", "bash -lc 'if ! command -v docker >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io git && systemctl enable --now docker || true; fi; if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin || apt-get install -y docker-compose; fi'"); err != nil {
+	if err := remoteSSH("install docker if missing", "bash -lc 'if ! command -v docker >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io git && systemctl enable --now docker || true; fi; if ! docker compose version >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; docker compose version >/dev/null 2>&1 || { echo DOCKER_COMPOSE_V2_REQUIRED; exit 1; }'"); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
