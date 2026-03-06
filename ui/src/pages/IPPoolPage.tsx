@@ -18,7 +18,7 @@ type SystemIPDiscoveryItem = {
   server_id: string;
   name: string;
   role: "MAIN" | "LB";
-  ips: string[];
+  ips?: string[] | null;
   error?: string;
 };
 
@@ -214,23 +214,26 @@ export default function IPPoolPage() {
             </tr>
           </thead>
           <tbody>
-            {systemItems.map((item) => (
-              <tr key={item.server_id}>
-                <td>{item.name}</td>
-                <td>{item.role}</td>
-                <td>{item.ips.length ? item.ips.join(", ") : "-"}</td>
-                <td>{item.error ? item.error : "ok"}</td>
-                <td className="actions">
-                  <button
-                    className="btn btn-secondary"
-                    onClick={() => void onImportFromSystem(item.server_id)}
-                    disabled={discoverBusy || importBusy || item.ips.length === 0}
-                  >
-                    Import
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {systemItems.map((item) => {
+              const ips = Array.isArray(item.ips) ? item.ips : [];
+              return (
+                <tr key={item.server_id}>
+                  <td>{item.name}</td>
+                  <td>{item.role}</td>
+                  <td>{ips.length ? ips.join(", ") : "-"}</td>
+                  <td>{item.error ? item.error : "ok"}</td>
+                  <td className="actions">
+                    <button
+                      className="btn btn-secondary"
+                      onClick={() => void onImportFromSystem(item.server_id)}
+                      disabled={discoverBusy || importBusy || ips.length === 0}
+                    >
+                      Import
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </section>

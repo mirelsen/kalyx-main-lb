@@ -1031,7 +1031,7 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 		ServerID: "main",
 		Name:     "Main Server",
 		Role:     "MAIN",
-		IPs:      mainIPs,
+		IPs:      ensureStringSlice(mainIPs),
 	}
 	if mainErr != nil {
 		mainItem.Error = mainErr.Error()
@@ -1050,7 +1050,7 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 			ServerID: id,
 			Name:     n.Name,
 			Role:     "LB",
-			IPs:      ips,
+			IPs:      ensureStringSlice(ips),
 		}
 		if ipErr != nil {
 			item.Error = ipErr.Error()
@@ -1596,7 +1596,7 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 			ServerID: "main",
 			Name:     "Main Server",
 			Role:     "MAIN",
-			IPs:      ips,
+			IPs:      ensureStringSlice(ips),
 		}
 		if err != nil {
 			item.Error = err.Error()
@@ -1609,7 +1609,7 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 			ServerID: "main",
 			Name:     "Main Server",
 			Role:     "MAIN",
-			IPs:      mainIPs,
+			IPs:      ensureStringSlice(mainIPs),
 		}
 		if mainErr != nil {
 			mainItem.Error = mainErr.Error()
@@ -1625,7 +1625,7 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 				ServerID: fmt.Sprintf("lb:%d", n.ID),
 				Name:     n.Name,
 				Role:     "LB",
-				IPs:      ips,
+				IPs:      ensureStringSlice(ips),
 			}
 			if ipErr != nil {
 				item.Error = ipErr.Error()
@@ -1650,7 +1650,7 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 			ServerID: mode,
 			Name:     node.Name,
 			Role:     "LB",
-			IPs:      ips,
+			IPs:      ensureStringSlice(ips),
 		}
 		if ipErr != nil {
 			item.Error = ipErr.Error()
@@ -1660,38 +1660,53 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 }
 
 func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, error) {
-	cmd := "bash -lc 'if [ -f /etc/netplan/00-installer-config.yaml ]; then cat /etc/netplan/00-installer-config.yaml; else ls /etc/netplan/*.yaml 2>/dev/null | head -n1 | xargs -r cat; fi'"
-	out, err := s.runLBSSH(ctx, lbID, cmd, 20*time.Second)
-	if err != nil {
-		return nil, err
+	netplanCmd := "bash -lc 'if [ -f /etc/netplan/00-installer-config.yaml ]; then cat /etc/netplan/00-installer-config.yaml; else f=$(ls /etc/netplan/*.yaml 2>/dev/null | head -n1); [ -n \"$f\" ] && cat \"$f\" || true; fi'"
+	netplanOut, netplanErr := s.runLBSSH(ctx, lbID, netplanCmd, 20*time.Second)
+	netplanIPs := extractIPv4sFromNetplan(netplanOut)
+
+	// DHCP-only nodes may not have static addresses in netplan; read current runtime IPv4s too.
+	runtimeCmd := "bash -lc 'ip -o -4 addr show scope global 2>/dev/null | awk \"{print $4}\"'"
+	runtimeOut, runtimeErr := s.runLBSSH(ctx, lbID, runtimeCmd, 15*time.Second)
+	runtimeIPs := extractIPv4sFromNetplan(runtimeOut)
+
+	merged := mergeUniqueSortedIPv4(netplanIPs, runtimeIPs)
+	if len(merged) > 0 {
+		return merged, nil
 	}
-	return extractIPv4sFromNetplan(out), nil
+	if netplanErr != nil && runtimeErr != nil {
+		return []string{}, fmt.Errorf("failed netplan and runtime ip discovery")
+	}
+	if netplanErr != nil {
+		return []string{}, fmt.Errorf("failed netplan ip discovery")
+	}
+	if runtimeErr != nil {
+		return []string{}, fmt.Errorf("failed runtime ip discovery")
+	}
+	return []string{}, nil
 }
 
 func discoverIPsFromNetplanLocal() ([]string, error) {
-	candidates := []string{
-		"/etc/netplan/00-installer-config.yaml",
-	}
-	for _, path := range candidates {
-		raw, err := os.ReadFile(path)
-		if err == nil {
-			return extractIPv4sFromNetplan(string(raw)), nil
+	netplanIPs := []string{}
+	if raw, err := os.ReadFile("/etc/netplan/00-installer-config.yaml"); err == nil {
+		netplanIPs = extractIPv4sFromNetplan(string(raw))
+	} else {
+		cmd := exec.Command("bash", "-lc", "f=$(ls /etc/netplan/*.yaml 2>/dev/null | head -n1); [ -n \"$f\" ] && cat \"$f\" || true")
+		if out, cmdErr := cmd.Output(); cmdErr == nil {
+			netplanIPs = extractIPv4sFromNetplan(string(out))
 		}
 	}
-	cmd := exec.Command("bash", "-lc", "ls /etc/netplan/*.yaml 2>/dev/null | head -n1")
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("netplan file not found")
+
+	cmdRuntime := exec.Command("bash", "-lc", "ip -o -4 addr show scope global 2>/dev/null | awk '{print $4}'")
+	runtimeIPs := []string{}
+	if runtimeOut, runtimeErr := cmdRuntime.Output(); runtimeErr == nil {
+		runtimeIPs = extractIPv4sFromNetplan(string(runtimeOut))
 	}
-	path := strings.TrimSpace(string(out))
-	if path == "" {
-		return nil, fmt.Errorf("netplan file not found")
+
+	merged := mergeUniqueSortedIPv4(netplanIPs, runtimeIPs)
+	if len(merged) > 0 {
+		return merged, nil
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read netplan")
-	}
-	return extractIPv4sFromNetplan(string(raw)), nil
+	return []string{}, fmt.Errorf("no ipv4 addresses discovered from netplan/runtime")
 }
 
 func extractIPv4sFromNetplan(raw string) []string {
@@ -1738,6 +1753,30 @@ func buildPoolKey(ip string, lbNodeID *int64) string {
 		scope = strconv.FormatInt(*lbNodeID, 10)
 	}
 	return scope + "|" + strings.TrimSpace(ip)
+}
+
+func mergeUniqueSortedIPv4(groups ...[]string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, group := range groups {
+		for _, ip := range group {
+			ip = strings.TrimSpace(ip)
+			if !isValidIPv4(ip) || seen[ip] {
+				continue
+			}
+			seen[ip] = true
+			out = append(out, ip)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func ensureStringSlice(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
 }
 
 func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
