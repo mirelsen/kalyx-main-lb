@@ -38,7 +38,7 @@ type Node = {
   last_heartbeat_at?: string;
 };
 
-type UsageRingTone = "cpu" | "ram" | "disk" | "slots";
+type UsageRingTone = "cpu" | "ram" | "disk" | "slots" | "connections";
 
 function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -349,7 +349,14 @@ export default function NodesPage() {
                       tone="slots"
                     />
                   </td>
-                  <td>{node.open_connections ?? node.slots_used ?? 0}</td>
+                  <td>
+                    <UsageRing
+                      percent={node.slots_total > 0 ? ((node.open_connections ?? node.slots_used ?? 0) / node.slots_total) * 100 : null}
+                      totalLabel={`${node.open_connections ?? node.slots_used ?? 0} conn`}
+                      detailLabel={node.slots_total > 0 ? `of ${node.slots_total}` : undefined}
+                      tone="connections"
+                    />
+                  </td>
                   <td>
                     {node.users_total && node.users_total > 0
                       ? `${node.users_online ?? 0} on / ${node.users_offline ?? 0} off / ${node.users_total}`

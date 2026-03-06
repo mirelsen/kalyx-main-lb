@@ -320,6 +320,10 @@ select {
   --ring-color: #c58dff;
 }
 
+.usage-indicator-connections .usage-ring {
+  --ring-color: #7aa2ff;
+}
+
 .stream-ports-stack {
   display: grid;
   gap: 2px;

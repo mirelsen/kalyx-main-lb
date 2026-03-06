@@ -84,7 +84,7 @@ function UsageRing({
   percent: number | null;
   totalLabel: string;
   detailLabel?: string;
-  tone: "cpu" | "ram" | "disk" | "slots";
+  tone: "cpu" | "ram" | "disk" | "slots" | "connections";
 }) {
   if (percent === null) return <span>-</span>;
   const safePercent = clampPercent(percent);
@@ -296,12 +296,12 @@ export default function DashboardPage() {
                     detailLabel={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? "Mbps" : undefined}
                     tone="disk"
                   />
-                </div>
-                <div className="lb-card-meta">
-                  <div className="stream-ports-stack">
-                    <span>HTTP: {node.stream_http_enabled === false ? "off" : node.stream_http_port || "-"}</span>
-                    <span>HTTPS: {node.stream_https_enabled === false ? "off" : node.stream_https_port || "-"}</span>
-                  </div>
+                  <UsageRing
+                    percent={node.slots_total && node.slots_total > 0 ? ((node.open_connections ?? 0) / node.slots_total) * 100 : null}
+                    totalLabel={`${node.open_connections ?? 0} conn`}
+                    detailLabel={node.slots_total && node.slots_total > 0 ? `of ${node.slots_total}` : undefined}
+                    tone="connections"
+                  />
                 </div>
                 <div className="lb-card-meta">
                   Slots: {node.slots_total && node.slots_total > 0 ? `${node.slots_used ?? 0} used / ${node.slots_free ?? 0} free / ${node.slots_total}` : "-"}
