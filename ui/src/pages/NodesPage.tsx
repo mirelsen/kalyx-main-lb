@@ -38,6 +38,12 @@ export default function NodesPage() {
   const [provisionStatus, setProvisionStatus] = useState("");
   const [provisionError, setProvisionError] = useState("");
   const [provisionLogs, setProvisionLogs] = useState<string[]>([]);
+  const [actionLogs, setActionLogs] = useState<string[]>([]);
+
+  const appendActionLog = (line: string) => {
+    const stamp = new Date().toLocaleTimeString();
+    setActionLogs((prev) => [...prev, `[${stamp}] ${line}`]);
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -104,16 +110,26 @@ export default function NodesPage() {
   const onUpdateFFmpeg = async (serverID: string) => {
     try {
       setBusyServerID(serverID);
-      const resp = await apiPost<{ message: string; mode?: string; command?: string; output?: string }>("/api/admin/servers/ffmpeg/update", {
-        server_id: serverID
-      });
-      if (resp.mode === "ssh") {
-        alert(`${resp.message}\n\n${resp.output ?? ""}`);
-      } else {
-        alert(`${resp.message}\n\n${resp.command ?? ""}`);
+      appendActionLog(`Start update for ${serverID}`);
+      const resp = await apiPost<{ message: string; mode?: string; command?: string; executed_command?: string; output?: string }>(
+        "/api/admin/servers/ffmpeg/update",
+        {
+          server_id: serverID
+        }
+      );
+      if (resp.message) {
+        appendActionLog(resp.message);
+      }
+      const executed = resp.executed_command || resp.command;
+      if (executed) {
+        appendActionLog(`$ ${executed}`);
+      }
+      if (resp.output) {
+        appendActionLog(resp.output);
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to prepare ffmpeg update");
+      const msg = err instanceof Error ? err.message : "Failed to prepare ffmpeg update";
+      appendActionLog(`ERROR: ${msg}`);
     } finally {
       setBusyServerID("");
     }
@@ -153,11 +169,14 @@ export default function NodesPage() {
     if (!ok2) return;
     try {
       setBusyDeleteServerID(serverID);
+      appendActionLog(`Start delete LB ${serverName} (${serverID})`);
       await apiDelete(`/api/admin/servers/${encodeURIComponent(serverID)}`);
       const resp = await apiGet<{ items: Node[] }>("/api/admin/servers");
       setItems(resp.items ?? []);
+      appendActionLog(`LB ${serverName} deleted successfully.`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to delete LB");
+      const msg = err instanceof Error ? err.message : "Failed to delete LB";
+      appendActionLog(`ERROR: ${msg}`);
     } finally {
       setBusyDeleteServerID("");
     }
@@ -299,6 +318,15 @@ export default function NodesPage() {
           <textarea className="log-view" value={provisionLogs.join("\n")} readOnly />
         </section>
       ) : null}
+      <section className="card">
+        <div className="page-header" style={{ marginBottom: 8 }}>
+          <h2 style={{ margin: 0, fontSize: 18 }}>Execution Console</h2>
+          <button className="btn btn-secondary" type="button" onClick={() => setActionLogs([])}>
+            Clear
+          </button>
+        </div>
+        <textarea className="log-view" value={actionLogs.join("\n")} readOnly />
+      </section>
     </>
   );
 }

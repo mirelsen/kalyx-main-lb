@@ -27,8 +27,8 @@ export default function ServerSettingsPage() {
   const isMain = serverID === "main";
 
   const [error, setError] = useState("");
-  const [command, setCommand] = useState("");
   const [busyApply, setBusyApply] = useState(false);
+  const [execLogs, setExecLogs] = useState<string[]>([]);
 
   const [publicDomain, setPublicDomain] = useState("");
   const [enableSSL, setEnableSSL] = useState(true);
@@ -39,12 +39,17 @@ export default function ServerSettingsPage() {
 
   const [lbInfo, setLBInfo] = useState<LBItem | null>(null);
 
+  const appendExecLog = (line: string) => {
+    const stamp = new Date().toLocaleTimeString();
+    setExecLogs((prev) => [...prev, `[${stamp}] ${line}`]);
+  };
+
   useEffect(() => {
     let mounted = true;
     async function load() {
       try {
         setError("");
-        setCommand("");
+        setExecLogs([]);
         if (isMain) {
           const resp = await apiGet<MainSettings>("/api/admin/settings/main");
           if (!mounted) return;
@@ -97,9 +102,13 @@ export default function ServerSettingsPage() {
         ui_port: isMain ? uiPort : "",
         ui_whitelist: isMain ? uiWhitelist : ""
       });
-      setCommand(resp.command ?? "");
+      appendExecLog("Generated manual apply command:");
+      if (resp.command) {
+        appendExecLog(`$ ${resp.command}`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate command");
+      appendExecLog(`ERROR: ${err instanceof Error ? err.message : "Failed to generate command"}`);
     }
   };
 
@@ -107,25 +116,32 @@ export default function ServerSettingsPage() {
     try {
       setBusyApply(true);
       setError("");
-      const resp = await apiPost<{ mode?: string; message?: string; command?: string; output?: string }>("/api/admin/settings/apply", {
-        server_id: serverID,
-        public_domain: publicDomain,
-        enable_ssl: enableSSL,
-        stream_http_port: streamHTTPPort,
-        stream_https_port: streamHTTPSPort,
-        ui_port: isMain ? uiPort : "",
-        ui_whitelist: isMain ? uiWhitelist : ""
-      });
-      if (resp.mode === "ssh" || resp.mode === "local") {
-        setCommand(resp.output ?? "");
-      } else {
-        setCommand(resp.command ?? "");
-      }
+      appendExecLog(`Start apply for ${serverID}`);
+      const resp = await apiPost<{ mode?: string; message?: string; command?: string; executed_command?: string; output?: string }>(
+        "/api/admin/settings/apply",
+        {
+          server_id: serverID,
+          public_domain: publicDomain,
+          enable_ssl: enableSSL,
+          stream_http_port: streamHTTPPort,
+          stream_https_port: streamHTTPSPort,
+          ui_port: isMain ? uiPort : "",
+          ui_whitelist: isMain ? uiWhitelist : ""
+        }
+      );
       if (resp.message) {
-        alert(resp.message);
+        appendExecLog(resp.message);
+      }
+      const executed = resp.executed_command || resp.command;
+      if (executed) {
+        appendExecLog(`$ ${executed}`);
+      }
+      if (resp.output) {
+        appendExecLog(resp.output);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to apply settings");
+      appendExecLog(`ERROR: ${err instanceof Error ? err.message : "Failed to apply settings"}`);
     } finally {
       setBusyApply(false);
     }
@@ -200,14 +216,15 @@ export default function ServerSettingsPage() {
           </label>
         </div>
 
-        {command ? (
-          <>
-            <p className="page-note">
-              {isMain ? "Rezultat aplicare automată pe MAIN:" : "Rezultat aplicare automată pe LB prin SSH:"}
-            </p>
-            <textarea className="log-view" readOnly value={command} />
-          </>
-        ) : null}
+      </section>
+      <section className="card">
+        <div className="page-header" style={{ marginBottom: 8 }}>
+          <h2 style={{ margin: 0, fontSize: 18 }}>Execution Console</h2>
+          <button className="btn btn-secondary" type="button" onClick={() => setExecLogs([])}>
+            Clear
+          </button>
+        </div>
+        <textarea className="log-view" readOnly value={execLogs.join("\n")} />
       </section>
     </>
   );

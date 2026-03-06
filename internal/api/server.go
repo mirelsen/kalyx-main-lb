@@ -624,6 +624,7 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			"status":  "applied",
 			"mode":    "ssh",
 			"message": "FFmpeg update applied on LB via SSH.",
+			"executed_command": remoteCmd,
 			"output":  out,
 		})
 		return
@@ -1117,6 +1118,7 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 			"status":  "applied",
 			"mode":    "local",
 			"message": "Settings applied on MAIN from UI.",
+			"executed_command": localCmd,
 			"output":  out,
 		})
 		return
@@ -1136,6 +1138,7 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		"status":  "applied",
 		"mode":    "ssh",
 		"message": "Settings applied on LB via SSH.",
+		"executed_command": remoteCmd,
 		"output":  out,
 	})
 }
