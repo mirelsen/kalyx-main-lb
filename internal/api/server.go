@@ -1667,7 +1667,7 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 }
 
 func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, map[string]string, error) {
-	netplanCmd := "bash -lc 'if [ -f /etc/netplan/00-installer-config.yaml ]; then cat /etc/netplan/00-installer-config.yaml; else f=$(ls /etc/netplan/*.yaml 2>/dev/null | head -n1); [ -n \"$f\" ] && cat \"$f\" || true; fi'"
+	netplanCmd := "bash -lc 'for f in /etc/netplan/*.yaml /etc/netplan/*.yml; do [ -f \"$f\" ] && cat \"$f\"; done'"
 	netplanOut, netplanErr := s.runLBSSH(ctx, lbID, netplanCmd, 20*time.Second)
 	netplanIPs := extractIPv4sFromNetplan(netplanOut)
 
@@ -1702,17 +1702,8 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, m
 }
 
 func discoverIPsFromNetplanLocal() ([]string, map[string]string, error) {
-	netplanIPs := []string{}
-	if raw, err := os.ReadFile("/host-etc-netplan/00-installer-config.yaml"); err == nil {
-		netplanIPs = extractIPv4sFromNetplan(string(raw))
-	} else if raw, err := os.ReadFile("/etc/netplan/00-installer-config.yaml"); err == nil {
-		netplanIPs = extractIPv4sFromNetplan(string(raw))
-	} else {
-		cmd := exec.Command("bash", "-lc", "f=$(ls /host-etc-netplan/*.yaml /etc/netplan/*.yaml 2>/dev/null | head -n1); [ -n \"$f\" ] && cat \"$f\" || true")
-		if out, cmdErr := cmd.Output(); cmdErr == nil {
-			netplanIPs = extractIPv4sFromNetplan(string(out))
-		}
-	}
+	raw := readAllNetplanLocal()
+	netplanIPs := extractIPv4sFromNetplan(raw)
 
 	sources := map[string]string{}
 	for _, ip := range netplanIPs {
@@ -1725,10 +1716,48 @@ func discoverIPsFromNetplanLocal() ([]string, map[string]string, error) {
 }
 
 func extractIPv4sFromNetplan(raw string) []string {
-	// Keep only CIDR-form addresses from netplan (e.g. 1.2.3.4/24) to avoid
-	// importing gateway/DNS/broadcast values.
-	re := regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})/\d{1,2}\b`)
-	all := re.FindAllString(raw, -1)
+	// Parse only values defined under "addresses:" blocks to avoid route/gateway/broadcast values.
+	lines := strings.Split(raw, "\n")
+	cidrRe := regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})/\d{1,2}\b`)
+	all := []string{}
+	inAddresses := false
+	addressesIndent := -1
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := countLeadingSpaces(line)
+
+		if strings.HasPrefix(trimmed, "addresses:") {
+			inAddresses = true
+			addressesIndent = indent
+			matches := cidrRe.FindAllStringSubmatch(trimmed, -1)
+			for _, m := range matches {
+				if len(m) >= 2 {
+					all = append(all, m[0])
+				}
+			}
+			continue
+		}
+
+		if inAddresses {
+			if indent <= addressesIndent && !strings.HasPrefix(trimmed, "-") {
+				inAddresses = false
+				addressesIndent = -1
+				// continue and let this line be processed by subsequent iterations.
+			} else {
+				matches := cidrRe.FindAllStringSubmatch(trimmed, -1)
+				for _, m := range matches {
+					if len(m) >= 2 {
+						all = append(all, m[0])
+					}
+				}
+				continue
+			}
+		}
+	}
+
 	seen := map[string]bool{}
 	out := []string{}
 	for _, item := range all {
@@ -1741,6 +1770,54 @@ func extractIPv4sFromNetplan(raw string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func readAllNetplanLocal() string {
+	roots := []string{"/host-etc-netplan", "/etc/netplan"}
+	collected := []string{}
+	seen := map[string]bool{}
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := strings.ToLower(strings.TrimSpace(e.Name()))
+			if !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") {
+				continue
+			}
+			full := root + "/" + e.Name()
+			if seen[full] {
+				continue
+			}
+			seen[full] = true
+			raw, readErr := os.ReadFile(full)
+			if readErr != nil {
+				continue
+			}
+			collected = append(collected, string(raw))
+		}
+	}
+	return strings.Join(collected, "\n")
+}
+
+func countLeadingSpaces(v string) int {
+	n := 0
+	for _, ch := range v {
+		if ch == ' ' {
+			n++
+			continue
+		}
+		if ch == '\t' {
+			n += 2
+			continue
+		}
+		break
+	}
+	return n
 }
 
 func extractIPv4sFromIPAddrOutput(raw string) []string {
