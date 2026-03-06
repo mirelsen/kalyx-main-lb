@@ -104,8 +104,14 @@ export default function NodesPage() {
   const onUpdateFFmpeg = async (serverID: string) => {
     try {
       setBusyServerID(serverID);
-      const resp = await apiPost<{ message: string; command: string }>("/api/admin/servers/ffmpeg/update", { server_id: serverID });
-      alert(`${resp.message}\n\n${resp.command}`);
+      const resp = await apiPost<{ message: string; mode?: string; command?: string; output?: string }>("/api/admin/servers/ffmpeg/update", {
+        server_id: serverID
+      });
+      if (resp.mode === "ssh") {
+        alert(`${resp.message}\n\n${resp.output ?? ""}`);
+      } else {
+        alert(`${resp.message}\n\n${resp.command ?? ""}`);
+      }
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to prepare ffmpeg update");
     } finally {

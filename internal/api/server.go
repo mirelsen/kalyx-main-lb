@@ -104,6 +104,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/settings/main", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsMain)))
 	s.mux.Handle("/api/admin/settings/lb", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsLB)))
 	s.mux.Handle("/api/admin/settings/command", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsCommand)))
+	s.mux.Handle("/api/admin/settings/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsApply)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/ip-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPool)))
@@ -604,12 +605,33 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 	if target == "" {
 		target = "main"
 	}
-	command := "git pull && bash scripts/reconcile.sh"
 	if strings.HasPrefix(target, "lb:") {
-		command = "git pull && bash scripts/reconcile.sh"
+		lbID, err := parseLBServerID(target)
+		if err != nil {
+			http.Error(w, "invalid lb server id", http.StatusBadRequest)
+			return
+		}
+		remoteCmd := "bash -lc 'set -e; " +
+			"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null; " +
+			"git pull; chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
+			"echo UPDATE_OK'"
+		out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 120*time.Second)
+		if err != nil {
+			http.Error(w, "lb update via ssh failed: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "applied",
+			"mode":    "ssh",
+			"message": "FFmpeg update applied on LB via SSH.",
+			"output":  out,
+		})
+		return
 	}
+	command := "git pull && bash scripts/reconcile.sh"
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "queued",
+		"mode":    "manual",
 		"message": "Run the command on target server to apply ffmpeg binary update.",
 		"command": command,
 	})
@@ -1046,35 +1068,114 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 	if target == "" {
 		target = "main"
 	}
+	upserts := buildSettingsUpserts(target, req.PublicDomain, req.EnableSSL, req.StreamHTTPPort, req.StreamHTTPSPort, req.UIPort, req.UIWhitelist)
+	cmd := buildSettingsApplyCommand(upserts)
 
-	// Values are injected as literals; keep this to simple ASCII strings.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"server_id": target,
+		"command":   cmd,
+		"note":      "Run on target server to apply .env changes + reconcile.",
+	})
+}
+
+func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ServerID        string `json:"server_id"` // main | lb:<id>
+		PublicDomain    string `json:"public_domain"`
+		EnableSSL       *bool  `json:"enable_ssl"`
+		StreamHTTPPort  string `json:"stream_http_port"`
+		StreamHTTPSPort string `json:"stream_https_port"`
+		UIPort          string `json:"ui_port"`
+		UIWhitelist     string `json:"ui_whitelist"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.TrimSpace(req.ServerID)
+	if target == "" {
+		target = "main"
+	}
+	upserts := buildSettingsUpserts(target, req.PublicDomain, req.EnableSSL, req.StreamHTTPPort, req.StreamHTTPSPort, req.UIPort, req.UIWhitelist)
+	if target == "main" {
+		localCmd := buildSettingsMainContainerApplyCommand(upserts)
+		out, err := s.runMainLocalApply(r.Context(), localCmd, 180*time.Second)
+		if err != nil {
+			http.Error(w, "failed to apply settings on main: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "applied",
+			"mode":    "local",
+			"message": "Settings applied on MAIN from UI.",
+			"output":  out,
+		})
+		return
+	}
+	lbID, err := parseLBServerID(target)
+	if err != nil {
+		http.Error(w, "invalid lb server id", http.StatusBadRequest)
+		return
+	}
+	remoteCmd := buildSettingsRemoteApplyCommand(upserts)
+	out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 120*time.Second)
+	if err != nil {
+		http.Error(w, "failed to apply settings via ssh: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "applied",
+		"mode":    "ssh",
+		"message": "Settings applied on LB via SSH.",
+		"output":  out,
+	})
+}
+
+func buildSettingsUpserts(
+	target string,
+	publicDomain string,
+	enableSSL *bool,
+	streamHTTPPort string,
+	streamHTTPSPort string,
+	uiPort string,
+	uiWhitelist string,
+) map[string]string {
 	upserts := map[string]string{}
-	if strings.TrimSpace(req.PublicDomain) != "" {
-		upserts["PUBLIC_DOMAIN"] = strings.TrimSpace(req.PublicDomain)
+	if strings.TrimSpace(publicDomain) != "" {
+		upserts["PUBLIC_DOMAIN"] = strings.TrimSpace(publicDomain)
 	}
-	if strings.TrimSpace(req.StreamHTTPPort) != "" {
-		upserts["STREAM_HTTP_PORT"] = strings.TrimSpace(req.StreamHTTPPort)
+	if strings.TrimSpace(streamHTTPPort) != "" {
+		upserts["STREAM_HTTP_PORT"] = strings.TrimSpace(streamHTTPPort)
 	}
-	if strings.TrimSpace(req.StreamHTTPSPort) != "" {
-		upserts["STREAM_HTTPS_PORT"] = strings.TrimSpace(req.StreamHTTPSPort)
+	if strings.TrimSpace(streamHTTPSPort) != "" {
+		upserts["STREAM_HTTPS_PORT"] = strings.TrimSpace(streamHTTPSPort)
 	}
-	if req.EnableSSL != nil {
-		if *req.EnableSSL {
+	if enableSSL != nil {
+		if *enableSSL {
 			upserts["ENABLE_SSL"] = "true"
 		} else {
 			upserts["ENABLE_SSL"] = "false"
 		}
 	}
 	if target == "main" {
-		if strings.TrimSpace(req.UIPort) != "" {
-			upserts["UI_PORT"] = strings.TrimSpace(req.UIPort)
+		if strings.TrimSpace(uiPort) != "" {
+			upserts["UI_PORT"] = strings.TrimSpace(uiPort)
 		}
-		// Whitelist can be empty to mean allow-all.
-		upserts["UI_WHITELIST"] = strings.TrimSpace(req.UIWhitelist)
+		upserts["UI_WHITELIST"] = strings.TrimSpace(uiWhitelist)
 	}
+	return upserts
+}
 
-	// Build an apply command to run on the target server.
-	// We keep this as a bash snippet with an upsert() helper.
+func buildSettingsApplyCommand(upserts map[string]string) string {
 	var b strings.Builder
 	b.WriteString("cd ~/kalyx && bash -lc 'set -e; f=.env; ")
 	b.WriteString("upsert(){ k=\"$1\"; v=\"$2\"; ")
@@ -1082,17 +1183,108 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 	b.WriteString("sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; ")
 	b.WriteString("else echo \"${k}=${v}\" >> \"$f\"; fi; }; ")
 	for k, v := range upserts {
-		// Avoid single quotes in values; current UI inputs don't need them.
 		v = strings.ReplaceAll(v, "'", "")
 		b.WriteString(fmt.Sprintf("upsert %s %s; ", k, v))
 	}
 	b.WriteString("chmod +x scripts/*.sh; bash scripts/reconcile.sh'")
+	return b.String()
+}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"server_id": target,
-		"command":   b.String(),
-		"note":      "Run on target server to apply .env changes + reconcile.",
-	})
+func buildSettingsRemoteApplyCommand(upserts map[string]string) string {
+	var b strings.Builder
+	b.WriteString("bash -lc 'set -e; cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; f=.env; ")
+	b.WriteString("upsert(){ k=\"$1\"; v=\"$2\"; ")
+	b.WriteString("if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then ")
+	b.WriteString("sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; ")
+	b.WriteString("else echo \"${k}=${v}\" >> \"$f\"; fi; }; ")
+	for k, v := range upserts {
+		v = strings.ReplaceAll(v, "'", "")
+		b.WriteString(fmt.Sprintf("upsert %s %s; ", k, v))
+	}
+	b.WriteString("chmod +x scripts/*.sh; bash scripts/reconcile.sh; echo SETTINGS_APPLIED'")
+	return b.String()
+}
+
+func buildSettingsMainContainerApplyCommand(upserts map[string]string) string {
+	var b strings.Builder
+	b.WriteString("set -e; cd /app; f=.env; ")
+	b.WriteString("upsert(){ k=\"$1\"; v=\"$2\"; ")
+	b.WriteString("if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then ")
+	b.WriteString("sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; ")
+	b.WriteString("else echo \"${k}=${v}\" >> \"$f\"; fi; }; ")
+	for k, v := range upserts {
+		v = strings.ReplaceAll(v, "'", "")
+		b.WriteString(fmt.Sprintf("upsert %s %s; ", k, v))
+	}
+	b.WriteString("chmod +x scripts/*.sh; ")
+	b.WriteString("export DB_PASSWORD=\"$(awk -F= '/^[[:space:]]*DB_PASSWORD[[:space:]]*=/{sub(/^[^=]*=/,\"\");print;exit}' .env)\"; ")
+	b.WriteString("bash scripts/reconcile.sh; echo SETTINGS_APPLIED_MAIN")
+	return b.String()
+}
+
+func parseLBServerID(serverID string) (int64, error) {
+	id := strings.TrimSpace(serverID)
+	if !strings.HasPrefix(id, "lb:") {
+		return 0, fmt.Errorf("invalid lb server id")
+	}
+	lbID, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(id, "lb:")), 10, 64)
+	if err != nil || lbID <= 0 {
+		return 0, fmt.Errorf("invalid lb server id")
+	}
+	return lbID, nil
+}
+
+func (s *Server) runLBSSH(ctx context.Context, lbID int64, remoteCmd string, timeout time.Duration) (string, error) {
+	node, err := s.repo.GetLBNodeByID(ctx, lbID)
+	if err != nil {
+		return "", fmt.Errorf("failed to find lb node")
+	}
+	host := strings.TrimSpace(node.PublicIP)
+	if host == "" {
+		return "", fmt.Errorf("lb public ip is missing")
+	}
+	sshPort := node.SSHPort
+	if sshPort <= 0 {
+		sshPort = 22
+	}
+	if _, err := os.Stat(s.provisionSSHKey); err != nil {
+		return "", fmt.Errorf("missing provisioning ssh key on main")
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(
+		cctx,
+		"ssh",
+		"-i", s.provisionSSHKey,
+		"-o", "StrictHostKeyChecking=no",
+		"-p", strconv.Itoa(sshPort),
+		"root@"+host,
+		remoteCmd,
+	)
+	out, err := cmd.CombinedOutput()
+	msg := strings.TrimSpace(string(out))
+	if err != nil {
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("%s", msg)
+	}
+	return msg, nil
+}
+
+func (s *Server) runMainLocalApply(ctx context.Context, cmdLine string, timeout time.Duration) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, "bash", "-lc", cmdLine)
+	out, err := cmd.CombinedOutput()
+	msg := strings.TrimSpace(string(out))
+	if err != nil {
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("%s", msg)
+	}
+	return msg, nil
 }
 
 func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {

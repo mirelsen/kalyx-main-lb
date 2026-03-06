@@ -9,9 +9,13 @@ export type NavItem = {
 export const navItems: NavItem[] = [
   { label: "Dashboard", path: "/dashboard", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { label: "Users", path: "/lines", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
-  { label: "DNS Pool", path: "/infrastructure/dns-pool", roles: ["ADMIN"] },
-  { label: "IP Pool", path: "/infrastructure/ip-pool", roles: ["ADMIN"] },
+  { label: "Streams", path: "/streams", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
+  { label: "VOD", path: "/vod", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
+  { label: "Bouquets", path: "/bouquets", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
+  { label: "Tools", path: "/tools", roles: ["ADMIN"] },
+  { label: "Logs", path: "/logs", roles: ["ADMIN"] },
+  { label: "Security", path: "/security", roles: ["ADMIN"] },
   { label: "Servers", path: "/infrastructure/servers", roles: ["ADMIN"] },
-  { label: "Migrations", path: "/infrastructure/migrations", roles: ["ADMIN"] },
-  { label: "Revocations", path: "/admin/revocations", roles: ["ADMIN"] }
+  { label: "DNS Pool", path: "/infrastructure/dns-pool", roles: ["ADMIN"] },
+  { label: "IP Pool", path: "/infrastructure/ip-pool", roles: ["ADMIN"] }
 ];

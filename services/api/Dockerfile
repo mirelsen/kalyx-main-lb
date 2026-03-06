@@ -9,7 +9,7 @@ RUN go build -o /bin/kalyx-api ./cmd/api
 
 FROM alpine:3.20
 RUN adduser -D -u 10001 appuser
-RUN apk add --no-cache bash openssh-client sshpass git
+RUN apk add --no-cache bash openssh-client sshpass git docker-cli docker-cli-compose
 WORKDIR /app
 COPY . /app
 COPY --from=builder /bin/kalyx-api /usr/local/bin/kalyx-api

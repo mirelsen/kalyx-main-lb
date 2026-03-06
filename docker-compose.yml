@@ -33,7 +33,8 @@ services:
     env_file:
       - .env
     volumes:
-      - ./deploy/ssh:/app/deploy/ssh
+      - ./:/app
+      - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       - postgres
       - redis

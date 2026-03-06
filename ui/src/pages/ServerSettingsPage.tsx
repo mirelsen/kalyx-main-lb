@@ -28,6 +28,7 @@ export default function ServerSettingsPage() {
 
   const [error, setError] = useState("");
   const [command, setCommand] = useState("");
+  const [busyApply, setBusyApply] = useState(false);
 
   const [publicDomain, setPublicDomain] = useState("");
   const [enableSSL, setEnableSSL] = useState(true);
@@ -102,6 +103,34 @@ export default function ServerSettingsPage() {
     }
   };
 
+  const onApply = async () => {
+    try {
+      setBusyApply(true);
+      setError("");
+      const resp = await apiPost<{ mode?: string; message?: string; command?: string; output?: string }>("/api/admin/settings/apply", {
+        server_id: serverID,
+        public_domain: publicDomain,
+        enable_ssl: enableSSL,
+        stream_http_port: streamHTTPPort,
+        stream_https_port: streamHTTPSPort,
+        ui_port: isMain ? uiPort : "",
+        ui_whitelist: isMain ? uiWhitelist : ""
+      });
+      if (resp.mode === "ssh" || resp.mode === "local") {
+        setCommand(resp.output ?? "");
+      } else {
+        setCommand(resp.command ?? "");
+      }
+      if (resp.message) {
+        alert(resp.message);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply settings");
+    } finally {
+      setBusyApply(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title={title} />
@@ -158,15 +187,24 @@ export default function ServerSettingsPage() {
 
           <label className="field">
             <span>Apply</span>
-            <button className="btn btn-primary" type="button" onClick={() => void onGenerateCommand()}>
-              Generate Apply Command
-            </button>
+            <span className="actions">
+              <button className="btn btn-primary" type="button" onClick={() => void onApply()} disabled={busyApply}>
+                {isMain ? "Apply in MAIN Container" : "Apply via SSH"}
+              </button>
+              {isMain ? (
+                <button className="btn btn-secondary" type="button" onClick={() => void onGenerateCommand()} disabled={busyApply}>
+                  Generate Manual Command
+                </button>
+              ) : null}
+            </span>
           </label>
         </div>
 
         {command ? (
           <>
-            <p className="page-note">Rulează comanda asta pe serverul țintă (MAIN sau LB) ca să aplice `.env` + `reconcile`.</p>
+            <p className="page-note">
+              {isMain ? "Rezultat aplicare automată pe MAIN:" : "Rezultat aplicare automată pe LB prin SSH:"}
+            </p>
             <textarea className="log-view" readOnly value={command} />
           </>
         ) : null}

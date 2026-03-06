@@ -2,19 +2,24 @@ import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import AppShell from "./components/AppShell";
 import { getRole, getToken, type Role } from "./lib/auth";
 import CatalogPage from "./pages/CatalogPage";
+import BouquetsPage from "./pages/BouquetsPage";
 import ConnectionsPage from "./pages/ConnectionsPage";
 import DashboardPage from "./pages/DashboardPage";
 import DNSPoolPage from "./pages/DNSPoolPage";
 import IPPoolPage from "./pages/IPPoolPage";
 import LinesPage from "./pages/LinesPage";
 import LoginPage from "./pages/LoginPage";
+import LogsPage from "./pages/LogsPage";
 import MigrationsPage from "./pages/MigrationsPage";
 import NodesPage from "./pages/NodesPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import RevocationsPage from "./pages/RevocationsPage";
+import SecurityPage from "./pages/SecurityPage";
 import ServerSettingsPage from "./pages/ServerSettingsPage";
 import StreamsPage from "./pages/StreamsPage";
+import ToolsPage from "./pages/ToolsPage";
 import UserEditPage from "./pages/UserEditPage";
+import VodPage from "./pages/VodPage";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const location = useLocation();
@@ -39,9 +44,35 @@ function ProtectedApp() {
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/connections" element={<ConnectionsPage />} />
         <Route path="/streams" element={<StreamsPage />} />
+        <Route path="/vod" element={<VodPage />} />
+        <Route path="/bouquets" element={<BouquetsPage />} />
         <Route path="/catalog/:type" element={<CatalogPage />} />
         <Route path="/lines" element={<LinesPage />} />
         <Route path="/lines/:id/edit" element={<UserEditPage />} />
+        <Route
+          path="/tools"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <ToolsPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/logs"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <LogsPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/security"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <SecurityPage />
+            </RequireRole>
+          }
+        />
         <Route
           path="/infrastructure/dns-pool"
           element={
