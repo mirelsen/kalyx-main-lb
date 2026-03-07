@@ -3,7 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/hex"
 	"fmt"
 	"hash/fnv"
 	"log"
@@ -116,6 +118,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/ip-pool/system-discovery", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolSystemDiscovery)))
 	s.mux.Handle("/api/admin/ip-pool/import-system", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolImportSystem)))
+	s.mux.Handle("/api/admin/ip-pool/rotate-token", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolRotateToken)))
 	s.mux.Handle("/api/admin/ip-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPool)))
 	s.mux.Handle("/api/admin/ip-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolByID)))
 }
@@ -1269,6 +1272,52 @@ func (s *Server) handleAdminIPPoolImportSystem(w http.ResponseWriter, r *http.Re
 		"created": created,
 		"skipped": skipped,
 	})
+}
+
+func (s *Server) handleAdminIPPoolRotateToken(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	const key = "ip_pool_rotate_token"
+	switch r.Method {
+	case http.MethodGet:
+		token, err := s.repo.GetRuntimeSecret(r.Context(), key)
+		if err != nil {
+			http.Error(w, "failed to load rotate token", http.StatusInternalServerError)
+			return
+		}
+		source := "db"
+		if strings.TrimSpace(token) == "" {
+			token = strings.TrimSpace(s.cfg.RotateAPIToken)
+			source = "env"
+			if token == "" {
+				token = strings.TrimSpace(s.cfg.InternalAPIToken)
+				source = "internal_fallback"
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"token":  token,
+			"source": source,
+		})
+	case http.MethodPost:
+		token, err := generateSecureToken(32)
+		if err != nil {
+			http.Error(w, "failed to generate rotate token", http.StatusInternalServerError)
+			return
+		}
+		if err := s.repo.UpsertRuntimeSecret(r.Context(), key, token); err != nil {
+			http.Error(w, "failed to save rotate token", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"token":  token,
+			"source": "db",
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleAdminIPPoolByID(w http.ResponseWriter, r *http.Request) {
@@ -2771,12 +2820,29 @@ func (s *Server) validateInternalToken(r *http.Request) bool {
 
 func (s *Server) validateRotateToken(r *http.Request) bool {
 	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	rotateToken := strings.TrimSpace(s.cfg.RotateAPIToken)
+	rotateToken := ""
+	if dbToken, err := s.repo.GetRuntimeSecret(r.Context(), "ip_pool_rotate_token"); err == nil {
+		rotateToken = strings.TrimSpace(dbToken)
+	}
+	if rotateToken == "" {
+		rotateToken = strings.TrimSpace(s.cfg.RotateAPIToken)
+	}
 	if rotateToken != "" {
 		return token != "" && token == rotateToken
 	}
 	// Backward compatibility fallback.
 	return s.validateInternalToken(r)
+}
+
+func generateSecureToken(size int) (string, error) {
+	if size <= 0 {
+		size = 32
+	}
+	buf := make([]byte, size)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 func (s *Server) buildPlaybackURL(line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {

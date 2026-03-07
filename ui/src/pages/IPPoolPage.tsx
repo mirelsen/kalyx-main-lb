@@ -35,6 +35,8 @@ export default function IPPoolPage() {
   const [busy, setBusy] = useState(false);
   const [discoverBusy, setDiscoverBusy] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
+  const [rotateToken, setRotateToken] = useState("");
+  const [rotateTokenBusy, setRotateTokenBusy] = useState(false);
   const [testTarget, setTestTarget] = useState("main");
   const [testIP, setTestIP] = useState("");
 
@@ -60,9 +62,19 @@ export default function IPPoolPage() {
     }
   }
 
+  async function loadRotateToken() {
+    try {
+      const resp = await apiGet<{ token?: string }>("/api/admin/ip-pool/rotate-token");
+      setRotateToken(String(resp.token ?? ""));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load rotate token");
+    }
+  }
+
   useEffect(() => {
     void loadEntries();
     void loadSystemIPs();
+    void loadRotateToken();
   }, []);
 
   useEffect(() => {
@@ -159,7 +171,20 @@ export default function IPPoolPage() {
   };
 
   const buildRotateCommand = (node: string) =>
-    `wget -qO- --header="Authorization: Bearer $KALYX_ROTATE_TOKEN" --header="Content-Type: application/json" --post-data='{"node":"${node}","family":"${activeFamily}"}' "${rotateBaseURL}"`;
+    `wget -qO- --header="Authorization: Bearer ${rotateToken || "<ROTATE_TOKEN>"}" --header="Content-Type: application/json" --post-data='{"node":"${node}","family":"${activeFamily}"}' "${rotateBaseURL}"`;
+
+  const onGenerateRotateToken = async () => {
+    try {
+      setRotateTokenBusy(true);
+      setError("");
+      const resp = await apiPost<{ token?: string }>("/api/admin/ip-pool/rotate-token", {});
+      setRotateToken(String(resp.token ?? ""));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate rotate token");
+    } finally {
+      setRotateTokenBusy(false);
+    }
+  };
 
   const onDeleteEntry = async (entry: Entry) => {
     const ok = window.confirm(`Sterg IP-ul ${entry.ip} din pool?`);
@@ -351,7 +376,12 @@ export default function IPPoolPage() {
                       <span>{`UI DNS: ${mainDiscovery?.ui_domain ?? "-"}`}</span>
                     </div>
                     <div className="pool-cmd-wrap">
-                      <span className="pool-cmd-label">Next IP one-liner (MAIN):</span>
+                      <span className="pool-cmd-label">
+                        Next IP one-liner (MAIN):
+                        <button className="btn btn-secondary btn-mini" onClick={() => void onGenerateRotateToken()} disabled={rotateTokenBusy}>
+                          {rotateTokenBusy ? "..." : "Gen Token"}
+                        </button>
+                      </span>
                       <code className="pool-oneliner">{buildRotateCommand("main")}</code>
                     </div>
                   </th>
@@ -416,7 +446,12 @@ export default function IPPoolPage() {
                           <span>{`Node: ${group.name}`}</span>
                         </div>
                         <div className="pool-cmd-wrap">
-                          <span className="pool-cmd-label">{`Next IP one-liner (${group.name}):`}</span>
+                          <span className="pool-cmd-label">
+                            {`Next IP one-liner (${group.name}):`}
+                            <button className="btn btn-secondary btn-mini" onClick={() => void onGenerateRotateToken()} disabled={rotateTokenBusy}>
+                              {rotateTokenBusy ? "..." : "Gen Token"}
+                            </button>
+                          </span>
                           <code className="pool-oneliner">{buildRotateCommand(group.name)}</code>
                         </div>
                       </th>

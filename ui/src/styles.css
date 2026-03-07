@@ -542,6 +542,9 @@ select {
 .pool-cmd-label {
   font-size: 11px;
   color: #8ea8d4;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .pool-oneliner {
@@ -553,6 +556,11 @@ select {
   border-radius: 6px;
   padding: 6px 8px;
   color: #c9d8f4;
+  font-size: 11px;
+}
+
+.btn-mini {
+  padding: 3px 8px;
   font-size: 11px;
 }
 
