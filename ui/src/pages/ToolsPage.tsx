@@ -61,6 +61,7 @@ export default function ToolsPage() {
   const [autoEnabled, setAutoEnabled] = useState(false);
   const [autoLastRun, setAutoLastRun] = useState("");
   const [hasStoredCredentials, setHasStoredCredentials] = useState(false);
+  const [storedAccountID, setStoredAccountID] = useState("");
 
   const loadAutoConfig = async () => {
     const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
@@ -75,8 +76,10 @@ export default function ToolsPage() {
   const loadCredentials = async () => {
     const creds = await apiGet<CredentialsResponse>("/api/admin/tools/geoip/credentials");
     setHasStoredCredentials(Boolean(creds.has_credentials));
-    if (String(creds.account_id ?? "").trim() !== "") {
-      setUsername(String(creds.account_id ?? ""));
+    const accountID = String(creds.account_id ?? "").trim();
+    setStoredAccountID(accountID);
+    if (accountID !== "" && !username.trim()) {
+      setUsername(accountID);
     }
   };
 
@@ -153,10 +156,12 @@ export default function ToolsPage() {
       setError("Select at least one MMDB edition.");
       return;
     }
-    const canReuseStored = hasStoredCredentials && !username.trim() && !password.trim();
+    const currentUser = username.trim();
+    const currentPass = password.trim();
+    const canReuseStored = hasStoredCredentials && currentPass === "" && (currentUser === "" || currentUser === storedAccountID);
     const hasNewCredentials = !!username.trim() && !!password.trim();
     if (!canReuseStored && !hasNewCredentials) {
-      setError("Provide MaxMind credentials or keep stored credentials.");
+      setError("Provide MaxMind credentials or use the saved account (same Account ID) without password.");
       return;
     }
     try {
@@ -206,6 +211,7 @@ export default function ToolsPage() {
       setError("");
       await apiDelete("/api/admin/tools/geoip/credentials");
       setPassword("");
+      setStoredAccountID("");
       setAutoEnabled(false);
       await loadCredentials();
     } catch (err) {
