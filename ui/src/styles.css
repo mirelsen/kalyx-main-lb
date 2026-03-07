@@ -1007,7 +1007,9 @@ select {
 
   .table th,
   .table td {
-    white-space: nowrap;
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: anywhere;
   }
 
   .table-wrap {
@@ -1092,7 +1094,10 @@ select {
   .table td {
     font-size: 12px;
     padding: 8px 6px;
-    white-space: nowrap;
+    min-width: 84px;
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: anywhere;
   }
 
   .pool-oneliner {
