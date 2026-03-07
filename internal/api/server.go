@@ -117,6 +117,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/settings/lb", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsLB)))
 	s.mux.Handle("/api/admin/settings/command", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsCommand)))
 	s.mux.Handle("/api/admin/settings/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsApply)))
+	s.mux.Handle("/api/admin/tools/geoip/catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCatalog)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
 	s.mux.Handle("/api/admin/dns-pool/ui-dns", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolUIDNS)))
@@ -1273,6 +1274,131 @@ func (s *Server) handleAdminDNSPoolRotateSettings(w http.ResponseWriter, r *http
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleAdminToolsGeoIPCatalog(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Username string `json:"username"` // MaxMind Account ID
+		Password string `json:"password"` // MaxMind License Key
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	accountID := strings.TrimSpace(req.Username)
+	licenseKey := strings.TrimSpace(req.Password)
+	if accountID == "" || licenseKey == "" {
+		http.Error(w, "username and password are required", http.StatusBadRequest)
+		return
+	}
+
+	type editionProbe struct {
+		ID     string `json:"id"`
+		Format string `json:"format"` // mmdb | csv
+		Tier   string `json:"tier"`   // geolite | geoip2
+	}
+	type probeResult struct {
+		ID         string `json:"id"`
+		Format     string `json:"format"`
+		Tier       string `json:"tier"`
+		URL        string `json:"url"`
+		Available  bool   `json:"available"`
+		HTTPStatus int    `json:"http_status"`
+		Error      string `json:"error,omitempty"`
+	}
+
+	probes := []editionProbe{
+		// Free GeoLite (typically available on free and paid accounts).
+		{ID: "GeoLite2-Country", Format: "mmdb", Tier: "geolite"},
+		{ID: "GeoLite2-City", Format: "mmdb", Tier: "geolite"},
+		{ID: "GeoLite2-ASN", Format: "mmdb", Tier: "geolite"},
+		{ID: "GeoLite2-Country-CSV", Format: "csv", Tier: "geolite"},
+		{ID: "GeoLite2-City-CSV", Format: "csv", Tier: "geolite"},
+		{ID: "GeoLite2-ASN-CSV", Format: "csv", Tier: "geolite"},
+		// Paid GeoIP2 (available only if subscription is active).
+		{ID: "GeoIP2-Country", Format: "mmdb", Tier: "geoip2"},
+		{ID: "GeoIP2-City", Format: "mmdb", Tier: "geoip2"},
+		{ID: "GeoIP2-Enterprise", Format: "mmdb", Tier: "geoip2"},
+		{ID: "GeoIP2-ISP", Format: "mmdb", Tier: "geoip2"},
+		{ID: "GeoIP2-Connection-Type", Format: "mmdb", Tier: "geoip2"},
+		{ID: "GeoIP2-Domain", Format: "mmdb", Tier: "geoip2"},
+		{ID: "GeoIP2-Country-CSV", Format: "csv", Tier: "geoip2"},
+		{ID: "GeoIP2-City-CSV", Format: "csv", Tier: "geoip2"},
+	}
+
+	results := make([]probeResult, 0, len(probes))
+	for _, p := range probes {
+		url := maxMindDownloadURL(p.ID, p.Format)
+		statusCode, err := probeMaxMindDownload(r.Context(), url, accountID, licenseKey)
+		item := probeResult{
+			ID:         p.ID,
+			Format:     p.Format,
+			Tier:       p.Tier,
+			URL:        url,
+			HTTPStatus: statusCode,
+		}
+		if err != nil {
+			item.Error = err.Error()
+		}
+		item.Available = statusCode >= 200 && statusCode < 300
+		results = append(results, item)
+	}
+
+	hasAnyAvailable := false
+	for _, x := range results {
+		if x.Available {
+			hasAnyAvailable = true
+			break
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":            "ok",
+		"results":           results,
+		"has_any_available": hasAnyAvailable,
+		"notes": []string{
+			"MaxMind API authentication for downloads uses Account ID + License Key (Basic Auth).",
+			"GeoLite databases are free (with account and limits); GeoIP2 databases require paid subscription.",
+			"This check uses HEAD requests on official download permalinks, so it does not consume full file bandwidth.",
+		},
+		"docs": map[string]string{
+			"updating":      "https://www.maxmind.com/en/license_key_login",
+			"download-guide": "https://support.maxmind.com/hc/en-us/articles/4408216129947-Download-and-Update-Databases",
+		},
+	})
+}
+
+func maxMindDownloadURL(editionID, format string) string {
+	suffix := "tar.gz"
+	if strings.EqualFold(strings.TrimSpace(format), "csv") {
+		suffix = "zip"
+	}
+	return fmt.Sprintf("https://download.maxmind.com/geoip/databases/%s/download?suffix=%s", editionID, suffix)
+}
+
+func probeMaxMindDownload(ctx context.Context, url, accountID, licenseKey string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.SetBasicAuth(accountID, licenseKey)
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, nil
 }
 
 func (s *Server) handleAdminIPPool(w http.ResponseWriter, r *http.Request) {
