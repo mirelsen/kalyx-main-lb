@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
-import { apiGet, apiPatch, apiPost } from "../lib/api";
+import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
 
@@ -62,6 +62,7 @@ export default function ResellersPage() {
   const [settingsLinePrice, setSettingsLinePrice] = useState(1);
   const [packageCredits, setPackageCredits] = useState<PackageCredit[]>([]);
   const [overrideDraft, setOverrideDraft] = useState<Record<string, string>>({});
+  const [settingsSnapshot, setSettingsSnapshot] = useState("");
 
   const loadManagedUsers = async (targetRole: "RESELLER" | "SUBRESELLER") => {
     if (targetRole === "RESELLER") {
@@ -112,6 +113,27 @@ export default function ResellersPage() {
     return out.sort((a, b) => a.username.localeCompare(b.username));
   }, [role, resellers, subresellers]);
 
+  const buildSettingsSnapshot = (nextSettings: ResellerSettings | null, nextLinePrice: number, nextOverrides: Record<string, string>) => JSON.stringify({
+    settings: nextSettings ? {
+      email: nextSettings.email,
+      member_group: nextSettings.member_group,
+      reseller_dns: nextSettings.reseller_dns,
+      verified: nextSettings.verified,
+      credit_expiration_enabled: nextSettings.credit_expiration_enabled,
+      credit_expire_at: nextSettings.credit_expire_at || "",
+      package_override_enabled: nextSettings.package_override_enabled,
+      notes: nextSettings.notes
+    } : null,
+    line_price: Number(nextLinePrice || 0),
+    overrides: Object.keys(nextOverrides).sort().map((key) => [key, (nextOverrides[key] ?? "").trim()])
+  });
+
+  const isSettingsDirty = useMemo(() => {
+    if (!editingUser || !settings) return false;
+    if (!settingsSnapshot) return false;
+    return buildSettingsSnapshot(settings, settingsLinePrice, overrideDraft) !== settingsSnapshot;
+  }, [editingUser, settings, settingsLinePrice, overrideDraft, settingsSnapshot]);
+
   const onCreateManagedUser = async (targetRole: "ADMIN" | "RESELLER" | "SUBRESELLER") => {
     if (!newManagedUsername.trim() || !newManagedPassword.trim()) return;
     try {
@@ -139,6 +161,23 @@ export default function ResellersPage() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create managed user");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDeleteManagedUser = async (item: ManagedUser) => {
+    if (!window.confirm(`Delete user ${item.username}?`)) return;
+    if (!window.confirm("Confirm delete: this action is irreversible.")) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiDelete(`/api/admin/users/${item.id}`);
+      if (item.role === "SUBRESELLER") await loadManagedUsers("SUBRESELLER");
+      else await loadManagedUsers("RESELLER");
+      await loadCredits();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete user");
     } finally {
       setBusy(false);
     }
@@ -180,6 +219,7 @@ export default function ResellersPage() {
         nextDraft[pkg.package_code] = pkg.override_credits != null ? String(pkg.override_credits) : "";
       });
       setOverrideDraft(nextDraft);
+      setSettingsSnapshot(buildSettingsSnapshot(resp.settings, Number(resp.line_price ?? 1), nextDraft));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load reseller settings");
     } finally {
@@ -187,7 +227,32 @@ export default function ResellersPage() {
     }
   };
 
-  const onSaveSettings = async () => {
+  const closeSettingsEditor = () => {
+    setEditingUser(null);
+    setSettings(null);
+    setPackageCredits([]);
+    setOverrideDraft({});
+    setSettingsSnapshot("");
+  };
+
+  const requestCloseSettings = async () => {
+    if (!editingUser) return true;
+    if (!isSettingsDirty) {
+      closeSettingsEditor();
+      return true;
+    }
+    const saveNow = window.confirm("Ai modificari nesalvate. Vrei sa salvezi acum?");
+    if (saveNow) {
+      const saved = await onSaveSettings(true);
+      return saved;
+    }
+    const discard = window.confirm("Renunti la modificarile nesalvate?");
+    if (!discard) return false;
+    closeSettingsEditor();
+    return true;
+  };
+
+  const onSaveSettings = async (quietClose = false) => {
     if (!editingUser || !settings) return;
     try {
       setBusy(true);
@@ -211,20 +276,23 @@ export default function ResellersPage() {
         line_price: settingsLinePrice,
         package_overrides
       });
-      setEditingUser(null);
-      setSettings(null);
+      closeSettingsEditor();
       await Promise.all([loadCredits(), loadManagedUsers("RESELLER"), loadManagedUsers("SUBRESELLER")]);
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save settings");
+      if (!quietClose) setError(err instanceof Error ? err.message : "Failed to save settings");
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const onSwitchTab = (tab: "resellers" | "subresellers" | "credits") => {
+  const onSwitchTab = async (tab: "resellers" | "subresellers" | "credits") => {
+    if (editingUser) {
+      const ok = await requestCloseSettings();
+      if (!ok) return;
+    }
     setActiveTab(tab);
-    setEditingUser(null);
-    setSettings(null);
   };
 
   const onOpenSettingsFromCredits = async () => {
@@ -237,6 +305,14 @@ export default function ResellersPage() {
       setError("Selected user is not available in reseller/subreseller list.");
       return;
     }
+    if (editingUser && editingUser.id === target.id) {
+      await requestCloseSettings();
+      return;
+    }
+    if (editingUser) {
+      const ok = await requestCloseSettings();
+      if (!ok) return;
+    }
     await openSettingsEditor(target);
   };
 
@@ -246,16 +322,16 @@ export default function ResellersPage() {
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
         {role === "ADMIN" ? (
-          <button className={`btn ${activeTab === "resellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => onSwitchTab("resellers")}>
+          <button className={`btn ${activeTab === "resellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("resellers")}>
             Resellers
           </button>
         ) : null}
         {(role === "ADMIN" || role === "RESELLER") ? (
-          <button className={`btn ${activeTab === "subresellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => onSwitchTab("subresellers")}>
+          <button className={`btn ${activeTab === "subresellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("subresellers")}>
             Subresellers
           </button>
         ) : null}
-        <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => onSwitchTab("credits")}>
+        <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("credits")}>
           Credits
         </button>
       </FilterBar>
@@ -289,7 +365,12 @@ export default function ResellersPage() {
                     <td>{u.status}</td>
                     <td>{u.owner_username_cache || u.owner_user_id || "-"}</td>
                     <td style={{ display: "flex", gap: 8 }}>
-                      <button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button>
+                      {!(u.role === "ADMIN" && (!u.owner_user_id || u.owner_user_id <= 0)) ? (
+                        <>
+                          <button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button>
+                          <button className="btn btn-secondary" onClick={() => void onDeleteManagedUser(u)}>Delete</button>
+                        </>
+                      ) : null}
                       <button className="btn btn-primary" onClick={() => void openSettingsEditor(u)}>Edit</button>
                     </td>
                   </tr>
@@ -330,6 +411,7 @@ export default function ResellersPage() {
                     <td>{u.status}</td>
                     <td style={{ display: "flex", gap: 8 }}>
                       <button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button>
+                      <button className="btn btn-secondary" onClick={() => void onDeleteManagedUser(u)}>Delete</button>
                       <button className="btn btn-primary" onClick={() => void openSettingsEditor(u)}>Edit</button>
                     </td>
                   </tr>
@@ -360,7 +442,9 @@ export default function ResellersPage() {
           </div>
           <div className="inline-form" style={{ marginTop: 12 }}>
             <span className="page-note">{`Owner: ${settingsTargets.find((it) => it.id === creditUserID)?.owner_username_cache || "-"}`}</span>
-            <button className="btn btn-primary" onClick={() => void onOpenSettingsFromCredits()} disabled={busy || creditUserID <= 0}>Open Settings</button>
+            <button className="btn btn-primary" onClick={() => void onOpenSettingsFromCredits()} disabled={busy || creditUserID <= 0}>
+              {editingUser && editingUser.id === creditUserID ? "Close Settings" : "Open Settings"}
+            </button>
           </div>
 
           <div className="table-wrap" style={{ marginTop: 12 }}>
@@ -439,7 +523,7 @@ export default function ResellersPage() {
 
           <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
             <button className="btn btn-primary" onClick={() => void onSaveSettings()} disabled={busy}>Save Settings</button>
-            <button className="btn btn-secondary" onClick={() => setEditingUser(null)} disabled={busy}>Close</button>
+            <button className="btn btn-secondary" onClick={() => void requestCloseSettings()} disabled={busy}>Close</button>
           </div>
         </section>
       ) : null}
