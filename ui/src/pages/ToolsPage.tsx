@@ -106,14 +106,23 @@ export default function ToolsPage() {
     [payload]
   );
 
+  const canReuseStoredCredentials = (currentUser: string, currentPass: string) =>
+    hasStoredCredentials && currentPass === "" && (currentUser === "" || currentUser === storedAccountID);
+
   const onProbe = async () => {
-    if (!username.trim() || !password.trim()) return;
+    const currentUser = username.trim();
+    const currentPass = password.trim();
+    const hasNewCredentials = currentUser !== "" && currentPass !== "";
+    if (!hasNewCredentials && !canReuseStoredCredentials(currentUser, currentPass)) {
+      setError("Provide MaxMind credentials or use saved credentials (same Account ID).");
+      return;
+    }
     try {
       setBusy(true);
       setError("");
       const resp = await apiPost<GeoIPCatalogResponse>("/api/admin/tools/geoip/catalog", {
-        username: username.trim(),
-        password: password.trim()
+        username: currentUser,
+        password: currentPass
       });
       setPayload(resp);
       const autoSelected = (resp.results ?? [])
@@ -248,7 +257,11 @@ export default function ToolsPage() {
               <span>MaxMind Password (License Key)</span>
               <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="License key" />
             </label>
-            <button className="btn btn-primary" onClick={() => void onProbe()} disabled={busy || !username.trim() || !password.trim()}>
+            <button
+              className="btn btn-primary"
+              onClick={() => void onProbe()}
+              disabled={busy || (!canReuseStoredCredentials(username.trim(), password.trim()) && !(username.trim() && password.trim()))}
+            >
               {busy ? "Checking..." : "Login & List Databases"}
             </button>
             <button className="btn btn-secondary" onClick={() => void onSaveCredentials()} disabled={busy || !username.trim() || !password.trim()}>
