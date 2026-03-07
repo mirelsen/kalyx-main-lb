@@ -37,6 +37,8 @@ export default function DNSPoolPage() {
   const [timerDraft, setTimerDraft] = useState<Record<string, { enabled: boolean; hours: number; minutes: number }>>({});
   const [rotateTokenBusy, setRotateTokenBusy] = useState(false);
   const [copiedScope, setCopiedScope] = useState("");
+  const [uiDNS, setUIDNS] = useState("");
+  const [uiDNSBusy, setUIDNSBusy] = useState(false);
 
   async function loadAll(options?: { silent?: boolean }) {
     const silent = options?.silent === true;
@@ -52,6 +54,8 @@ export default function DNSPoolPage() {
       setNodes(nodeResp.items ?? []);
       setSettings(settingResp.items ?? []);
       setRotateToken(String(tokenResp.token ?? ""));
+      const uiResp = await apiGet<{ ui_dns?: string }>("/api/admin/dns-pool/ui-dns");
+      setUIDNS(String(uiResp.ui_dns ?? ""));
     } catch (err) {
       if (!silent) {
         setError(err instanceof Error ? err.message : "Failed to load DNS pool");
@@ -241,6 +245,21 @@ export default function DNSPoolPage() {
     }
   };
 
+  const onSaveUIDNS = async () => {
+    try {
+      setUIDNSBusy(true);
+      setError("");
+      const resp = await apiPost<{ ui_dns?: string }>("/api/admin/dns-pool/ui-dns", {
+        ui_dns: uiDNS.trim()
+      });
+      setUIDNS(String(resp.ui_dns ?? uiDNS.trim()));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save MAIN UI DNS");
+    } finally {
+      setUIDNSBusy(false);
+    }
+  };
+
   const onAddTestDNS = async () => {
     const suffix = Math.random().toString(36).slice(2, 8);
     const scope = target === "main" ? "main" : target.replace(":", "-");
@@ -322,6 +341,7 @@ export default function DNSPoolPage() {
                     <div className="pool-active-banner">
                       <span>{`Active DNS: ${mainPool.find((item) => item.state === "ACTIVE")?.hostname ?? "-"}`}</span>
                       <span>{`Node: MAIN`}</span>
+                      <span>{`UI DNS (no rotate): ${uiDNS || "-"}`}</span>
                     </div>
                     <div className="pool-cmd-wrap">
                       <span className="pool-cmd-label">
@@ -342,6 +362,15 @@ export default function DNSPoolPage() {
                     <div className="inline-actions">
                       <button className="btn btn-primary" onClick={() => void onRotateNow("main")} disabled={busy}>
                         Rotate Now
+                      </button>
+                      <input
+                        placeholder="UI DNS MAIN (ex: panel.kalyx.click)"
+                        value={uiDNS}
+                        onChange={(e) => setUIDNS(e.target.value)}
+                        disabled={uiDNSBusy}
+                      />
+                      <button className="btn btn-secondary" onClick={() => void onSaveUIDNS()} disabled={uiDNSBusy}>
+                        {uiDNSBusy ? "Saving..." : "Save UI DNS"}
                       </button>
                       <label>
                         <input

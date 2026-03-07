@@ -119,6 +119,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/settings/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsApply)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
+	s.mux.Handle("/api/admin/dns-pool/ui-dns", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolUIDNS)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/dns-pool/rotate-settings", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotateSettings)))
 	s.mux.Handle("/api/admin/ip-pool/system-discovery", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolSystemDiscovery)))
@@ -1156,6 +1157,45 @@ func (s *Server) handleAdminDNSPoolRotate(w http.ResponseWriter, r *http.Request
 		"previous": previous,
 		"active":   next,
 	})
+}
+
+func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	const key = "main_ui_dns"
+	switch r.Method {
+	case http.MethodGet:
+		v, err := s.repo.GetRuntimeSecret(r.Context(), key)
+		if err != nil {
+			http.Error(w, "failed to load ui dns", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ui_dns": v,
+		})
+	case http.MethodPost:
+		var req struct {
+			UIDNS string `json:"ui_dns"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		value := strings.TrimSpace(req.UIDNS)
+		if err := s.repo.UpsertRuntimeSecret(r.Context(), key, value); err != nil {
+			http.Error(w, "failed to save ui dns", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": "ok",
+			"ui_dns": value,
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleAdminDNSPoolRotateSettings(w http.ResponseWriter, r *http.Request) {

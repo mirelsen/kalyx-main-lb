@@ -158,7 +158,7 @@ func (r *Repository) DeleteDNSEntry(ctx context.Context, id int64) error {
 func (r *Repository) SetDNSEntryState(ctx context.Context, id int64, state string) error {
 	_, err := r.db.ExecContext(ctx, `
 UPDATE dns_entries
-SET state = UPPER($2), updated_at = NOW()
+SET state = UPPER($2)
 WHERE id = $1
 `, id, state)
 	return err
@@ -178,14 +178,14 @@ func (r *Repository) ActivateDNSEntryUnique(ctx context.Context, id int64) error
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE dns_entries
-SET state = 'DISABLED', updated_at = NOW()
+SET state = 'DISABLED'
 WHERE COALESCE(lb_node_id, 0) = $1 AND id <> $2 AND state = 'ACTIVE'
 `, scope, id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE dns_entries
-SET state = 'ACTIVE', updated_at = NOW()
+SET state = 'ACTIVE'
 WHERE id = $1
 `, id); err != nil {
 		return err
@@ -308,7 +308,7 @@ LIMIT 1
 	if current != nil && current.ID != next.ID {
 		if _, err := tx.ExecContext(ctx, `
 UPDATE dns_entries
-SET state = 'DISABLED', updated_at = NOW()
+SET state = 'DISABLED'
 WHERE id = $1
 `, current.ID); err != nil {
 			return DNSEntry{}, nil, err
@@ -317,7 +317,7 @@ WHERE id = $1
 
 	if _, err := tx.ExecContext(ctx, `
 UPDATE dns_entries
-SET state = 'ACTIVE', updated_at = NOW()
+SET state = 'ACTIVE'
 WHERE id = $1
 `, next.ID); err != nil {
 		return DNSEntry{}, nil, err
