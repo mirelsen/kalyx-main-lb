@@ -128,6 +128,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/geoip/auto-update", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPAutoUpdate)))
 	s.mux.Handle("/api/admin/tools/geoip/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCredentials)))
 	s.mux.Handle("/api/admin/tools/geoip/files", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPFiles)))
+	s.mux.Handle("/api/admin/logs/geoip", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsGeoIP)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
 	s.mux.Handle("/api/admin/dns-pool/ui-dns", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolUIDNS)))
@@ -1536,6 +1537,9 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 	metaStore, _ := s.loadGeoIPDownloadMeta(r.Context())
 	metaChanged := false
 	results := make([]dlResult, 0, len(editionIDs))
+	downloadedCount := 0
+	skippedCount := 0
+	errorCount := 0
 	for _, editionID := range editionIDs {
 		item := dlResult{
 			EditionID: editionID,
@@ -1546,6 +1550,7 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 			if prevMeta, ok := metaStore.Editions[editionID]; ok && maxMindMetaEquivalent(prevMeta, remoteMeta) {
 				item.Status = "skipped"
 				item.Error = "already up to date"
+				skippedCount++
 				results = append(results, item)
 				continue
 			}
@@ -1554,9 +1559,11 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 		if err != nil {
 			item.Status = "error"
 			item.Error = err.Error()
+			errorCount++
 		} else {
 			item.Path = path
 			item.Filename = filepath.Base(path)
+			downloadedCount++
 			if remoteMeta.ETag == "" && remoteMeta.LastModified == "" && remoteMeta.ContentLength == 0 {
 				remoteMeta = downloadedMeta
 			}
@@ -1569,6 +1576,15 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 	}
 	if metaChanged {
 		_ = s.saveGeoIPDownloadMeta(r.Context(), metaStore)
+	}
+	if downloadedCount > 0 {
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "GEOIP_UPDATE", "GEOIP", "", clientIP(r), r.UserAgent(), map[string]any{
+			"mode":             "manual",
+			"downloaded_count": downloadedCount,
+			"skipped_count":    skippedCount,
+			"error_count":      errorCount,
+			"edition_ids":      editionIDs,
+		})
 	}
 
 	if req.SaveForAuto {
@@ -1787,6 +1803,36 @@ func (s *Server) handleAdminToolsGeoIPFiles(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+func (s *Server) handleAdminLogsGeoIP(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	limit := 300
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			limit = n
+		}
+	}
+	if limit <= 0 {
+		limit = 300
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	items, err := s.repo.ListAuditLogsByActionPrefix(r.Context(), "GEOIP_", limit)
+	if err != nil {
+		http.Error(w, "failed to list geoip logs", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (s *Server) runGeoIPUpdateScheduler() {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
@@ -1829,17 +1875,23 @@ func (s *Server) runGeoIPUpdateSchedulerPass(ctx context.Context) {
 	}
 	metaStore, _ := s.loadGeoIPDownloadMeta(ctx)
 	metaChanged := false
+	downloadedCount := 0
+	skippedCount := 0
+	errorCount := 0
 	for _, editionID := range sanitizeMMDBEditionIDs(cfg.EditionIDs) {
 		remoteStatus, remoteMeta, probeErr := fetchMaxMindDownloadHeaders(ctx, maxMindDownloadURL(editionID, "mmdb"), cfg.AccountID, cfg.LicenseKey)
 		if probeErr == nil && remoteStatus >= 200 && remoteStatus < 300 {
 			if prevMeta, ok := metaStore.Editions[editionID]; ok && maxMindMetaEquivalent(prevMeta, remoteMeta) {
+				skippedCount++
 				continue
 			}
 		}
 		_, downloadedMeta, dlErr := downloadMaxMindMMDB(ctx, cfg.AccountID, cfg.LicenseKey, editionID, destDir)
 		if dlErr != nil {
+			errorCount++
 			continue
 		}
+		downloadedCount++
 		if remoteMeta.ETag == "" && remoteMeta.LastModified == "" && remoteMeta.ContentLength == 0 {
 			remoteMeta = downloadedMeta
 		}
@@ -1850,6 +1902,15 @@ func (s *Server) runGeoIPUpdateSchedulerPass(ctx context.Context) {
 	}
 	if metaChanged {
 		_ = s.saveGeoIPDownloadMeta(ctx, metaStore)
+	}
+	if downloadedCount > 0 {
+		_ = s.repo.InsertAuditEvent(ctx, nil, "GEOIP_AUTO_UPDATE", "GEOIP", "", "", "", map[string]any{
+			"mode":             "auto",
+			"downloaded_count": downloadedCount,
+			"skipped_count":    skippedCount,
+			"error_count":      errorCount,
+			"edition_ids":      sanitizeMMDBEditionIDs(cfg.EditionIDs),
+		})
 	}
 	cfg.LastRunAt = now.UTC().Format(time.RFC3339)
 	_ = s.saveGeoIPAutoUpdateConfig(ctx, cfg)
