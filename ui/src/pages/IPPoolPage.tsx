@@ -105,11 +105,32 @@ export default function IPPoolPage() {
     return systemItems.filter((item) => item.role === "LB" && item.server_id.startsWith("lb:"));
   }, [systemItems]);
 
+  const lbNameByID = useMemo(() => {
+    const out = new Map<number, string>();
+    for (const item of lbTargets) {
+      const id = Number(item.server_id.replace("lb:", "").trim());
+      if (Number.isFinite(id) && id > 0) out.set(id, item.name);
+    }
+    return out;
+  }, [lbTargets]);
+
+  const lbGroups = useMemo(() => {
+    const out = new Map<number, Entry[]>();
+    for (const entry of lbPool) {
+      const id = Number(entry.lb_node_id ?? 0);
+      if (!Number.isFinite(id) || id <= 0) continue;
+      if (!out.has(id)) out.set(id, []);
+      out.get(id)!.push(entry);
+    }
+    const ordered = Array.from(out.entries()).sort((a, b) => a[0] - b[0]);
+    return ordered.map(([lbID, entries]) => ({
+      lbID,
+      name: lbNameByID.get(lbID) ?? `LB ${lbID}`,
+      entries
+    }));
+  }, [lbPool, lbNameByID]);
+
   const mainActiveEntry = useMemo(() => mainPool.find((entry) => String(entry.state).toUpperCase() === "ACTIVE"), [mainPool]);
-  const lbActiveEntries = useMemo(
-    () => lbPool.filter((entry) => String(entry.state).toUpperCase() === "ACTIVE"),
-    [lbPool]
-  );
   const mainDiscovery = useMemo(() => systemItems.find((item) => item.server_id === "main"), [systemItems]);
   const mainUIIP = useMemo(() => {
     const list = Array.isArray(mainDiscovery?.ips) ? mainDiscovery?.ips : [];
@@ -117,9 +138,7 @@ export default function IPPoolPage() {
     return familyList[0] ?? "-";
   }, [mainDiscovery, activeFamily]);
 
-  const onCycleState = async (entry: Entry) => {
-    const normalized = String(entry.state ?? "").toUpperCase();
-    const nextState = normalized === "DISABLED" ? "ACTIVE" : "DISABLED";
+  const onSetState = async (entry: Entry, nextState: "ACTIVE" | "DISABLED") => {
     try {
       setBusy(true);
       await apiPatch(`/api/admin/ip-pool/${entry.id}`, { state: nextState });
@@ -130,6 +149,9 @@ export default function IPPoolPage() {
       setBusy(false);
     }
   };
+
+  const buildRotateCommand = (node: string) =>
+    `curl -sS -X POST "http://127.0.0.1:8080/api/internal/ip-pool/rotate" -H "Authorization: Bearer $INTERNAL_API_TOKEN" -H "Content-Type: application/json" -d '{"node":"${node}","family":"${activeFamily}"}'`;
 
   const onDeleteEntry = async (entry: Entry) => {
     const ok = window.confirm(`Sterg IP-ul ${entry.ip} din pool?`);
@@ -320,6 +342,10 @@ export default function IPPoolPage() {
                       <span>{`UI IP: ${mainUIIP}`}</span>
                       <span>{`UI DNS: ${mainDiscovery?.ui_domain ?? "-"}`}</span>
                     </div>
+                    <div className="pool-cmd-wrap">
+                      <span className="pool-cmd-label">Next IP one-liner (MAIN):</span>
+                      <code className="pool-oneliner">{buildRotateCommand("main")}</code>
+                    </div>
                   </th>
                 </tr>
                 <tr>
@@ -343,8 +369,11 @@ export default function IPPoolPage() {
                       </td>
                       <td>MAIN</td>
                       <td className="actions">
-                        <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
-                          {String(entry.state).toUpperCase() === "DISABLED" ? "Enable" : "Disable"}
+                      <button className="btn btn-secondary" onClick={() => void onSetState(entry, "ACTIVE")} disabled={busy || String(entry.state).toUpperCase() === "ACTIVE"}>
+                        Enable
+                      </button>
+                      <button className="btn btn-secondary" onClick={() => void onSetState(entry, "DISABLED")} disabled={busy || String(entry.state).toUpperCase() === "DISABLED"}>
+                        Disable
                         </button>
                         <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
                           Delete
@@ -363,64 +392,72 @@ export default function IPPoolPage() {
             </table>
           </div>
 
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th colSpan={5}>LB Pool</th>
-                </tr>
-                <tr>
-                  <th colSpan={5}>
-                    <div className="pool-active-banner">
-                      <span>
-                        Active stream IP(s):{" "}
-                        {lbActiveEntries.length
-                          ? lbActiveEntries.map((entry) => `${entry.lb_node_id}:${entry.ip}`).join(" | ")
-                          : "-"}
-                      </span>
-                    </div>
-                  </th>
-                </tr>
-                <tr>
-                  <th>Label</th>
-                  <th>IP</th>
-                  <th>State</th>
-                  <th>Node</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lbPool.length ? (
-                  lbPool.map((entry) => (
-                    <tr key={entry.id}>
-                      <td>{entry.label}</td>
-                      <td>{entry.ip}</td>
-                      <td>
-                        <span className={`status status-${String(entry.state).toLowerCase()}`}>
-                          {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
-                        </span>
-                      </td>
-                      <td>{entry.lb_node_id ?? "-"}</td>
-                      <td className="actions">
-                        <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
-                          {String(entry.state).toUpperCase() === "DISABLED" ? "Enable" : "Disable"}
-                        </button>
-                        <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
-                          Delete
-                        </button>
-                      </td>
+          {lbGroups.map((group) => {
+            const active = group.entries.find((entry) => String(entry.state).toUpperCase() === "ACTIVE");
+            return (
+              <div className="table-wrap" key={`lb-table-${group.lbID}`}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th colSpan={5}>{`${group.name} Pool`}</th>
                     </tr>
-                  ))
-                ) : (
-                  <tr>
-                    <td colSpan={5} className="muted-row">
-                      No LB pool entries found.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                    <tr>
+                      <th colSpan={5}>
+                        <div className="pool-active-banner">
+                          <span>{`Active stream IP: ${active?.ip ?? "-"}`}</span>
+                          <span>{`Node: lb:${group.lbID}`}</span>
+                        </div>
+                        <div className="pool-cmd-wrap">
+                          <span className="pool-cmd-label">{`Next IP one-liner (lb:${group.lbID}):`}</span>
+                          <code className="pool-oneliner">{buildRotateCommand(`lb:${group.lbID}`)}</code>
+                        </div>
+                      </th>
+                    </tr>
+                    <tr>
+                      <th>Label</th>
+                      <th>IP</th>
+                      <th>State</th>
+                      <th>Node</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {group.entries.length ? (
+                      group.entries.map((entry) => (
+                        <tr key={entry.id}>
+                          <td>{entry.label}</td>
+                          <td>{entry.ip}</td>
+                          <td>
+                            <span className={`status status-${String(entry.state).toLowerCase()}`}>
+                              {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                            </span>
+                          </td>
+                          <td>{entry.lb_node_id ?? "-"}</td>
+                          <td className="actions">
+                            <button className="btn btn-secondary" onClick={() => void onSetState(entry, "ACTIVE")} disabled={busy || String(entry.state).toUpperCase() === "ACTIVE"}>
+                              Enable
+                            </button>
+                            <button className="btn btn-secondary" onClick={() => void onSetState(entry, "DISABLED")} disabled={busy || String(entry.state).toUpperCase() === "DISABLED"}>
+                              Disable
+                            </button>
+                            <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
+                              Delete
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={5} className="muted-row">
+                          {`No ${group.name} pool entries found.`}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })}
         </div>
       </section>
     </>

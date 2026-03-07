@@ -533,6 +533,29 @@ select {
   color: #9bb0d4;
 }
 
+.pool-cmd-wrap {
+  margin-top: 6px;
+  display: grid;
+  gap: 4px;
+}
+
+.pool-cmd-label {
+  font-size: 11px;
+  color: #8ea8d4;
+}
+
+.pool-oneliner {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: #0c1423;
+  border: 1px solid #2a3858;
+  border-radius: 6px;
+  padding: 6px 8px;
+  color: #c9d8f4;
+  font-size: 11px;
+}
+
 .ip-source-list {
   display: grid;
   gap: 6px;
