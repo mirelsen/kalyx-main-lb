@@ -132,6 +132,10 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/geoip/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCredentials)))
 	s.mux.Handle("/api/admin/tools/geoip/files", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPFiles)))
 	s.mux.Handle("/api/admin/logs/geoip", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsGeoIP)))
+	s.mux.Handle("/api/admin/logs/auth", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsAuth)))
+	s.mux.Handle("/api/admin/logs/credits", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCredits)))
+	s.mux.Handle("/api/admin/users", s.authMiddleware(http.HandlerFunc(s.handleAdminUsers)))
+	s.mux.Handle("/api/admin/users/", s.authMiddleware(http.HandlerFunc(s.handleAdminUserByID)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
 	s.mux.Handle("/api/admin/dns-pool/ui-dns", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolUIDNS)))
@@ -1846,6 +1850,202 @@ func (s *Server) handleAdminLogsGeoIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleAdminLogsAuth(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	items, err := s.repo.ListAuditLogsByActionPrefix(r.Context(), "PANEL_LOGIN", 400)
+	if err != nil {
+		http.Error(w, "failed to list auth logs", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleAdminLogsCredits(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller && user.Role != RoleSubreseller) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var scopeUserID *int64
+	if user.Role == RoleAdmin {
+		if raw := strings.TrimSpace(r.URL.Query().Get("user_id")); raw != "" {
+			if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+				scopeUserID = &parsed
+			}
+		}
+	} else {
+		scopeUserID = &user.ID
+	}
+	items, err := s.repo.ListCreditLedger(r.Context(), scopeUserID, 500)
+	if err != nil {
+		http.Error(w, "failed to list credit logs", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		var roleFilter *string
+		if raw := strings.TrimSpace(r.URL.Query().Get("role")); raw != "" {
+			v := strings.ToUpper(raw)
+			roleFilter = &v
+		}
+		var ownerFilter *int64
+		if user.Role == RoleReseller {
+			ownerFilter = &user.ID
+		} else if raw := strings.TrimSpace(r.URL.Query().Get("owner_user_id")); raw != "" {
+			if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+				ownerFilter = &parsed
+			}
+		}
+		items, err := s.repo.ListUsers(r.Context(), roleFilter, ownerFilter, 500)
+		if err != nil {
+			http.Error(w, "failed to list users", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodPost:
+		var req struct {
+			Username    string `json:"username"`
+			Password    string `json:"password"`
+			Role        string `json:"role"`
+			OwnerUserID int64  `json:"owner_user_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		role := strings.ToUpper(strings.TrimSpace(req.Role))
+		if role != string(RoleReseller) && role != string(RoleSubreseller) && role != string(RoleClient) {
+			http.Error(w, "invalid role", http.StatusBadRequest)
+			return
+		}
+		var ownerUserID *int64
+		var ownerUsername string
+		if role == string(RoleReseller) {
+			if !isAdmin(user) {
+				http.Error(w, "only admin can create reseller", http.StatusForbidden)
+				return
+			}
+		} else {
+			owner := req.OwnerUserID
+			if user.Role == RoleReseller {
+				owner = user.ID
+			}
+			if owner <= 0 {
+				http.Error(w, "owner_user_id is required", http.StatusBadRequest)
+				return
+			}
+			ownerInfo, err := s.repo.GetUserByID(r.Context(), owner)
+			if err != nil {
+				http.Error(w, "owner user not found", http.StatusNotFound)
+				return
+			}
+			if user.Role == RoleReseller && ownerInfo.ID != user.ID {
+				http.Error(w, "forbidden owner", http.StatusForbidden)
+				return
+			}
+			ownerUserID = &owner
+			ownerUsername = ownerInfo.Username
+		}
+		item, err := s.repo.CreateManagedUser(r.Context(), storage.CreateUserInput{
+			Username:      strings.TrimSpace(req.Username),
+			Password:      req.Password,
+			Role:          role,
+			OwnerUserID:   ownerUserID,
+			OwnerUsername: ownerUsername,
+			Status:        "ACTIVE",
+		})
+		if err != nil {
+			http.Error(w, "failed to create user", http.StatusBadRequest)
+			return
+		}
+		if role == string(RoleReseller) || role == string(RoleSubreseller) {
+			_ = s.repo.EnsureUserCredits(r.Context(), item.ID)
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CREATE_USER", "user", fmt.Sprintf("%d", item.ID), clientIP(r), r.UserAgent(), map[string]any{
+			"role": role,
+		})
+		writeJSON(w, http.StatusCreated, item)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminUserByID(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	userID, err := extractID(r.URL.Path, "/api/admin/users/")
+	if err != nil {
+		http.Error(w, "invalid user id", http.StatusBadRequest)
+		return
+	}
+	target, err := s.repo.GetUserByID(r.Context(), userID)
+	if err != nil {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	if user.Role == RoleReseller && target.OwnerUserID != user.ID {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodPatch:
+		var req struct {
+			Status *string `json:"status"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if err := s.repo.UpdateManagedUser(r.Context(), userID, storage.UpdateUserInput{Status: req.Status}); err != nil {
+			http.Error(w, "failed to update user", http.StatusBadRequest)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "UPDATE_USER", "user", fmt.Sprintf("%d", userID), clientIP(r), r.UserAgent(), map[string]any{
+			"status": req.Status,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	case http.MethodDelete:
+		if strings.ToUpper(strings.TrimSpace(target.Role)) == string(RoleReseller) && !isAdmin(user) {
+			http.Error(w, "reseller delete is admin-only", http.StatusForbidden)
+			return
+		}
+		if err := s.repo.DeleteManagedUser(r.Context(), userID); err != nil {
+			http.Error(w, "failed to delete user", http.StatusBadRequest)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "DELETE_USER", "user", fmt.Sprintf("%d", userID), clientIP(r), r.UserAgent(), map[string]any{
+			"role": target.Role,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleAdminCredits(w http.ResponseWriter, r *http.Request) {
@@ -3694,11 +3894,26 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		scope := ownerScope(user)
-		lines, err := s.repo.ListLines(r.Context(), scope)
+		lines, err := s.repo.ListLines(r.Context(), nil)
 		if err != nil {
 			http.Error(w, "failed to list lines", http.StatusInternalServerError)
 			return
+		}
+		if user.Role != RoleAdmin {
+			allowed := map[int64]bool{user.ID: true}
+			if user.Role == RoleReseller {
+				subIDs, _ := s.repo.ListSubresellerIDsByOwner(r.Context(), user.ID)
+				for _, sid := range subIDs {
+					allowed[sid] = true
+				}
+			}
+			filtered := make([]storage.Line, 0, len(lines))
+			for _, ln := range lines {
+				if allowed[ln.OwnerResellerID] {
+					filtered = append(filtered, ln)
+				}
+			}
+			lines = filtered
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"items": lines,
@@ -3737,6 +3952,17 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ownerID := resolveOwnerResellerID(user, req.OwnerResellerID)
+		if user.Role == RoleReseller && ownerID != user.ID {
+			targetOwner, ownerErr := s.repo.GetUserByID(r.Context(), ownerID)
+			if ownerErr != nil || strings.ToUpper(strings.TrimSpace(targetOwner.Role)) != string(RoleSubreseller) || targetOwner.OwnerUserID != user.ID {
+				http.Error(w, "invalid owner selection for reseller", http.StatusForbidden)
+				return
+			}
+		}
+		if user.Role == RoleSubreseller && ownerID != user.ID {
+			http.Error(w, "subreseller can create only own lines", http.StatusForbidden)
+			return
+		}
 		role, roleErr := s.repo.GetUserRole(r.Context(), ownerID)
 		if roleErr != nil {
 			http.Error(w, "invalid owner", http.StatusBadRequest)
@@ -3813,7 +4039,23 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "line not found", http.StatusNotFound)
 		return
 	}
-	if !canAccessLine(user, ownerID) {
+	switch user.Role {
+	case RoleAdmin:
+		// allowed
+	case RoleReseller:
+		if ownerID != user.ID {
+			targetOwner, ownerErr := s.repo.GetUserByID(r.Context(), ownerID)
+			if ownerErr != nil || strings.ToUpper(strings.TrimSpace(targetOwner.Role)) != string(RoleSubreseller) || targetOwner.OwnerUserID != user.ID {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+		}
+	case RoleSubreseller:
+		if ownerID != user.ID {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	default:
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -3894,6 +4136,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			Status         *string    `json:"status"`
 			ExpiresAt      *time.Time `json:"expires_at"`
 			MaxConnections *int       `json:"max_connections"`
+			AllowedASN     []int64    `json:"allowed_asn"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -3915,10 +4158,24 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			}
 			req.Status = &normalized
 		}
+		var allowedASN *[]int64
+		if req.AllowedASN != nil {
+			clean := make([]int64, 0, len(req.AllowedASN))
+			seen := map[int64]bool{}
+			for _, asn := range req.AllowedASN {
+				if asn <= 0 || seen[asn] {
+					continue
+				}
+				seen[asn] = true
+				clean = append(clean, asn)
+			}
+			allowedASN = &clean
+		}
 		if err := s.repo.UpdateLine(r.Context(), lineID, storage.UpdateLineInput{
 			Status:         req.Status,
 			ExpiresAt:      req.ExpiresAt,
 			MaxConnections: req.MaxConnections,
+			AllowedASN:     allowedASN,
 		}); err != nil {
 			http.Error(w, "failed to update line", http.StatusInternalServerError)
 			return
@@ -4114,6 +4371,12 @@ func resolveOwnerResellerID(user RequestUser, requested int64) int64 {
 		return user.ID
 	}
 	if user.Role == RoleSubreseller {
+		return user.ID
+	}
+	if user.Role == RoleReseller {
+		if requested > 0 {
+			return requested
+		}
 		return user.ID
 	}
 	return user.ID

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -155,4 +157,163 @@ WHERE id = $1
 		out.OwnerUsername = ownerUsername.String
 	}
 	return out, nil
+}
+
+type CreateUserInput struct {
+	Username      string
+	Password      string
+	Role          string
+	OwnerUserID   *int64
+	OwnerUsername string
+	Status        string
+}
+
+type UpdateUserInput struct {
+	Status *string
+}
+
+func (r *Repository) ListUsers(ctx context.Context, role *string, ownerUserID *int64, limit int) ([]UserAccount, error) {
+	if limit <= 0 {
+		limit = 300
+	}
+	if limit > 2000 {
+		limit = 2000
+	}
+	query := `
+SELECT id, username, role, owner_reseller_id, owner_user_id, owner_username_cache, status
+FROM users
+WHERE 1=1
+`
+	args := []any{}
+	if role != nil && strings.TrimSpace(*role) != "" {
+		query += fmt.Sprintf(" AND role = $%d", len(args)+1)
+		args = append(args, strings.TrimSpace(strings.ToUpper(*role)))
+	}
+	if ownerUserID != nil && *ownerUserID > 0 {
+		query += fmt.Sprintf(" AND owner_user_id = $%d", len(args)+1)
+		args = append(args, *ownerUserID)
+	}
+	query += " ORDER BY id DESC"
+	query += fmt.Sprintf(" LIMIT %d", limit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UserAccount, 0, limit)
+	for rows.Next() {
+		var item UserAccount
+		var ownerReseller sql.NullInt64
+		var ownerUser sql.NullInt64
+		var ownerUsername sql.NullString
+		if err := rows.Scan(&item.ID, &item.Username, &item.Role, &ownerReseller, &ownerUser, &ownerUsername, &item.Status); err != nil {
+			return nil, err
+		}
+		if ownerReseller.Valid {
+			item.OwnerResellerID = ownerReseller.Int64
+		}
+		if ownerUser.Valid {
+			item.OwnerUserID = ownerUser.Int64
+		}
+		if ownerUsername.Valid {
+			item.OwnerUsername = ownerUsername.String
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) CreateManagedUser(ctx context.Context, in CreateUserInput) (UserAccount, error) {
+	role := strings.TrimSpace(strings.ToUpper(in.Role))
+	if role != "RESELLER" && role != "SUBRESELLER" && role != "CLIENT" {
+		return UserAccount{}, fmt.Errorf("invalid role")
+	}
+	if strings.TrimSpace(in.Username) == "" || strings.TrimSpace(in.Password) == "" {
+		return UserAccount{}, fmt.Errorf("username and password are required")
+	}
+	status := strings.TrimSpace(strings.ToUpper(in.Status))
+	if status == "" {
+		status = "ACTIVE"
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return UserAccount{}, err
+	}
+	var owner any = nil
+	if in.OwnerUserID != nil && *in.OwnerUserID > 0 {
+		owner = *in.OwnerUserID
+	}
+	var ownerUsername any = nil
+	if strings.TrimSpace(in.OwnerUsername) != "" {
+		ownerUsername = strings.TrimSpace(in.OwnerUsername)
+	}
+	var out UserAccount
+	var ownerReseller sql.NullInt64
+	var ownerUser sql.NullInt64
+	var ownerUserName sql.NullString
+	err = r.db.QueryRowContext(ctx, `
+INSERT INTO users (username, password_hash, role, owner_reseller_id, owner_user_id, owner_username_cache, status)
+VALUES ($1, $2, $3, $4, $4, COALESCE($5, ''), $6)
+RETURNING id, username, role, owner_reseller_id, owner_user_id, owner_username_cache, status
+`, strings.TrimSpace(in.Username), string(hash), role, owner, ownerUsername, status).Scan(
+		&out.ID, &out.Username, &out.Role, &ownerReseller, &ownerUser, &ownerUserName, &out.Status,
+	)
+	if err != nil {
+		return UserAccount{}, err
+	}
+	if ownerReseller.Valid {
+		out.OwnerResellerID = ownerReseller.Int64
+	}
+	if ownerUser.Valid {
+		out.OwnerUserID = ownerUser.Int64
+	}
+	if ownerUserName.Valid {
+		out.OwnerUsername = ownerUserName.String
+	}
+	return out, nil
+}
+
+func (r *Repository) UpdateManagedUser(ctx context.Context, userID int64, in UpdateUserInput) error {
+	if userID <= 0 {
+		return fmt.Errorf("invalid user id")
+	}
+	if in.Status == nil {
+		return nil
+	}
+	status := strings.TrimSpace(strings.ToUpper(*in.Status))
+	if status != "ACTIVE" && status != "SUSPENDED" {
+		return fmt.Errorf("invalid status")
+	}
+	_, err := r.db.ExecContext(ctx, `UPDATE users SET status = $2 WHERE id = $1`, userID, status)
+	return err
+}
+
+func (r *Repository) DeleteManagedUser(ctx context.Context, userID int64) error {
+	if userID <= 0 {
+		return fmt.Errorf("invalid user id")
+	}
+	_, err := r.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	return err
+}
+
+func (r *Repository) ListSubresellerIDsByOwner(ctx context.Context, ownerUserID int64) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id
+FROM users
+WHERE role = 'SUBRESELLER' AND owner_user_id = $1
+ORDER BY id
+`, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }

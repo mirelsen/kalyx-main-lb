@@ -10,6 +10,9 @@ type Line = {
   status: string;
   expires_at?: string;
   max_connections: number;
+  allowed_asn?: number[];
+  first_asn?: number;
+  last_login_at?: string;
 };
 
 type PasswordDialog = {
@@ -28,6 +31,7 @@ export default function UserEditPage() {
   const [status, setStatus] = useState("ACTIVE");
   const [maxConnections, setMaxConnections] = useState(1);
   const [expiresAt, setExpiresAt] = useState("");
+  const [allowedASNText, setAllowedASNText] = useState("");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
 
   useEffect(() => {
@@ -50,6 +54,7 @@ export default function UserEditPage() {
         setStatus(found.status);
         setMaxConnections(found.max_connections);
         setExpiresAt(found.expires_at ? found.expires_at.slice(0, 10) : "");
+        setAllowedASNText(Array.isArray(found.allowed_asn) ? found.allowed_asn.join(",") : "");
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : "Failed to load user");
@@ -71,6 +76,11 @@ export default function UserEditPage() {
         status,
         max_connections: maxConnections
       };
+      const allowedASN = allowedASNText
+        .split(",")
+        .map((x) => Number(x.trim()))
+        .filter((x) => Number.isFinite(x) && x > 0);
+      payload.allowed_asn = allowedASN;
       if (expiresAt) {
         payload.expires_at = `${expiresAt}T00:00:00Z`;
       }
@@ -139,6 +149,22 @@ export default function UserEditPage() {
             <label className="field">
               <span>Expiration Date</span>
               <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>Allowed ASN (comma separated)</span>
+              <input
+                value={allowedASNText}
+                onChange={(e) => setAllowedASNText(e.target.value)}
+                placeholder="ex: 1234,5678"
+              />
+            </label>
+            <label className="field">
+              <span>First ASN</span>
+              <input value={line.first_asn ?? "-"} readOnly />
+            </label>
+            <label className="field">
+              <span>Last Login</span>
+              <input value={line.last_login_at ?? "-"} readOnly />
             </label>
 
             <div className="actions" style={{ alignSelf: "end" }}>

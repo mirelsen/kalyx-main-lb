@@ -45,6 +45,7 @@ type UpdateLineInput struct {
 	Status         *string
 	ExpiresAt      *time.Time
 	MaxConnections *int
+	AllowedASN     *[]int64
 }
 
 type Repository struct {
@@ -245,7 +246,15 @@ VALUES ($1, $2, 'ACTIVE')
 
 func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLineInput) error {
 	if in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil {
-		return nil
+		if in.AllowedASN == nil {
+			return nil
+		}
+	}
+
+	var allowedASN any = nil
+	if in.AllowedASN != nil {
+		raw, _ := json.Marshal(*in.AllowedASN)
+		allowedASN = string(raw)
 	}
 
 	_, err := r.db.ExecContext(ctx, `
@@ -254,9 +263,26 @@ SET
     status = COALESCE($2, status),
     expires_at = COALESCE($3, expires_at),
     max_connections = COALESCE($4, max_connections),
+    allowed_asn = COALESCE(NULLIF($5, '')::jsonb, allowed_asn),
     updated_at = NOW()
 WHERE id = $1
-`, lineID, in.Status, in.ExpiresAt, in.MaxConnections)
+`, lineID, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN)
+	return err
+}
+
+func (r *Repository) AddLineAllowedASN(ctx context.Context, lineID int64, asn int64) error {
+	if lineID <= 0 || asn <= 0 {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `
+UPDATE lines
+SET allowed_asn = CASE
+    WHEN allowed_asn @> to_jsonb(ARRAY[$2]::bigint[]) THEN allowed_asn
+    ELSE allowed_asn || to_jsonb(ARRAY[$2]::bigint[])
+END,
+updated_at = NOW()
+WHERE id = $1
+`, lineID, asn)
 	return err
 }
 

@@ -14,6 +14,27 @@ type Line = {
   status: string;
   expires_at?: string;
   max_connections: number;
+  first_asn?: number;
+  allowed_asn?: number[];
+  last_login_at?: string;
+};
+
+type ManagedUser = {
+  id: number;
+  username: string;
+  role: "RESELLER" | "SUBRESELLER" | "CLIENT" | string;
+  owner_user_id?: number;
+  owner_username_cache?: string;
+  status: string;
+};
+
+type CreditLedgerItem = {
+  id: number;
+  action: string;
+  amount: number;
+  from_user_id?: number;
+  to_user_id?: number;
+  created_at: string;
 };
 
 type PasswordDialog = {
@@ -24,6 +45,7 @@ type PasswordDialog = {
 export default function LinesPage() {
   const navigate = useNavigate();
   const role = getRole();
+  const [activeTab, setActiveTab] = useState<"lines" | "resellers" | "subresellers" | "credits">("lines");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [items, setItems] = useState<Line[]>([]);
@@ -40,26 +62,27 @@ export default function LinesPage() {
   const [extendLine, setExtendLine] = useState<Line | null>(null);
   const [extendPeriod, setExtendPeriod] = useState("1m");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
+  const [resellers, setResellers] = useState<ManagedUser[]>([]);
+  const [subresellers, setSubresellers] = useState<ManagedUser[]>([]);
+  const [newManagedUsername, setNewManagedUsername] = useState("");
+  const [newManagedPassword, setNewManagedPassword] = useState("");
+  const [creditBalance, setCreditBalance] = useState(0);
+  const [creditLedger, setCreditLedger] = useState<CreditLedgerItem[]>([]);
+  const [creditUserID, setCreditUserID] = useState(0);
+  const [topupAmount, setTopupAmount] = useState(0);
+  const [topupUserID, setTopupUserID] = useState(0);
+  const [transferToUserID, setTransferToUserID] = useState(0);
+  const [transferAmount, setTransferAmount] = useState(0);
+  const [pricingUserID, setPricingUserID] = useState(0);
+  const [linePrice, setLinePrice] = useState(1);
 
   const randomFromCharset = (length: number, chars: string) => {
     let out = "";
-    for (let i = 0; i < length; i += 1) {
-      out += chars[Math.floor(Math.random() * chars.length)];
-    }
+    for (let i = 0; i < length; i += 1) out += chars[Math.floor(Math.random() * chars.length)];
     return out;
   };
-
-  const generateUsername = () => {
-    const first = randomFromCharset(1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
-    const rest = randomFromCharset(13, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789");
-    return `${first}${rest}`;
-  };
-
-  const generatePassword = () => {
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
-    return randomFromCharset(16, chars);
-  };
-
+  const generateUsername = () => `${randomFromCharset(1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")}${randomFromCharset(13, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")}`;
+  const generatePassword = () => randomFromCharset(16, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%");
   const isRefreshPaused = () => openActionId !== null || extendLine !== null || passwordDialog !== null || showCreate;
 
   async function loadLines(options?: { silent?: boolean }) {
@@ -69,17 +92,43 @@ export default function LinesPage() {
       const resp = await apiGet<{ items: Line[] }>("/api/lines");
       setItems(resp.items ?? []);
     } catch (err) {
-      if (!silent) {
-        setError(err instanceof Error ? err.message : "Failed to load lines");
-      }
+      if (!silent) setError(err instanceof Error ? err.message : "Failed to load lines");
     }
   }
 
+  const loadManagedUsers = async (targetRole: "RESELLER" | "SUBRESELLER") => {
+    const resp = await apiGet<{ items: ManagedUser[] }>(`/api/admin/users?role=${targetRole}`);
+    if (targetRole === "RESELLER") setResellers(resp.items ?? []);
+    else setSubresellers(resp.items ?? []);
+  };
+
+  const loadCredits = async () => {
+    const path = role === "ADMIN" && creditUserID > 0 ? `/api/admin/credits?user_id=${creditUserID}` : "/api/admin/credits";
+    const resp = await apiGet<{ balance: number; ledger: CreditLedgerItem[] }>(path);
+    setCreditBalance(Number(resp.balance ?? 0));
+    setCreditLedger(resp.ledger ?? []);
+  };
+
+  const loadLinePrice = async () => {
+    const path = role === "ADMIN" && pricingUserID > 0 ? `/api/admin/line-pricing?user_id=${pricingUserID}` : "/api/admin/line-pricing";
+    const resp = await apiGet<{ price: number }>(path);
+    setLinePrice(Number(resp.price ?? 1));
+  };
+
   useEffect(() => {
     void loadLines();
+    if (role === "ADMIN") {
+      void loadManagedUsers("RESELLER");
+      void loadManagedUsers("SUBRESELLER");
+    } else if (role === "RESELLER") {
+      void loadManagedUsers("SUBRESELLER");
+    }
+    void loadCredits();
+    void loadLinePrice();
   }, []);
 
   useEffect(() => {
+    if (activeTab !== "lines") return;
     const refreshFast = () => {
       if (isRefreshPaused()) return;
       void loadLines({ silent: true });
@@ -88,47 +137,34 @@ export default function LinesPage() {
     const onVisibility = () => {
       if (document.visibilityState === "visible") refreshFast();
     };
-
     const intervalId = window.setInterval(refreshFast, 6000);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
-
     return () => {
       window.clearInterval(intervalId);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [openActionId, extendLine, passwordDialog, showCreate]);
+  }, [activeTab, openActionId, extendLine, passwordDialog, showCreate]);
 
-  const filtered = useMemo(() => {
-    return items.filter((line) => {
-      if (status && line.status !== status) return false;
-      if (!search.trim()) return true;
-      return line.username.toLowerCase().includes(search.trim().toLowerCase());
-    });
-  }, [items, search, status]);
+  const filtered = useMemo(() => items.filter((line) => (!status || line.status === status) && (!search.trim() || line.username.toLowerCase().includes(search.trim().toLowerCase()))), [items, search, status]);
 
   const onShowPassword = async (lineId: number) => {
     try {
       const resp = await apiGet<{ password: string }>(`/api/lines/${lineId}/password`);
       const line = items.find((x) => x.id === lineId);
-      setPasswordDialog({
-        username: line?.username ?? `#${lineId}`,
-        password: resp.password
-      });
+      setPasswordDialog({ username: line?.username ?? `#${lineId}`, password: resp.password });
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to read password");
     }
   };
-
   const closePasswordDialog = () => setPasswordDialog(null);
-
   const copyPassword = async () => {
     if (!passwordDialog) return;
     try {
       await navigator.clipboard.writeText(passwordDialog.password);
     } catch {
-      // Keep silent by request; fallback with no extra message.
+      // noop
     }
   };
 
@@ -136,15 +172,8 @@ export default function LinesPage() {
     event.preventDefault();
     const username = newUsername.trim() || generateUsername();
     const password = newPassword.trim() || generatePassword();
-    const payload: Record<string, unknown> = {
-      owner_reseller_id: newOwnerResellerID,
-      username,
-      password,
-      max_connections: newMaxConnections
-    };
-    if (!newNeverExpires && newExpiresAt) {
-      payload.expires_at = `${newExpiresAt}T00:00:00Z`;
-    }
+    const payload: Record<string, unknown> = { owner_reseller_id: newOwnerResellerID, username, password, max_connections: newMaxConnections };
+    if (!newNeverExpires && newExpiresAt) payload.expires_at = `${newExpiresAt}T00:00:00Z`;
     try {
       setBusy(true);
       setError("");
@@ -156,9 +185,77 @@ export default function LinesPage() {
       setNewOwnerResellerID(0);
       setNewNeverExpires(false);
       setNewExpiresAt("");
-      await loadLines();
+      await Promise.all([loadLines(), loadCredits()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create line");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCreateManagedUser = async (targetRole: "RESELLER" | "SUBRESELLER") => {
+    if (!newManagedUsername.trim() || !newManagedPassword.trim()) return;
+    try {
+      setBusy(true);
+      await apiPost("/api/admin/users", { username: newManagedUsername.trim(), password: newManagedPassword.trim(), role: targetRole });
+      setNewManagedUsername("");
+      setNewManagedPassword("");
+      await loadManagedUsers(targetRole);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create managed user");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onChangeManagedStatus = async (id: number, nextStatus: "ACTIVE" | "SUSPENDED") => {
+    try {
+      setBusy(true);
+      await apiPatch(`/api/admin/users/${id}`, { status: nextStatus });
+      if (activeTab === "resellers") await loadManagedUsers("RESELLER");
+      if (activeTab === "subresellers") await loadManagedUsers("SUBRESELLER");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update user status");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onTopup = async () => {
+    if (role !== "ADMIN" || topupUserID <= 0 || topupAmount <= 0) return;
+    try {
+      setBusy(true);
+      await apiPost("/api/admin/credits", { user_id: topupUserID, amount: topupAmount });
+      await loadCredits();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to topup credits");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onTransferCredits = async () => {
+    if (transferToUserID <= 0 || transferAmount <= 0) return;
+    try {
+      setBusy(true);
+      await apiPost("/api/admin/credits/transfer", { to_user_id: transferToUserID, amount: transferAmount });
+      await loadCredits();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to transfer credits");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSaveLinePrice = async () => {
+    try {
+      setBusy(true);
+      const payload: Record<string, unknown> = { price: linePrice };
+      if (role === "ADMIN" && pricingUserID > 0) payload.user_id = pricingUserID;
+      await apiPost("/api/admin/line-pricing", payload);
+      await loadLinePrice();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save line price");
     } finally {
       setBusy(false);
     }
@@ -169,13 +266,9 @@ export default function LinesPage() {
     if (period === "1d") {
       payload.months = 0;
       payload.test_24h = true;
-    } else if (period === "3m") {
-      payload.months = 3;
-    } else if (period === "6m") {
-      payload.months = 6;
-    } else if (period === "12m") {
-      payload.months = 12;
-    }
+    } else if (period === "3m") payload.months = 3;
+    else if (period === "6m") payload.months = 6;
+    else if (period === "12m") payload.months = 12;
     try {
       setBusy(true);
       await apiPost(`/api/lines/${lineId}/extend`, payload);
@@ -186,17 +279,6 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
-
-  const openExtendModal = (line: Line) => {
-    setExtendLine(line);
-    setExtendPeriod("1m");
-  };
-
-  const closeExtendModal = () => {
-    if (busy) return;
-    setExtendLine(null);
-  };
-
   const onConfirmExtend = async () => {
     if (!extendLine) return;
     const lineId = extendLine.id;
@@ -204,7 +286,6 @@ export default function LinesPage() {
     setExtendLine(null);
     await onExtendLine(lineId, period);
   };
-
   const onDisable = async (lineId: number) => {
     if (!window.confirm("Disable this user?")) return;
     try {
@@ -217,7 +298,6 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
-
   const onDeletePermanent = async (lineId: number) => {
     if (!window.confirm("Delete this user permanently from database?")) return;
     if (!window.confirm("Confirm again: this action is irreversible. Continue?")) return;
@@ -231,22 +311,6 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
-
-  const callFutureAction = async (label: string, path: string, payload?: unknown) => {
-    try {
-      await apiPost(path, payload ?? {});
-      alert(`${label} queued.`);
-      await loadLines();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Request failed";
-      if (msg.includes("404")) {
-        alert(`${label}: endpoint not implemented yet (${path})`);
-        return;
-      }
-      alert(`${label} failed: ${msg}`);
-    }
-  };
-
   const onAddConnection = async (line: Line) => {
     try {
       await apiPatch(`/api/lines/${line.id}`, { max_connections: Math.max(1, line.max_connections + 1) });
@@ -261,274 +325,226 @@ export default function LinesPage() {
       <PageHeader
         title="Users"
         rightSlot={
-          <button className="btn btn-primary" type="button" onClick={() => setShowCreate((old) => !old)}>
-            {showCreate ? "Close Create" : "+ New User"}
-          </button>
+          activeTab === "lines" ? (
+            <button className="btn btn-primary" type="button" onClick={() => setShowCreate((old) => !old)}>
+              {showCreate ? "Close Create" : "+ New User"}
+            </button>
+          ) : null
         }
       />
       {error ? <p className="error-text">{error}</p> : null}
-      {showCreate ? (
+      <FilterBar>
+        <button className={`btn ${activeTab === "lines" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("lines")}>Lines</button>
+        {(role === "ADMIN" || role === "RESELLER") ? (
+          <button className={`btn ${activeTab === "subresellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("subresellers")}>Subresellers</button>
+        ) : null}
+        {role === "ADMIN" ? (
+          <button className={`btn ${activeTab === "resellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("resellers")}>Resellers</button>
+        ) : null}
+        <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("credits")}>Credits</button>
+      </FilterBar>
+
+      {activeTab === "lines" ? (
+        <>
+          {showCreate ? (
+            <section className="card">
+              <h2>Create User</h2>
+              <form className="inline-form" onSubmit={onCreateLine}>
+                <label className="field"><span>Username</span><input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} placeholder="auto-generate if blank" /></label>
+                <label className="field"><span>Password</span><input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="auto-generate if blank" /></label>
+                <label className="field"><span>Max Connections</span><input type="number" min={1} value={newMaxConnections} onChange={(e) => setNewMaxConnections(Number(e.target.value))} /></label>
+                {role !== "SUBRESELLER" ? (
+                  <label className="field"><span>Owner ID (reseller/subreseller)</span><input type="number" min={0} value={newOwnerResellerID} onChange={(e) => setNewOwnerResellerID(Number(e.target.value))} /></label>
+                ) : null}
+                <label className="field">
+                  <span>Never expires</span>
+                  <span className="checkbox-row"><input type="checkbox" checked={newNeverExpires} onChange={(e) => setNewNeverExpires(e.target.checked)} />Enabled</span>
+                </label>
+                {!newNeverExpires ? <label className="field"><span>Expiration Date</span><input type="date" value={newExpiresAt} onChange={(e) => setNewExpiresAt(e.target.value)} /></label> : null}
+                <button className="btn btn-primary" type="submit" disabled={busy}>Create</button>
+              </form>
+            </section>
+          ) : null}
+
+          <FilterBar>
+            <input placeholder="Search username..." value={search} onChange={(e) => setSearch(e.target.value)} />
+            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="">All Statuses</option><option value="ACTIVE">ACTIVE</option><option value="SUSPENDED">SUSPENDED</option><option value="EXPIRED">EXPIRED</option>
+            </select>
+          </FilterBar>
+          <section className="card">
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr><th>Username</th><th>Status</th><th>Expires At</th><th>Max Connections</th><th>Owner</th><th>ASN lock</th><th>Last Login</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  {filtered.map((line) => (
+                    <tr key={line.id}>
+                      <td>{line.username}</td>
+                      <td><StatusBadge value={line.status} /></td>
+                      <td>{formatDateTimeUniversal(line.expires_at)}</td>
+                      <td>{line.max_connections}</td>
+                      <td>{line.owner_reseller_id}</td>
+                      <td>{line.first_asn ? `First: ${line.first_asn} | Allowed: ${(line.allowed_asn ?? []).join(",") || "-"}` : "-"}</td>
+                      <td>{formatDateTimeUniversal(line.last_login_at)}</td>
+                      <td className="action-menu-wrap">
+                        <button className="btn btn-secondary" onClick={() => setOpenActionId((old) => (old === line.id ? null : line.id))}>Action</button>
+                        {openActionId === line.id ? (
+                          <div className="action-menu">
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>Edit User</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPeriod("1m"); }} disabled={busy}>Extend user</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDisable(line.id); }} disabled={busy}>Disable user</button>
+                            <button className="action-menu-item danger" onClick={() => { setOpenActionId(null); void onDeletePermanent(line.id); }} disabled={busy}>Delete user</button>
+                          </div>
+                        ) : null}
+                        <button className="btn btn-secondary" onClick={() => void onShowPassword(line.id)} style={{ marginLeft: 6 }}>Show Password</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      ) : null}
+
+      {activeTab === "resellers" ? (
         <section className="card">
-          <h2>Create User</h2>
-          <form className="inline-form" onSubmit={onCreateLine}>
-            <label className="field">
-              <span>Username</span>
-              <input
-                value={newUsername}
-                onChange={(e) => setNewUsername(e.target.value)}
-                placeholder="auto-generate if blank"
-              />
-            </label>
-            <label className="field">
-              <span>Password</span>
-              <input
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="auto-generate if blank"
-              />
-            </label>
-            <label className="field">
-              <span>Max Connections</span>
-              <input
-                type="number"
-                min={1}
-                value={newMaxConnections}
-                onChange={(e) => setNewMaxConnections(Number(e.target.value))}
-              />
-            </label>
-            {role === "ADMIN" ? (
-              <label className="field">
-                <span>Owner Reseller ID</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={newOwnerResellerID}
-                  onChange={(e) => setNewOwnerResellerID(Number(e.target.value))}
-                />
-              </label>
-            ) : null}
-            <label className="field">
-              <span>Never expires</span>
-              <span className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={newNeverExpires}
-                  onChange={(e) => setNewNeverExpires(e.target.checked)}
-                />
-                Enabled
-              </span>
-            </label>
-            {!newNeverExpires ? (
-              <label className="field">
-                <span>Expiration Date</span>
-                <input type="date" value={newExpiresAt} onChange={(e) => setNewExpiresAt(e.target.value)} />
-              </label>
-            ) : null}
-            <button className="btn btn-primary" type="submit" disabled={busy}>
-              Create
-            </button>
-          </form>
+          <h3 style={{ marginTop: 0 }}>Resellers</h3>
+          <div className="inline-form">
+            <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
+            <label className="field"><span>Password</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
+            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("RESELLER")} disabled={busy}>Create Reseller</button>
+            <button className="btn btn-secondary" onClick={() => void loadManagedUsers("RESELLER")} disabled={busy}>Refresh</button>
+          </div>
+          <div className="table-wrap" style={{ marginTop: 10 }}>
+            <table className="table">
+              <thead><tr><th>ID</th><th>Username</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody>
+                {resellers.map((u) => (
+                  <tr key={u.id}>
+                    <td>{u.id}</td><td>{u.username}</td><td>{u.status}</td>
+                    <td><button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       ) : null}
-      <FilterBar>
-        <input
-          placeholder="Search username..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All Statuses</option>
-          <option value="ACTIVE">ACTIVE</option>
-          <option value="SUSPENDED">SUSPENDED</option>
-          <option value="EXPIRED">EXPIRED</option>
-        </select>
-      </FilterBar>
-      <section className="card">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Username</th>
-              <th>Status</th>
-              <th>Expires At</th>
-              <th>Max Connections</th>
-              <th>Owner</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((line) => (
-              <tr key={line.id}>
-                <td>{line.username}</td>
-                <td>
-                  <StatusBadge value={line.status} />
-                </td>
-                <td>{formatDateTimeUniversal(line.expires_at)}</td>
-                <td>{line.max_connections}</td>
-                <td>{line.owner_reseller_id}</td>
-                <td className="action-menu-wrap">
-                  <button className="btn btn-secondary" onClick={() => setOpenActionId((old) => (old === line.id ? null : line.id))}>
-                    Action
-                  </button>
-                  {openActionId === line.id ? (
-                    <div className="action-menu">
-                      <button
-                        className="action-menu-item"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          navigate(`/lines/${line.id}/edit`);
-                        }}
-                      >
-                        Edit User
-                      </button>
-                      <button
-                        className="action-menu-item"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          openExtendModal(line);
-                        }}
-                        disabled={busy}
-                      >
-                        Extend user
-                      </button>
-                      <button
-                        className="action-menu-item"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          void onAddConnection(line);
-                        }}
-                      >
-                        Add connections
-                      </button>
-                      <button
-                        className="action-menu-item"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          void callFutureAction("Download playlist", `/api/lines/${line.id}/playlist`);
-                        }}
-                      >
-                        Download playlist
-                      </button>
-                      <button
-                        className="action-menu-item"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          void callFutureAction("Kill connection", `/api/lines/${line.id}/connections/kill`);
-                        }}
-                      >
-                        Kill connection
-                      </button>
-                      <button
-                        className="action-menu-item"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          void callFutureAction("Ban user", `/api/lines/${line.id}/ban`);
-                        }}
-                      >
-                        Ban user
-                      </button>
-                      <button
-                        className="action-menu-item"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          void onDisable(line.id);
-                        }}
-                        disabled={busy}
-                      >
-                        Disable user
-                      </button>
-                      <button
-                        className="action-menu-item"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          void callFutureAction("Unlock ISP", `/api/lines/${line.id}/isp/unlock`);
-                        }}
-                      >
-                        Unlock ISP
-                      </button>
-                      <button
-                        className="action-menu-item"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          void callFutureAction("Reset ISP", `/api/lines/${line.id}/isp/reset`);
-                        }}
-                      >
-                        Reset ISP
-                      </button>
-                      <button
-                        className="action-menu-item"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          void callFutureAction("User statistic", `/api/lines/${line.id}/stats`);
-                        }}
-                      >
-                        User statistic
-                      </button>
-                      <button
-                        className="action-menu-item danger"
-                        onClick={() => {
-                          setOpenActionId(null);
-                          void onDeletePermanent(line.id);
-                        }}
-                        disabled={busy}
-                      >
-                        Delete user
-                      </button>
-                    </div>
-                  ) : null}
-                  <button className="btn btn-secondary" onClick={() => void onShowPassword(line.id)} style={{ marginLeft: 6 }}>
-                    Show Password
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
+
+      {activeTab === "subresellers" ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>Subresellers</h3>
+          <div className="inline-form">
+            <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
+            <label className="field"><span>Password</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
+            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("SUBRESELLER")} disabled={busy}>Create Subreseller</button>
+            <button className="btn btn-secondary" onClick={() => void loadManagedUsers("SUBRESELLER")} disabled={busy}>Refresh</button>
+          </div>
+          <div className="table-wrap" style={{ marginTop: 10 }}>
+            <table className="table">
+              <thead><tr><th>ID</th><th>Username</th><th>Owner</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody>
+                {subresellers.map((u) => (
+                  <tr key={u.id}>
+                    <td>{u.id}</td><td>{u.username}</td><td>{u.owner_username_cache || u.owner_user_id || "-"}</td><td>{u.status}</td>
+                    <td><button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {activeTab === "credits" ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>Credits</h3>
+          <div className="inline-form">
+            {role === "ADMIN" ? (
+              <label className="field"><span>Inspect User ID</span><input type="number" min={0} value={creditUserID} onChange={(e) => setCreditUserID(Number(e.target.value))} /></label>
+            ) : null}
+            <button className="btn btn-secondary" onClick={() => void loadCredits()} disabled={busy}>Refresh Balance</button>
+            <span className="page-note">{`Balance: ${creditBalance.toFixed(2)}`}</span>
+          </div>
+          <div className="inline-form" style={{ marginTop: 12 }}>
+            {role === "ADMIN" ? (
+              <>
+                <label className="field"><span>Topup User ID</span><input type="number" min={1} value={topupUserID} onChange={(e) => setTopupUserID(Number(e.target.value))} /></label>
+                <label className="field"><span>Amount</span><input type="number" min={0} step="0.01" value={topupAmount} onChange={(e) => setTopupAmount(Number(e.target.value))} /></label>
+                <button className="btn btn-primary" onClick={() => void onTopup()} disabled={busy}>Admin Topup</button>
+              </>
+            ) : null}
+            {(role === "ADMIN" || role === "RESELLER") ? (
+              <>
+                <label className="field"><span>Transfer to Subreseller ID</span><input type="number" min={1} value={transferToUserID} onChange={(e) => setTransferToUserID(Number(e.target.value))} /></label>
+                <label className="field"><span>Amount</span><input type="number" min={0} step="0.01" value={transferAmount} onChange={(e) => setTransferAmount(Number(e.target.value))} /></label>
+                <button className="btn btn-primary" onClick={() => void onTransferCredits()} disabled={busy}>Transfer</button>
+              </>
+            ) : null}
+          </div>
+
+          <div className="inline-form" style={{ marginTop: 12 }}>
+            {role === "ADMIN" ? (
+              <label className="field"><span>Pricing User ID</span><input type="number" min={0} value={pricingUserID} onChange={(e) => setPricingUserID(Number(e.target.value))} /></label>
+            ) : null}
+            <label className="field"><span>Line Price</span><input type="number" min={0.01} step="0.01" value={linePrice} onChange={(e) => setLinePrice(Number(e.target.value))} /></label>
+            <button className="btn btn-secondary" onClick={() => void loadLinePrice()} disabled={busy}>Load Price</button>
+            <button className="btn btn-primary" onClick={() => void onSaveLinePrice()} disabled={busy}>Save Price</button>
+          </div>
+
+          <div className="table-wrap" style={{ marginTop: 12 }}>
+            <table className="table">
+              <thead><tr><th>Time</th><th>Action</th><th>Amount</th><th>From</th><th>To</th></tr></thead>
+              <tbody>
+                {creditLedger.length ? creditLedger.map((row) => (
+                  <tr key={row.id}>
+                    <td>{formatDateTimeUniversal(row.created_at)}</td>
+                    <td>{row.action}</td>
+                    <td>{Number(row.amount || 0).toFixed(2)}</td>
+                    <td>{row.from_user_id ?? "-"}</td>
+                    <td>{row.to_user_id ?? "-"}</td>
+                  </tr>
+                )) : (
+                  <tr><td colSpan={5} className="muted-row">No credit logs.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
       {extendLine ? (
-        <div className="modal-overlay" onClick={closeExtendModal}>
+        <div className="modal-overlay" onClick={() => !busy && setExtendLine(null)}>
           <section className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>Extend subscription for user : {extendLine.username}</h3>
-              <button className="btn btn-secondary" type="button" onClick={closeExtendModal} disabled={busy}>
-                x
-              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => setExtendLine(null)} disabled={busy}>x</button>
             </div>
             <div className="modal-body">
               <label className="field">
                 <span>Select Period :</span>
                 <select value={extendPeriod} onChange={(e) => setExtendPeriod(e.target.value)}>
-                  <option value="1d">1 Day</option>
-                  <option value="1m">1 Month</option>
-                  <option value="3m">3 Month</option>
-                  <option value="6m">6 Month</option>
-                  <option value="12m">12 Month</option>
+                  <option value="1d">1 Day</option><option value="1m">1 Month</option><option value="3m">3 Month</option><option value="6m">6 Month</option><option value="12m">12 Month</option>
                 </select>
               </label>
             </div>
-            <div className="actions">
-              <button className="btn btn-primary" type="button" onClick={() => void onConfirmExtend()} disabled={busy}>
-                Extend
-              </button>
-            </div>
+            <div className="actions"><button className="btn btn-primary" type="button" onClick={() => void onConfirmExtend()} disabled={busy}>Extend</button></div>
           </section>
         </div>
       ) : null}
+
       {passwordDialog ? (
         <div className="modal-overlay" onClick={closePasswordDialog}>
           <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Password for user : {passwordDialog.username}</h3>
-            </div>
-            <div className="modal-body">
-              <div className="secret-box">{passwordDialog.password}</div>
-            </div>
+            <div className="modal-header"><h3>Password for user : {passwordDialog.username}</h3></div>
+            <div className="modal-body"><div className="secret-box">{passwordDialog.password}</div></div>
             <div className="actions">
-              <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>
-                Copy
-              </button>
-              <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>
-                OK
-              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>Copy</button>
+              <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>OK</button>
             </div>
           </section>
         </div>
