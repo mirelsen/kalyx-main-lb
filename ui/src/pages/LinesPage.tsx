@@ -66,6 +66,7 @@ export default function LinesPage() {
   const [subresellers, setSubresellers] = useState<ManagedUser[]>([]);
   const [newManagedUsername, setNewManagedUsername] = useState("");
   const [newManagedPassword, setNewManagedPassword] = useState("");
+  const [newSubOwnerUserID, setNewSubOwnerUserID] = useState(0);
   const [creditBalance, setCreditBalance] = useState(0);
   const [creditLedger, setCreditLedger] = useState<CreditLedgerItem[]>([]);
   const [creditUserID, setCreditUserID] = useState(0);
@@ -98,8 +99,13 @@ export default function LinesPage() {
 
   const loadManagedUsers = async (targetRole: "RESELLER" | "SUBRESELLER") => {
     const resp = await apiGet<{ items: ManagedUser[] }>(`/api/admin/users?role=${targetRole}`);
-    if (targetRole === "RESELLER") setResellers(resp.items ?? []);
-    else setSubresellers(resp.items ?? []);
+    if (targetRole === "RESELLER") {
+      const next = resp.items ?? [];
+      setResellers(next);
+      if (next.length > 0 && newSubOwnerUserID <= 0) {
+        setNewSubOwnerUserID(next[0].id);
+      }
+    } else setSubresellers(resp.items ?? []);
   };
 
   const loadCredits = async () => {
@@ -197,7 +203,19 @@ export default function LinesPage() {
     if (!newManagedUsername.trim() || !newManagedPassword.trim()) return;
     try {
       setBusy(true);
-      await apiPost("/api/admin/users", { username: newManagedUsername.trim(), password: newManagedPassword.trim(), role: targetRole });
+      const payload: Record<string, unknown> = {
+        username: newManagedUsername.trim(),
+        password: newManagedPassword.trim(),
+        role: targetRole
+      };
+      if (targetRole === "SUBRESELLER" && role === "ADMIN") {
+        if (newSubOwnerUserID <= 0) {
+          setError("Select owner reseller for subreseller.");
+          return;
+        }
+        payload.owner_user_id = newSubOwnerUserID;
+      }
+      await apiPost("/api/admin/users", payload);
       setNewManagedUsername("");
       setNewManagedPassword("");
       await loadManagedUsers(targetRole);
@@ -441,6 +459,19 @@ export default function LinesPage() {
           <div className="inline-form">
             <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
             <label className="field"><span>Password</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
+            {role === "ADMIN" ? (
+              <label className="field">
+                <span>Owner Reseller</span>
+                <select value={newSubOwnerUserID} onChange={(e) => setNewSubOwnerUserID(Number(e.target.value))}>
+                  <option value={0}>Select reseller</option>
+                  {resellers.map((r) => (
+                    <option key={`res-owner-${r.id}`} value={r.id}>
+                      {`${r.username} (#${r.id})`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <button className="btn btn-primary" onClick={() => void onCreateManagedUser("SUBRESELLER")} disabled={busy}>Create Subreseller</button>
             <button className="btn btn-secondary" onClick={() => void loadManagedUsers("SUBRESELLER")} disabled={busy}>Refresh</button>
           </div>
