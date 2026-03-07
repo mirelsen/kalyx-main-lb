@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${ROOT_DIR}/.env"
-CONF_FILE="${ROOT_DIR}/deploy/nginx/main.conf"
+CONF_FILE="${ROOT_DIR}/deploy/nginx/main.generated.conf"
 CERTS_DIR="${ROOT_DIR}/deploy/letsencrypt"
 ACME_DIR="${ROOT_DIR}/deploy/acme"
 ENABLE_SSL=""
@@ -243,6 +243,28 @@ ${allowlist}
     # UI + Admin/API only on UI port
     location = /healthz { proxy_pass http://kalyx-api:8080; }
     location = /metrics { proxy_pass http://kalyx-api:8080; }
+    location = /api/internal/ip-pool/rotate {
+        auth_basic off;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Authorization \$http_authorization;
+        proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
+    }
+    location = /api/internal/dns-pool/rotate {
+        auth_basic off;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Authorization \$http_authorization;
+        proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
+    }
     location /api/      { proxy_pass http://kalyx-api:8080; }
     location /          { proxy_pass http://kalyx-ui:80; }
 }
@@ -281,6 +303,28 @@ ${allowlist}
 
     location = /healthz { proxy_pass http://kalyx-api:8080; }
     location = /metrics { proxy_pass http://kalyx-api:8080; }
+    location = /api/internal/ip-pool/rotate {
+        auth_basic off;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Authorization \$http_authorization;
+        proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
+    }
+    location = /api/internal/dns-pool/rotate {
+        auth_basic off;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Authorization \$http_authorization;
+        proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
+    }
     location /api/      { proxy_pass http://kalyx-api:8080; }
     location /          { proxy_pass http://kalyx-ui:80; }
 }
