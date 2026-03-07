@@ -14,6 +14,7 @@ import MigrationsPage from "./pages/MigrationsPage";
 import NodesPage from "./pages/NodesPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import RevocationsPage from "./pages/RevocationsPage";
+import ResellersPage from "./pages/ResellersPage";
 import SecurityPage from "./pages/SecurityPage";
 import ServerSettingsPage from "./pages/ServerSettingsPage";
 import StreamsPage from "./pages/StreamsPage";
@@ -48,6 +49,14 @@ function ProtectedApp() {
         <Route path="/bouquets" element={<BouquetsPage />} />
         <Route path="/catalog/:type" element={<CatalogPage />} />
         <Route path="/lines" element={<LinesPage />} />
+        <Route
+          path="/resellers"
+          element={
+            <RequireRole allowed={["ADMIN", "RESELLER", "SUBRESELLER"]}>
+              <ResellersPage />
+            </RequireRole>
+          }
+        />
         <Route path="/lines/:id/edit" element={<UserEditPage />} />
         <Route
           path="/tools"

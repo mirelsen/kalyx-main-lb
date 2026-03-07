@@ -123,14 +123,6 @@ export default function LinesPage() {
 
   useEffect(() => {
     void loadLines();
-    if (role === "ADMIN") {
-      void loadManagedUsers("RESELLER");
-      void loadManagedUsers("SUBRESELLER");
-    } else if (role === "RESELLER") {
-      void loadManagedUsers("SUBRESELLER");
-    }
-    void loadCredits();
-    void loadLinePrice();
   }, []);
 
   useEffect(() => {
@@ -352,14 +344,7 @@ export default function LinesPage() {
       />
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
-        <button className={`btn ${activeTab === "lines" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("lines")}>Lines</button>
-        {(role === "ADMIN" || role === "RESELLER") ? (
-          <button className={`btn ${activeTab === "subresellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("subresellers")}>Subresellers</button>
-        ) : null}
-        {role === "ADMIN" ? (
-          <button className={`btn ${activeTab === "resellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("resellers")}>Resellers</button>
-        ) : null}
-        <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("credits")}>Credits</button>
+        <button className="btn btn-primary" onClick={() => setActiveTab("lines")}>Lines</button>
       </FilterBar>
 
       {activeTab === "lines" ? (
