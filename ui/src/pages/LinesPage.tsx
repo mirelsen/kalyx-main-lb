@@ -57,7 +57,7 @@ export default function LinesPage() {
   const [newPassword, setNewPassword] = useState("");
   const [newMaxConnections, setNewMaxConnections] = useState(1);
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
-  const [newNeverExpires, setNewNeverExpires] = useState(false);
+  const [newExpiryPreset, setNewExpiryPreset] = useState<"1m" | "2m" | "3m" | "6m" | "12m" | "manual">("1m");
   const [newExpiresAt, setNewExpiresAt] = useState("");
   const [openActionId, setOpenActionId] = useState<number | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
@@ -194,7 +194,19 @@ export default function LinesPage() {
     const username = newUsername.trim() || generateUsername();
     const password = newPassword.trim() || generatePassword();
     const payload: Record<string, unknown> = { owner_reseller_id: newOwnerResellerID, username, password, max_connections: newMaxConnections };
-    if (!newNeverExpires && newExpiresAt) payload.expires_at = `${newExpiresAt}T00:00:00Z`;
+    if (newExpiryPreset === "manual") {
+      if (!newExpiresAt) {
+        setError("Select manual expiration date.");
+        return;
+      }
+      payload.expires_at = `${newExpiresAt}T00:00:00Z`;
+    } else {
+      const monthsByPreset: Record<string, number> = { "1m": 1, "2m": 2, "3m": 3, "6m": 6, "12m": 12 };
+      const months = monthsByPreset[newExpiryPreset] ?? 1;
+      const next = new Date();
+      next.setUTCMonth(next.getUTCMonth() + months);
+      payload.expires_at = next.toISOString();
+    }
     try {
       setBusy(true);
       setError("");
@@ -204,7 +216,7 @@ export default function LinesPage() {
       setNewPassword(password);
       setNewMaxConnections(1);
       setNewOwnerResellerID(0);
-      setNewNeverExpires(false);
+      setNewExpiryPreset("1m");
       setNewExpiresAt("");
       await Promise.all([loadLines(), loadCredits()]);
     } catch (err) {
@@ -392,10 +404,17 @@ export default function LinesPage() {
                   </label>
                 ) : null}
                 <label className="field">
-                  <span>Never expires</span>
-                  <span className="checkbox-row"><input type="checkbox" checked={newNeverExpires} onChange={(e) => setNewNeverExpires(e.target.checked)} />Enabled</span>
+                  <span>Expiration</span>
+                  <select value={newExpiryPreset} onChange={(e) => setNewExpiryPreset(e.target.value as "1m" | "2m" | "3m" | "6m" | "12m" | "manual")}>
+                    <option value="1m">1 month</option>
+                    <option value="2m">2 months</option>
+                    <option value="3m">3 months</option>
+                    <option value="6m">6 months</option>
+                    <option value="12m">12 months</option>
+                    <option value="manual">Manual date</option>
+                  </select>
                 </label>
-                {!newNeverExpires ? <label className="field"><span>Expiration Date</span><input type="date" value={newExpiresAt} onChange={(e) => setNewExpiresAt(e.target.value)} /></label> : null}
+                {newExpiryPreset === "manual" ? <label className="field"><span>Expiration Date</span><input type="date" value={newExpiresAt} onChange={(e) => setNewExpiresAt(e.target.value)} /></label> : null}
                 <button className="btn btn-primary" type="submit" disabled={busy}>Create</button>
               </form>
             </section>

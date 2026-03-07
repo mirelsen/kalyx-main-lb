@@ -6,8 +6,8 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -16,9 +16,9 @@ import (
 	"net"
 	"net/http"
 	neturl "net/url"
-	"path/filepath"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
@@ -1417,7 +1417,7 @@ func (s *Server) handleAdminToolsGeoIPCatalog(w http.ResponseWriter, r *http.Req
 			"This check uses HEAD requests on official download permalinks, so it does not consume full file bandwidth.",
 		},
 		"docs": map[string]string{
-			"updating":      "https://www.maxmind.com/en/license_key_login",
+			"updating":       "https://www.maxmind.com/en/license_key_login",
 			"download-guide": "https://support.maxmind.com/hc/en-us/articles/4408216129947-Download-and-Update-Databases",
 		},
 	})
@@ -1988,6 +1988,8 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 		}
 		if role == string(RoleReseller) || role == string(RoleSubreseller) {
 			_ = s.repo.EnsureUserCredits(r.Context(), item.ID)
+			_ = s.repo.EnsureResellerSettings(r.Context(), item.ID)
+			_ = s.repo.EnsureResellerPackageDefaults(r.Context(), item.ID)
 		}
 		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CREATE_USER", "user", fmt.Sprintf("%d", item.ID), clientIP(r), r.UserAgent(), map[string]any{
 			"role": role,
@@ -2002,6 +2004,10 @@ func (s *Server) handleAdminUserByID(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller) {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/settings") {
+		s.handleAdminUserSettings(w, r, user)
 		return
 	}
 	userID, err := extractID(r.URL.Path, "/api/admin/users/")
@@ -2046,6 +2052,109 @@ func (s *Server) handleAdminUserByID(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "DELETE_USER", "user", fmt.Sprintf("%d", userID), clientIP(r), r.UserAgent(), map[string]any{
 			"role": target.Role,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminUserSettings(w http.ResponseWriter, r *http.Request, actor RequestUser) {
+	trimmed := strings.TrimPrefix(r.URL.Path, "/api/admin/users/")
+	trimmed = strings.TrimSuffix(trimmed, "/settings")
+	trimmed = strings.Trim(trimmed, "/")
+	userID, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || userID <= 0 {
+		http.Error(w, "invalid user id", http.StatusBadRequest)
+		return
+	}
+	target, err := s.repo.GetUserByID(r.Context(), userID)
+	if err != nil {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	targetRole := strings.ToUpper(strings.TrimSpace(target.Role))
+	if targetRole != string(RoleReseller) && targetRole != string(RoleSubreseller) {
+		http.Error(w, "settings available only for reseller/subreseller", http.StatusBadRequest)
+		return
+	}
+	if actor.Role == RoleReseller && target.ID != actor.ID && target.OwnerUserID != actor.ID {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		settings, err := s.repo.GetResellerSettings(r.Context(), userID)
+		if err != nil {
+			http.Error(w, "failed to load settings", http.StatusInternalServerError)
+			return
+		}
+		packages, err := s.repo.ListResellerPackageCredits(r.Context(), userID)
+		if err != nil {
+			http.Error(w, "failed to load package overrides", http.StatusInternalServerError)
+			return
+		}
+		balance, _ := s.repo.GetUserCredits(r.Context(), userID)
+		linePrice, _ := s.repo.GetLinePrice(r.Context(), userID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"user":       target,
+			"settings":   settings,
+			"packages":   packages,
+			"credits":    balance,
+			"line_price": linePrice,
+		})
+	case http.MethodPatch:
+		var req struct {
+			Email                   *string    `json:"email"`
+			MemberGroup             *string    `json:"member_group"`
+			ResellerDNS             *string    `json:"reseller_dns"`
+			Verified                *bool      `json:"verified"`
+			CreditExpirationEnabled *bool      `json:"credit_expiration_enabled"`
+			CreditExpireAt          *time.Time `json:"credit_expire_at"`
+			PackageOverrideEnabled  *bool      `json:"package_override_enabled"`
+			Notes                   *string    `json:"notes"`
+			LinePrice               *float64   `json:"line_price"`
+			PackageOverrides        []struct {
+				PackageCode     string   `json:"package_code"`
+				OverrideCredits *float64 `json:"override_credits"`
+			} `json:"package_overrides"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if req.LinePrice != nil && *req.LinePrice > 0 {
+			if err := s.repo.SetLinePrice(r.Context(), userID, *req.LinePrice); err != nil {
+				http.Error(w, "failed to set line price", http.StatusBadRequest)
+				return
+			}
+		}
+		for _, item := range req.PackageOverrides {
+			code := strings.TrimSpace(item.PackageCode)
+			if code == "" {
+				continue
+			}
+			if err := s.repo.UpsertResellerPackageOverride(r.Context(), userID, code, item.OverrideCredits); err != nil {
+				http.Error(w, "failed to save package override", http.StatusBadRequest)
+				return
+			}
+		}
+		err = s.repo.UpdateResellerSettings(r.Context(), userID, storage.UpdateResellerSettingsInput{
+			Email:                   req.Email,
+			MemberGroup:             req.MemberGroup,
+			ResellerDNS:             req.ResellerDNS,
+			Verified:                req.Verified,
+			CreditExpirationEnabled: req.CreditExpirationEnabled,
+			CreditExpireAt:          req.CreditExpireAt,
+			PackageOverrideEnabled:  req.PackageOverrideEnabled,
+			Notes:                   req.Notes,
+		})
+		if err != nil {
+			http.Error(w, "failed to save settings", http.StatusBadRequest)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &actor.ID, "UPDATE_RESELLER_SETTINGS", "user", fmt.Sprintf("%d", userID), clientIP(r), r.UserAgent(), map[string]any{
+			"target_role": targetRole,
 		})
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	default:
@@ -2549,14 +2658,14 @@ func (s *Server) handleAdminIPPool(w http.ResponseWriter, r *http.Request) {
 }
 
 type SystemIPDiscoveryItem struct {
-	ServerID string   `json:"server_id"`
-	Name     string   `json:"name"`
-	Role     string   `json:"role"`
-	IPs      []string `json:"ips"`
+	ServerID  string            `json:"server_id"`
+	Name      string            `json:"name"`
+	Role      string            `json:"role"`
+	IPs       []string          `json:"ips"`
 	IPSources map[string]string `json:"ip_sources,omitempty"`
-	UIDomain string `json:"ui_domain,omitempty"`
-	UIPort   string `json:"ui_port,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	UIDomain  string            `json:"ui_domain,omitempty"`
+	UIPort    string            `json:"ui_port,omitempty"`
+	Error     string            `json:"error,omitempty"`
 }
 
 func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http.Request) {
@@ -2578,13 +2687,13 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 	}
 	mainIPs, mainSources, mainErr := s.discoverIPsFromNetplanLocal(mainDomain)
 	mainItem := SystemIPDiscoveryItem{
-		ServerID: "main",
-		Name:     "Main Server",
-		Role:     "MAIN",
-		IPs:      ensureStringSlice(mainIPs),
+		ServerID:  "main",
+		Name:      "Main Server",
+		Role:      "MAIN",
+		IPs:       ensureStringSlice(mainIPs),
 		IPSources: mainSources,
-		UIDomain: mainDomain,
-		UIPort:   strings.TrimSpace(mainCfg.UIPort),
+		UIDomain:  mainDomain,
+		UIPort:    strings.TrimSpace(mainCfg.UIPort),
 	}
 	if mainErr != nil {
 		mainItem.Error = mainErr.Error()
@@ -2600,10 +2709,10 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 		id := fmt.Sprintf("lb:%d", n.ID)
 		ips, ipSources, ipErr := s.discoverIPsFromLB(r.Context(), n.ID)
 		item := SystemIPDiscoveryItem{
-			ServerID: id,
-			Name:     n.Name,
-			Role:     "LB",
-			IPs:      ensureStringSlice(ips),
+			ServerID:  id,
+			Name:      n.Name,
+			Role:      "LB",
+			IPs:       ensureStringSlice(ips),
 			IPSources: ipSources,
 		}
 		if ipErr != nil {
@@ -3272,13 +3381,13 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 		}
 		ips, ipSources, err := s.discoverIPsFromNetplanLocal(mainDomain)
 		item := SystemIPDiscoveryItem{
-			ServerID: "main",
-			Name:     "Main Server",
-			Role:     "MAIN",
-			IPs:      ensureStringSlice(ips),
+			ServerID:  "main",
+			Name:      "Main Server",
+			Role:      "MAIN",
+			IPs:       ensureStringSlice(ips),
 			IPSources: ipSources,
-			UIDomain: mainDomain,
-			UIPort:   strings.TrimSpace(mainCfg.UIPort),
+			UIDomain:  mainDomain,
+			UIPort:    strings.TrimSpace(mainCfg.UIPort),
 		}
 		if err != nil {
 			item.Error = err.Error()
@@ -3293,13 +3402,13 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 		}
 		mainIPs, mainSources, mainErr := s.discoverIPsFromNetplanLocal(mainDomain)
 		mainItem := SystemIPDiscoveryItem{
-			ServerID: "main",
-			Name:     "Main Server",
-			Role:     "MAIN",
-			IPs:      ensureStringSlice(mainIPs),
+			ServerID:  "main",
+			Name:      "Main Server",
+			Role:      "MAIN",
+			IPs:       ensureStringSlice(mainIPs),
 			IPSources: mainSources,
-			UIDomain: mainDomain,
-			UIPort:   strings.TrimSpace(mainCfg.UIPort),
+			UIDomain:  mainDomain,
+			UIPort:    strings.TrimSpace(mainCfg.UIPort),
 		}
 		if mainErr != nil {
 			mainItem.Error = mainErr.Error()
@@ -3312,10 +3421,10 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 		for _, n := range nodes {
 			ips, ipSources, ipErr := s.discoverIPsFromLB(ctx, n.ID)
 			item := SystemIPDiscoveryItem{
-				ServerID: fmt.Sprintf("lb:%d", n.ID),
-				Name:     n.Name,
-				Role:     "LB",
-				IPs:      ensureStringSlice(ips),
+				ServerID:  fmt.Sprintf("lb:%d", n.ID),
+				Name:      n.Name,
+				Role:      "LB",
+				IPs:       ensureStringSlice(ips),
 				IPSources: ipSources,
 			}
 			if ipErr != nil {
@@ -3338,10 +3447,10 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 		}
 		ips, ipSources, ipErr := s.discoverIPsFromLB(ctx, lbID)
 		item := SystemIPDiscoveryItem{
-			ServerID: mode,
-			Name:     node.Name,
-			Role:     "LB",
-			IPs:      ensureStringSlice(ips),
+			ServerID:  mode,
+			Name:      node.Name,
+			Role:      "LB",
+			IPs:       ensureStringSlice(ips),
 			IPSources: ipSources,
 		}
 		if ipErr != nil {

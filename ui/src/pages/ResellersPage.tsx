@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiGet, apiPatch, apiPost } from "../lib/api";
@@ -23,6 +23,25 @@ type CreditLedgerItem = {
   created_at: string;
 };
 
+type ResellerSettings = {
+  user_id: number;
+  email: string;
+  member_group: string;
+  reseller_dns: string;
+  verified: boolean;
+  credit_expiration_enabled: boolean;
+  credit_expire_at?: string;
+  package_override_enabled: boolean;
+  notes: string;
+};
+
+type PackageCredit = {
+  package_code: string;
+  package_name: string;
+  default_credits: number;
+  override_credits?: number;
+};
+
 export default function ResellersPage() {
   const role = getRole();
   const [activeTab, setActiveTab] = useState<"resellers" | "subresellers" | "credits">(role === "ADMIN" ? "resellers" : "subresellers");
@@ -42,6 +61,12 @@ export default function ResellersPage() {
   const [transferAmount, setTransferAmount] = useState(0);
   const [pricingUserID, setPricingUserID] = useState(0);
   const [linePrice, setLinePrice] = useState(1);
+  const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
+  const [settings, setSettings] = useState<ResellerSettings | null>(null);
+  const [settingsCredits, setSettingsCredits] = useState(0);
+  const [settingsLinePrice, setSettingsLinePrice] = useState(1);
+  const [packageCredits, setPackageCredits] = useState<PackageCredit[]>([]);
+  const [overrideDraft, setOverrideDraft] = useState<Record<string, string>>({});
 
   const loadManagedUsers = async (targetRole: "RESELLER" | "SUBRESELLER") => {
     const resp = await apiGet<{ items: ManagedUser[] }>(`/api/admin/users?role=${targetRole}`);
@@ -77,6 +102,8 @@ export default function ResellersPage() {
     void loadCredits();
     void loadLinePrice();
   }, []);
+
+  const orderedPackages = useMemo(() => packageCredits, [packageCredits]);
 
   const onCreateManagedUser = async (targetRole: "RESELLER" | "SUBRESELLER") => {
     if (!newManagedUsername.trim() || !newManagedPassword.trim()) return;
@@ -163,6 +190,67 @@ export default function ResellersPage() {
     }
   };
 
+  const openSettingsEditor = async (item: ManagedUser) => {
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiGet<{
+        user: ManagedUser;
+        settings: ResellerSettings;
+        packages: PackageCredit[];
+        credits: number;
+        line_price: number;
+      }>(`/api/admin/users/${item.id}/settings`);
+      setEditingUser(resp.user ?? item);
+      setSettings(resp.settings);
+      setSettingsCredits(Number(resp.credits ?? 0));
+      setSettingsLinePrice(Number(resp.line_price ?? 1));
+      const items = resp.packages ?? [];
+      setPackageCredits(items);
+      const nextDraft: Record<string, string> = {};
+      items.forEach((pkg) => {
+        nextDraft[pkg.package_code] = pkg.override_credits != null ? String(pkg.override_credits) : "";
+      });
+      setOverrideDraft(nextDraft);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load reseller settings");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSaveSettings = async () => {
+    if (!editingUser || !settings) return;
+    try {
+      setBusy(true);
+      setError("");
+      const package_overrides = orderedPackages.map((pkg) => {
+        const raw = (overrideDraft[pkg.package_code] ?? "").trim();
+        return {
+          package_code: pkg.package_code,
+          override_credits: raw === "" ? null : Number(raw)
+        };
+      });
+      await apiPatch(`/api/admin/users/${editingUser.id}/settings`, {
+        email: settings.email,
+        member_group: settings.member_group,
+        reseller_dns: settings.reseller_dns,
+        verified: settings.verified,
+        credit_expiration_enabled: settings.credit_expiration_enabled,
+        credit_expire_at: settings.credit_expiration_enabled && settings.credit_expire_at ? new Date(settings.credit_expire_at).toISOString() : null,
+        package_override_enabled: settings.package_override_enabled,
+        notes: settings.notes,
+        line_price: settingsLinePrice,
+        package_overrides
+      });
+      await openSettingsEditor(editingUser);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save settings");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title="Resellers" />
@@ -202,7 +290,10 @@ export default function ResellersPage() {
                     <td>{u.username}</td>
                     <td>{u.status}</td>
                     <td>{u.owner_username_cache || u.owner_user_id || "-"}</td>
-                    <td><button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button></td>
+                    <td style={{ display: "flex", gap: 8 }}>
+                      <button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button>
+                      <button className="btn btn-primary" onClick={() => void openSettingsEditor(u)}>Edit</button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -239,7 +330,10 @@ export default function ResellersPage() {
                     <td>{u.username}</td>
                     <td>{u.owner_username_cache || u.owner_user_id || "-"}</td>
                     <td>{u.status}</td>
-                    <td><button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button></td>
+                    <td style={{ display: "flex", gap: 8 }}>
+                      <button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button>
+                      <button className="btn btn-primary" onClick={() => void openSettingsEditor(u)}>Edit</button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -301,6 +395,66 @@ export default function ResellersPage() {
                 )}
               </tbody>
             </table>
+          </div>
+        </section>
+      ) : null}
+
+      {editingUser && settings ? (
+        <section className="card" style={{ marginTop: 12 }}>
+          <h3 style={{ marginTop: 0 }}>{`Edit ${editingUser.role}: ${editingUser.username}`}</h3>
+          <div className="inline-form">
+            <label className="field"><span>Username</span><input value={editingUser.username} readOnly /></label>
+            <label className="field"><span>Email Address</span><input value={settings.email} onChange={(e) => setSettings((old) => old ? { ...old, email: e.target.value } : old)} /></label>
+            <label className="field"><span>Owner</span><input value={editingUser.owner_username_cache || String(editingUser.owner_user_id || "-")} readOnly /></label>
+            <label className="field"><span>Member Group</span><input value={settings.member_group} onChange={(e) => setSettings((old) => old ? { ...old, member_group: e.target.value } : old)} /></label>
+            <label className="field"><span>Reseller DNS</span><input value={settings.reseller_dns} onChange={(e) => setSettings((old) => old ? { ...old, reseller_dns: e.target.value } : old)} /></label>
+            <label className="field"><span>Credits</span><input value={settingsCredits.toFixed(2)} readOnly /></label>
+            <label className="field"><span>Credit Value / Line</span><input type="number" min={0.01} step="0.01" value={settingsLinePrice} onChange={(e) => setSettingsLinePrice(Number(e.target.value))} /></label>
+            <label className="field"><span>Verified</span><span className="checkbox-row"><input type="checkbox" checked={settings.verified} onChange={(e) => setSettings((old) => old ? { ...old, verified: e.target.checked } : old)} />Enabled</span></label>
+            <label className="field"><span>Enable Credit Expiration</span><span className="checkbox-row"><input type="checkbox" checked={settings.credit_expiration_enabled} onChange={(e) => setSettings((old) => old ? { ...old, credit_expiration_enabled: e.target.checked } : old)} />Enabled</span></label>
+            {settings.credit_expiration_enabled ? (
+              <label className="field">
+                <span>Set Expiry Date for Credits</span>
+                <input
+                  type="datetime-local"
+                  value={settings.credit_expire_at ? new Date(settings.credit_expire_at).toISOString().slice(0, 16) : ""}
+                  onChange={(e) => setSettings((old) => old ? { ...old, credit_expire_at: e.target.value ? new Date(e.target.value).toISOString() : "" } : old)}
+                />
+              </label>
+            ) : null}
+            <label className="field"><span>Package Override</span><span className="checkbox-row"><input type="checkbox" checked={settings.package_override_enabled} onChange={(e) => setSettings((old) => old ? { ...old, package_override_enabled: e.target.checked } : old)} />Enabled</span></label>
+          </div>
+
+          <div className="field" style={{ marginTop: 8 }}>
+            <span>Notes</span>
+            <textarea value={settings.notes} onChange={(e) => setSettings((old) => old ? { ...old, notes: e.target.value } : old)} />
+          </div>
+
+          <div className="table-wrap" style={{ marginTop: 12 }}>
+            <table className="table">
+              <thead><tr><th>#</th><th>Package</th><th>Credits</th><th>Override</th></tr></thead>
+              <tbody>
+                {orderedPackages.map((pkg, idx) => (
+                  <tr key={pkg.package_code}>
+                    <td>{idx + 1}</td>
+                    <td>{pkg.package_name}</td>
+                    <td>{pkg.default_credits.toFixed(2)}</td>
+                    <td>
+                      <input
+                        value={overrideDraft[pkg.package_code] ?? ""}
+                        onChange={(e) => setOverrideDraft((old) => ({ ...old, [pkg.package_code]: e.target.value }))}
+                        placeholder="leave blank for default"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+            <button className="btn btn-primary" onClick={() => void onSaveSettings()} disabled={busy}>Save Settings</button>
+            <button className="btn btn-secondary" onClick={() => setEditingUser(null)} disabled={busy}>Close</button>
           </div>
         </section>
       ) : null}
