@@ -1412,18 +1412,44 @@ func maxMindDownloadURL(editionID, format string) string {
 }
 
 func probeMaxMindDownload(ctx context.Context, url, accountID, licenseKey string) (int, error) {
+	statusCode, _, err := fetchMaxMindDownloadHeaders(ctx, url, accountID, licenseKey)
+	return statusCode, err
+}
+
+func fetchMaxMindDownloadHeaders(ctx context.Context, url, accountID, licenseKey string) (int, geoIPEditionRemoteMeta, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
 	if err != nil {
-		return 0, err
+		return 0, geoIPEditionRemoteMeta{}, err
 	}
 	req.SetBasicAuth(accountID, licenseKey)
 	client := &http.Client{Timeout: 12 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, geoIPEditionRemoteMeta{}, err
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode, nil
+	meta := geoIPEditionRemoteMeta{
+		ETag:         strings.TrimSpace(resp.Header.Get("ETag")),
+		LastModified: strings.TrimSpace(resp.Header.Get("Last-Modified")),
+		CheckedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	if clRaw := strings.TrimSpace(resp.Header.Get("Content-Length")); clRaw != "" {
+		if cl, parseErr := strconv.ParseInt(clRaw, 10, 64); parseErr == nil && cl > 0 {
+			meta.ContentLength = cl
+		}
+	}
+	return resp.StatusCode, meta, nil
+}
+
+func maxMindMetaEquivalent(prev, curr geoIPEditionRemoteMeta) bool {
+	if prev.ETag != "" && curr.ETag != "" && prev.ETag == curr.ETag {
+		return true
+	}
+	if prev.LastModified != "" && curr.LastModified != "" && prev.LastModified == curr.LastModified &&
+		prev.ContentLength > 0 && curr.ContentLength > 0 && prev.ContentLength == curr.ContentLength {
+		return true
+	}
+	return false
 }
 
 type geoIPAutoUpdateConfig struct {
@@ -1434,6 +1460,17 @@ type geoIPAutoUpdateConfig struct {
 	LicenseKey    string   `json:"license_key"`
 	EditionIDs    []string `json:"edition_ids"`
 	LastRunAt     string   `json:"last_run_at,omitempty"`
+}
+
+type geoIPEditionRemoteMeta struct {
+	ETag          string `json:"etag,omitempty"`
+	LastModified  string `json:"last_modified,omitempty"`
+	ContentLength int64  `json:"content_length,omitempty"`
+	CheckedAt     string `json:"checked_at,omitempty"`
+}
+
+type geoIPDownloadMetaStore struct {
+	Editions map[string]geoIPEditionRemoteMeta `json:"editions"`
 }
 
 func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Request) {
@@ -1496,21 +1533,42 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 		Status    string `json:"status"`
 		Error     string `json:"error,omitempty"`
 	}
+	metaStore, _ := s.loadGeoIPDownloadMeta(r.Context())
+	metaChanged := false
 	results := make([]dlResult, 0, len(editionIDs))
 	for _, editionID := range editionIDs {
-		path, err := downloadMaxMindMMDB(r.Context(), accountID, licenseKey, editionID, destDir)
 		item := dlResult{
 			EditionID: editionID,
 			Status:    "ok",
 		}
+		remoteStatus, remoteMeta, probeErr := fetchMaxMindDownloadHeaders(r.Context(), maxMindDownloadURL(editionID, "mmdb"), accountID, licenseKey)
+		if probeErr == nil && remoteStatus >= 200 && remoteStatus < 300 {
+			if prevMeta, ok := metaStore.Editions[editionID]; ok && maxMindMetaEquivalent(prevMeta, remoteMeta) {
+				item.Status = "skipped"
+				item.Error = "already up to date"
+				results = append(results, item)
+				continue
+			}
+		}
+		path, downloadedMeta, err := downloadMaxMindMMDB(r.Context(), accountID, licenseKey, editionID, destDir)
 		if err != nil {
 			item.Status = "error"
 			item.Error = err.Error()
 		} else {
 			item.Path = path
 			item.Filename = filepath.Base(path)
+			if remoteMeta.ETag == "" && remoteMeta.LastModified == "" && remoteMeta.ContentLength == 0 {
+				remoteMeta = downloadedMeta
+			}
+			if remoteMeta.ETag != "" || remoteMeta.LastModified != "" || remoteMeta.ContentLength > 0 {
+				metaStore.Editions[editionID] = remoteMeta
+				metaChanged = true
+			}
 		}
 		results = append(results, item)
+	}
+	if metaChanged {
+		_ = s.saveGeoIPDownloadMeta(r.Context(), metaStore)
 	}
 
 	if req.SaveForAuto {
@@ -1696,13 +1754,11 @@ func (s *Server) handleAdminToolsGeoIPFiles(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "failed to list geoip files", http.StatusInternalServerError)
 		return
 	}
-	versionRe := regexp.MustCompile(`\d{8}`)
 	type fileItem struct {
 		Name       string `json:"name"`
 		Path       string `json:"path"`
 		SizeBytes  int64  `json:"size_bytes"`
 		ModifiedAt string `json:"modified_at"`
-		Version    string `json:"version,omitempty"`
 	}
 	files := make([]fileItem, 0, len(entries))
 	for _, entry := range entries {
@@ -1722,9 +1778,6 @@ func (s *Server) handleAdminToolsGeoIPFiles(w http.ResponseWriter, r *http.Reque
 			Path:       filepath.Join(destDir, name),
 			SizeBytes:  info.Size(),
 			ModifiedAt: info.ModTime().UTC().Format(time.RFC3339),
-		}
-		if v := versionRe.FindString(name); v != "" {
-			item.Version = v
 		}
 		files = append(files, item)
 	}
@@ -1774,8 +1827,29 @@ func (s *Server) runGeoIPUpdateSchedulerPass(ctx context.Context) {
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return
 	}
+	metaStore, _ := s.loadGeoIPDownloadMeta(ctx)
+	metaChanged := false
 	for _, editionID := range sanitizeMMDBEditionIDs(cfg.EditionIDs) {
-		_, _ = downloadMaxMindMMDB(ctx, cfg.AccountID, cfg.LicenseKey, editionID, destDir)
+		remoteStatus, remoteMeta, probeErr := fetchMaxMindDownloadHeaders(ctx, maxMindDownloadURL(editionID, "mmdb"), cfg.AccountID, cfg.LicenseKey)
+		if probeErr == nil && remoteStatus >= 200 && remoteStatus < 300 {
+			if prevMeta, ok := metaStore.Editions[editionID]; ok && maxMindMetaEquivalent(prevMeta, remoteMeta) {
+				continue
+			}
+		}
+		_, downloadedMeta, dlErr := downloadMaxMindMMDB(ctx, cfg.AccountID, cfg.LicenseKey, editionID, destDir)
+		if dlErr != nil {
+			continue
+		}
+		if remoteMeta.ETag == "" && remoteMeta.LastModified == "" && remoteMeta.ContentLength == 0 {
+			remoteMeta = downloadedMeta
+		}
+		if remoteMeta.ETag != "" || remoteMeta.LastModified != "" || remoteMeta.ContentLength > 0 {
+			metaStore.Editions[editionID] = remoteMeta
+			metaChanged = true
+		}
+	}
+	if metaChanged {
+		_ = s.saveGeoIPDownloadMeta(ctx, metaStore)
 	}
 	cfg.LastRunAt = now.UTC().Format(time.RFC3339)
 	_ = s.saveGeoIPAutoUpdateConfig(ctx, cfg)
@@ -1815,6 +1889,36 @@ func (s *Server) saveGeoIPAutoUpdateConfig(ctx context.Context, cfg geoIPAutoUpd
 	return s.repo.UpsertRuntimeSecret(ctx, "geoip_auto_update_config", string(raw))
 }
 
+func (s *Server) loadGeoIPDownloadMeta(ctx context.Context) (geoIPDownloadMetaStore, error) {
+	raw, err := s.repo.GetRuntimeSecret(ctx, "geoip_download_meta")
+	if err != nil {
+		return geoIPDownloadMetaStore{Editions: map[string]geoIPEditionRemoteMeta{}}, nil
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return geoIPDownloadMetaStore{Editions: map[string]geoIPEditionRemoteMeta{}}, nil
+	}
+	var store geoIPDownloadMetaStore
+	if err := json.Unmarshal([]byte(raw), &store); err != nil {
+		return geoIPDownloadMetaStore{Editions: map[string]geoIPEditionRemoteMeta{}}, nil
+	}
+	if store.Editions == nil {
+		store.Editions = map[string]geoIPEditionRemoteMeta{}
+	}
+	return store, nil
+}
+
+func (s *Server) saveGeoIPDownloadMeta(ctx context.Context, store geoIPDownloadMetaStore) error {
+	if store.Editions == nil {
+		store.Editions = map[string]geoIPEditionRemoteMeta{}
+	}
+	raw, err := json.Marshal(store)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, "geoip_download_meta", string(raw))
+}
+
 func sanitizeMMDBEditionIDs(in []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(in))
@@ -1846,26 +1950,36 @@ func clampRunHour(v int) int {
 	return v
 }
 
-func downloadMaxMindMMDB(ctx context.Context, accountID, licenseKey, editionID, destDir string) (string, error) {
+func downloadMaxMindMMDB(ctx context.Context, accountID, licenseKey, editionID, destDir string) (string, geoIPEditionRemoteMeta, error) {
 	url := maxMindDownloadURL(editionID, "mmdb")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", err
+		return "", geoIPEditionRemoteMeta{}, err
 	}
 	req.SetBasicAuth(accountID, licenseKey)
 	client := &http.Client{Timeout: 2 * time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", geoIPEditionRemoteMeta{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("download failed: http %d", resp.StatusCode)
+		return "", geoIPEditionRemoteMeta{}, fmt.Errorf("download failed: http %d", resp.StatusCode)
+	}
+	meta := geoIPEditionRemoteMeta{
+		ETag:         strings.TrimSpace(resp.Header.Get("ETag")),
+		LastModified: strings.TrimSpace(resp.Header.Get("Last-Modified")),
+		CheckedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	if clRaw := strings.TrimSpace(resp.Header.Get("Content-Length")); clRaw != "" {
+		if cl, parseErr := strconv.ParseInt(clRaw, 10, 64); parseErr == nil && cl > 0 {
+			meta.ContentLength = cl
+		}
 	}
 
 	gz, err := gzip.NewReader(resp.Body)
 	if err != nil {
-		return "", err
+		return "", geoIPEditionRemoteMeta{}, err
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
@@ -1875,7 +1989,7 @@ func downloadMaxMindMMDB(ctx context.Context, accountID, licenseKey, editionID, 
 			break
 		}
 		if err != nil {
-			return "", err
+			return "", geoIPEditionRemoteMeta{}, err
 		}
 		if hdr == nil || hdr.Typeflag != tar.TypeReg {
 			continue
@@ -1891,24 +2005,24 @@ func downloadMaxMindMMDB(ctx context.Context, accountID, licenseKey, editionID, 
 		tmpPath := finalPath + ".tmp"
 		f, err := os.Create(tmpPath)
 		if err != nil {
-			return "", err
+			return "", geoIPEditionRemoteMeta{}, err
 		}
 		if _, err := io.Copy(f, tr); err != nil {
 			f.Close()
 			_ = os.Remove(tmpPath)
-			return "", err
+			return "", geoIPEditionRemoteMeta{}, err
 		}
 		if err := f.Close(); err != nil {
 			_ = os.Remove(tmpPath)
-			return "", err
+			return "", geoIPEditionRemoteMeta{}, err
 		}
 		if err := os.Rename(tmpPath, finalPath); err != nil {
 			_ = os.Remove(tmpPath)
-			return "", err
+			return "", geoIPEditionRemoteMeta{}, err
 		}
-		return finalPath, nil
+		return finalPath, meta, nil
 	}
-	return "", fmt.Errorf("mmdb file not found in archive")
+	return "", geoIPEditionRemoteMeta{}, fmt.Errorf("mmdb file not found in archive")
 }
 
 func (s *Server) handleAdminIPPool(w http.ResponseWriter, r *http.Request) {

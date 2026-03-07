@@ -54,7 +54,6 @@ type InstalledMMDBFile = {
   path: string;
   size_bytes: number;
   modified_at: string;
-  version?: string;
 };
 
 type InstalledMMDBResponse = {
@@ -262,6 +261,12 @@ export default function ToolsPage() {
     });
   };
 
+  const formatSizeMB = (bytes: number) => {
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value <= 0) return "-";
+    return `${(value / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
   return (
     <>
       <PageHeader title="Tools" />
@@ -316,7 +321,7 @@ export default function ToolsPage() {
                 </tr>
                 <tr>
                   <th>File</th>
-                  <th>Version</th>
+                  <th>Size</th>
                   <th>Downloaded at</th>
                 </tr>
               </thead>
@@ -325,7 +330,7 @@ export default function ToolsPage() {
                   installedFiles.map((f) => (
                     <tr key={`installed-${f.name}`}>
                       <td>{f.name}</td>
-                      <td>{f.version || "-"}</td>
+                      <td>{formatSizeMB(f.size_bytes)}</td>
                       <td>{formatDayHourMinute(f.modified_at)}</td>
                     </tr>
                   ))
