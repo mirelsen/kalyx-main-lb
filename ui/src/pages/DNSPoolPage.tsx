@@ -35,6 +35,7 @@ export default function DNSPoolPage() {
   const [target, setTarget] = useState("main");
   const [hostname, setHostname] = useState("");
   const [timerDraft, setTimerDraft] = useState<Record<string, { enabled: boolean; hours: number; minutes: number }>>({});
+  const [timerDirtyByScope, setTimerDirtyByScope] = useState<Record<string, boolean>>({});
   const [rotateTokenBusy, setRotateTokenBusy] = useState(false);
   const [copiedScope, setCopiedScope] = useState("");
   const [uiDNSSaved, setUIDNSSaved] = useState("");
@@ -102,17 +103,21 @@ export default function DNSPoolPage() {
   }, []);
 
   useEffect(() => {
-    const next: Record<string, { enabled: boolean; hours: number; minutes: number }> = {};
-    for (const item of settings) {
-      const total = Math.max(0, Number(item.interval_minutes || 0));
-      next[item.node_scope] = {
-        enabled: Boolean(item.enabled),
-        hours: Math.floor(total / 60),
-        minutes: total % 60
-      };
-    }
-    setTimerDraft(next);
-  }, [settings]);
+    setTimerDraft((prev) => {
+      const next = { ...prev };
+      for (const item of settings) {
+        const scope = item.node_scope;
+        if (timerDirtyByScope[scope]) continue;
+        const total = Math.max(0, Number(item.interval_minutes || 0));
+        next[scope] = {
+          enabled: Boolean(item.enabled),
+          hours: Math.floor(total / 60),
+          minutes: total % 60
+        };
+      }
+      return next;
+    });
+  }, [settings, timerDirtyByScope]);
 
   const filtered = useMemo(() => {
     return items.filter((item) => {
@@ -151,6 +156,17 @@ export default function DNSPoolPage() {
   const resolveScope = (node?: number) => (node && node > 0 ? `lb:${node}` : "main");
 
   const settingFor = (scope: string) => timerDraft[scope] ?? { enabled: false, hours: 0, minutes: 0 };
+
+  const updateTimerDraft = (scope: string, patch: Partial<{ enabled: boolean; hours: number; minutes: number }>) => {
+    setTimerDirtyByScope((prev) => ({ ...prev, [scope]: true }));
+    setTimerDraft((prev) => ({
+      ...prev,
+      [scope]: {
+        ...(prev[scope] ?? { enabled: false, hours: 0, minutes: 0 }),
+        ...patch
+      }
+    }));
+  };
 
   const onCreate = async (desiredState: "ACTIVE" | "DISABLED", customHostname?: string) => {
     const host = String(customHostname ?? hostname).trim();
@@ -291,6 +307,7 @@ export default function DNSPoolPage() {
         enabled: draft.enabled,
         interval_minutes: intervalMinutes
       });
+      setTimerDirtyByScope((prev) => ({ ...prev, [scope]: false }));
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save timer");
@@ -396,12 +413,7 @@ export default function DNSPoolPage() {
                         <input
                           type="checkbox"
                           checked={settingFor("main").enabled}
-                          onChange={(e) =>
-                            setTimerDraft((prev) => ({
-                              ...prev,
-                              main: { ...settingFor("main"), enabled: e.target.checked }
-                            }))
-                          }
+                          onChange={(e) => updateTimerDraft("main", { enabled: e.target.checked })}
                         />
                         Timer ON
                       </label>
@@ -411,12 +423,7 @@ export default function DNSPoolPage() {
                           type="number"
                           min={0}
                           value={settingFor("main").hours}
-                          onChange={(e) =>
-                            setTimerDraft((prev) => ({
-                              ...prev,
-                              main: { ...settingFor("main"), hours: Number(e.target.value || 0) }
-                            }))
-                          }
+                          onChange={(e) => updateTimerDraft("main", { hours: Number(e.target.value || 0) })}
                         />
                         <span>h</span>
                       </span>
@@ -427,12 +434,7 @@ export default function DNSPoolPage() {
                           min={0}
                           max={59}
                           value={settingFor("main").minutes}
-                          onChange={(e) =>
-                            setTimerDraft((prev) => ({
-                              ...prev,
-                              main: { ...settingFor("main"), minutes: Number(e.target.value || 0) }
-                            }))
-                          }
+                          onChange={(e) => updateTimerDraft("main", { minutes: Number(e.target.value || 0) })}
                         />
                         <span>min</span>
                       </span>
@@ -525,12 +527,7 @@ export default function DNSPoolPage() {
                             <input
                               type="checkbox"
                               checked={timer.enabled}
-                              onChange={(e) =>
-                                setTimerDraft((prev) => ({
-                                  ...prev,
-                                  [scope]: { ...timer, enabled: e.target.checked }
-                                }))
-                              }
+                              onChange={(e) => updateTimerDraft(scope, { enabled: e.target.checked })}
                             />
                             Timer ON
                           </label>
@@ -540,12 +537,7 @@ export default function DNSPoolPage() {
                               type="number"
                               min={0}
                               value={timer.hours}
-                              onChange={(e) =>
-                                setTimerDraft((prev) => ({
-                                  ...prev,
-                                  [scope]: { ...timer, hours: Number(e.target.value || 0) }
-                                }))
-                              }
+                              onChange={(e) => updateTimerDraft(scope, { hours: Number(e.target.value || 0) })}
                             />
                             <span>h</span>
                           </span>
@@ -556,12 +548,7 @@ export default function DNSPoolPage() {
                               min={0}
                               max={59}
                               value={timer.minutes}
-                              onChange={(e) =>
-                                setTimerDraft((prev) => ({
-                                  ...prev,
-                                  [scope]: { ...timer, minutes: Number(e.target.value || 0) }
-                                }))
-                              }
+                              onChange={(e) => updateTimerDraft(scope, { minutes: Number(e.target.value || 0) })}
                             />
                             <span>min</span>
                           </span>
