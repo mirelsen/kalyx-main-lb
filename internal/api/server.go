@@ -1173,6 +1173,13 @@ func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "failed to load ui dns", http.StatusInternalServerError)
 			return
 		}
+		if strings.TrimSpace(v) == "" {
+			current := s.readMainSettingsSnapshot()
+			v = strings.TrimSpace(current.PublicDomain)
+		}
+		if strings.TrimSpace(v) == "" {
+			v = strings.TrimSpace(s.cfg.PublicDomain)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ui_dns": v,
 		})

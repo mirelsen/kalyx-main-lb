@@ -519,8 +519,20 @@ select {
   grid-template-columns: repeat(1, minmax(0, 1fr));
 }
 
+.dns-pools-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+}
+
 @media (min-width: 1200px) {
   .ip-pools-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1700px) {
+  .dns-pools-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -537,6 +549,12 @@ select {
   margin-top: 6px;
   display: grid;
   gap: 4px;
+}
+
+.pool-ui-dns-wrap {
+  margin-top: 8px;
+  display: grid;
+  gap: 6px;
 }
 
 .pool-cmd-label {
@@ -562,6 +580,20 @@ select {
 .btn-mini {
   padding: 3px 8px;
   font-size: 11px;
+}
+
+.timer-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #9bb0d4;
+  font-size: 12px;
+}
+
+.timer-input {
+  min-width: 64px;
+  width: 64px;
+  padding: 7px 8px;
 }
 
 .ip-source-list {

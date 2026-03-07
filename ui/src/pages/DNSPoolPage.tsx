@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
@@ -37,8 +37,11 @@ export default function DNSPoolPage() {
   const [timerDraft, setTimerDraft] = useState<Record<string, { enabled: boolean; hours: number; minutes: number }>>({});
   const [rotateTokenBusy, setRotateTokenBusy] = useState(false);
   const [copiedScope, setCopiedScope] = useState("");
-  const [uiDNS, setUIDNS] = useState("");
+  const [uiDNSSaved, setUIDNSSaved] = useState("");
+  const [uiDNSDraft, setUIDNSDraft] = useState("");
+  const [uiDNSDirty, setUIDNSDirty] = useState(false);
   const [uiDNSBusy, setUIDNSBusy] = useState(false);
+  const uiDNSDirtyRef = useRef(false);
 
   async function loadAll(options?: { silent?: boolean }) {
     const silent = options?.silent === true;
@@ -55,7 +58,11 @@ export default function DNSPoolPage() {
       setSettings(settingResp.items ?? []);
       setRotateToken(String(tokenResp.token ?? ""));
       const uiResp = await apiGet<{ ui_dns?: string }>("/api/admin/dns-pool/ui-dns");
-      setUIDNS(String(uiResp.ui_dns ?? ""));
+      const currentUIDNS = String(uiResp.ui_dns ?? "");
+      setUIDNSSaved(currentUIDNS);
+      if (!uiDNSDirtyRef.current) {
+        setUIDNSDraft(currentUIDNS);
+      }
     } catch (err) {
       if (!silent) {
         setError(err instanceof Error ? err.message : "Failed to load DNS pool");
@@ -250,9 +257,13 @@ export default function DNSPoolPage() {
       setUIDNSBusy(true);
       setError("");
       const resp = await apiPost<{ ui_dns?: string }>("/api/admin/dns-pool/ui-dns", {
-        ui_dns: uiDNS.trim()
+        ui_dns: uiDNSDraft.trim()
       });
-      setUIDNS(String(resp.ui_dns ?? uiDNS.trim()));
+      const saved = String(resp.ui_dns ?? uiDNSDraft.trim());
+      setUIDNSSaved(saved);
+      setUIDNSDraft(saved);
+      setUIDNSDirty(false);
+      uiDNSDirtyRef.current = false;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save MAIN UI DNS");
     } finally {
@@ -329,7 +340,7 @@ export default function DNSPoolPage() {
             <span className="pool-chip pool-chip-total">TOTAL: {filtered.length}</span>
           </div>
         </div>
-        <div className="ip-pools-grid">
+        <div className="dns-pools-grid">
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -341,7 +352,25 @@ export default function DNSPoolPage() {
                     <div className="pool-active-banner">
                       <span>{`Active DNS: ${mainPool.find((item) => item.state === "ACTIVE")?.hostname ?? "-"}`}</span>
                       <span>{`Node: MAIN`}</span>
-                      <span>{`UI DNS (no rotate): ${uiDNS || "-"}`}</span>
+                      <span>{`UI DNS (no rotate): ${uiDNSSaved || "-"}`}</span>
+                    </div>
+                    <div className="pool-ui-dns-wrap">
+                      <span className="pool-cmd-label">MAIN UI DNS (separat, fara rotatie):</span>
+                      <div className="inline-actions">
+                        <input
+                          placeholder="UI DNS MAIN (ex: panel.kalyx.click)"
+                          value={uiDNSDraft}
+                          onChange={(e) => {
+                            setUIDNSDraft(e.target.value);
+                            setUIDNSDirty(true);
+                            uiDNSDirtyRef.current = true;
+                          }}
+                          disabled={uiDNSBusy}
+                        />
+                        <button className="btn btn-secondary" onClick={() => void onSaveUIDNS()} disabled={uiDNSBusy || !uiDNSDirty}>
+                          {uiDNSBusy ? "Saving..." : "Save UI DNS"}
+                        </button>
+                      </div>
                     </div>
                     <div className="pool-cmd-wrap">
                       <span className="pool-cmd-label">
@@ -363,15 +392,6 @@ export default function DNSPoolPage() {
                       <button className="btn btn-primary" onClick={() => void onRotateNow("main")} disabled={busy}>
                         Rotate Now
                       </button>
-                      <input
-                        placeholder="UI DNS MAIN (ex: panel.kalyx.click)"
-                        value={uiDNS}
-                        onChange={(e) => setUIDNS(e.target.value)}
-                        disabled={uiDNSBusy}
-                      />
-                      <button className="btn btn-secondary" onClick={() => void onSaveUIDNS()} disabled={uiDNSBusy}>
-                        {uiDNSBusy ? "Saving..." : "Save UI DNS"}
-                      </button>
                       <label>
                         <input
                           type="checkbox"
@@ -385,31 +405,37 @@ export default function DNSPoolPage() {
                         />
                         Timer ON
                       </label>
-                      <input
-                        type="number"
-                        min={0}
-                        placeholder="Ore"
-                        value={settingFor("main").hours}
-                        onChange={(e) =>
-                          setTimerDraft((prev) => ({
-                            ...prev,
-                            main: { ...settingFor("main"), hours: Number(e.target.value || 0) }
-                          }))
-                        }
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        max={59}
-                        placeholder="Minute"
-                        value={settingFor("main").minutes}
-                        onChange={(e) =>
-                          setTimerDraft((prev) => ({
-                            ...prev,
-                            main: { ...settingFor("main"), minutes: Number(e.target.value || 0) }
-                          }))
-                        }
-                      />
+                      <span className="timer-field">
+                        <input
+                          className="timer-input"
+                          type="number"
+                          min={0}
+                          value={settingFor("main").hours}
+                          onChange={(e) =>
+                            setTimerDraft((prev) => ({
+                              ...prev,
+                              main: { ...settingFor("main"), hours: Number(e.target.value || 0) }
+                            }))
+                          }
+                        />
+                        <span>h</span>
+                      </span>
+                      <span className="timer-field">
+                        <input
+                          className="timer-input"
+                          type="number"
+                          min={0}
+                          max={59}
+                          value={settingFor("main").minutes}
+                          onChange={(e) =>
+                            setTimerDraft((prev) => ({
+                              ...prev,
+                              main: { ...settingFor("main"), minutes: Number(e.target.value || 0) }
+                            }))
+                          }
+                        />
+                        <span>min</span>
+                      </span>
                       <button className="btn btn-secondary" onClick={() => void onSaveTimer("main")} disabled={busy}>
                         Save Timer
                       </button>
@@ -508,31 +534,37 @@ export default function DNSPoolPage() {
                             />
                             Timer ON
                           </label>
-                          <input
-                            type="number"
-                            min={0}
-                            placeholder="Ore"
-                            value={timer.hours}
-                            onChange={(e) =>
-                              setTimerDraft((prev) => ({
-                                ...prev,
-                                [scope]: { ...timer, hours: Number(e.target.value || 0) }
-                              }))
-                            }
-                          />
-                          <input
-                            type="number"
-                            min={0}
-                            max={59}
-                            placeholder="Minute"
-                            value={timer.minutes}
-                            onChange={(e) =>
-                              setTimerDraft((prev) => ({
-                                ...prev,
-                                [scope]: { ...timer, minutes: Number(e.target.value || 0) }
-                              }))
-                            }
-                          />
+                          <span className="timer-field">
+                            <input
+                              className="timer-input"
+                              type="number"
+                              min={0}
+                              value={timer.hours}
+                              onChange={(e) =>
+                                setTimerDraft((prev) => ({
+                                  ...prev,
+                                  [scope]: { ...timer, hours: Number(e.target.value || 0) }
+                                }))
+                              }
+                            />
+                            <span>h</span>
+                          </span>
+                          <span className="timer-field">
+                            <input
+                              className="timer-input"
+                              type="number"
+                              min={0}
+                              max={59}
+                              value={timer.minutes}
+                              onChange={(e) =>
+                                setTimerDraft((prev) => ({
+                                  ...prev,
+                                  [scope]: { ...timer, minutes: Number(e.target.value || 0) }
+                                }))
+                              }
+                            />
+                            <span>min</span>
+                          </span>
                           <button className="btn btn-secondary" onClick={() => void onSaveTimer(scope)} disabled={busy}>
                             Save Timer
                           </button>
