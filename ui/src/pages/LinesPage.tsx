@@ -60,19 +60,45 @@ export default function LinesPage() {
     return randomFromCharset(16, chars);
   };
 
-  async function loadLines() {
+  const isRefreshPaused = () => openActionId !== null || extendLine !== null || passwordDialog !== null || showCreate;
+
+  async function loadLines(options?: { silent?: boolean }) {
+    const silent = options?.silent === true;
     try {
-      setError("");
+      if (!silent) setError("");
       const resp = await apiGet<{ items: Line[] }>("/api/lines");
       setItems(resp.items ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load lines");
+      if (!silent) {
+        setError(err instanceof Error ? err.message : "Failed to load lines");
+      }
     }
   }
 
   useEffect(() => {
     void loadLines();
   }, []);
+
+  useEffect(() => {
+    const refreshFast = () => {
+      if (isRefreshPaused()) return;
+      void loadLines({ silent: true });
+    };
+    const onFocus = () => refreshFast();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshFast();
+    };
+
+    const intervalId = window.setInterval(refreshFast, 6000);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [openActionId, extendLine, passwordDialog, showCreate]);
 
   const filtered = useMemo(() => {
     return items.filter((line) => {
