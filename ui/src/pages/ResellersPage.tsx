@@ -104,6 +104,15 @@ export default function ResellersPage() {
   }, []);
 
   const orderedPackages = useMemo(() => packageCredits, [packageCredits]);
+  const settingsTargets = useMemo(() => {
+    const out: ManagedUser[] = [];
+    if (role === "ADMIN") {
+      out.push(...resellers, ...subresellers);
+    } else if (role === "RESELLER") {
+      out.push(...subresellers);
+    }
+    return out.sort((a, b) => a.username.localeCompare(b.username));
+  }, [role, resellers, subresellers]);
 
   const onCreateManagedUser = async (targetRole: "RESELLER" | "SUBRESELLER") => {
     if (!newManagedUsername.trim() || !newManagedPassword.trim()) return;
@@ -251,6 +260,19 @@ export default function ResellersPage() {
     }
   };
 
+  const onOpenSettingsFromCredits = async () => {
+    if (creditUserID <= 0) {
+      setError("Select a valid user ID first.");
+      return;
+    }
+    const target = settingsTargets.find((item) => item.id === creditUserID);
+    if (!target) {
+      setError("Selected user is not available in reseller/subreseller list.");
+      return;
+    }
+    await openSettingsEditor(target);
+  };
+
   return (
     <>
       <PageHeader title="Resellers" />
@@ -351,6 +373,22 @@ export default function ResellersPage() {
             ) : null}
             <button className="btn btn-secondary" onClick={() => void loadCredits()} disabled={busy}>Refresh Balance</button>
             <span className="page-note">{`Balance: ${creditBalance.toFixed(2)}`}</span>
+          </div>
+          <div className="inline-form" style={{ marginTop: 12 }}>
+            {role === "ADMIN" ? (
+              <label className="field">
+                <span>Open Reseller/Subreseller Settings</span>
+                <select value={creditUserID} onChange={(e) => setCreditUserID(Number(e.target.value))}>
+                  <option value={0}>Select account</option>
+                  {settingsTargets.map((item) => (
+                    <option key={`settings-target-${item.id}`} value={item.id}>
+                      {`${item.username} (#${item.id}) - ${item.role}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            <button className="btn btn-primary" onClick={() => void onOpenSettingsFromCredits()} disabled={busy || creditUserID <= 0}>Open Settings</button>
           </div>
           <div className="inline-form" style={{ marginTop: 12 }}>
             {role === "ADMIN" ? (
