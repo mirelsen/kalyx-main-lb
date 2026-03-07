@@ -1865,25 +1865,50 @@ func (s *Server) discoverIPsFromNetplanLocal(mainDomain string) ([]string, map[s
 	for _, ip := range netplanIPs {
 		sources[ip] = "yaml"
 	}
-	if len(netplanIPs) > 0 {
-		return netplanIPs, sources, nil
-	}
-	if netplanHasDHCP4(raw) || netplanHasDHCP6(raw) {
+
+	needV4 := netplanHasDHCP4(raw) && countIPsByFamily(netplanIPs, 4) == 0
+	needV6 := netplanHasDHCP6(raw) && countIPsByFamily(netplanIPs, 6) == 0
+	extraIPs := []string{}
+
+	if needV4 || needV6 {
 		runtimeIPs := s.discoverMainRuntimeIPsFromHost()
-		for _, ip := range runtimeIPs {
-			sources[ip] = "dhcp"
+		if needV4 {
+			for _, ip := range filterIPsByFamily(runtimeIPs, 4) {
+				sources[ip] = "dhcp"
+				extraIPs = append(extraIPs, ip)
+			}
 		}
-		if len(runtimeIPs) > 0 {
-			return runtimeIPs, sources, nil
+		if needV6 {
+			for _, ip := range filterIPsByFamily(runtimeIPs, 6) {
+				sources[ip] = "dhcp"
+				extraIPs = append(extraIPs, ip)
+			}
 		}
-		domainIPs := resolveDomainIPs(strings.TrimSpace(mainDomain))
-		for _, ip := range domainIPs {
-			sources[ip] = "dhcp"
+
+		// If host runtime probing yields nothing, fallback to PUBLIC_DOMAIN resolution.
+		if (needV4 && countIPsByFamily(extraIPs, 4) == 0) || (needV6 && countIPsByFamily(extraIPs, 6) == 0) {
+			domainIPs := resolveDomainIPs(strings.TrimSpace(mainDomain))
+			if needV4 {
+				for _, ip := range filterIPsByFamily(domainIPs, 4) {
+					sources[ip] = "dhcp"
+					extraIPs = append(extraIPs, ip)
+				}
+			}
+			if needV6 {
+				for _, ip := range filterIPsByFamily(domainIPs, 6) {
+					sources[ip] = "dhcp"
+					extraIPs = append(extraIPs, ip)
+				}
+			}
 		}
-		if len(domainIPs) > 0 {
-			return domainIPs, sources, nil
-		}
-		return []string{}, sources, fmt.Errorf("dhcp enabled in netplan, but PUBLIC_DOMAIN has no resolvable ip")
+	}
+
+	merged := mergeUniqueSortedIP(netplanIPs, extraIPs)
+	if len(merged) > 0 {
+		return merged, sources, nil
+	}
+	if needV4 || needV6 {
+		return []string{}, sources, fmt.Errorf("dhcp enabled in netplan, but runtime/domain fallback returned no usable ip")
 	}
 	return []string{}, sources, fmt.Errorf("no ip addresses discovered from host netplan")
 }
@@ -2159,6 +2184,27 @@ func mergeUniqueSortedIP(groups ...[]string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func filterIPsByFamily(ips []string, family int) []string {
+	out := []string{}
+	for _, ip := range ips {
+		parsed := net.ParseIP(strings.TrimSpace(ip))
+		if parsed == nil {
+			continue
+		}
+		if family == 4 && parsed.To4() != nil {
+			out = append(out, strings.TrimSpace(ip))
+		}
+		if family == 6 && parsed.To4() == nil {
+			out = append(out, strings.TrimSpace(ip))
+		}
+	}
+	return mergeUniqueSortedIP(out)
+}
+
+func countIPsByFamily(ips []string, family int) int {
+	return len(filterIPsByFamily(ips, family))
 }
 
 func ensureStringSlice(in []string) []string {
