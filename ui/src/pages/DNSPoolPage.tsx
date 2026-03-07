@@ -23,6 +23,11 @@ type RotateSetting = {
   last_rotated_at?: string;
 };
 
+type MainSettingsLite = {
+  public_domain?: string;
+  ui_port?: string;
+};
+
 export default function DNSPoolPage() {
   const [items, setItems] = useState<DNSEntry[]>([]);
   const [nodes, setNodes] = useState<Node[]>([]);
@@ -42,22 +47,27 @@ export default function DNSPoolPage() {
   const [uiDNSDraft, setUIDNSDraft] = useState("");
   const [uiDNSDirty, setUIDNSDirty] = useState(false);
   const [uiDNSBusy, setUIDNSBusy] = useState(false);
+  const [uiPort, setUIPort] = useState("8443");
+  const [streamDNS, setStreamDNS] = useState("");
   const uiDNSDirtyRef = useRef(false);
 
   async function loadAll(options?: { silent?: boolean }) {
     const silent = options?.silent === true;
     try {
       if (!silent) setError("");
-      const [dnsResp, nodeResp, settingResp, tokenResp] = await Promise.all([
+      const [dnsResp, nodeResp, settingResp, tokenResp, mainSettings] = await Promise.all([
         apiGet<{ items: DNSEntry[] }>("/api/admin/dns-pool"),
         apiGet<{ items: Node[] }>("/api/admin/nodes"),
         apiGet<{ items: RotateSetting[] }>("/api/admin/dns-pool/rotate-settings"),
-        apiGet<{ token?: string }>("/api/admin/ip-pool/rotate-token")
+        apiGet<{ token?: string }>("/api/admin/ip-pool/rotate-token"),
+        apiGet<MainSettingsLite>("/api/admin/settings/main")
       ]);
       setItems(dnsResp.items ?? []);
       setNodes(nodeResp.items ?? []);
       setSettings(settingResp.items ?? []);
       setRotateToken(String(tokenResp.token ?? ""));
+      setUIPort(String(mainSettings.ui_port ?? "8443").trim() || "8443");
+      setStreamDNS(String(mainSettings.public_domain ?? "").trim());
       const uiResp = await apiGet<{ ui_dns?: string }>("/api/admin/dns-pool/ui-dns");
       const currentUIDNS = String(uiResp.ui_dns ?? "");
       setUIDNSSaved(currentUIDNS);
@@ -148,7 +158,12 @@ export default function DNSPoolPage() {
       .map((node) => ({ node, entries: (out.get(node.id) ?? []).slice().sort((a, b) => a.hostname.localeCompare(b.hostname)) }));
   }, [filtered, nodes]);
 
-  const rotateBaseURL = `${window.location.origin}/api/internal/dns-pool/rotate`;
+  const rotateBaseURL = useMemo(() => {
+    const host = (uiDNSSaved || streamDNS || window.location.hostname).trim();
+    const port = (uiPort || "8443").trim();
+    if (!host) return "https://<UI_DNS>:8443/api/internal/dns-pool/rotate";
+    return `https://${host}:${port}/api/internal/dns-pool/rotate`;
+  }, [uiDNSSaved, streamDNS, uiPort]);
 
   const buildRotateCommand = (node: string) =>
     `wget -qO- --header="Content-Type: application/json" --post-data='{"node":"${node}"}' "${rotateBaseURL}?token=${rotateToken || "<ROTATE_TOKEN>"}"`;

@@ -561,6 +561,9 @@ type AdminServerItem struct {
 	Name               string `json:"name"`
 	Role               string `json:"role"`
 	DNS                string `json:"dns"`
+	DNSUI              string `json:"dns_ui,omitempty"`
+	DNSStream          string `json:"dns_stream,omitempty"`
+	DNSActive          string `json:"dns_active,omitempty"`
 	PublicIP           string `json:"public_ip"`
 	Status             string `json:"status"`
 	HeartbeatOnline    bool   `json:"heartbeat_online"`
@@ -625,7 +628,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	dnsByNode := map[int64][]string{}
 	for _, d := range dnsEntries {
 		host := strings.TrimSpace(d.Hostname)
-		if host == "" || d.LBNodeID == nil {
+		if host == "" || d.LBNodeID == nil || !strings.EqualFold(strings.TrimSpace(d.State), "ACTIVE") {
 			continue
 		}
 		nodeID := *d.LBNodeID
@@ -642,6 +645,11 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	mainSettings := s.readMainSettingsSnapshot()
 	if strings.TrimSpace(mainSettings.PublicDomain) != "" {
 		mainDNS = strings.TrimSpace(mainSettings.PublicDomain)
+	}
+	mainUIDNS, _ := s.repo.GetRuntimeSecret(r.Context(), "main_ui_dns")
+	mainUIDNS = strings.TrimSpace(mainUIDNS)
+	if mainUIDNS == "" {
+		mainUIDNS = mainDNS
 	}
 	mainIP := resolveHostIPv4(mainDNS)
 	mainCores := runtime.NumCPU()
@@ -673,6 +681,9 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			Name:               "Main Server",
 			Role:               "MAIN",
 			DNS:                mainDNS,
+			DNSUI:              mainUIDNS,
+			DNSStream:          mainDNS,
+			DNSActive:          mainDNS,
 			PublicIP:           mainIP,
 			Status:             "ONLINE",
 			HeartbeatOnline:    true,
@@ -703,7 +714,10 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 
 	for _, n := range nodes {
 		md := parseServerMetadata(n.Metadata)
-		dns := strings.Join(dnsByNode[n.ID], ", ")
+		dns := ""
+		if entries := dnsByNode[n.ID]; len(entries) > 0 {
+			dns = entries[0]
+		}
 		slotsTotal := md.SlotsTotal
 		if slotsTotal <= 0 {
 			slotsTotal = n.CapacityScore
@@ -738,6 +752,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			Name:               n.Name,
 			Role:               "LB",
 			DNS:                dns,
+			DNSActive:          dns,
 			PublicIP:           n.PublicIP,
 			Status:             effectiveStatus,
 			HeartbeatOnline:    heartbeatOnline,

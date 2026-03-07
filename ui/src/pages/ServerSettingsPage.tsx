@@ -197,16 +197,16 @@ export default function ServerSettingsPage() {
 
         <div className="inline-form">
           <label className="field">
-            <span>DNS (PUBLIC_DOMAIN)</span>
+            <span>DNS</span>
             <input value={publicDomain} onChange={(e) => setPublicDomain(e.target.value)} placeholder="kalyx.click" />
           </label>
 
           <label className="field">
-            <span>Streaming HTTP Port (STREAM_HTTP_PORT)</span>
+            <span>Streaming HTTP Port</span>
             <input value={streamHTTPPort} onChange={(e) => setStreamHTTPPort(e.target.value)} placeholder="80" style={{ width: 140 }} />
           </label>
           <label className="field">
-            <span>Public HTTP Stream</span>
+            <span>HTTP Stream Enabled</span>
             <span className="checkbox-row">
               <input type="checkbox" checked={streamHTTPEnabled} onChange={(e) => setStreamHTTPEnabled(e.target.checked)} />
               Enabled
@@ -214,11 +214,11 @@ export default function ServerSettingsPage() {
           </label>
 
           <label className="field">
-            <span>Streaming HTTPS Port (STREAM_HTTPS_PORT)</span>
+            <span>Streaming HTTPS Port</span>
             <input value={streamHTTPSPort} onChange={(e) => setStreamHTTPSPort(e.target.value)} placeholder="443" style={{ width: 140 }} />
           </label>
           <label className="field">
-            <span>Public HTTPS Stream</span>
+            <span>HTTPS Stream Enabled</span>
             <span className="checkbox-row">
               <input type="checkbox" checked={streamHTTPSEnabled} onChange={(e) => setStreamHTTPSEnabled(e.target.checked)} />
               Enabled
@@ -228,7 +228,7 @@ export default function ServerSettingsPage() {
           {isMain ? (
             <>
               <label className="field">
-                <span>Total Slots ({isMain ? "MAIN_SLOTS_TOTAL" : "LB_SLOTS_TOTAL"})</span>
+                <span>Total Slots</span>
                 <input
                   type="number"
                   min={1}
@@ -239,7 +239,7 @@ export default function ServerSettingsPage() {
               </label>
 
               <label className="field">
-                <span>Bandwidth Mbps ({isMain ? "MAIN_BANDWIDTH_MBPS" : "LB_BANDWIDTH_MBPS"})</span>
+                <span>Bandwidth Mbps</span>
                 <input
                   type="number"
                   min={1}
@@ -250,12 +250,12 @@ export default function ServerSettingsPage() {
               </label>
 
               <label className="field">
-                <span>UI/Admin Port (UI_PORT)</span>
+                <span>UI/Admin Port</span>
                 <input value={uiPort} onChange={(e) => setUIPort(e.target.value)} placeholder="8443" style={{ width: 120 }} />
               </label>
 
               <label className="field" style={{ minWidth: 320 }}>
-                <span>UI Whitelist (UI_WHITELIST)</span>
+                <span>UI Whitelist</span>
                 <input
                   value={uiWhitelist}
                   onChange={(e) => setUIWhitelist(e.target.value)}
@@ -266,7 +266,7 @@ export default function ServerSettingsPage() {
           ) : (
             <>
               <label className="field">
-                <span>Total Slots (LB_SLOTS_TOTAL)</span>
+                <span>Total Slots</span>
                 <input
                   type="number"
                   min={1}
@@ -276,7 +276,7 @@ export default function ServerSettingsPage() {
                 />
               </label>
               <label className="field">
-                <span>Bandwidth Mbps (LB_BANDWIDTH_MBPS)</span>
+                <span>Bandwidth Mbps</span>
                 <input
                   type="number"
                   min={1}
@@ -289,7 +289,7 @@ export default function ServerSettingsPage() {
           )}
 
           <label className="field">
-            <span>SSL (ENABLE_SSL)</span>
+            <span>SSL</span>
             <span className="checkbox-row">
               <input type="checkbox" checked={enableSSL} onChange={(e) => setEnableSSL(e.target.checked)} />
               Enabled

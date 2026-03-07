@@ -10,6 +10,9 @@ type Node = {
   name: string;
   role: string;
   dns: string;
+  dns_ui?: string;
+  dns_stream?: string;
+  dns_active?: string;
   public_ip: string;
   status: string;
   cpu_cores: number;
@@ -296,7 +299,16 @@ export default function NodesPage() {
               {items.map((node) => (
                 <tr key={node.id}>
                   <td>{node.name}</td>
-                  <td>{node.dns || "-"}</td>
+                  <td>
+                    {String(node.role).toUpperCase() === "MAIN" ? (
+                      <div className="dns-cell">
+                        <span>{`UI: ${node.dns_ui || "-"}`}</span>
+                        <span>{`Stream: ${node.dns_stream || node.dns || "-"}`}</span>
+                      </div>
+                    ) : (
+                      node.dns_active || node.dns || "-"
+                    )}
+                  </td>
                   <td>{node.public_ip || "-"}</td>
                   <td>
                     <StatusBadge value={node.status} />

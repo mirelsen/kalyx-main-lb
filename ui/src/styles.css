@@ -596,6 +596,11 @@ select {
   padding: 7px 8px;
 }
 
+.dns-cell {
+  display: grid;
+  gap: 3px;
+}
+
 .ip-source-list {
   display: grid;
   gap: 6px;
