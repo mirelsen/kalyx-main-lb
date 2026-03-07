@@ -20,6 +20,7 @@ type SystemIPDiscoveryItem = {
   role: "MAIN" | "LB";
   ips?: string[] | null;
   ip_sources?: Record<string, string> | null;
+  ui_domain?: string;
   error?: string;
 };
 
@@ -104,6 +105,18 @@ export default function IPPoolPage() {
     return systemItems.filter((item) => item.role === "LB" && item.server_id.startsWith("lb:"));
   }, [systemItems]);
 
+  const mainActiveEntry = useMemo(() => mainPool.find((entry) => String(entry.state).toUpperCase() === "ACTIVE"), [mainPool]);
+  const lbActiveEntries = useMemo(
+    () => lbPool.filter((entry) => String(entry.state).toUpperCase() === "ACTIVE"),
+    [lbPool]
+  );
+  const mainDiscovery = useMemo(() => systemItems.find((item) => item.server_id === "main"), [systemItems]);
+  const mainUIIP = useMemo(() => {
+    const list = Array.isArray(mainDiscovery?.ips) ? mainDiscovery?.ips : [];
+    const familyList = list.filter((ip) => (activeFamily === "ipv6" ? ip.includes(":") : !ip.includes(":")));
+    return familyList[0] ?? "-";
+  }, [mainDiscovery, activeFamily]);
+
   const onCycleState = async (entry: Entry) => {
     const normalized = String(entry.state ?? "").toUpperCase();
     const nextState = normalized === "DISABLED" ? "ACTIVE" : "DISABLED";
@@ -166,7 +179,7 @@ export default function IPPoolPage() {
       setBusy(true);
       setError("");
       const scope = lbNodeID ? `lb-${lbNodeID}` : "main";
-      const label = `test-${scope}-${ip.split(".").join("-")}`;
+      const label = `test-${scope}-${ip.replace(/[^0-9a-zA-Z]+/g, "-")}`;
       await apiPost("/api/admin/ip-pool", {
         label,
         ip,
@@ -293,98 +306,121 @@ export default function IPPoolPage() {
           </div>
         </div>
 
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th colSpan={5}>MAIN Pool</th>
-              </tr>
-              <tr>
-                <th>Label</th>
-                <th>IP</th>
-                <th>State</th>
-                <th>Node</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {mainPool.length ? (
-                mainPool.map((entry) => (
-                  <tr key={entry.id}>
-                    <td>{entry.label}</td>
-                    <td>{entry.ip}</td>
-                    <td>
-                      <span className={`status status-${String(entry.state).toLowerCase()}`}>
-                        {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
-                      </span>
-                    </td>
-                    <td>MAIN</td>
-                    <td className="actions">
-                      <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
-                        {String(entry.state).toUpperCase() === "DISABLED" ? "Enable" : "Disable"}
-                      </button>
-                      <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
-                        Delete
-                      </button>
+        <div className="ip-pools-grid">
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th colSpan={5}>MAIN Pool</th>
+                </tr>
+                <tr>
+                  <th colSpan={5}>
+                    <div className="pool-active-banner">
+                      <span>{`Active stream IP: ${mainActiveEntry?.ip ?? "-"}`}</span>
+                      <span>{`UI IP: ${mainUIIP}`}</span>
+                      <span>{`UI DNS: ${mainDiscovery?.ui_domain ?? "-"}`}</span>
+                    </div>
+                  </th>
+                </tr>
+                <tr>
+                  <th>Label</th>
+                  <th>IP</th>
+                  <th>State</th>
+                  <th>Node</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mainPool.length ? (
+                  mainPool.map((entry) => (
+                    <tr key={entry.id}>
+                      <td>{entry.label}</td>
+                      <td>{entry.ip}</td>
+                      <td>
+                        <span className={`status status-${String(entry.state).toLowerCase()}`}>
+                          {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                        </span>
+                      </td>
+                      <td>MAIN</td>
+                      <td className="actions">
+                        <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
+                          {String(entry.state).toUpperCase() === "DISABLED" ? "Enable" : "Disable"}
+                        </button>
+                        <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={5} className="muted-row">
+                      No MAIN pool entries found.
                     </td>
                   </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={5} className="muted-row">
-                    No MAIN pool entries found.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+                )}
+              </tbody>
+            </table>
+          </div>
 
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th colSpan={5}>LB Pool</th>
-              </tr>
-              <tr>
-                <th>Label</th>
-                <th>IP</th>
-                <th>State</th>
-                <th>Node</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lbPool.length ? (
-                lbPool.map((entry) => (
-                  <tr key={entry.id}>
-                    <td>{entry.label}</td>
-                    <td>{entry.ip}</td>
-                    <td>
-                      <span className={`status status-${String(entry.state).toLowerCase()}`}>
-                        {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th colSpan={5}>LB Pool</th>
+                </tr>
+                <tr>
+                  <th colSpan={5}>
+                    <div className="pool-active-banner">
+                      <span>
+                        Active stream IP(s):{" "}
+                        {lbActiveEntries.length
+                          ? lbActiveEntries.map((entry) => `${entry.lb_node_id}:${entry.ip}`).join(" | ")
+                          : "-"}
                       </span>
-                    </td>
-                    <td>{entry.lb_node_id ?? "-"}</td>
-                    <td className="actions">
-                      <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
-                        {String(entry.state).toUpperCase() === "DISABLED" ? "Enable" : "Disable"}
-                      </button>
-                      <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
-                        Delete
-                      </button>
+                    </div>
+                  </th>
+                </tr>
+                <tr>
+                  <th>Label</th>
+                  <th>IP</th>
+                  <th>State</th>
+                  <th>Node</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lbPool.length ? (
+                  lbPool.map((entry) => (
+                    <tr key={entry.id}>
+                      <td>{entry.label}</td>
+                      <td>{entry.ip}</td>
+                      <td>
+                        <span className={`status status-${String(entry.state).toLowerCase()}`}>
+                          {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                        </span>
+                      </td>
+                      <td>{entry.lb_node_id ?? "-"}</td>
+                      <td className="actions">
+                        <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
+                          {String(entry.state).toUpperCase() === "DISABLED" ? "Enable" : "Disable"}
+                        </button>
+                        <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={5} className="muted-row">
+                      No LB pool entries found.
                     </td>
                   </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={5} className="muted-row">
-                    No LB pool entries found.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
     </>

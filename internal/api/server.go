@@ -1071,6 +1071,7 @@ type SystemIPDiscoveryItem struct {
 	Role     string   `json:"role"`
 	IPs      []string `json:"ips"`
 	IPSources map[string]string `json:"ip_sources,omitempty"`
+	UIDomain string `json:"ui_domain,omitempty"`
 	Error    string   `json:"error,omitempty"`
 }
 
@@ -1086,13 +1087,19 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 	}
 	out := []SystemIPDiscoveryItem{}
 
-	mainIPs, mainSources, mainErr := s.discoverIPsFromNetplanLocal()
+	mainCfg := s.readMainSettingsSnapshot()
+	mainDomain := strings.TrimSpace(mainCfg.PublicDomain)
+	if mainDomain == "" {
+		mainDomain = strings.TrimSpace(s.cfg.PublicDomain)
+	}
+	mainIPs, mainSources, mainErr := s.discoverIPsFromNetplanLocal(mainDomain)
 	mainItem := SystemIPDiscoveryItem{
 		ServerID: "main",
 		Name:     "Main Server",
 		Role:     "MAIN",
 		IPs:      ensureStringSlice(mainIPs),
 		IPSources: mainSources,
+		UIDomain: mainDomain,
 	}
 	if mainErr != nil {
 		mainItem.Error = mainErr.Error()
@@ -1725,13 +1732,19 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 	mode := strings.ToLower(strings.TrimSpace(target))
 	switch mode {
 	case "main":
-		ips, ipSources, err := s.discoverIPsFromNetplanLocal()
+		mainCfg := s.readMainSettingsSnapshot()
+		mainDomain := strings.TrimSpace(mainCfg.PublicDomain)
+		if mainDomain == "" {
+			mainDomain = strings.TrimSpace(s.cfg.PublicDomain)
+		}
+		ips, ipSources, err := s.discoverIPsFromNetplanLocal(mainDomain)
 		item := SystemIPDiscoveryItem{
 			ServerID: "main",
 			Name:     "Main Server",
 			Role:     "MAIN",
 			IPs:      ensureStringSlice(ips),
 			IPSources: ipSources,
+			UIDomain: mainDomain,
 		}
 		if err != nil {
 			item.Error = err.Error()
@@ -1739,13 +1752,19 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 		return []SystemIPDiscoveryItem{item}, nil
 	case "all":
 		items := []SystemIPDiscoveryItem{}
-		mainIPs, mainSources, mainErr := s.discoverIPsFromNetplanLocal()
+		mainCfg := s.readMainSettingsSnapshot()
+		mainDomain := strings.TrimSpace(mainCfg.PublicDomain)
+		if mainDomain == "" {
+			mainDomain = strings.TrimSpace(s.cfg.PublicDomain)
+		}
+		mainIPs, mainSources, mainErr := s.discoverIPsFromNetplanLocal(mainDomain)
 		mainItem := SystemIPDiscoveryItem{
 			ServerID: "main",
 			Name:     "Main Server",
 			Role:     "MAIN",
 			IPs:      ensureStringSlice(mainIPs),
 			IPSources: mainSources,
+			UIDomain: mainDomain,
 		}
 		if mainErr != nil {
 			mainItem.Error = mainErr.Error()
@@ -1806,7 +1825,12 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, m
 	runtime4Out, runtime4Err := s.runLBSSH(ctx, lbID, runtime4Cmd, 15*time.Second)
 	runtime6Cmd := "bash -lc 'ip -o -6 addr show scope global 2>/dev/null'"
 	runtime6Out, runtime6Err := s.runLBSSH(ctx, lbID, runtime6Cmd, 15*time.Second)
-	runtimeIPs := extractIPsFromIPAddrOutput(runtime4Out + "\n" + runtime6Out)
+	route6Cmd := "bash -lc 'ip -6 route 2>/dev/null'"
+	route6Out, _ := s.runLBSSH(ctx, lbID, route6Cmd, 15*time.Second)
+	runtimeIPs := mergeUniqueSortedIP(
+		extractIPsFromIPAddrOutput(runtime4Out+"\n"+runtime6Out),
+		extractIPsFromRouteOutput(route6Out),
+	)
 
 	merged := mergeUniqueSortedIP(netplanIPs, runtimeIPs)
 	sources := map[string]string{}
@@ -1833,7 +1857,7 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, m
 	return []string{}, sources, nil
 }
 
-func (s *Server) discoverIPsFromNetplanLocal() ([]string, map[string]string, error) {
+func (s *Server) discoverIPsFromNetplanLocal(mainDomain string) ([]string, map[string]string, error) {
 	raw := readAllNetplanLocal()
 	netplanIPs := extractIPsFromNetplan(raw)
 
@@ -1845,7 +1869,14 @@ func (s *Server) discoverIPsFromNetplanLocal() ([]string, map[string]string, err
 		return netplanIPs, sources, nil
 	}
 	if netplanHasDHCP4(raw) || netplanHasDHCP6(raw) {
-		domainIPs := resolveDomainIPs(strings.TrimSpace(s.cfg.PublicDomain))
+		runtimeIPs := s.discoverMainRuntimeIPsFromHost()
+		for _, ip := range runtimeIPs {
+			sources[ip] = "dhcp"
+		}
+		if len(runtimeIPs) > 0 {
+			return runtimeIPs, sources, nil
+		}
+		domainIPs := resolveDomainIPs(strings.TrimSpace(mainDomain))
 		for _, ip := range domainIPs {
 			sources[ip] = "dhcp"
 		}
@@ -2009,6 +2040,42 @@ func resolveDomainIPs(rawHost string) []string {
 	return out
 }
 
+func (s *Server) discoverMainRuntimeIPsFromHost() []string {
+	// Best effort: query host network namespace via Docker.
+	cctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(
+		cctx,
+		"docker",
+		"run",
+		"--rm",
+		"--network",
+		"host",
+		"alpine:3.20",
+		"sh",
+		"-lc",
+		"ip -o -4 addr show scope global 2>/dev/null; ip -o -6 addr show scope global 2>/dev/null; ip -6 route 2>/dev/null",
+	)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		parsed := mergeUniqueSortedIP(extractIPsFromIPAddrOutput(string(out)), extractIPsFromRouteOutput(string(out)))
+		if len(parsed) > 0 {
+			return parsed
+		}
+	}
+
+	// Fallback to local container namespace (may show bridge/container IP).
+	fallbackCmd := exec.CommandContext(cctx, "bash", "-lc", "ip -o -4 addr show scope global 2>/dev/null; ip -o -6 addr show scope global 2>/dev/null; ip -6 route 2>/dev/null")
+	fallbackOut, fallbackErr := fallbackCmd.CombinedOutput()
+	if fallbackErr != nil {
+		return []string{}
+	}
+	return mergeUniqueSortedIP(
+		extractIPsFromIPAddrOutput(string(fallbackOut)),
+		extractIPsFromRouteOutput(string(fallbackOut)),
+	)
+}
+
 func extractIPsFromIPAddrOutput(raw string) []string {
 	// Example line:
 	// 2: eth0    inet 203.0.113.10/24 brd 203.0.113.255 scope global eth0
@@ -2023,6 +2090,26 @@ func extractIPsFromIPAddrOutput(raw string) []string {
 		iface := strings.TrimSpace(m[1])
 		ip := strings.TrimSpace(m[2])
 		if !isPublicFacingInterface(iface) || !isValidIP(ip) || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		out = append(out, ip)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func extractIPsFromRouteOutput(raw string) []string {
+	re := regexp.MustCompile(`\bsrc\s+([0-9A-Fa-f:.]+)\b`)
+	matches := re.FindAllStringSubmatch(raw, -1)
+	seen := map[string]bool{}
+	out := []string{}
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		ip := strings.TrimSpace(m[1])
+		if !isValidIP(ip) || seen[ip] {
 			continue
 		}
 		seen[ip] = true
