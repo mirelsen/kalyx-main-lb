@@ -40,6 +40,7 @@ type CreateLineInput struct {
 	Password        string
 	ExpiresAt       *time.Time
 	MaxConnections  int
+	Status          string
 }
 
 type UpdateLineInput struct {
@@ -73,8 +74,8 @@ func (r *Repository) GetLineCapacityMetrics(ctx context.Context) (LineCapacityMe
 	var m LineCapacityMetrics
 	err := r.db.QueryRowContext(ctx, `
 SELECT
-    COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS active_lines,
-    COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS slots_used,
+    COUNT(*) FILTER (WHERE status IN ('ACTIVE', 'DEMO'))::int AS active_lines,
+    COUNT(*) FILTER (WHERE status IN ('ACTIVE', 'DEMO'))::int AS slots_used,
     COALESCE(SUM(max_connections), 0)::int AS slots_total
 FROM lines
 `).Scan(&m.ActiveLines, &m.SlotsUsed, &m.SlotsTotal)
@@ -174,7 +175,7 @@ func (r *Repository) GetLineStatusCounts(ctx context.Context) (LineStatusCounts,
 	err := r.db.QueryRowContext(ctx, `
 SELECT
 	COUNT(*)::int AS total,
-	COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS online
+	COUNT(*) FILTER (WHERE status IN ('ACTIVE', 'DEMO'))::int AS online
 FROM lines
 `).Scan(&out.Total, &out.Online)
 	if err != nil {
@@ -190,6 +191,10 @@ FROM lines
 func (r *Repository) CreateLine(ctx context.Context, in CreateLineInput, encKey string) (Line, string, error) {
 	if in.MaxConnections <= 0 {
 		in.MaxConnections = 1
+	}
+	status := strings.ToUpper(strings.TrimSpace(in.Status))
+	if status != "ACTIVE" && status != "DEMO" {
+		status = "ACTIVE"
 	}
 	pwHash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
 	if err != nil {
@@ -209,10 +214,10 @@ func (r *Repository) CreateLine(ctx context.Context, in CreateLineInput, encKey 
 	var createdExpires sql.NullTime
 	err = r.db.QueryRowContext(ctx, `
 INSERT INTO lines (owner_reseller_id, username, password_hash, password_enc, enc_version, status, expires_at, max_connections)
-VALUES ($1, $2, $3, $4, 1, 'ACTIVE', $5, $6)
+VALUES ($1, $2, $3, $4, 1, $5, $6, $7)
 RETURNING id, owner_reseller_id, username, status, expires_at, max_connections, created_at, updated_at
 `,
-		in.OwnerResellerID, in.Username, string(pwHash), pwEnc, expiresAt, in.MaxConnections,
+		in.OwnerResellerID, in.Username, string(pwHash), pwEnc, status, expiresAt, in.MaxConnections,
 	).Scan(
 		&line.ID,
 		&line.OwnerResellerID,
@@ -419,7 +424,7 @@ WHERE username = $1
 	if err := bcrypt.CompareHashAndPassword([]byte(pwHash), []byte(password)); err != nil {
 		return Line{}, fmt.Errorf("invalid credentials")
 	}
-	if line.Status != "ACTIVE" {
+	if line.Status != "ACTIVE" && line.Status != "DEMO" {
 		return Line{}, fmt.Errorf("line not active")
 	}
 	if line.ExpiresAt != nil && time.Now().After(*line.ExpiresAt) {
@@ -492,7 +497,7 @@ WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
 	if lastSeenChannel.Valid {
 		line.LastChannel = lastSeenChannel.String
 	}
-	if line.Status != "ACTIVE" {
+	if line.Status != "ACTIVE" && line.Status != "DEMO" {
 		return Line{}, fmt.Errorf("line not active")
 	}
 	if line.ExpiresAt != nil && time.Now().After(*line.ExpiresAt) {
@@ -525,7 +530,7 @@ func (r *Repository) ApplyLineLoginMetadata(ctx context.Context, lineID int64, l
 	defer func() { _ = tx.Rollback() }()
 
 	var (
-		firstASN     sql.NullInt64
+		firstASN      sql.NullInt64
 		allowedASNRaw []byte
 	)
 	if err := tx.QueryRowContext(ctx, `
@@ -547,9 +552,9 @@ FOR UPDATE
 		}
 		if !allowedMap[loginASN] {
 			_ = r.InsertAuditEvent(ctx, nil, "LINE_ASN_BLOCK", "line", fmt.Sprintf("%d", lineID), loginIP, "", map[string]any{
-				"line_id":    lineID,
-				"first_asn":  firstASN.Int64,
-				"login_asn":  loginASN,
+				"line_id":     lineID,
+				"first_asn":   firstASN.Int64,
+				"login_asn":   loginASN,
 				"allowed_asn": allowed,
 			})
 			return fmt.Errorf("asn locked")

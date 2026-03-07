@@ -4048,6 +4048,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt       *time.Time `json:"expires_at"`
 			MaxConnections  int        `json:"max_connections"`
 			Test24h         bool       `json:"test_24h"`
+			Demo            bool       `json:"demo"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -4058,6 +4059,11 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.Test24h {
+			t := time.Now().Add(24 * time.Hour)
+			req.ExpiresAt = &t
+		}
+		if req.Demo {
+			req.Test24h = true
 			t := time.Now().Add(24 * time.Hour)
 			req.ExpiresAt = &t
 		}
@@ -4084,7 +4090,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		}
 		normalizedOwnerRole := strings.ToUpper(strings.TrimSpace(role))
 		var debitedAmount float64
-		if normalizedOwnerRole == string(RoleReseller) || normalizedOwnerRole == string(RoleSubreseller) {
+		if !req.Demo && (normalizedOwnerRole == string(RoleReseller) || normalizedOwnerRole == string(RoleSubreseller)) {
 			price, priceErr := s.repo.GetLinePrice(r.Context(), ownerID)
 			if priceErr != nil {
 				http.Error(w, "failed to resolve line price", http.StatusInternalServerError)
@@ -4102,12 +4108,17 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 			debitedAmount = price
 		}
+		lineStatus := "ACTIVE"
+		if req.Demo {
+			lineStatus = "DEMO"
+		}
 		line, playlistKey, err := s.repo.CreateLine(r.Context(), storage.CreateLineInput{
 			OwnerResellerID: ownerID,
 			Username:        strings.TrimSpace(req.Username),
 			Password:        req.Password,
 			ExpiresAt:       req.ExpiresAt,
 			MaxConnections:  req.MaxConnections,
+			Status:          lineStatus,
 		}, s.cfg.EncKey)
 		if err != nil {
 			if debitedAmount > 0 {
@@ -4266,7 +4277,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Status != nil {
 			normalized := strings.ToUpper(strings.TrimSpace(*req.Status))
-			if normalized != "ACTIVE" && normalized != "SUSPENDED" && normalized != "EXPIRED" {
+			if normalized != "ACTIVE" && normalized != "DEMO" && normalized != "SUSPENDED" && normalized != "EXPIRED" {
 				http.Error(w, "invalid status", http.StatusBadRequest)
 				return
 			}

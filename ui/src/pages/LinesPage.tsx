@@ -44,6 +44,7 @@ type PasswordDialog = {
 };
 
 type CreatePackageCode =
+  | "demo_24h"
   | "full_24h"
   | "full_2m"
   | "full_3m"
@@ -58,6 +59,7 @@ type CreatePackageCode =
   | "full_1y_3conn";
 
 const createPackageOptions: { code: CreatePackageCode; label: string; months: number; maxConnections: number; test24h?: boolean }[] = [
+  { code: "demo_24h", label: "demo", months: 0, maxConnections: 1, test24h: true },
   { code: "full_24h", label: "full", months: 0, maxConnections: 1, test24h: true },
   { code: "full_2m", label: "full 2 luni", months: 2, maxConnections: 1 },
   { code: "full_3m", label: "full 3 luni", months: 3, maxConnections: 1 },
@@ -84,7 +86,7 @@ export default function LinesPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [newUsername, setNewUsername] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [newPackageCode, setNewPackageCode] = useState<CreatePackageCode>("full_24h");
+  const [newPackageCode, setNewPackageCode] = useState<CreatePackageCode>("demo_24h");
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
   const [openActionId, setOpenActionId] = useState<number | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
@@ -227,6 +229,9 @@ export default function LinesPage() {
       password,
       max_connections: selectedPackage.maxConnections
     };
+    if (selectedPackage.code === "demo_24h") {
+      payload.demo = true;
+    }
     if (selectedPackage.test24h) {
       payload.test_24h = true;
     } else {
@@ -241,7 +246,7 @@ export default function LinesPage() {
       setShowCreate(false);
       setNewUsername(username);
       setNewPassword(password);
-      setNewPackageCode("full_24h");
+      setNewPackageCode("demo_24h");
       setNewOwnerResellerID(0);
       await Promise.all([loadLines(), loadCredits()]);
     } catch (err) {
@@ -445,7 +450,7 @@ export default function LinesPage() {
           <FilterBar>
             <input placeholder="Search username..." value={search} onChange={(e) => setSearch(e.target.value)} />
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="">All Statuses</option><option value="ACTIVE">ACTIVE</option><option value="SUSPENDED">SUSPENDED</option><option value="EXPIRED">EXPIRED</option>
+              <option value="">All Statuses</option><option value="ACTIVE">ACTIVE</option><option value="DEMO">DEMO</option><option value="SUSPENDED">SUSPENDED</option><option value="EXPIRED">EXPIRED</option>
             </select>
           </FilterBar>
           <section className="card">
