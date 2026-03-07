@@ -257,7 +257,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.validateRotateToken(r) {
+	if !s.validateInternalToken(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -304,7 +304,7 @@ func (s *Server) handleInternalIPPoolRotate(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.validateInternalToken(r) {
+	if !s.validateRotateToken(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
