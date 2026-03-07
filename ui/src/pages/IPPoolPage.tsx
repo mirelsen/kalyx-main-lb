@@ -40,13 +40,16 @@ export default function IPPoolPage() {
   const [testTarget, setTestTarget] = useState("main");
   const [testIP, setTestIP] = useState("");
 
-  async function loadEntries() {
+  async function loadEntries(options?: { silent?: boolean }) {
+    const silent = options?.silent === true;
     try {
-      setError("");
+      if (!silent) setError("");
       const resp = await apiGet<{ items: Entry[] }>("/api/admin/ip-pool");
       setItems(resp.items ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load IP pool");
+      if (!silent) {
+        setError(err instanceof Error ? err.message : "Failed to load IP pool");
+      }
     }
   }
 
@@ -75,6 +78,28 @@ export default function IPPoolPage() {
     void loadEntries();
     void loadSystemIPs();
     void loadRotateToken();
+  }, []);
+
+  useEffect(() => {
+    const refreshFast = () => {
+      void loadEntries({ silent: true });
+    };
+    const onFocus = () => refreshFast();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        refreshFast();
+      }
+    };
+
+    const intervalId = window.setInterval(refreshFast, 3000);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   useEffect(() => {
