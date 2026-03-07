@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
-import StatusBadge from "../components/StatusBadge";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 
 type Entry = {
   id: number;
   label: string;
   ip: string;
+  family?: string;
   port: number;
   state: string;
   weight: number;
@@ -26,6 +26,7 @@ type SystemIPDiscoveryItem = {
 export default function IPPoolPage() {
   const [items, setItems] = useState<Entry[]>([]);
   const [systemItems, setSystemItems] = useState<SystemIPDiscoveryItem[]>([]);
+  const [activeFamily, setActiveFamily] = useState<"ipv4" | "ipv6">("ipv4");
   const [search, setSearch] = useState("");
   const [state, setState] = useState("");
   const [error, setError] = useState("");
@@ -62,6 +63,10 @@ export default function IPPoolPage() {
     void loadSystemIPs();
   }, []);
 
+  useEffect(() => {
+    setTestIP("");
+  }, [activeFamily]);
+
   const filtered = useMemo(() => {
     return items.filter((entry) => {
       if (state && entry.state !== state) return false;
@@ -71,21 +76,28 @@ export default function IPPoolPage() {
     });
   }, [items, search, state]);
 
+  const familyFiltered = useMemo(() => {
+    return filtered.filter((entry) => {
+      const family = String(entry.family ?? (entry.ip.includes(":") ? "ipv6" : "ipv4")).toLowerCase();
+      return family === activeFamily;
+    });
+  }, [filtered, activeFamily]);
+
   const mainPool = useMemo(
     () =>
-      filtered
+      familyFiltered
         .filter((entry) => !entry.lb_node_id)
         .slice()
         .sort((a, b) => a.ip.localeCompare(b.ip) || a.label.localeCompare(b.label)),
-    [filtered]
+    [familyFiltered]
   );
   const lbPool = useMemo(
     () =>
-      filtered
+      familyFiltered
         .filter((entry) => !!entry.lb_node_id)
         .slice()
         .sort((a, b) => a.ip.localeCompare(b.ip) || a.label.localeCompare(b.label)),
-    [filtered]
+    [familyFiltered]
   );
 
   const lbTargets = useMemo(() => {
@@ -127,6 +139,7 @@ export default function IPPoolPage() {
       setError("");
       await apiPost("/api/admin/ip-pool/import-system", {
         server_id: serverID,
+        family: activeFamily,
         state: "ACTIVE"
       });
       await Promise.all([loadEntries(), loadSystemIPs()]);
@@ -158,7 +171,7 @@ export default function IPPoolPage() {
         label,
         ip,
         lb_node_id: lbNodeID,
-        state: "ACTIVE",
+        state: "DISABLED",
         weight: 1
       });
       setTestIP("");
@@ -173,6 +186,14 @@ export default function IPPoolPage() {
   return (
     <>
       <PageHeader title="IP Pool" />
+      <FilterBar>
+        <button className={`btn ${activeFamily === "ipv4" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveFamily("ipv4")}>
+          IPv4
+        </button>
+        <button className={`btn ${activeFamily === "ipv6" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveFamily("ipv6")}>
+          IPv6
+        </button>
+      </FilterBar>
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
         <input placeholder="Search label/IP..." value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -195,7 +216,7 @@ export default function IPPoolPage() {
               ))}
             </select>
             <input
-              placeholder="Test IP (ex: 203.0.113.10)"
+              placeholder={activeFamily === "ipv6" ? "Test IPv6 (ex: 2001:db8::10)" : "Test IPv4 (ex: 203.0.113.10)"}
               value={testIP}
               onChange={(e) => setTestIP(e.target.value)}
               disabled={busy || discoverBusy || importBusy}
@@ -223,7 +244,7 @@ export default function IPPoolPage() {
           </thead>
           <tbody>
             {systemItems.map((item) => {
-              const ips = Array.isArray(item.ips) ? item.ips : [];
+              const ips = (Array.isArray(item.ips) ? item.ips : []).filter((ip) => (activeFamily === "ipv6" ? ip.includes(":") : !ip.includes(":")));
               const ipSources = item.ip_sources ?? {};
               return (
                 <tr key={item.server_id}>
@@ -268,7 +289,7 @@ export default function IPPoolPage() {
           <div className="inline-actions">
             <span className="pool-chip pool-chip-main">MAIN: {mainPool.length}</span>
             <span className="pool-chip pool-chip-lb">LB: {lbPool.length}</span>
-            <span className="pool-chip pool-chip-total">TOTAL: {filtered.length}</span>
+            <span className="pool-chip pool-chip-total">TOTAL: {familyFiltered.length}</span>
           </div>
         </div>
 
@@ -276,13 +297,12 @@ export default function IPPoolPage() {
           <table className="table">
             <thead>
               <tr>
-                <th colSpan={6}>MAIN Pool</th>
+                <th colSpan={5}>MAIN Pool</th>
               </tr>
               <tr>
                 <th>Label</th>
                 <th>IP</th>
                 <th>State</th>
-                <th>Weight</th>
                 <th>Node</th>
                 <th>Actions</th>
               </tr>
@@ -294,9 +314,10 @@ export default function IPPoolPage() {
                     <td>{entry.label}</td>
                     <td>{entry.ip}</td>
                     <td>
-                      <StatusBadge value={entry.state} />
+                      <span className={`status status-${String(entry.state).toLowerCase()}`}>
+                        {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                      </span>
                     </td>
-                    <td>{entry.weight}</td>
                     <td>MAIN</td>
                     <td className="actions">
                       <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
@@ -310,7 +331,7 @@ export default function IPPoolPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={6} className="muted-row">
+                  <td colSpan={5} className="muted-row">
                     No MAIN pool entries found.
                   </td>
                 </tr>
@@ -323,13 +344,12 @@ export default function IPPoolPage() {
           <table className="table">
             <thead>
               <tr>
-                <th colSpan={6}>LB Pool</th>
+                <th colSpan={5}>LB Pool</th>
               </tr>
               <tr>
                 <th>Label</th>
                 <th>IP</th>
                 <th>State</th>
-                <th>Weight</th>
                 <th>Node</th>
                 <th>Actions</th>
               </tr>
@@ -341,9 +361,10 @@ export default function IPPoolPage() {
                     <td>{entry.label}</td>
                     <td>{entry.ip}</td>
                     <td>
-                      <StatusBadge value={entry.state} />
+                      <span className={`status status-${String(entry.state).toLowerCase()}`}>
+                        {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                      </span>
                     </td>
-                    <td>{entry.weight}</td>
                     <td>{entry.lb_node_id ?? "-"}</td>
                     <td className="actions">
                       <button className="btn btn-secondary" onClick={() => void onCycleState(entry)} disabled={busy}>
@@ -357,7 +378,7 @@ export default function IPPoolPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={6} className="muted-row">
+                  <td colSpan={5} className="muted-row">
                     No LB pool entries found.
                   </td>
                 </tr>

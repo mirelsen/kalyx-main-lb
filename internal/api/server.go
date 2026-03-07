@@ -94,6 +94,7 @@ func (s *Server) routes() {
 	// Opaque playlist endpoint.
 	s.mux.HandleFunc("/p/", s.handleOpaquePlaylist)
 	s.mux.HandleFunc("/api/internal/nodes/heartbeat", s.handleInternalNodeHeartbeat)
+	s.mux.HandleFunc("/api/internal/ip-pool/rotate", s.handleInternalIPPoolRotate)
 	s.mux.Handle("/api/auth/me", s.authMiddleware(http.HandlerFunc(s.handleAuthMe)))
 
 	// Admin/reseller protected placeholders.
@@ -293,6 +294,59 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) handleInternalIPPoolRotate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.validateInternalToken(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		Node   string `json:"node"`   // main | lb:<id>
+		Family string `json:"family"` // ipv4 | ipv6
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	node := strings.ToLower(strings.TrimSpace(req.Node))
+	if node == "" {
+		node = "main"
+	}
+	family, err := parseIPFamily(strings.TrimSpace(req.Family))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var lbNodeID *int64
+	if node != "main" {
+		if !strings.HasPrefix(node, "lb:") {
+			http.Error(w, "invalid node", http.StatusBadRequest)
+			return
+		}
+		lbID, parseErr := parseLBServerID(node)
+		if parseErr != nil {
+			http.Error(w, "invalid node", http.StatusBadRequest)
+			return
+		}
+		lbNodeID = &lbID
+	}
+	next, previous, rotateErr := s.repo.RotateNextIPPoolEntry(r.Context(), lbNodeID, family)
+	if rotateErr != nil {
+		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"node":     node,
+		"family":   map[int]string{4: "ipv4", 6: "ipv6"}[family],
+		"previous": previous,
+		"active":   next,
+	})
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
@@ -1000,6 +1054,11 @@ func (s *Server) handleAdminIPPool(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to create ip pool entry", http.StatusBadRequest)
 			return
 		}
+		if strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
+			if actErr := s.repo.ActivateIPPoolEntryUnique(r.Context(), item.ID); actErr == nil {
+				item.State = "ACTIVE"
+			}
+		}
 		writeJSON(w, http.StatusCreated, item)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1075,6 +1134,7 @@ func (s *Server) handleAdminIPPoolImportSystem(w http.ResponseWriter, r *http.Re
 	}
 	var req struct {
 		ServerID string `json:"server_id"` // main | lb:<id> | all
+		Family   string `json:"family"`    // optional: ipv4 | ipv6
 		Port     int    `json:"port"`
 		Weight   int    `json:"weight"`
 		State    string `json:"state"`
@@ -1096,6 +1156,16 @@ func (s *Server) handleAdminIPPoolImportSystem(w http.ResponseWriter, r *http.Re
 	req.State = strings.ToUpper(strings.TrimSpace(req.State))
 	if req.State == "" {
 		req.State = "ACTIVE"
+	}
+	req.Family = strings.ToLower(strings.TrimSpace(req.Family))
+	familyFilter := 0
+	if req.Family != "" {
+		parsedFamily, familyErr := parseIPFamily(req.Family)
+		if familyErr != nil {
+			http.Error(w, familyErr.Error(), http.StatusBadRequest)
+			return
+		}
+		familyFilter = parsedFamily
 	}
 
 	discovery, err := s.buildSystemIPDiscovery(r.Context(), target)
@@ -1128,13 +1198,19 @@ func (s *Server) handleAdminIPPoolImportSystem(w http.ResponseWriter, r *http.Re
 			serverSlug = strings.ReplaceAll(item.ServerID, ":", "-")
 		}
 		for _, ip := range item.IPs {
+			if familyFilter == 4 && strings.Contains(ip, ":") {
+				continue
+			}
+			if familyFilter == 6 && !strings.Contains(ip, ":") {
+				continue
+			}
 			key := buildPoolKey(ip, lbNodeID)
 			if existingKeys[key] {
 				skipped++
 				continue
 			}
 			label := fmt.Sprintf("%s-auto-%s", serverSlug, strings.ReplaceAll(ip, ".", "-"))
-			if _, createErr := s.repo.CreateIPPoolEntry(r.Context(), storage.UpsertIPPoolInput{
+			createdItem, createErr := s.repo.CreateIPPoolEntry(r.Context(), storage.UpsertIPPoolInput{
 				Label:    label,
 				IP:       ip,
 				Port:     req.Port,
@@ -1142,9 +1218,14 @@ func (s *Server) handleAdminIPPoolImportSystem(w http.ResponseWriter, r *http.Re
 				Weight:   req.Weight,
 				State:    req.State,
 				Metadata: `{"source":"system_ip_import","mode":"netplan"}`,
-			}); createErr != nil {
+			})
+			if createErr != nil {
 				http.Error(w, "failed to import system ip: "+createErr.Error(), http.StatusBadRequest)
 				return
+			}
+			if strings.EqualFold(req.State, "ACTIVE") {
+				// Ensure exactly one ACTIVE IP per node+family.
+				_ = s.repo.ActivateIPPoolEntryUnique(r.Context(), createdItem.ID)
 			}
 			existingKeys[key] = true
 			created++
@@ -1193,19 +1274,50 @@ func (s *Server) handleAdminIPPoolByID(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
+	normalizedState := strings.ToUpper(strings.TrimSpace(req.State))
+	isStateOnlyPatch := strings.TrimSpace(req.Label) == "" &&
+		strings.TrimSpace(req.IP) == "" &&
+		req.Port == 0 &&
+		req.LBNodeID == nil &&
+		req.Weight == 0 &&
+		req.CooldownUntil == nil &&
+		normalizedState != ""
+
+	if isStateOnlyPatch {
+		if normalizedState == "ACTIVE" {
+			if err := s.repo.ActivateIPPoolEntryUnique(r.Context(), id); err != nil {
+				http.Error(w, "failed to activate ip pool entry", http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
+			return
+		}
+		if normalizedState == "DISABLED" {
+			if err := s.repo.SetIPPoolEntryState(r.Context(), id, "DISABLED"); err != nil {
+				http.Error(w, "failed to disable ip pool entry", http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
+			return
+		}
+	}
+
 	err = s.repo.UpdateIPPoolEntry(r.Context(), id, storage.UpsertIPPoolInput{
 		Label:         strings.TrimSpace(req.Label),
 		IP:            strings.TrimSpace(req.IP),
 		Port:          req.Port,
 		LBNodeID:      req.LBNodeID,
 		Weight:        req.Weight,
-		State:         strings.ToUpper(strings.TrimSpace(req.State)),
+		State:         normalizedState,
 		CooldownUntil: req.CooldownUntil,
 		Metadata:      `{"source":"admin_api_patch"}`,
 	})
 	if err != nil {
 		http.Error(w, "failed to update ip pool entry", http.StatusInternalServerError)
 		return
+	}
+	if normalizedState == "ACTIVE" {
+		_ = s.repo.ActivateIPPoolEntryUnique(r.Context(), id)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
 }
@@ -1598,6 +1710,17 @@ func parseLBServerID(serverID string) (int64, error) {
 	return lbID, nil
 }
 
+func parseIPFamily(v string) (int, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "ipv4", "4":
+		return 4, nil
+	case "ipv6", "6":
+		return 6, nil
+	default:
+		return 0, fmt.Errorf("invalid family (use ipv4 or ipv6)")
+	}
+}
+
 func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]SystemIPDiscoveryItem, error) {
 	mode := strings.ToLower(strings.TrimSpace(target))
 	switch mode {
@@ -1677,14 +1800,15 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, map[string]string, error) {
 	netplanCmd := "bash -lc 'for f in /etc/netplan/*.yaml /etc/netplan/*.yml; do [ -f \"$f\" ] && cat \"$f\"; done'"
 	netplanOut, netplanErr := s.runLBSSH(ctx, lbID, netplanCmd, 20*time.Second)
-	netplanIPs := extractIPv4sFromNetplan(netplanOut)
+	netplanIPs := extractIPsFromNetplan(netplanOut)
 
-	// DHCP-only nodes may not have static addresses in netplan; read current runtime IPv4s too.
-	runtimeCmd := "bash -lc 'ip -o -4 addr show scope global 2>/dev/null'"
-	runtimeOut, runtimeErr := s.runLBSSH(ctx, lbID, runtimeCmd, 15*time.Second)
-	runtimeIPs := extractIPv4sFromIPAddrOutput(runtimeOut)
+	runtime4Cmd := "bash -lc 'ip -o -4 addr show scope global 2>/dev/null'"
+	runtime4Out, runtime4Err := s.runLBSSH(ctx, lbID, runtime4Cmd, 15*time.Second)
+	runtime6Cmd := "bash -lc 'ip -o -6 addr show scope global 2>/dev/null'"
+	runtime6Out, runtime6Err := s.runLBSSH(ctx, lbID, runtime6Cmd, 15*time.Second)
+	runtimeIPs := extractIPsFromIPAddrOutput(runtime4Out + "\n" + runtime6Out)
 
-	merged := mergeUniqueSortedIPv4(netplanIPs, runtimeIPs)
+	merged := mergeUniqueSortedIP(netplanIPs, runtimeIPs)
 	sources := map[string]string{}
 	for _, ip := range netplanIPs {
 		sources[ip] = "yaml"
@@ -1697,13 +1821,13 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, m
 	if len(merged) > 0 {
 		return merged, sources, nil
 	}
-	if netplanErr != nil && runtimeErr != nil {
+	if netplanErr != nil && runtime4Err != nil && runtime6Err != nil {
 		return []string{}, sources, fmt.Errorf("failed netplan and runtime ip discovery")
 	}
 	if netplanErr != nil {
 		return []string{}, sources, fmt.Errorf("failed netplan ip discovery")
 	}
-	if runtimeErr != nil {
+	if runtime4Err != nil && runtime6Err != nil {
 		return []string{}, sources, fmt.Errorf("failed runtime ip discovery")
 	}
 	return []string{}, sources, nil
@@ -1711,7 +1835,7 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, m
 
 func (s *Server) discoverIPsFromNetplanLocal() ([]string, map[string]string, error) {
 	raw := readAllNetplanLocal()
-	netplanIPs := extractIPv4sFromNetplan(raw)
+	netplanIPs := extractIPsFromNetplan(raw)
 
 	sources := map[string]string{}
 	for _, ip := range netplanIPs {
@@ -1720,23 +1844,23 @@ func (s *Server) discoverIPsFromNetplanLocal() ([]string, map[string]string, err
 	if len(netplanIPs) > 0 {
 		return netplanIPs, sources, nil
 	}
-	if netplanHasDHCP4(raw) {
-		domainIPs := resolveDomainIPv4s(strings.TrimSpace(s.cfg.PublicDomain))
+	if netplanHasDHCP4(raw) || netplanHasDHCP6(raw) {
+		domainIPs := resolveDomainIPs(strings.TrimSpace(s.cfg.PublicDomain))
 		for _, ip := range domainIPs {
 			sources[ip] = "dhcp"
 		}
 		if len(domainIPs) > 0 {
 			return domainIPs, sources, nil
 		}
-		return []string{}, sources, fmt.Errorf("dhcp4 enabled in netplan, but PUBLIC_DOMAIN has no ipv4")
+		return []string{}, sources, fmt.Errorf("dhcp enabled in netplan, but PUBLIC_DOMAIN has no resolvable ip")
 	}
-	return []string{}, sources, fmt.Errorf("no ipv4 addresses discovered from host netplan")
+	return []string{}, sources, fmt.Errorf("no ip addresses discovered from host netplan")
 }
 
-func extractIPv4sFromNetplan(raw string) []string {
+func extractIPsFromNetplan(raw string) []string {
 	// Parse only values defined under "addresses:" blocks to avoid route/gateway/broadcast values.
 	lines := strings.Split(raw, "\n")
-	cidrRe := regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})/\d{1,2}\b`)
+	cidrRe := regexp.MustCompile(`\b([0-9A-Fa-f:.]+/\d{1,3})\b`)
 	all := []string{}
 	inAddresses := false
 	addressesIndent := -1
@@ -1750,11 +1874,9 @@ func extractIPv4sFromNetplan(raw string) []string {
 		if strings.HasPrefix(trimmed, "addresses:") {
 			inAddresses = true
 			addressesIndent = indent
-			matches := cidrRe.FindAllStringSubmatch(trimmed, -1)
+			matches := cidrRe.FindAllString(trimmed, -1)
 			for _, m := range matches {
-				if len(m) >= 2 {
-					all = append(all, m[0])
-				}
+				all = append(all, m)
 			}
 			continue
 		}
@@ -1765,11 +1887,9 @@ func extractIPv4sFromNetplan(raw string) []string {
 				addressesIndent = -1
 				// continue and let this line be processed by subsequent iterations.
 			} else {
-				matches := cidrRe.FindAllStringSubmatch(trimmed, -1)
+				matches := cidrRe.FindAllString(trimmed, -1)
 				for _, m := range matches {
-					if len(m) >= 2 {
-						all = append(all, m[0])
-					}
+					all = append(all, m)
 				}
 				continue
 			}
@@ -1780,7 +1900,7 @@ func extractIPv4sFromNetplan(raw string) []string {
 	out := []string{}
 	for _, item := range all {
 		ip := strings.TrimSpace(strings.SplitN(item, "/", 2)[0])
-		if !isValidIPv4(ip) || seen[ip] {
+		if !isValidIP(ip) || seen[ip] {
 			continue
 		}
 		seen[ip] = true
@@ -1843,7 +1963,12 @@ func netplanHasDHCP4(raw string) bool {
 	return re.MatchString(raw)
 }
 
-func resolveDomainIPv4s(rawHost string) []string {
+func netplanHasDHCP6(raw string) bool {
+	re := regexp.MustCompile(`(?mi)^\s*dhcp6:\s*(true|yes|on|1)\s*$`)
+	return re.MatchString(raw)
+}
+
+func resolveDomainIPs(rawHost string) []string {
 	host := strings.TrimSpace(rawHost)
 	if host == "" {
 		return []string{}
@@ -1868,10 +1993,12 @@ func resolveDomainIPv4s(rawHost string) []string {
 	seen := map[string]bool{}
 	for _, ip := range resolved {
 		v4 := ip.To4()
-		if v4 == nil {
-			continue
+		s := ""
+		if v4 != nil {
+			s = strings.TrimSpace(v4.String())
+		} else {
+			s = strings.TrimSpace(ip.String())
 		}
-		s := strings.TrimSpace(v4.String())
 		if s == "" || seen[s] {
 			continue
 		}
@@ -1882,10 +2009,10 @@ func resolveDomainIPv4s(rawHost string) []string {
 	return out
 }
 
-func extractIPv4sFromIPAddrOutput(raw string) []string {
+func extractIPsFromIPAddrOutput(raw string) []string {
 	// Example line:
 	// 2: eth0    inet 203.0.113.10/24 brd 203.0.113.255 scope global eth0
-	lineRe := regexp.MustCompile(`(?m)^\d+:\s+([^\s:]+)\s+inet\s+((?:\d{1,3}\.){3}\d{1,3})/\d{1,2}\b`)
+	lineRe := regexp.MustCompile(`(?m)^\d+:\s+([^\s:]+)\s+inet6?\s+([0-9A-Fa-f:.]+)/\d{1,3}\b`)
 	matches := lineRe.FindAllStringSubmatch(raw, -1)
 	seen := map[string]bool{}
 	out := []string{}
@@ -1895,7 +2022,7 @@ func extractIPv4sFromIPAddrOutput(raw string) []string {
 		}
 		iface := strings.TrimSpace(m[1])
 		ip := strings.TrimSpace(m[2])
-		if !isPublicFacingInterface(iface) || !isValidIPv4(ip) || seen[ip] {
+		if !isPublicFacingInterface(iface) || !isValidIP(ip) || seen[ip] {
 			continue
 		}
 		seen[ip] = true
@@ -1905,9 +2032,8 @@ func extractIPv4sFromIPAddrOutput(raw string) []string {
 	return out
 }
 
-func isValidIPv4(ip string) bool {
-	parsed := net.ParseIP(strings.TrimSpace(ip))
-	return parsed != nil && parsed.To4() != nil
+func isValidIP(ip string) bool {
+	return net.ParseIP(strings.TrimSpace(ip)) != nil
 }
 
 func sanitizeLabelSegment(v string) string {
@@ -1931,13 +2057,13 @@ func buildPoolKey(ip string, lbNodeID *int64) string {
 	return scope + "|" + strings.TrimSpace(ip)
 }
 
-func mergeUniqueSortedIPv4(groups ...[]string) []string {
+func mergeUniqueSortedIP(groups ...[]string) []string {
 	seen := map[string]bool{}
 	out := []string{}
 	for _, group := range groups {
 		for _, ip := range group {
 			ip = strings.TrimSpace(ip)
-			if !isValidIPv4(ip) || seen[ip] {
+			if !isValidIP(ip) || seen[ip] {
 				continue
 			}
 			seen[ip] = true

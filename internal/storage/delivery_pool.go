@@ -12,6 +12,7 @@ type IPPoolEntry struct {
 	ID            int64      `json:"id"`
 	Label         string     `json:"label"`
 	IP            string     `json:"ip"`
+	Family        string     `json:"family"`
 	Port          int        `json:"port"`
 	LBNodeID      *int64     `json:"lb_node_id,omitempty"`
 	Weight        int        `json:"weight"`
@@ -41,7 +42,7 @@ type DeliveryTarget struct {
 
 func (r *Repository) ListIPPoolEntries(ctx context.Context) ([]IPPoolEntry, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT id, label, host(ip), port, lb_node_id, weight, state, cooldown_until, metadata::text, created_at, updated_at
+SELECT id, label, host(ip), CASE WHEN family(ip)=6 THEN 'ipv6' ELSE 'ipv4' END, port, lb_node_id, weight, state, cooldown_until, metadata::text, created_at, updated_at
 FROM ip_pool_entries
 ORDER BY id DESC
 `)
@@ -59,6 +60,7 @@ ORDER BY id DESC
 			&item.ID,
 			&item.Label,
 			&item.IP,
+			&item.Family,
 			&item.Port,
 			&lbNodeID,
 			&item.Weight,
@@ -106,13 +108,14 @@ func (r *Repository) CreateIPPoolEntry(ctx context.Context, in UpsertIPPoolInput
 	err := r.db.QueryRowContext(ctx, `
 INSERT INTO ip_pool_entries (label, ip, port, lb_node_id, weight, state, cooldown_until, metadata)
 VALUES ($1, NULLIF($2, '')::inet, $3, $4, $5, $6, $7, $8::jsonb)
-RETURNING id, label, host(ip), port, lb_node_id, weight, state, cooldown_until, metadata::text, created_at, updated_at
+RETURNING id, label, host(ip), CASE WHEN family(ip)=6 THEN 'ipv6' ELSE 'ipv4' END, port, lb_node_id, weight, state, cooldown_until, metadata::text, created_at, updated_at
 `,
 		in.Label, in.IP, in.Port, in.LBNodeID, in.Weight, in.State, in.CooldownUntil, in.Metadata,
 	).Scan(
 		&out.ID,
 		&out.Label,
 		&out.IP,
+		&out.Family,
 		&out.Port,
 		&lbNodeID,
 		&out.Weight,
@@ -166,6 +169,184 @@ WHERE id = $1
 func (r *Repository) DeleteIPPoolEntry(ctx context.Context, id int64) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM ip_pool_entries WHERE id = $1`, id)
 	return err
+}
+
+func (r *Repository) SetIPPoolEntryState(ctx context.Context, id int64, state string) error {
+	_, err := r.db.ExecContext(ctx, `
+UPDATE ip_pool_entries
+SET state = $2, updated_at = NOW()
+WHERE id = $1
+`, id, strings.ToUpper(strings.TrimSpace(state)))
+	return err
+}
+
+func (r *Repository) ActivateIPPoolEntryUnique(ctx context.Context, id int64) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var lbNodeID sql.NullInt64
+	var family int
+	if err := tx.QueryRowContext(ctx, `
+SELECT lb_node_id, family(ip)
+FROM ip_pool_entries
+WHERE id = $1
+FOR UPDATE
+`, id).Scan(&lbNodeID, &family); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+UPDATE ip_pool_entries
+SET state = 'DISABLED', updated_at = NOW()
+WHERE id <> $1
+  AND family(ip) = $2
+  AND lb_node_id IS NOT DISTINCT FROM $3
+  AND state = 'ACTIVE'
+`, id, family, lbNodeID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE ip_pool_entries
+SET state = 'ACTIVE', updated_at = NOW()
+WHERE id = $1
+`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *Repository) RotateNextIPPoolEntry(ctx context.Context, lbNodeID *int64, family int) (IPPoolEntry, *IPPoolEntry, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return IPPoolEntry{}, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	scope := sql.NullInt64{}
+	if lbNodeID != nil {
+		scope.Valid = true
+		scope.Int64 = *lbNodeID
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+SELECT id
+FROM ip_pool_entries
+WHERE lb_node_id IS NOT DISTINCT FROM $1
+  AND family(ip) = $2
+  AND UPPER(state) <> 'DISABLED'
+ORDER BY id ASC
+`, scope, family)
+	if err != nil {
+		return IPPoolEntry{}, nil, err
+	}
+	defer rows.Close()
+
+	candidateIDs := []int64{}
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return IPPoolEntry{}, nil, scanErr
+		}
+		candidateIDs = append(candidateIDs, id)
+	}
+	if len(candidateIDs) == 0 {
+		return IPPoolEntry{}, nil, fmt.Errorf("no enabled ip entries found for this node/family")
+	}
+
+	var currentID sql.NullInt64
+	_ = tx.QueryRowContext(ctx, `
+SELECT id
+FROM ip_pool_entries
+WHERE lb_node_id IS NOT DISTINCT FROM $1
+  AND family(ip) = $2
+  AND UPPER(state) = 'ACTIVE'
+ORDER BY id ASC
+LIMIT 1
+`, scope, family).Scan(&currentID)
+
+	nextID := candidateIDs[0]
+	if currentID.Valid {
+		for idx, id := range candidateIDs {
+			if id == currentID.Int64 {
+				nextID = candidateIDs[(idx+1)%len(candidateIDs)]
+				break
+			}
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+UPDATE ip_pool_entries
+SET state = 'DISABLED', updated_at = NOW()
+WHERE lb_node_id IS NOT DISTINCT FROM $1
+  AND family(ip) = $2
+  AND UPPER(state) = 'ACTIVE'
+`, scope, family); err != nil {
+		return IPPoolEntry{}, nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE ip_pool_entries
+SET state = 'ACTIVE', updated_at = NOW()
+WHERE id = $1
+`, nextID); err != nil {
+		return IPPoolEntry{}, nil, err
+	}
+
+	nextEntry, err := loadIPPoolEntryByIDTx(ctx, tx, nextID)
+	if err != nil {
+		return IPPoolEntry{}, nil, err
+	}
+
+	var prevEntry *IPPoolEntry
+	if currentID.Valid {
+		prev, prevErr := loadIPPoolEntryByIDTx(ctx, tx, currentID.Int64)
+		if prevErr == nil {
+			prevEntry = &prev
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return IPPoolEntry{}, nil, err
+	}
+	return nextEntry, prevEntry, nil
+}
+
+func loadIPPoolEntryByIDTx(ctx context.Context, tx *sql.Tx, id int64) (IPPoolEntry, error) {
+	var out IPPoolEntry
+	var lbNodeID sql.NullInt64
+	var cooldown sql.NullTime
+	err := tx.QueryRowContext(ctx, `
+SELECT id, label, host(ip), CASE WHEN family(ip)=6 THEN 'ipv6' ELSE 'ipv4' END, port, lb_node_id, weight, state, cooldown_until, metadata::text, created_at, updated_at
+FROM ip_pool_entries
+WHERE id = $1
+`, id).Scan(
+		&out.ID,
+		&out.Label,
+		&out.IP,
+		&out.Family,
+		&out.Port,
+		&lbNodeID,
+		&out.Weight,
+		&out.State,
+		&cooldown,
+		&out.Metadata,
+		&out.CreatedAt,
+		&out.UpdatedAt,
+	)
+	if err != nil {
+		return IPPoolEntry{}, err
+	}
+	if lbNodeID.Valid {
+		v := lbNodeID.Int64
+		out.LBNodeID = &v
+	}
+	if cooldown.Valid {
+		t := cooldown.Time
+		out.CooldownUntil = &t
+	}
+	return out, nil
 }
 
 func (r *Repository) ListActiveDeliveryTargets(ctx context.Context) ([]DeliveryTarget, error) {
