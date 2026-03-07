@@ -171,7 +171,7 @@ export default function IPPoolPage() {
   };
 
   const buildRotateCommand = (node: string) =>
-    `wget -qO- --header="X-Kalyx-Rotate-Token: ${rotateToken || "<ROTATE_TOKEN>"}" --header="Content-Type: application/json" --post-data='{"node":"${node}","family":"${activeFamily}"}' "${rotateBaseURL}"`;
+    `wget -qO- --header="Content-Type: application/json" --post-data='{"node":"${node}","family":"${activeFamily}"}' "${rotateBaseURL}?token=${rotateToken || "<ROTATE_TOKEN>"}"`;
 
   const onGenerateRotateToken = async () => {
     try {

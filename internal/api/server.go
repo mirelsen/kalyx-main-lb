@@ -1311,6 +1311,8 @@ func (s *Server) handleAdminIPPoolRotateToken(w http.ResponseWriter, r *http.Req
 			http.Error(w, "failed to save rotate token", http.StatusInternalServerError)
 			return
 		}
+		// Keep in-memory fallback in sync without requiring restart.
+		s.cfg.RotateAPIToken = token
 		writeJSON(w, http.StatusOK, map[string]any{
 			"token":  token,
 			"source": "db",
@@ -2826,18 +2828,41 @@ func (s *Server) validateRotateToken(r *http.Request) bool {
 	if token == "" {
 		token = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	}
-	rotateToken := ""
+	if token == "" {
+		return false
+	}
+
+	candidates := []string{}
+	addCandidate := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		for _, c := range candidates {
+			if c == v {
+				return
+			}
+		}
+		candidates = append(candidates, v)
+	}
+
 	if dbToken, err := s.repo.GetRuntimeSecret(r.Context(), "ip_pool_rotate_token"); err == nil {
-		rotateToken = strings.TrimSpace(dbToken)
+		addCandidate(dbToken)
 	}
-	if rotateToken == "" {
-		rotateToken = strings.TrimSpace(s.cfg.RotateAPIToken)
+	bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if dbToken, err := s.repo.GetRuntimeSecret(bgCtx, "ip_pool_rotate_token"); err == nil {
+		addCandidate(dbToken)
 	}
-	if rotateToken != "" {
-		return token != "" && token == rotateToken
+	addCandidate(s.cfg.RotateAPIToken)
+	addCandidate(s.cfg.InternalAPIToken)
+
+	for _, c := range candidates {
+		if token == c {
+			return true
+		}
 	}
-	// Backward compatibility fallback.
-	return s.validateInternalToken(r)
+	return false
 }
 
 func generateSecureToken(size int) (string, error) {
