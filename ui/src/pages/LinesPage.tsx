@@ -10,6 +10,7 @@ import { formatDateTimeUniversal } from "../lib/datetime";
 type Line = {
   id: number;
   owner_reseller_id: number;
+  owner_username?: string;
   username: string;
   status: string;
   expires_at?: string;
@@ -123,6 +124,12 @@ export default function LinesPage() {
 
   useEffect(() => {
     void loadLines();
+    if (role === "ADMIN") {
+      void loadManagedUsers("RESELLER");
+      void loadManagedUsers("SUBRESELLER");
+    } else if (role === "RESELLER") {
+      void loadManagedUsers("SUBRESELLER");
+    }
   }, []);
 
   useEffect(() => {
@@ -146,6 +153,22 @@ export default function LinesPage() {
   }, [activeTab, openActionId, extendLine, passwordDialog, showCreate]);
 
   const filtered = useMemo(() => items.filter((line) => (!status || line.status === status) && (!search.trim() || line.username.toLowerCase().includes(search.trim().toLowerCase()))), [items, search, status]);
+  const ownerOptions = useMemo(() => {
+    if (role === "ADMIN") {
+      return [
+        { value: 0, label: "Admin (my account)" },
+        ...resellers.map((item) => ({ value: item.id, label: `Reseller: ${item.username}` })),
+        ...subresellers.map((item) => ({ value: item.id, label: `Subreseller: ${item.username}` }))
+      ];
+    }
+    if (role === "RESELLER") {
+      return [
+        { value: 0, label: "My account" },
+        ...subresellers.map((item) => ({ value: item.id, label: `Subreseller: ${item.username}` }))
+      ];
+    }
+    return [];
+  }, [role, resellers, subresellers]);
 
   const onShowPassword = async (lineId: number) => {
     try {
@@ -357,7 +380,16 @@ export default function LinesPage() {
                 <label className="field"><span>Password</span><input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="auto-generate if blank" /></label>
                 <label className="field"><span>Max Connections</span><input type="number" min={1} value={newMaxConnections} onChange={(e) => setNewMaxConnections(Number(e.target.value))} /></label>
                 {role !== "SUBRESELLER" ? (
-                  <label className="field"><span>Owner ID (reseller/subreseller)</span><input type="number" min={0} value={newOwnerResellerID} onChange={(e) => setNewOwnerResellerID(Number(e.target.value))} /></label>
+                  <label className="field">
+                    <span>Owner</span>
+                    <select value={newOwnerResellerID} onChange={(e) => setNewOwnerResellerID(Number(e.target.value))}>
+                      {ownerOptions.map((opt) => (
+                        <option key={`owner-opt-${opt.value}-${opt.label}`} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 ) : null}
                 <label className="field">
                   <span>Never expires</span>
@@ -388,7 +420,7 @@ export default function LinesPage() {
                       <td><StatusBadge value={line.status} /></td>
                       <td>{formatDateTimeUniversal(line.expires_at)}</td>
                       <td>{line.max_connections}</td>
-                      <td>{line.owner_reseller_id}</td>
+                      <td>{line.owner_username || `#${line.owner_reseller_id}`}</td>
                       <td>{line.first_asn ? `First: ${line.first_asn} | Allowed: ${(line.allowed_asn ?? []).join(",") || "-"}` : "-"}</td>
                       <td>{formatDateTimeUniversal(line.last_login_at)}</td>
                       <td className="action-menu-wrap">

@@ -18,6 +18,7 @@ import (
 type Line struct {
 	ID              int64      `json:"id"`
 	OwnerResellerID int64      `json:"owner_reseller_id"`
+	OwnerUsername   string     `json:"owner_username,omitempty"`
 	ClientUserID    *int64     `json:"client_user_id,omitempty"`
 	Username        string     `json:"username"`
 	Status          string     `json:"status"`
@@ -85,14 +86,15 @@ FROM lines
 
 func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64) ([]Line, error) {
 	query := `
-SELECT id, owner_reseller_id, client_user_id, username, status, expires_at, max_connections,
-       first_ip::text, first_country, first_asn, allowed_asn, last_login_at, last_channel,
-       created_at, updated_at
-FROM lines
+SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
+       l.first_ip::text, l.first_country, l.first_asn, l.allowed_asn, l.last_login_at, l.last_channel,
+       l.created_at, l.updated_at
+FROM lines l
+LEFT JOIN users u ON u.id = l.owner_reseller_id
 `
 	args := []any{}
 	if ownerResellerID != nil {
-		query += " WHERE owner_reseller_id = $1"
+		query += " WHERE l.owner_reseller_id = $1"
 		args = append(args, *ownerResellerID)
 	}
 	query += " ORDER BY id DESC LIMIT 200"
@@ -117,6 +119,7 @@ FROM lines
 		if err := rows.Scan(
 			&ln.ID,
 			&ln.OwnerResellerID,
+			&ln.OwnerUsername,
 			&clientUserID,
 			&ln.Username,
 			&ln.Status,
