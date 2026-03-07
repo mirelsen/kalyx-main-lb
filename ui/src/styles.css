@@ -78,6 +78,36 @@ a {
   align-items: center;
 }
 
+.mobile-menu-btn {
+  display: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  background: #1a2740;
+  padding: 7px;
+  cursor: pointer;
+}
+
+.mobile-menu-btn span {
+  display: block;
+  height: 2px;
+  background: #d7def3;
+  border-radius: 999px;
+}
+
+.mobile-menu-btn span + span {
+  margin-top: 5px;
+}
+
+.mobile-overlay {
+  display: none;
+}
+
+.mobile-drawer {
+  display: none;
+}
+
 .role-badge {
   border: 1px solid #2a4867;
   border-radius: 999px;
@@ -886,6 +916,69 @@ select {
     font-size: 13px;
   }
 
+  .top-nav .menu,
+  .top-nav .nav-actions {
+    display: none;
+  }
+
+  .mobile-menu-btn {
+    display: inline-block;
+  }
+
+  .mobile-overlay {
+    display: block;
+    position: fixed;
+    inset: 0;
+    border: 0;
+    background: rgba(3, 6, 12, 0.56);
+    z-index: 22;
+  }
+
+  .mobile-drawer {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    gap: 10px;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: min(320px, 86vw);
+    height: 100vh;
+    background: #121b2d;
+    border-right: 1px solid #2a3858;
+    transform: translateX(-102%);
+    transition: transform 0.16s ease;
+    z-index: 24;
+    padding: 10px;
+  }
+
+  .mobile-drawer.open {
+    transform: translateX(0);
+  }
+
+  .mobile-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .mobile-menu {
+    display: grid;
+    gap: 8px;
+    align-content: start;
+    overflow-y: auto;
+  }
+
+  .mobile-menu .menu-link {
+    width: 100%;
+  }
+
+  .mobile-drawer-footer {
+    display: grid;
+    gap: 8px;
+    align-content: end;
+  }
+
   .content {
     padding: 12px;
   }
@@ -999,6 +1092,8 @@ select {
   .table td {
     font-size: 12px;
     padding: 8px 6px;
+    white-space: normal;
+    word-break: break-word;
   }
 
   .pool-oneliner {
