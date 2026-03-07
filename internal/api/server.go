@@ -127,6 +127,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/geoip/download", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPDownload)))
 	s.mux.Handle("/api/admin/tools/geoip/auto-update", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPAutoUpdate)))
 	s.mux.Handle("/api/admin/tools/geoip/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCredentials)))
+	s.mux.Handle("/api/admin/tools/geoip/files", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPFiles)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
 	s.mux.Handle("/api/admin/dns-pool/ui-dns", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolUIDNS)))
@@ -1673,6 +1674,64 @@ func (s *Server) handleAdminToolsGeoIPCredentials(w http.ResponseWriter, r *http
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleAdminToolsGeoIPFiles(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	destDir := "/app/data/geoip"
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeJSON(w, http.StatusOK, map[string]any{"files": []any{}})
+			return
+		}
+		http.Error(w, "failed to list geoip files", http.StatusInternalServerError)
+		return
+	}
+	versionRe := regexp.MustCompile(`\d{8}`)
+	type fileItem struct {
+		Name       string `json:"name"`
+		Path       string `json:"path"`
+		SizeBytes  int64  `json:"size_bytes"`
+		ModifiedAt string `json:"modified_at"`
+		Version    string `json:"version,omitempty"`
+	}
+	files := make([]fileItem, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := strings.TrimSpace(entry.Name())
+		if !strings.HasSuffix(strings.ToLower(name), ".mmdb") {
+			continue
+		}
+		info, statErr := entry.Info()
+		if statErr != nil {
+			continue
+		}
+		item := fileItem{
+			Name:       name,
+			Path:       filepath.Join(destDir, name),
+			SizeBytes:  info.Size(),
+			ModifiedAt: info.ModTime().UTC().Format(time.RFC3339),
+		}
+		if v := versionRe.FindString(name); v != "" {
+			item.Version = v
+		}
+		files = append(files, item)
+	}
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].ModifiedAt > files[j].ModifiedAt
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
 func (s *Server) runGeoIPUpdateScheduler() {

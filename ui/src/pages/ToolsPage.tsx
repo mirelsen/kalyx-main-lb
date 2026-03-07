@@ -49,6 +49,18 @@ type CredentialsResponse = {
   account_id?: string;
 };
 
+type InstalledMMDBFile = {
+  name: string;
+  path: string;
+  size_bytes: number;
+  modified_at: string;
+  version?: string;
+};
+
+type InstalledMMDBResponse = {
+  files: InstalledMMDBFile[];
+};
+
 export default function ToolsPage() {
   const [activeTab, setActiveTab] = useState<"geoip">("geoip");
   const [username, setUsername] = useState("");
@@ -63,6 +75,7 @@ export default function ToolsPage() {
   const [autoLastRun, setAutoLastRun] = useState("");
   const [hasStoredCredentials, setHasStoredCredentials] = useState(false);
   const [storedAccountID, setStoredAccountID] = useState("");
+  const [installedFiles, setInstalledFiles] = useState<InstalledMMDBFile[]>([]);
 
   const loadAutoConfig = async () => {
     const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
@@ -85,10 +98,15 @@ export default function ToolsPage() {
     }
   };
 
+  const loadInstalledFiles = async () => {
+    const resp = await apiGet<InstalledMMDBResponse>("/api/admin/tools/geoip/files");
+    setInstalledFiles(Array.isArray(resp.files) ? resp.files : []);
+  };
+
   useEffect(() => {
     void (async () => {
       try {
-        await Promise.all([loadAutoConfig(), loadCredentials()]);
+        await Promise.all([loadAutoConfig(), loadCredentials(), loadInstalledFiles()]);
       } catch {
         // Keep defaults.
       }
@@ -154,7 +172,7 @@ export default function ToolsPage() {
         edition_ids: selectedEditionIDs
       });
       setDownloadResult(resp);
-      await loadAutoConfig();
+      await Promise.all([loadAutoConfig(), loadInstalledFiles()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to download selected MMDB files");
     } finally {
@@ -232,6 +250,18 @@ export default function ToolsPage() {
     }
   };
 
+  const formatDayHourMinute = (raw: string) => {
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw || "-";
+    return d.toLocaleString(undefined, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  };
+
   return (
     <>
       <PageHeader title="Tools" />
@@ -278,14 +308,37 @@ export default function ToolsPage() {
             <span className="page-note">{`Stored credentials: ${hasStoredCredentials ? "yes" : "no"}`}</span>
             {autoLastRun ? <span className="page-note">{`Last auto update: ${autoLastRun}`}</span> : null}
           </div>
-
-          {payload?.notes?.length ? (
-            <ul style={{ marginTop: 12 }}>
-              {payload.notes.map((n) => (
-                <li key={n}>{n}</li>
-              ))}
-            </ul>
-          ) : null}
+          <div className="table-wrap" style={{ marginTop: 10 }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th colSpan={3}>Existing MMDB files on server</th>
+                </tr>
+                <tr>
+                  <th>File</th>
+                  <th>Version</th>
+                  <th>Downloaded at</th>
+                </tr>
+              </thead>
+              <tbody>
+                {installedFiles.length ? (
+                  installedFiles.map((f) => (
+                    <tr key={`installed-${f.name}`}>
+                      <td>{f.name}</td>
+                      <td>{f.version || "-"}</td>
+                      <td>{formatDayHourMinute(f.modified_at)}</td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={3} className="muted-row">
+                      No MMDB files found on server.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
 
           {payload ? (
             <>
