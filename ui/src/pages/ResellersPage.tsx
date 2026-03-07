@@ -51,16 +51,11 @@ export default function ResellersPage() {
   const [subresellers, setSubresellers] = useState<ManagedUser[]>([]);
   const [newManagedUsername, setNewManagedUsername] = useState("");
   const [newManagedPassword, setNewManagedPassword] = useState("");
+  const [newResellerRole, setNewResellerRole] = useState<"RESELLER" | "ADMIN">("RESELLER");
   const [newSubOwnerUserID, setNewSubOwnerUserID] = useState(0);
   const [creditBalance, setCreditBalance] = useState(0);
   const [creditLedger, setCreditLedger] = useState<CreditLedgerItem[]>([]);
   const [creditUserID, setCreditUserID] = useState(0);
-  const [topupAmount, setTopupAmount] = useState(0);
-  const [topupUserID, setTopupUserID] = useState(0);
-  const [transferToUserID, setTransferToUserID] = useState(0);
-  const [transferAmount, setTransferAmount] = useState(0);
-  const [pricingUserID, setPricingUserID] = useState(0);
-  const [linePrice, setLinePrice] = useState(1);
   const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
   const [settings, setSettings] = useState<ResellerSettings | null>(null);
   const [settingsCredits, setSettingsCredits] = useState(0);
@@ -69,12 +64,22 @@ export default function ResellersPage() {
   const [overrideDraft, setOverrideDraft] = useState<Record<string, string>>({});
 
   const loadManagedUsers = async (targetRole: "RESELLER" | "SUBRESELLER") => {
-    const resp = await apiGet<{ items: ManagedUser[] }>(`/api/admin/users?role=${targetRole}`);
     if (targetRole === "RESELLER") {
-      const next = resp.items ?? [];
+      const [resellerResp, adminResp] = role === "ADMIN"
+        ? await Promise.all([
+          apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=RESELLER"),
+          apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=ADMIN")
+        ])
+        : await Promise.all([
+          apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=RESELLER"),
+          Promise.resolve({ items: [] as ManagedUser[] })
+        ]);
+      const next = [...(adminResp.items ?? []), ...(resellerResp.items ?? [])];
       setResellers(next);
-      if (next.length > 0 && newSubOwnerUserID <= 0) setNewSubOwnerUserID(next[0].id);
+      const firstRealReseller = (resellerResp.items ?? [])[0];
+      if (firstRealReseller && newSubOwnerUserID <= 0) setNewSubOwnerUserID(firstRealReseller.id);
     } else {
+      const resp = await apiGet<{ items: ManagedUser[] }>(`/api/admin/users?role=${targetRole}`);
       setSubresellers(resp.items ?? []);
     }
   };
@@ -86,12 +91,6 @@ export default function ResellersPage() {
     setCreditLedger(resp.ledger ?? []);
   };
 
-  const loadLinePrice = async () => {
-    const path = role === "ADMIN" && pricingUserID > 0 ? `/api/admin/line-pricing?user_id=${pricingUserID}` : "/api/admin/line-pricing";
-    const resp = await apiGet<{ price: number }>(path);
-    setLinePrice(Number(resp.price ?? 1));
-  };
-
   useEffect(() => {
     if (role === "ADMIN") {
       void loadManagedUsers("RESELLER");
@@ -100,21 +99,20 @@ export default function ResellersPage() {
       void loadManagedUsers("SUBRESELLER");
     }
     void loadCredits();
-    void loadLinePrice();
   }, []);
 
   const orderedPackages = useMemo(() => packageCredits, [packageCredits]);
   const settingsTargets = useMemo(() => {
     const out: ManagedUser[] = [];
     if (role === "ADMIN") {
-      out.push(...resellers, ...subresellers);
+      out.push(...resellers.filter((item) => item.role === "RESELLER"), ...subresellers);
     } else if (role === "RESELLER") {
       out.push(...subresellers);
     }
     return out.sort((a, b) => a.username.localeCompare(b.username));
   }, [role, resellers, subresellers]);
 
-  const onCreateManagedUser = async (targetRole: "RESELLER" | "SUBRESELLER") => {
+  const onCreateManagedUser = async (targetRole: "ADMIN" | "RESELLER" | "SUBRESELLER") => {
     if (!newManagedUsername.trim() || !newManagedPassword.trim()) return;
     try {
       setBusy(true);
@@ -134,7 +132,11 @@ export default function ResellersPage() {
       await apiPost("/api/admin/users", payload);
       setNewManagedUsername("");
       setNewManagedPassword("");
-      await loadManagedUsers(targetRole);
+      if (targetRole === "ADMIN") {
+        await loadManagedUsers("RESELLER");
+      } else {
+        await loadManagedUsers(targetRole);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create managed user");
     } finally {
@@ -151,49 +153,6 @@ export default function ResellersPage() {
       if (activeTab === "subresellers") await loadManagedUsers("SUBRESELLER");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update user status");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const onTopup = async () => {
-    if (role !== "ADMIN" || topupUserID <= 0 || topupAmount <= 0) return;
-    try {
-      setBusy(true);
-      setError("");
-      await apiPost("/api/admin/credits", { user_id: topupUserID, amount: topupAmount });
-      await loadCredits();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to topup credits");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const onTransferCredits = async () => {
-    if (transferToUserID <= 0 || transferAmount <= 0) return;
-    try {
-      setBusy(true);
-      setError("");
-      await apiPost("/api/admin/credits/transfer", { to_user_id: transferToUserID, amount: transferAmount });
-      await loadCredits();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to transfer credits");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const onSaveLinePrice = async () => {
-    try {
-      setBusy(true);
-      setError("");
-      const payload: Record<string, unknown> = { price: linePrice };
-      if (role === "ADMIN" && pricingUserID > 0) payload.user_id = pricingUserID;
-      await apiPost("/api/admin/line-pricing", payload);
-      await loadLinePrice();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save line price");
     } finally {
       setBusy(false);
     }
@@ -252,12 +211,20 @@ export default function ResellersPage() {
         line_price: settingsLinePrice,
         package_overrides
       });
-      await openSettingsEditor(editingUser);
+      setEditingUser(null);
+      setSettings(null);
+      await Promise.all([loadCredits(), loadManagedUsers("RESELLER"), loadManagedUsers("SUBRESELLER")]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
       setBusy(false);
     }
+  };
+
+  const onSwitchTab = (tab: "resellers" | "subresellers" | "credits") => {
+    setActiveTab(tab);
+    setEditingUser(null);
+    setSettings(null);
   };
 
   const onOpenSettingsFromCredits = async () => {
@@ -279,16 +246,16 @@ export default function ResellersPage() {
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
         {role === "ADMIN" ? (
-          <button className={`btn ${activeTab === "resellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("resellers")}>
+          <button className={`btn ${activeTab === "resellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => onSwitchTab("resellers")}>
             Resellers
           </button>
         ) : null}
         {(role === "ADMIN" || role === "RESELLER") ? (
-          <button className={`btn ${activeTab === "subresellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("subresellers")}>
+          <button className={`btn ${activeTab === "subresellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => onSwitchTab("subresellers")}>
             Subresellers
           </button>
         ) : null}
-        <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("credits")}>
+        <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => onSwitchTab("credits")}>
           Credits
         </button>
       </FilterBar>
@@ -299,7 +266,16 @@ export default function ResellersPage() {
           <div className="inline-form">
             <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
             <label className="field"><span>Password</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
-            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("RESELLER")} disabled={busy}>Create Reseller</button>
+            {role === "ADMIN" ? (
+              <label className="field">
+                <span>Role</span>
+                <select value={newResellerRole} onChange={(e) => setNewResellerRole(e.target.value as "RESELLER" | "ADMIN")}>
+                  <option value="RESELLER">RESELLER</option>
+                  <option value="ADMIN">ADMIN</option>
+                </select>
+              </label>
+            ) : null}
+            <button className="btn btn-primary" onClick={() => void onCreateManagedUser(newResellerRole)} disabled={busy}>{newResellerRole === "ADMIN" ? "Create Admin" : "Create Reseller"}</button>
             <button className="btn btn-secondary" onClick={() => void loadManagedUsers("RESELLER")} disabled={busy}>Refresh</button>
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
@@ -335,7 +311,7 @@ export default function ResellersPage() {
                 <span>Owner Reseller</span>
                 <select value={newSubOwnerUserID} onChange={(e) => setNewSubOwnerUserID(Number(e.target.value))}>
                   <option value={0}>Select reseller</option>
-                  {resellers.map((r) => <option key={`owner-${r.id}`} value={r.id}>{`${r.username} (#${r.id})`}</option>)}
+                  {resellers.filter((item) => item.role === "RESELLER").map((r) => <option key={`owner-${r.id}`} value={r.id}>{`${r.username} (#${r.id})`}</option>)}
                 </select>
               </label>
             ) : null}
@@ -368,52 +344,23 @@ export default function ResellersPage() {
         <section className="card">
           <h3 style={{ marginTop: 0 }}>Credits</h3>
           <div className="inline-form">
-            {role === "ADMIN" ? (
-              <label className="field"><span>Inspect User ID</span><input type="number" min={0} value={creditUserID} onChange={(e) => setCreditUserID(Number(e.target.value))} /></label>
-            ) : null}
+            <label className="field">
+              <span>Account</span>
+              <select value={creditUserID} onChange={(e) => setCreditUserID(Number(e.target.value))}>
+                <option value={0}>Select account</option>
+                {settingsTargets.map((item) => (
+                  <option key={`credit-account-${item.id}`} value={item.id}>
+                    {`${item.username} (${item.role})`}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button className="btn btn-secondary" onClick={() => void loadCredits()} disabled={busy}>Refresh Balance</button>
             <span className="page-note">{`Balance: ${creditBalance.toFixed(2)}`}</span>
           </div>
           <div className="inline-form" style={{ marginTop: 12 }}>
-            {role === "ADMIN" ? (
-              <label className="field">
-                <span>Open Reseller/Subreseller Settings</span>
-                <select value={creditUserID} onChange={(e) => setCreditUserID(Number(e.target.value))}>
-                  <option value={0}>Select account</option>
-                  {settingsTargets.map((item) => (
-                    <option key={`settings-target-${item.id}`} value={item.id}>
-                      {`${item.username} (#${item.id}) - ${item.role}`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
+            <span className="page-note">{`Owner: ${settingsTargets.find((it) => it.id === creditUserID)?.owner_username_cache || "-"}`}</span>
             <button className="btn btn-primary" onClick={() => void onOpenSettingsFromCredits()} disabled={busy || creditUserID <= 0}>Open Settings</button>
-          </div>
-          <div className="inline-form" style={{ marginTop: 12 }}>
-            {role === "ADMIN" ? (
-              <>
-                <label className="field"><span>Topup User ID</span><input type="number" min={1} value={topupUserID} onChange={(e) => setTopupUserID(Number(e.target.value))} /></label>
-                <label className="field"><span>Amount</span><input type="number" min={0} step="0.01" value={topupAmount} onChange={(e) => setTopupAmount(Number(e.target.value))} /></label>
-                <button className="btn btn-primary" onClick={() => void onTopup()} disabled={busy}>Admin Topup</button>
-              </>
-            ) : null}
-            {(role === "ADMIN" || role === "RESELLER") ? (
-              <>
-                <label className="field"><span>Transfer to Subreseller ID</span><input type="number" min={1} value={transferToUserID} onChange={(e) => setTransferToUserID(Number(e.target.value))} /></label>
-                <label className="field"><span>Amount</span><input type="number" min={0} step="0.01" value={transferAmount} onChange={(e) => setTransferAmount(Number(e.target.value))} /></label>
-                <button className="btn btn-primary" onClick={() => void onTransferCredits()} disabled={busy}>Transfer</button>
-              </>
-            ) : null}
-          </div>
-
-          <div className="inline-form" style={{ marginTop: 12 }}>
-            {role === "ADMIN" ? (
-              <label className="field"><span>Pricing User ID</span><input type="number" min={0} value={pricingUserID} onChange={(e) => setPricingUserID(Number(e.target.value))} /></label>
-            ) : null}
-            <label className="field"><span>Line Price</span><input type="number" min={0.01} step="0.01" value={linePrice} onChange={(e) => setLinePrice(Number(e.target.value))} /></label>
-            <button className="btn btn-secondary" onClick={() => void loadLinePrice()} disabled={busy}>Load Price</button>
-            <button className="btn btn-primary" onClick={() => void onSaveLinePrice()} disabled={busy}>Save Price</button>
           </div>
 
           <div className="table-wrap" style={{ marginTop: 12 }}>

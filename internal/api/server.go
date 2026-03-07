@@ -1937,13 +1937,18 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		role := strings.ToUpper(strings.TrimSpace(req.Role))
-		if role != string(RoleReseller) && role != string(RoleSubreseller) && role != string(RoleClient) {
+		if role != string(RoleAdmin) && role != string(RoleReseller) && role != string(RoleSubreseller) && role != string(RoleClient) {
 			http.Error(w, "invalid role", http.StatusBadRequest)
 			return
 		}
 		var ownerUserID *int64
 		var ownerUsername string
-		if role == string(RoleReseller) {
+		if role == string(RoleAdmin) {
+			if !isAdmin(user) {
+				http.Error(w, "only admin can create admin", http.StatusForbidden)
+				return
+			}
+		} else if role == string(RoleReseller) {
 			if !isAdmin(user) {
 				http.Error(w, "only admin can create reseller", http.StatusForbidden)
 				return

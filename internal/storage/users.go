@@ -225,7 +225,7 @@ WHERE 1=1
 
 func (r *Repository) CreateManagedUser(ctx context.Context, in CreateUserInput) (UserAccount, error) {
 	role := strings.TrimSpace(strings.ToUpper(in.Role))
-	if role != "RESELLER" && role != "SUBRESELLER" && role != "CLIENT" {
+	if role != "ADMIN" && role != "RESELLER" && role != "SUBRESELLER" && role != "CLIENT" {
 		return UserAccount{}, fmt.Errorf("invalid role")
 	}
 	if strings.TrimSpace(in.Username) == "" || strings.TrimSpace(in.Password) == "" {
