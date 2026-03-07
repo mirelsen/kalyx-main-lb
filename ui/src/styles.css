@@ -890,6 +890,20 @@ select {
     padding: 12px;
   }
 
+  .card {
+    padding: 12px;
+  }
+
+  .page-header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .page-header h1 {
+    font-size: 22px;
+  }
+
   .kpi-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
@@ -903,6 +917,21 @@ select {
     white-space: nowrap;
   }
 
+  .table-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .field input,
+  .field select {
+    min-width: 140px;
+  }
+
+  .inline-form,
+  .inline-actions,
+  .filter-bar {
+    width: 100%;
+  }
+
   .users-overview {
     grid-template-columns: 1fr;
   }
@@ -913,6 +942,46 @@ select {
 }
 
 @media (max-width: 640px) {
+  input,
+  select {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .btn {
+    width: 100%;
+  }
+
+  .actions .btn,
+  .inline-actions .btn,
+  .inline-form .btn {
+    width: auto;
+  }
+
+  .filter-bar > input,
+  .filter-bar > select,
+  .inline-form > input,
+  .inline-form > select,
+  .inline-actions > input,
+  .inline-actions > select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .field {
+    width: 100%;
+  }
+
+  .field input,
+  .field select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .row-between {
+    gap: 8px;
+  }
+
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -924,6 +993,16 @@ select {
   .server-overview-metrics {
     grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
     gap: 6px;
+  }
+
+  .table th,
+  .table td {
+    font-size: 12px;
+    padding: 8px 6px;
+  }
+
+  .pool-oneliner {
+    font-size: 10px;
   }
 }
 
