@@ -1948,6 +1948,11 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "only admin can create reseller", http.StatusForbidden)
 				return
 			}
+			adminOwnerID := user.ID
+			ownerUserID = &adminOwnerID
+			if adminInfo, err := s.repo.GetUserByID(r.Context(), user.ID); err == nil {
+				ownerUsername = strings.TrimSpace(adminInfo.Username)
+			}
 		} else {
 			owner := req.OwnerUserID
 			if user.Role == RoleReseller {
