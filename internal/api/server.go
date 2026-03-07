@@ -39,6 +39,7 @@ type Server struct {
 	networkPrevRx   uint64
 	networkPrevTx   uint64
 	networkPrevAt   time.Time
+	dnsRotateMu     sync.Mutex
 }
 
 type ProvisionJob struct {
@@ -77,6 +78,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		provisionSSHKey: "/app/deploy/ssh/main_lb_ed25519",
 	}
 	s.routes()
+	go s.runDNSRotateScheduler()
 	return s
 }
 
@@ -97,6 +99,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/p/", s.handleOpaquePlaylist)
 	s.mux.HandleFunc("/api/internal/nodes/heartbeat", s.handleInternalNodeHeartbeat)
 	s.mux.HandleFunc("/api/internal/ip-pool/rotate", s.handleInternalIPPoolRotate)
+	s.mux.HandleFunc("/api/internal/dns-pool/rotate", s.handleInternalDNSPoolRotate)
 	s.mux.Handle("/api/auth/me", s.authMiddleware(http.HandlerFunc(s.handleAuthMe)))
 
 	// Admin/reseller protected placeholders.
@@ -115,7 +118,9 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/settings/command", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsCommand)))
 	s.mux.Handle("/api/admin/settings/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsApply)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
+	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
+	s.mux.Handle("/api/admin/dns-pool/rotate-settings", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotateSettings)))
 	s.mux.Handle("/api/admin/ip-pool/system-discovery", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolSystemDiscovery)))
 	s.mux.Handle("/api/admin/ip-pool/import-system", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolImportSystem)))
 	s.mux.Handle("/api/admin/ip-pool/rotate-token", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolRotateToken)))
@@ -359,6 +364,48 @@ func (s *Server) handleInternalIPPoolRotate(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Server) handleInternalDNSPoolRotate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.validateRotateToken(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		Node string `json:"node"` // main | lb:<id> | lb-name
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+
+	node := strings.ToLower(strings.TrimSpace(req.Node))
+	if node == "" {
+		node = "main"
+	}
+
+	scope, lbNodeID, scopeErr := s.resolveDNSNodeScope(r.Context(), node)
+	if scopeErr != nil {
+		http.Error(w, "invalid node", http.StatusBadRequest)
+		return
+	}
+
+	next, previous, rotateErr := s.repo.RotateNextDNSEntry(r.Context(), lbNodeID)
+	if rotateErr != nil {
+		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = s.repo.TouchDNSRotateSetting(r.Context(), scope, time.Now().UTC())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"node":     scope,
+		"previous": previous,
+		"active":   next,
+	})
+}
+
 func (s *Server) resolveLBNodeIDByName(ctx context.Context, nodeName string) (int64, error) {
 	target := strings.ToLower(strings.TrimSpace(nodeName))
 	if target == "" {
@@ -577,10 +624,11 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	dnsByNode := map[int64][]string{}
 	for _, d := range dnsEntries {
 		host := strings.TrimSpace(d.Hostname)
-		if host == "" {
+		if host == "" || d.LBNodeID == nil {
 			continue
 		}
-		dnsByNode[d.LBNodeID] = append(dnsByNode[d.LBNodeID], host)
+		nodeID := *d.LBNodeID
+		dnsByNode[nodeID] = append(dnsByNode[nodeID], host)
 	}
 	for id := range dnsByNode {
 		sort.Strings(dnsByNode[id])
@@ -973,8 +1021,7 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var req struct {
 			Hostname      string     `json:"hostname"`
-			LBNodeID      int64      `json:"lb_node_id"`
-			Weight        int        `json:"weight"`
+			LBNodeID      *int64     `json:"lb_node_id"`
 			State         string     `json:"state"`
 			CooldownUntil *time.Time `json:"cooldown_until"`
 		}
@@ -985,13 +1032,16 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 		item, err := s.repo.CreateDNSEntry(r.Context(), storage.UpsertDNSEntryInput{
 			Hostname:      strings.TrimSpace(req.Hostname),
 			LBNodeID:      req.LBNodeID,
-			Weight:        req.Weight,
+			Weight:        1,
 			State:         strings.ToUpper(strings.TrimSpace(req.State)),
 			CooldownUntil: req.CooldownUntil,
 		})
 		if err != nil {
 			http.Error(w, "failed to create dns pool entry", http.StatusBadRequest)
 			return
+		}
+		if strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
+			_ = s.repo.ActivateDNSEntryUnique(r.Context(), item.ID)
 		}
 		writeJSON(w, http.StatusCreated, item)
 	default:
@@ -1010,14 +1060,21 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid id", http.StatusBadRequest)
 		return
 	}
+	if r.Method == http.MethodDelete {
+		if err := s.repo.DeleteDNSEntry(r.Context(), id); err != nil {
+			http.Error(w, "failed to delete dns pool entry", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "deleted"})
+		return
+	}
 	if r.Method != http.MethodPatch {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
 		Hostname      string     `json:"hostname"`
-		LBNodeID      int64      `json:"lb_node_id"`
-		Weight        int        `json:"weight"`
+		LBNodeID      *int64     `json:"lb_node_id"`
 		State         string     `json:"state"`
 		CooldownUntil *time.Time `json:"cooldown_until"`
 	}
@@ -1025,18 +1082,135 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
+	normalizedState := strings.ToUpper(strings.TrimSpace(req.State))
+	isStateOnlyPatch := strings.TrimSpace(req.Hostname) == "" &&
+		req.LBNodeID == nil &&
+		req.CooldownUntil == nil &&
+		normalizedState != ""
+	if isStateOnlyPatch {
+		if normalizedState == "ACTIVE" {
+			if err := s.repo.ActivateDNSEntryUnique(r.Context(), id); err != nil {
+				http.Error(w, "failed to activate dns pool entry", http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
+			return
+		}
+		if normalizedState == "DISABLED" {
+			if err := s.repo.SetDNSEntryState(r.Context(), id, "DISABLED"); err != nil {
+				http.Error(w, "failed to disable dns pool entry", http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
+			return
+		}
+	}
 	err = s.repo.UpdateDNSEntry(r.Context(), id, storage.UpsertDNSEntryInput{
 		Hostname:      strings.TrimSpace(req.Hostname),
 		LBNodeID:      req.LBNodeID,
-		Weight:        req.Weight,
-		State:         strings.ToUpper(strings.TrimSpace(req.State)),
+		Weight:        1,
+		State:         normalizedState,
 		CooldownUntil: req.CooldownUntil,
 	})
 	if err != nil {
 		http.Error(w, "failed to update dns pool entry", http.StatusInternalServerError)
 		return
 	}
+	if normalizedState == "ACTIVE" {
+		_ = s.repo.ActivateDNSEntryUnique(r.Context(), id)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
+}
+
+func (s *Server) handleAdminDNSPoolRotate(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Node string `json:"node"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	scope, lbNodeID, scopeErr := s.resolveDNSNodeScope(r.Context(), req.Node)
+	if scopeErr != nil {
+		http.Error(w, "invalid node", http.StatusBadRequest)
+		return
+	}
+	next, previous, rotateErr := s.repo.RotateNextDNSEntry(r.Context(), lbNodeID)
+	if rotateErr != nil {
+		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = s.repo.TouchDNSRotateSetting(r.Context(), scope, time.Now().UTC())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"node":     scope,
+		"previous": previous,
+		"active":   next,
+	})
+}
+
+func (s *Server) handleAdminDNSPoolRotateSettings(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		items, err := s.repo.ListDNSRotateSettings(r.Context())
+		if err != nil {
+			http.Error(w, "failed to list dns rotate settings", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodPost:
+		var req struct {
+			NodeScope       string `json:"node_scope"`
+			Enabled         bool   `json:"enabled"`
+			IntervalMinutes int    `json:"interval_minutes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		rawScope := strings.TrimSpace(strings.ToLower(req.NodeScope))
+		if rawScope == "" {
+			http.Error(w, "node_scope is required", http.StatusBadRequest)
+			return
+		}
+		scope, _, scopeErr := s.resolveDNSNodeScope(r.Context(), rawScope)
+		if scopeErr != nil {
+			http.Error(w, "invalid node_scope", http.StatusBadRequest)
+			return
+		}
+		if req.IntervalMinutes < 0 {
+			req.IntervalMinutes = 0
+		}
+		if err := s.repo.UpsertDNSRotateSetting(r.Context(), scope, req.Enabled, req.IntervalMinutes); err != nil {
+			http.Error(w, "failed to save dns rotate setting", http.StatusInternalServerError)
+			return
+		}
+		if req.Enabled && req.IntervalMinutes > 0 {
+			_ = s.repo.TouchDNSRotateSetting(r.Context(), scope, time.Now().UTC())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":           "ok",
+			"node_scope":       scope,
+			"enabled":          req.Enabled,
+			"interval_minutes": req.IntervalMinutes,
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleAdminIPPool(w http.ResponseWriter, r *http.Request) {
@@ -2661,6 +2835,62 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) runDNSRotateScheduler() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.runDNSRotateSchedulerPass(context.Background())
+	}
+}
+
+func (s *Server) runDNSRotateSchedulerPass(ctx context.Context) {
+	s.dnsRotateMu.Lock()
+	defer s.dnsRotateMu.Unlock()
+
+	settings, err := s.repo.ListDNSRotateSettings(ctx)
+	if err != nil {
+		return
+	}
+
+	now := time.Now().UTC()
+	for _, setting := range settings {
+		if !setting.Enabled || setting.IntervalMinutes <= 0 {
+			continue
+		}
+		interval := time.Duration(setting.IntervalMinutes) * time.Minute
+		if setting.LastRotatedAt != nil && now.Sub(setting.LastRotatedAt.UTC()) < interval {
+			continue
+		}
+		_, lbNodeID, parseErr := s.resolveDNSNodeScope(ctx, setting.NodeScope)
+		if parseErr != nil {
+			continue
+		}
+		if _, _, rotErr := s.repo.RotateNextDNSEntry(ctx, lbNodeID); rotErr != nil {
+			continue
+		}
+		_ = s.repo.TouchDNSRotateSetting(ctx, setting.NodeScope, now)
+	}
+}
+
+func (s *Server) resolveDNSNodeScope(ctx context.Context, nodeScope string) (string, *int64, error) {
+	scope := strings.TrimSpace(strings.ToLower(nodeScope))
+	if scope == "" || scope == "main" {
+		return "main", nil, nil
+	}
+	if strings.HasPrefix(scope, "lb:") {
+		lbID, err := parseLBServerID(scope)
+		if err != nil {
+			return "", nil, err
+		}
+		return scope, &lbID, nil
+	}
+	lbID, err := s.resolveLBNodeIDByName(ctx, scope)
+	if err != nil {
+		return "", nil, err
+	}
+	return fmt.Sprintf("lb:%d", lbID), &lbID, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

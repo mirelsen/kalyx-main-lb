@@ -11,7 +11,8 @@ import (
 type DNSEntry struct {
 	ID            int64      `json:"id"`
 	Hostname      string     `json:"hostname"`
-	LBNodeID      int64      `json:"lb_node_id"`
+	LBNodeID      *int64     `json:"lb_node_id,omitempty"`
+	LBNodeName    string     `json:"lb_node_name,omitempty"`
 	Weight        int        `json:"weight"`
 	State         string     `json:"state"`
 	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
@@ -21,17 +22,26 @@ type DNSEntry struct {
 
 type UpsertDNSEntryInput struct {
 	Hostname      string
-	LBNodeID      int64
+	LBNodeID      *int64
 	Weight        int
 	State         string
 	CooldownUntil *time.Time
 }
 
+type DNSRotateSetting struct {
+	NodeScope       string     `json:"node_scope"`
+	Enabled         bool       `json:"enabled"`
+	IntervalMinutes int        `json:"interval_minutes"`
+	LastRotatedAt   *time.Time `json:"last_rotated_at,omitempty"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
 func (r *Repository) ListDNSEntries(ctx context.Context) ([]DNSEntry, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
-FROM dns_entries
-ORDER BY id DESC
+SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
+FROM dns_entries d
+LEFT JOIN lb_nodes n ON n.id = d.lb_node_id
+ORDER BY d.id DESC
 `)
 	if err != nil {
 		return nil, err
@@ -41,12 +51,14 @@ ORDER BY id DESC
 	var out []DNSEntry
 	for rows.Next() {
 		var item DNSEntry
+		var lbNodeID sql.NullInt64
 		var cooldown sql.NullTime
 		var lastOK sql.NullTime
 		if err := rows.Scan(
 			&item.ID,
 			&item.Hostname,
-			&item.LBNodeID,
+			&lbNodeID,
+			&item.LBNodeName,
 			&item.Weight,
 			&item.State,
 			&cooldown,
@@ -54,6 +66,10 @@ ORDER BY id DESC
 			&item.FailCount,
 		); err != nil {
 			return nil, err
+		}
+		if lbNodeID.Valid {
+			v := lbNodeID.Int64
+			item.LBNodeID = &v
 		}
 		if cooldown.Valid {
 			t := cooldown.Time
@@ -72,9 +88,6 @@ func (r *Repository) CreateDNSEntry(ctx context.Context, in UpsertDNSEntryInput)
 	if strings.TrimSpace(in.Hostname) == "" {
 		return DNSEntry{}, fmt.Errorf("hostname is required")
 	}
-	if in.LBNodeID <= 0 {
-		return DNSEntry{}, fmt.Errorf("lb_node_id is required")
-	}
 	if in.Weight <= 0 {
 		in.Weight = 1
 	}
@@ -83,6 +96,7 @@ func (r *Repository) CreateDNSEntry(ctx context.Context, in UpsertDNSEntryInput)
 	}
 
 	var out DNSEntry
+	var lbNodeID sql.NullInt64
 	var cooldown sql.NullTime
 	var lastOK sql.NullTime
 	err := r.db.QueryRowContext(ctx, `
@@ -94,7 +108,7 @@ RETURNING id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, f
 	).Scan(
 		&out.ID,
 		&out.Hostname,
-		&out.LBNodeID,
+		&lbNodeID,
 		&out.Weight,
 		&out.State,
 		&cooldown,
@@ -103,6 +117,10 @@ RETURNING id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, f
 	)
 	if err != nil {
 		return DNSEntry{}, err
+	}
+	if lbNodeID.Valid {
+		v := lbNodeID.Int64
+		out.LBNodeID = &v
 	}
 	if cooldown.Valid {
 		t := cooldown.Time
@@ -123,11 +141,255 @@ func (r *Repository) UpdateDNSEntry(ctx context.Context, id int64, in UpsertDNSE
 UPDATE dns_entries
 SET
     hostname = COALESCE(NULLIF($2, ''), hostname),
-    lb_node_id = COALESCE(NULLIF($3, 0), lb_node_id),
+    lb_node_id = COALESCE($3, lb_node_id),
     weight = COALESCE($4, weight),
     state = COALESCE(NULLIF($5, ''), state),
     cooldown_until = $6
 WHERE id = $1
 `, id, in.Hostname, in.LBNodeID, in.Weight, in.State, in.CooldownUntil)
+	return err
+}
+
+func (r *Repository) DeleteDNSEntry(ctx context.Context, id int64) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM dns_entries WHERE id = $1`, id)
+	return err
+}
+
+func (r *Repository) SetDNSEntryState(ctx context.Context, id int64, state string) error {
+	_, err := r.db.ExecContext(ctx, `
+UPDATE dns_entries
+SET state = UPPER($2), updated_at = NOW()
+WHERE id = $1
+`, id, state)
+	return err
+}
+
+func (r *Repository) ActivateDNSEntryUnique(ctx context.Context, id int64) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var scope int64
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(lb_node_id, 0) FROM dns_entries WHERE id = $1`, id).Scan(&scope)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE dns_entries
+SET state = 'DISABLED', updated_at = NOW()
+WHERE COALESCE(lb_node_id, 0) = $1 AND id <> $2 AND state = 'ACTIVE'
+`, scope, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE dns_entries
+SET state = 'ACTIVE', updated_at = NOW()
+WHERE id = $1
+`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *Repository) RotateNextDNSEntry(ctx context.Context, lbNodeID *int64) (DNSEntry, *DNSEntry, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return DNSEntry{}, nil, err
+	}
+	defer tx.Rollback()
+
+	scope := int64(0)
+	if lbNodeID != nil {
+		scope = *lbNodeID
+	}
+
+	var current *DNSEntry
+	{
+		row := tx.QueryRowContext(ctx, `
+SELECT id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
+FROM dns_entries
+WHERE COALESCE(lb_node_id, 0) = $1 AND state = 'ACTIVE'
+ORDER BY id ASC
+LIMIT 1
+`, scope)
+		item := DNSEntry{}
+		var lb sql.NullInt64
+		var cooldown sql.NullTime
+		var lastOK sql.NullTime
+		switch err := row.Scan(
+			&item.ID,
+			&item.Hostname,
+			&lb,
+			&item.Weight,
+			&item.State,
+			&cooldown,
+			&lastOK,
+			&item.FailCount,
+		); err {
+		case nil:
+			if lb.Valid {
+				v := lb.Int64
+				item.LBNodeID = &v
+			}
+			if cooldown.Valid {
+				t := cooldown.Time
+				item.CooldownUntil = &t
+			}
+			if lastOK.Valid {
+				t := lastOK.Time
+				item.LastOKAt = &t
+			}
+			current = &item
+		case sql.ErrNoRows:
+		default:
+			return DNSEntry{}, nil, err
+		}
+	}
+
+	afterID := int64(0)
+	if current != nil {
+		afterID = current.ID
+	}
+
+	scanEntry := func(row *sql.Row) (DNSEntry, error) {
+		item := DNSEntry{}
+		var lb sql.NullInt64
+		var cooldown sql.NullTime
+		var lastOK sql.NullTime
+		if err := row.Scan(
+			&item.ID,
+			&item.Hostname,
+			&lb,
+			&item.Weight,
+			&item.State,
+			&cooldown,
+			&lastOK,
+			&item.FailCount,
+		); err != nil {
+			return DNSEntry{}, err
+		}
+		if lb.Valid {
+			v := lb.Int64
+			item.LBNodeID = &v
+		}
+		if cooldown.Valid {
+			t := cooldown.Time
+			item.CooldownUntil = &t
+		}
+		if lastOK.Valid {
+			t := lastOK.Time
+			item.LastOKAt = &t
+		}
+		return item, nil
+	}
+
+	next, err := scanEntry(tx.QueryRowContext(ctx, `
+SELECT id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
+FROM dns_entries
+WHERE COALESCE(lb_node_id, 0) = $1 AND id > $2
+ORDER BY id ASC
+LIMIT 1
+`, scope, afterID))
+	if err == sql.ErrNoRows {
+		next, err = scanEntry(tx.QueryRowContext(ctx, `
+SELECT id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
+FROM dns_entries
+WHERE COALESCE(lb_node_id, 0) = $1
+ORDER BY id ASC
+LIMIT 1
+`, scope))
+	}
+	if err != nil {
+		return DNSEntry{}, nil, fmt.Errorf("no dns entries available for selected node")
+	}
+
+	if current != nil && current.ID != next.ID {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE dns_entries
+SET state = 'DISABLED', updated_at = NOW()
+WHERE id = $1
+`, current.ID); err != nil {
+			return DNSEntry{}, nil, err
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+UPDATE dns_entries
+SET state = 'ACTIVE', updated_at = NOW()
+WHERE id = $1
+`, next.ID); err != nil {
+		return DNSEntry{}, nil, err
+	}
+	next.State = "ACTIVE"
+	if current != nil && current.ID != next.ID {
+		current.State = "DISABLED"
+	}
+	if err := tx.Commit(); err != nil {
+		return DNSEntry{}, nil, err
+	}
+	if current != nil && current.ID == next.ID {
+		return next, current, nil
+	}
+	return next, current, nil
+}
+
+func (r *Repository) ListDNSRotateSettings(ctx context.Context) ([]DNSRotateSetting, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT node_scope, enabled, interval_minutes, last_rotated_at, updated_at
+FROM dns_rotate_settings
+ORDER BY node_scope ASC
+`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]DNSRotateSetting, 0)
+	for rows.Next() {
+		var item DNSRotateSetting
+		var last sql.NullTime
+		if err := rows.Scan(&item.NodeScope, &item.Enabled, &item.IntervalMinutes, &last, &item.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if last.Valid {
+			t := last.Time
+			item.LastRotatedAt = &t
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) UpsertDNSRotateSetting(ctx context.Context, nodeScope string, enabled bool, intervalMinutes int) error {
+	if strings.TrimSpace(nodeScope) == "" {
+		return fmt.Errorf("node_scope is required")
+	}
+	if intervalMinutes < 0 {
+		intervalMinutes = 0
+	}
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO dns_rotate_settings (node_scope, enabled, interval_minutes, updated_at)
+VALUES ($1, $2, $3, NOW())
+ON CONFLICT (node_scope) DO UPDATE
+SET enabled = EXCLUDED.enabled,
+    interval_minutes = EXCLUDED.interval_minutes,
+    updated_at = NOW()
+`, strings.TrimSpace(nodeScope), enabled, intervalMinutes)
+	return err
+}
+
+func (r *Repository) TouchDNSRotateSetting(ctx context.Context, nodeScope string, at time.Time) error {
+	if strings.TrimSpace(nodeScope) == "" {
+		return fmt.Errorf("node_scope is required")
+	}
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO dns_rotate_settings (node_scope, enabled, interval_minutes, last_rotated_at, updated_at)
+VALUES ($1, TRUE, 0, $2, NOW())
+ON CONFLICT (node_scope) DO UPDATE
+SET last_rotated_at = EXCLUDED.last_rotated_at,
+    updated_at = NOW()
+`, strings.TrimSpace(nodeScope), at.UTC())
 	return err
 }
