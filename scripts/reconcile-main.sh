@@ -202,20 +202,24 @@ limit_conn_zone \$binary_remote_addr zone=per_ip_conn:10m;
 server {
     listen 80;
     server_name ${domain};
+    resolver 127.0.0.11 ipv6=off valid=10s;
+    set \$api_upstream http://kalyx-api:8080;
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
 
     # Streaming endpoints (HTTP)
-    location = /player_api.php { proxy_pass http://kalyx-api:8080; }
-    location = /get.php        { proxy_pass http://kalyx-api:8080; }
-    location /p/               { proxy_pass http://kalyx-api:8080; }
-    location /live/            { proxy_pass http://kalyx-api:8080; }
+    location = /player_api.php { proxy_pass \$api_upstream; }
+    location = /get.php        { proxy_pass \$api_upstream; }
+    location /p/               { proxy_pass \$api_upstream; }
+    location /live/            { proxy_pass \$api_upstream; }
 }
 
 server {
     listen 443 ssl;
     http2 on;
     server_name ${domain};
+    resolver 127.0.0.11 ipv6=off valid=10s;
+    set \$api_upstream http://kalyx-api:8080;
 
     ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
@@ -223,16 +227,19 @@ server {
     client_max_body_size 10m;
 
     # Streaming endpoints (HTTPS)
-    location = /player_api.php { proxy_pass http://kalyx-api:8080; }
-    location = /get.php        { proxy_pass http://kalyx-api:8080; }
-    location /p/               { proxy_pass http://kalyx-api:8080; }
-    location /live/            { proxy_pass http://kalyx-api:8080; }
+    location = /player_api.php { proxy_pass \$api_upstream; }
+    location = /get.php        { proxy_pass \$api_upstream; }
+    location /p/               { proxy_pass \$api_upstream; }
+    location /live/            { proxy_pass \$api_upstream; }
 }
 
 server {
     listen 8443 ssl;
     http2 on;
     server_name ${domain};
+    resolver 127.0.0.11 ipv6=off valid=10s;
+    set \$api_upstream http://kalyx-api:8080;
+    set \$ui_upstream http://kalyx-ui:80;
 
     ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
@@ -241,11 +248,11 @@ server {
 ${allowlist}
 
     # UI + Admin/API only on UI port
-    location = /healthz { proxy_pass http://kalyx-api:8080; }
-    location = /metrics { proxy_pass http://kalyx-api:8080; }
+    location = /healthz { proxy_pass \$api_upstream; }
+    location = /metrics { proxy_pass \$api_upstream; }
     location = /api/internal/ip-pool/rotate {
         auth_basic off;
-        proxy_pass http://kalyx-api:8080;
+        proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -256,7 +263,7 @@ ${allowlist}
     }
     location = /api/internal/dns-pool/rotate {
         auth_basic off;
-        proxy_pass http://kalyx-api:8080;
+        proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -265,8 +272,8 @@ ${allowlist}
         proxy_set_header Authorization \$http_authorization;
         proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
     }
-    location /api/      { proxy_pass http://kalyx-api:8080; }
-    location /          { proxy_pass http://kalyx-ui:80; }
+    location /api/      { proxy_pass \$api_upstream; }
+    location /          { proxy_pass \$ui_upstream; }
 }
 EOF
 }
@@ -284,28 +291,33 @@ limit_conn_zone \$binary_remote_addr zone=per_ip_conn:10m;
 server {
     listen 80;
     server_name ${domain};
+    resolver 127.0.0.11 ipv6=off valid=10s;
+    set \$api_upstream http://kalyx-api:8080;
 
     client_max_body_size 10m;
 
     # Streaming endpoints only on streaming port(s)
-    location = /player_api.php { proxy_pass http://kalyx-api:8080; }
-    location = /get.php        { proxy_pass http://kalyx-api:8080; }
-    location /p/               { proxy_pass http://kalyx-api:8080; }
-    location /live/            { proxy_pass http://kalyx-api:8080; }
+    location = /player_api.php { proxy_pass \$api_upstream; }
+    location = /get.php        { proxy_pass \$api_upstream; }
+    location /p/               { proxy_pass \$api_upstream; }
+    location /live/            { proxy_pass \$api_upstream; }
 }
 
 server {
     listen 8443;
     server_name ${domain};
+    resolver 127.0.0.11 ipv6=off valid=10s;
+    set \$api_upstream http://kalyx-api:8080;
+    set \$ui_upstream http://kalyx-ui:80;
 
     client_max_body_size 10m;
 ${allowlist}
 
-    location = /healthz { proxy_pass http://kalyx-api:8080; }
-    location = /metrics { proxy_pass http://kalyx-api:8080; }
+    location = /healthz { proxy_pass \$api_upstream; }
+    location = /metrics { proxy_pass \$api_upstream; }
     location = /api/internal/ip-pool/rotate {
         auth_basic off;
-        proxy_pass http://kalyx-api:8080;
+        proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -316,7 +328,7 @@ ${allowlist}
     }
     location = /api/internal/dns-pool/rotate {
         auth_basic off;
-        proxy_pass http://kalyx-api:8080;
+        proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -325,8 +337,8 @@ ${allowlist}
         proxy_set_header Authorization \$http_authorization;
         proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
     }
-    location /api/      { proxy_pass http://kalyx-api:8080; }
-    location /          { proxy_pass http://kalyx-ui:80; }
+    location /api/      { proxy_pass \$api_upstream; }
+    location /          { proxy_pass \$ui_upstream; }
 }
 EOF
 }
