@@ -1460,7 +1460,18 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 	accountID := strings.TrimSpace(req.Username)
 	licenseKey := strings.TrimSpace(req.Password)
 	if accountID == "" || licenseKey == "" {
-		http.Error(w, "username and password are required", http.StatusBadRequest)
+		cfg, err := s.loadGeoIPAutoUpdateConfig(r.Context())
+		if err == nil {
+			if accountID == "" {
+				accountID = strings.TrimSpace(cfg.AccountID)
+			}
+			if licenseKey == "" {
+				licenseKey = strings.TrimSpace(cfg.LicenseKey)
+			}
+		}
+	}
+	if accountID == "" || licenseKey == "" {
+		http.Error(w, "username and password are required (or save credentials first)", http.StatusBadRequest)
 		return
 	}
 	editionIDs := sanitizeMMDBEditionIDs(req.EditionIDs)
