@@ -126,6 +126,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/geoip/catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCatalog)))
 	s.mux.Handle("/api/admin/tools/geoip/download", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPDownload)))
 	s.mux.Handle("/api/admin/tools/geoip/auto-update", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPAutoUpdate)))
+	s.mux.Handle("/api/admin/tools/geoip/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCredentials)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
 	s.mux.Handle("/api/admin/dns-pool/ui-dns", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolUIDNS)))
@@ -1306,7 +1307,18 @@ func (s *Server) handleAdminToolsGeoIPCatalog(w http.ResponseWriter, r *http.Req
 	accountID := strings.TrimSpace(req.Username)
 	licenseKey := strings.TrimSpace(req.Password)
 	if accountID == "" || licenseKey == "" {
-		http.Error(w, "username and password are required", http.StatusBadRequest)
+		cfg, err := s.loadGeoIPAutoUpdateConfig(r.Context())
+		if err == nil {
+			if accountID == "" {
+				accountID = strings.TrimSpace(cfg.AccountID)
+			}
+			if licenseKey == "" {
+				licenseKey = strings.TrimSpace(cfg.LicenseKey)
+			}
+		}
+	}
+	if accountID == "" || licenseKey == "" {
+		http.Error(w, "username and password are required (or save credentials first)", http.StatusBadRequest)
 		return
 	}
 
@@ -1568,6 +1580,77 @@ func (s *Server) handleAdminToolsGeoIPAutoUpdate(w http.ResponseWriter, r *http.
 			"enabled":        cfg.Enabled,
 			"interval_hours": cfg.IntervalHours,
 			"edition_ids":    cfg.EditionIDs,
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminToolsGeoIPCredentials(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		cfg, err := s.loadGeoIPAutoUpdateConfig(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load geoip credentials", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"has_credentials": strings.TrimSpace(cfg.AccountID) != "" && strings.TrimSpace(cfg.LicenseKey) != "",
+			"account_id":      cfg.AccountID,
+		})
+	case http.MethodPost:
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		accountID := strings.TrimSpace(req.Username)
+		licenseKey := strings.TrimSpace(req.Password)
+		if accountID == "" || licenseKey == "" {
+			http.Error(w, "username and password are required", http.StatusBadRequest)
+			return
+		}
+		cfg, err := s.loadGeoIPAutoUpdateConfig(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load geoip config", http.StatusInternalServerError)
+			return
+		}
+		cfg.AccountID = accountID
+		cfg.LicenseKey = licenseKey
+		if err := s.saveGeoIPAutoUpdateConfig(r.Context(), cfg); err != nil {
+			http.Error(w, "failed to save geoip credentials", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":          "ok",
+			"has_credentials": true,
+			"account_id":      accountID,
+		})
+	case http.MethodDelete:
+		cfg, err := s.loadGeoIPAutoUpdateConfig(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load geoip config", http.StatusInternalServerError)
+			return
+		}
+		cfg.AccountID = ""
+		cfg.LicenseKey = ""
+		cfg.Enabled = false
+		if err := s.saveGeoIPAutoUpdateConfig(r.Context(), cfg); err != nil {
+			http.Error(w, "failed to delete geoip credentials", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":          "ok",
+			"has_credentials": false,
+			"account_id":      "",
 		})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
-import { apiGet, apiPost } from "../lib/api";
+import { apiDelete, apiGet, apiPost } from "../lib/api";
 
 type GeoIPResult = {
   id: string;
@@ -43,6 +43,11 @@ type AutoUpdateResponse = {
   has_credentials?: boolean;
 };
 
+type CredentialsResponse = {
+  has_credentials: boolean;
+  account_id?: string;
+};
+
 export default function ToolsPage() {
   const [activeTab, setActiveTab] = useState<"geoip">("geoip");
   const [username, setUsername] = useState("");
@@ -57,17 +62,28 @@ export default function ToolsPage() {
   const [autoLastRun, setAutoLastRun] = useState("");
   const [hasStoredCredentials, setHasStoredCredentials] = useState(false);
 
+  const loadAutoConfig = async () => {
+    const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
+    setAutoEnabled(Boolean(cfg.enabled));
+    setIntervalHours(Math.max(1, Number(cfg.interval_hours || 24)));
+    setAutoLastRun(String(cfg.last_run_at ?? ""));
+    if (Array.isArray(cfg.edition_ids) && cfg.edition_ids.length) {
+      setSelectedEditionIDs(cfg.edition_ids);
+    }
+  };
+
+  const loadCredentials = async () => {
+    const creds = await apiGet<CredentialsResponse>("/api/admin/tools/geoip/credentials");
+    setHasStoredCredentials(Boolean(creds.has_credentials));
+    if (String(creds.account_id ?? "").trim() !== "") {
+      setUsername(String(creds.account_id ?? ""));
+    }
+  };
+
   useEffect(() => {
     void (async () => {
       try {
-        const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
-        setAutoEnabled(Boolean(cfg.enabled));
-        setIntervalHours(Math.max(1, Number(cfg.interval_hours || 24)));
-        setAutoLastRun(String(cfg.last_run_at ?? ""));
-        setHasStoredCredentials(Boolean(cfg.has_credentials));
-        if (Array.isArray(cfg.edition_ids) && cfg.edition_ids.length) {
-          setSelectedEditionIDs(cfg.edition_ids);
-        }
+        await Promise.all([loadAutoConfig(), loadCredentials()]);
       } catch {
         // Keep defaults.
       }
@@ -113,7 +129,8 @@ export default function ToolsPage() {
   };
 
   const onDownloadNow = async () => {
-    if (!username.trim() || !password.trim() || selectedEditionIDs.length === 0) return;
+    if ((!username.trim() || !password.trim()) && !hasStoredCredentials) return;
+    if (selectedEditionIDs.length === 0) return;
     try {
       setBusy(true);
       setError("");
@@ -123,8 +140,7 @@ export default function ToolsPage() {
         edition_ids: selectedEditionIDs
       });
       setDownloadResult(resp);
-      const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
-      setAutoLastRun(String(cfg.last_run_at ?? ""));
+      await loadAutoConfig();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to download selected MMDB files");
     } finally {
@@ -153,11 +169,47 @@ export default function ToolsPage() {
         username: username.trim(),
         password: password.trim()
       });
-      const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
-      setAutoLastRun(String(cfg.last_run_at ?? ""));
-      setHasStoredCredentials(Boolean(cfg.has_credentials));
+      await Promise.all([loadAutoConfig(), loadCredentials()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save auto update settings");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSaveCredentials = async () => {
+    if (!username.trim() || !password.trim()) {
+      setError("Fill both Account ID and License Key.");
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/geoip/credentials", {
+        username: username.trim(),
+        password: password.trim()
+      });
+      setPassword("");
+      await loadCredentials();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save credentials");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDeleteCredentials = async () => {
+    const ok = window.confirm("Delete saved MaxMind credentials?");
+    if (!ok) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiDelete("/api/admin/tools/geoip/credentials");
+      setPassword("");
+      setAutoEnabled(false);
+      await loadCredentials();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete credentials");
     } finally {
       setBusy(false);
     }
@@ -193,6 +245,12 @@ export default function ToolsPage() {
             <button className="btn btn-primary" onClick={() => void onProbe()} disabled={busy || !username.trim() || !password.trim()}>
               {busy ? "Checking..." : "Login & List Databases"}
             </button>
+            <button className="btn btn-secondary" onClick={() => void onSaveCredentials()} disabled={busy || !username.trim() || !password.trim()}>
+              Save Credentials
+            </button>
+            <button className="btn btn-danger" onClick={() => void onDeleteCredentials()} disabled={busy || !hasStoredCredentials}>
+              Delete Credentials
+            </button>
           </div>
 
           <div className="inline-actions" style={{ marginTop: 10 }}>
@@ -227,7 +285,7 @@ export default function ToolsPage() {
                   <p className="muted-row">No downloadable MMDB editions available for this account.</p>
                 )}
                 <div className="inline-actions" style={{ marginTop: 10 }}>
-                  <button className="btn btn-primary" onClick={() => void onDownloadNow()} disabled={busy || selectedEditionIDs.length === 0}>
+                  <button className="btn btn-primary" onClick={() => void onDownloadNow()} disabled={busy || selectedEditionIDs.length === 0 || (!hasStoredCredentials && (!username.trim() || !password.trim()))}>
                     {busy ? "Downloading..." : "Download Now"}
                   </button>
                 </div>
