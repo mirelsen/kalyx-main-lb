@@ -1,12 +1,13 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
-import { apiPost } from "../lib/api";
+import { apiGet, apiPost } from "../lib/api";
 
 type GeoIPResult = {
   id: string;
   format: "mmdb" | "csv" | string;
   tier: "geolite" | "geoip2" | string;
+  filename?: string;
   url: string;
   available: boolean;
   http_status: number;
@@ -21,6 +22,27 @@ type GeoIPCatalogResponse = {
   docs?: Record<string, string>;
 };
 
+type DownloadResult = {
+  edition_id: string;
+  filename?: string;
+  path?: string;
+  status: "ok" | "error" | string;
+  error?: string;
+};
+
+type DownloadResponse = {
+  status: string;
+  results: DownloadResult[];
+};
+
+type AutoUpdateResponse = {
+  enabled: boolean;
+  interval_hours: number;
+  edition_ids: string[];
+  last_run_at?: string;
+  has_credentials?: boolean;
+};
+
 export default function ToolsPage() {
   const [activeTab, setActiveTab] = useState<"geoip">("geoip");
   const [username, setUsername] = useState("");
@@ -28,6 +50,29 @@ export default function ToolsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [payload, setPayload] = useState<GeoIPCatalogResponse | null>(null);
+  const [selectedEditionIDs, setSelectedEditionIDs] = useState<string[]>([]);
+  const [downloadResult, setDownloadResult] = useState<DownloadResponse | null>(null);
+  const [intervalHours, setIntervalHours] = useState(24);
+  const [autoEnabled, setAutoEnabled] = useState(false);
+  const [autoLastRun, setAutoLastRun] = useState("");
+  const [hasStoredCredentials, setHasStoredCredentials] = useState(false);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
+        setAutoEnabled(Boolean(cfg.enabled));
+        setIntervalHours(Math.max(1, Number(cfg.interval_hours || 24)));
+        setAutoLastRun(String(cfg.last_run_at ?? ""));
+        setHasStoredCredentials(Boolean(cfg.has_credentials));
+        if (Array.isArray(cfg.edition_ids) && cfg.edition_ids.length) {
+          setSelectedEditionIDs(cfg.edition_ids);
+        }
+      } catch {
+        // Keep defaults.
+      }
+    })();
+  }, []);
 
   const grouped = useMemo(() => {
     const rows = payload?.results ?? [];
@@ -36,6 +81,11 @@ export default function ToolsPage() {
       geoip2: rows.filter((x) => String(x.tier).toLowerCase() === "geoip2")
     };
   }, [payload]);
+
+  const mmdbAvailableRows = useMemo(
+    () => (payload?.results ?? []).filter((x) => String(x.format).toLowerCase() === "mmdb" && x.available),
+    [payload]
+  );
 
   const onProbe = async () => {
     if (!username.trim() || !password.trim()) return;
@@ -47,8 +97,67 @@ export default function ToolsPage() {
         password: password.trim()
       });
       setPayload(resp);
+      const autoSelected = (resp.results ?? [])
+        .filter((x) => String(x.format).toLowerCase() === "mmdb" && x.available)
+        .map((x) => x.id);
+      if (autoSelected.length) setSelectedEditionIDs(autoSelected);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to check MaxMind catalog");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleEdition = (id: string) => {
+    setSelectedEditionIDs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const onDownloadNow = async () => {
+    if (!username.trim() || !password.trim() || selectedEditionIDs.length === 0) return;
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<DownloadResponse>("/api/admin/tools/geoip/download", {
+        username: username.trim(),
+        password: password.trim(),
+        edition_ids: selectedEditionIDs
+      });
+      setDownloadResult(resp);
+      const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
+      setAutoLastRun(String(cfg.last_run_at ?? ""));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to download selected MMDB files");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSaveAutoUpdate = async () => {
+    if (selectedEditionIDs.length === 0) {
+      setError("Select at least one MMDB edition.");
+      return;
+    }
+    const canReuseStored = hasStoredCredentials && !username.trim() && !password.trim();
+    const hasNewCredentials = !!username.trim() && !!password.trim();
+    if (!canReuseStored && !hasNewCredentials) {
+      setError("Provide MaxMind credentials or keep stored credentials.");
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/geoip/auto-update", {
+        enabled: autoEnabled,
+        interval_hours: Math.max(1, Number(intervalHours || 1)),
+        edition_ids: selectedEditionIDs,
+        username: username.trim(),
+        password: password.trim()
+      });
+      const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
+      setAutoLastRun(String(cfg.last_run_at ?? ""));
+      setHasStoredCredentials(Boolean(cfg.has_credentials));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save auto update settings");
     } finally {
       setBusy(false);
     }
@@ -86,6 +195,11 @@ export default function ToolsPage() {
             </button>
           </div>
 
+          <div className="inline-actions" style={{ marginTop: 10 }}>
+            <span className="page-note">{`Stored credentials: ${hasStoredCredentials ? "yes" : "no"}`}</span>
+            {autoLastRun ? <span className="page-note">{`Last auto update: ${autoLastRun}`}</span> : null}
+          </div>
+
           {payload?.notes?.length ? (
             <ul style={{ marginTop: 12 }}>
               {payload.notes.map((n) => (
@@ -96,14 +210,89 @@ export default function ToolsPage() {
 
           {payload ? (
             <>
+              <div className="card" style={{ marginTop: 12 }}>
+                <h4 style={{ marginTop: 0 }}>MMDB files selection</h4>
+                {mmdbAvailableRows.length ? (
+                  <div className="inline-form">
+                    {mmdbAvailableRows.map((row) => (
+                      <label key={`sel-${row.id}`} className="field" style={{ minWidth: 260 }}>
+                        <span className="checkbox-row">
+                          <input type="checkbox" checked={selectedEditionIDs.includes(row.id)} onChange={() => toggleEdition(row.id)} />
+                          <span>{row.filename || `${row.id}.mmdb`}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="muted-row">No downloadable MMDB editions available for this account.</p>
+                )}
+                <div className="inline-actions" style={{ marginTop: 10 }}>
+                  <button className="btn btn-primary" onClick={() => void onDownloadNow()} disabled={busy || selectedEditionIDs.length === 0}>
+                    {busy ? "Downloading..." : "Download Now"}
+                  </button>
+                </div>
+                {downloadResult?.results?.length ? (
+                  <div className="table-wrap" style={{ marginTop: 10 }}>
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Edition</th>
+                          <th>File</th>
+                          <th>Status</th>
+                          <th>Path</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {downloadResult.results.map((row) => (
+                          <tr key={`dl-${row.edition_id}`}>
+                            <td>{row.edition_id}</td>
+                            <td>{row.filename || "-"}</td>
+                            <td>{row.status}</td>
+                            <td>
+                              <code>{row.path || row.error || "-"}</code>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="card" style={{ marginTop: 12 }}>
+                <h4 style={{ marginTop: 0 }}>Auto update timer (hours)</h4>
+                <div className="inline-form">
+                  <label className="field">
+                    <span className="checkbox-row">
+                      <input type="checkbox" checked={autoEnabled} onChange={(e) => setAutoEnabled(e.target.checked)} />
+                      Enable regular updates
+                    </span>
+                  </label>
+                  <label className="field">
+                    <span>Interval (hours)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={intervalHours}
+                      onChange={(e) => setIntervalHours(Math.max(1, Number(e.target.value || 1)))}
+                      style={{ width: 120 }}
+                    />
+                  </label>
+                  <button className="btn btn-secondary" onClick={() => void onSaveAutoUpdate()} disabled={busy || selectedEditionIDs.length === 0}>
+                    Save Auto Update
+                  </button>
+                </div>
+              </div>
+
               <div className="table-wrap" style={{ marginTop: 12 }}>
                 <table className="table">
                   <thead>
                     <tr>
-                      <th colSpan={5}>GeoLite (free)</th>
+                      <th colSpan={6}>GeoLite (free)</th>
                     </tr>
                     <tr>
                       <th>Edition</th>
+                      <th>File</th>
                       <th>Format</th>
                       <th>Available</th>
                       <th>HTTP</th>
@@ -115,6 +304,7 @@ export default function ToolsPage() {
                       grouped.geolite.map((row) => (
                         <tr key={`g-${row.id}`}>
                           <td>{row.id}</td>
+                          <td>{row.filename || "-"}</td>
                           <td>{row.format}</td>
                           <td>{row.available ? "Yes" : "No"}</td>
                           <td>{row.http_status || "-"}</td>
@@ -125,7 +315,7 @@ export default function ToolsPage() {
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={5} className="muted-row">
+                        <td colSpan={6} className="muted-row">
                           No GeoLite entries.
                         </td>
                       </tr>
@@ -138,10 +328,11 @@ export default function ToolsPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th colSpan={5}>GeoIP2 (paid)</th>
+                      <th colSpan={6}>GeoIP2 (paid)</th>
                     </tr>
                     <tr>
                       <th>Edition</th>
+                      <th>File</th>
                       <th>Format</th>
                       <th>Available</th>
                       <th>HTTP</th>
@@ -153,6 +344,7 @@ export default function ToolsPage() {
                       grouped.geoip2.map((row) => (
                         <tr key={`p-${row.id}`}>
                           <td>{row.id}</td>
+                          <td>{row.filename || "-"}</td>
                           <td>{row.format}</td>
                           <td>{row.available ? "Yes" : "No"}</td>
                           <td>{row.http_status || "-"}</td>
@@ -163,7 +355,7 @@ export default function ToolsPage() {
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={5} className="muted-row">
+                        <td colSpan={6} className="muted-row">
                           No GeoIP2 entries.
                         </td>
                       </tr>

@@ -1,18 +1,22 @@
 package api
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
 	"math"
 	"net"
 	"net/http"
 	neturl "net/url"
+	"path/filepath"
 	"os"
 	"os/exec"
 	"regexp"
@@ -40,6 +44,7 @@ type Server struct {
 	networkPrevTx   uint64
 	networkPrevAt   time.Time
 	dnsRotateMu     sync.Mutex
+	geoIPUpdateMu   sync.Mutex
 }
 
 type ProvisionJob struct {
@@ -79,6 +84,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
+	go s.runGeoIPUpdateScheduler()
 	return s
 }
 
@@ -118,6 +124,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/settings/command", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsCommand)))
 	s.mux.Handle("/api/admin/settings/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsApply)))
 	s.mux.Handle("/api/admin/tools/geoip/catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCatalog)))
+	s.mux.Handle("/api/admin/tools/geoip/download", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPDownload)))
+	s.mux.Handle("/api/admin/tools/geoip/auto-update", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPAutoUpdate)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
 	s.mux.Handle("/api/admin/dns-pool/ui-dns", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolUIDNS)))
@@ -1311,6 +1319,7 @@ func (s *Server) handleAdminToolsGeoIPCatalog(w http.ResponseWriter, r *http.Req
 		ID         string `json:"id"`
 		Format     string `json:"format"`
 		Tier       string `json:"tier"`
+		Filename   string `json:"filename,omitempty"`
 		URL        string `json:"url"`
 		Available  bool   `json:"available"`
 		HTTPStatus int    `json:"http_status"`
@@ -1346,6 +1355,9 @@ func (s *Server) handleAdminToolsGeoIPCatalog(w http.ResponseWriter, r *http.Req
 			Tier:       p.Tier,
 			URL:        url,
 			HTTPStatus: statusCode,
+		}
+		if strings.EqualFold(p.Format, "mmdb") {
+			item.Filename = fmt.Sprintf("%s.mmdb", p.ID)
 		}
 		if err != nil {
 			item.Error = err.Error()
@@ -1399,6 +1411,319 @@ func probeMaxMindDownload(ctx context.Context, url, accountID, licenseKey string
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode, nil
+}
+
+type geoIPAutoUpdateConfig struct {
+	Enabled       bool     `json:"enabled"`
+	IntervalHours int      `json:"interval_hours"`
+	AccountID     string   `json:"account_id"`
+	LicenseKey    string   `json:"license_key"`
+	EditionIDs    []string `json:"edition_ids"`
+	LastRunAt     string   `json:"last_run_at,omitempty"`
+}
+
+func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Username      string   `json:"username"`
+		Password      string   `json:"password"`
+		EditionIDs    []string `json:"edition_ids"`
+		SaveForAuto   bool     `json:"save_for_auto_update"`
+		EnableAuto    bool     `json:"enable_auto_update"`
+		IntervalHours int      `json:"interval_hours"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	accountID := strings.TrimSpace(req.Username)
+	licenseKey := strings.TrimSpace(req.Password)
+	if accountID == "" || licenseKey == "" {
+		http.Error(w, "username and password are required", http.StatusBadRequest)
+		return
+	}
+	editionIDs := sanitizeMMDBEditionIDs(req.EditionIDs)
+	if len(editionIDs) == 0 {
+		http.Error(w, "at least one mmdb edition is required", http.StatusBadRequest)
+		return
+	}
+
+	destDir := "/app/data/geoip"
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		http.Error(w, "failed to prepare geoip directory", http.StatusInternalServerError)
+		return
+	}
+
+	type dlResult struct {
+		EditionID string `json:"edition_id"`
+		Filename  string `json:"filename,omitempty"`
+		Path      string `json:"path,omitempty"`
+		Status    string `json:"status"`
+		Error     string `json:"error,omitempty"`
+	}
+	results := make([]dlResult, 0, len(editionIDs))
+	for _, editionID := range editionIDs {
+		path, err := downloadMaxMindMMDB(r.Context(), accountID, licenseKey, editionID, destDir)
+		item := dlResult{
+			EditionID: editionID,
+			Status:    "ok",
+		}
+		if err != nil {
+			item.Status = "error"
+			item.Error = err.Error()
+		} else {
+			item.Path = path
+			item.Filename = filepath.Base(path)
+		}
+		results = append(results, item)
+	}
+
+	if req.SaveForAuto {
+		cfg := geoIPAutoUpdateConfig{
+			Enabled:       req.EnableAuto,
+			IntervalHours: req.IntervalHours,
+			AccountID:     accountID,
+			LicenseKey:    licenseKey,
+			EditionIDs:    editionIDs,
+		}
+		if cfg.IntervalHours < 0 {
+			cfg.IntervalHours = 0
+		}
+		_ = s.saveGeoIPAutoUpdateConfig(r.Context(), cfg)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"results": results,
+	})
+}
+
+func (s *Server) handleAdminToolsGeoIPAutoUpdate(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		cfg, err := s.loadGeoIPAutoUpdateConfig(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load geoip auto-update config", http.StatusInternalServerError)
+			return
+		}
+		// Never expose raw credentials in API response.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":         cfg.Enabled,
+			"interval_hours":  cfg.IntervalHours,
+			"edition_ids":     cfg.EditionIDs,
+			"last_run_at":     cfg.LastRunAt,
+			"has_credentials": strings.TrimSpace(cfg.AccountID) != "" && strings.TrimSpace(cfg.LicenseKey) != "",
+		})
+	case http.MethodPost:
+		var req struct {
+			Enabled       bool     `json:"enabled"`
+			IntervalHours int      `json:"interval_hours"`
+			EditionIDs    []string `json:"edition_ids"`
+			Username      string   `json:"username"`
+			Password      string   `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		cfg, err := s.loadGeoIPAutoUpdateConfig(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load geoip auto-update config", http.StatusInternalServerError)
+			return
+		}
+		cfg.Enabled = req.Enabled
+		cfg.IntervalHours = req.IntervalHours
+		if cfg.IntervalHours < 0 {
+			cfg.IntervalHours = 0
+		}
+		if len(req.EditionIDs) > 0 {
+			cfg.EditionIDs = sanitizeMMDBEditionIDs(req.EditionIDs)
+		}
+		if v := strings.TrimSpace(req.Username); v != "" {
+			cfg.AccountID = v
+		}
+		if v := strings.TrimSpace(req.Password); v != "" {
+			cfg.LicenseKey = v
+		}
+		if err := s.saveGeoIPAutoUpdateConfig(r.Context(), cfg); err != nil {
+			http.Error(w, "failed to save geoip auto-update config", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":         "ok",
+			"enabled":        cfg.Enabled,
+			"interval_hours": cfg.IntervalHours,
+			"edition_ids":    cfg.EditionIDs,
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) runGeoIPUpdateScheduler() {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.runGeoIPUpdateSchedulerPass(context.Background())
+	}
+}
+
+func (s *Server) runGeoIPUpdateSchedulerPass(ctx context.Context) {
+	s.geoIPUpdateMu.Lock()
+	defer s.geoIPUpdateMu.Unlock()
+
+	cfg, err := s.loadGeoIPAutoUpdateConfig(ctx)
+	if err != nil {
+		return
+	}
+	if !cfg.Enabled || cfg.IntervalHours <= 0 {
+		return
+	}
+	if strings.TrimSpace(cfg.AccountID) == "" || strings.TrimSpace(cfg.LicenseKey) == "" || len(cfg.EditionIDs) == 0 {
+		return
+	}
+	now := time.Now().UTC()
+	if t, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(cfg.LastRunAt)); parseErr == nil {
+		if now.Sub(t.UTC()) < (time.Duration(cfg.IntervalHours) * time.Hour) {
+			return
+		}
+	}
+
+	destDir := "/app/data/geoip"
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return
+	}
+	for _, editionID := range sanitizeMMDBEditionIDs(cfg.EditionIDs) {
+		_, _ = downloadMaxMindMMDB(ctx, cfg.AccountID, cfg.LicenseKey, editionID, destDir)
+	}
+	cfg.LastRunAt = now.Format(time.RFC3339)
+	_ = s.saveGeoIPAutoUpdateConfig(ctx, cfg)
+}
+
+func (s *Server) loadGeoIPAutoUpdateConfig(ctx context.Context) (geoIPAutoUpdateConfig, error) {
+	raw, err := s.repo.GetRuntimeSecret(ctx, "geoip_auto_update_config")
+	if err != nil {
+		return geoIPAutoUpdateConfig{}, err
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return geoIPAutoUpdateConfig{}, nil
+	}
+	var cfg geoIPAutoUpdateConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return geoIPAutoUpdateConfig{}, nil
+	}
+	cfg.EditionIDs = sanitizeMMDBEditionIDs(cfg.EditionIDs)
+	return cfg, nil
+}
+
+func (s *Server) saveGeoIPAutoUpdateConfig(ctx context.Context, cfg geoIPAutoUpdateConfig) error {
+	cfg.EditionIDs = sanitizeMMDBEditionIDs(cfg.EditionIDs)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, "geoip_auto_update_config", string(raw))
+}
+
+func sanitizeMMDBEditionIDs(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		id := strings.TrimSpace(v)
+		if id == "" {
+			continue
+		}
+		if strings.HasSuffix(strings.ToUpper(id), "-CSV") {
+			continue // we only allow MMDB editions for auto-download in this phase
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func downloadMaxMindMMDB(ctx context.Context, accountID, licenseKey, editionID, destDir string) (string, error) {
+	url := maxMindDownloadURL(editionID, "mmdb")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.SetBasicAuth(accountID, licenseKey)
+	client := &http.Client{Timeout: 2 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("download failed: http %d", resp.StatusCode)
+	}
+
+	gz, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if hdr == nil || hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if !strings.HasSuffix(strings.ToLower(hdr.Name), ".mmdb") {
+			continue
+		}
+		filename := filepath.Base(hdr.Name)
+		if strings.TrimSpace(filename) == "" || filename == "." || filename == "/" {
+			filename = fmt.Sprintf("%s.mmdb", editionID)
+		}
+		finalPath := filepath.Join(destDir, filename)
+		tmpPath := finalPath + ".tmp"
+		f, err := os.Create(tmpPath)
+		if err != nil {
+			return "", err
+		}
+		if _, err := io.Copy(f, tr); err != nil {
+			f.Close()
+			_ = os.Remove(tmpPath)
+			return "", err
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", err
+		}
+		if err := os.Rename(tmpPath, finalPath); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", err
+		}
+		return finalPath, nil
+	}
+	return "", fmt.Errorf("mmdb file not found in archive")
 }
 
 func (s *Server) handleAdminIPPool(w http.ResponseWriter, r *http.Request) {
