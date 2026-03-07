@@ -1427,6 +1427,7 @@ func probeMaxMindDownload(ctx context.Context, url, accountID, licenseKey string
 
 type geoIPAutoUpdateConfig struct {
 	Enabled       bool     `json:"enabled"`
+	RunHour       int      `json:"run_hour"`
 	IntervalHours int      `json:"interval_hours"`
 	AccountID     string   `json:"account_id"`
 	LicenseKey    string   `json:"license_key"`
@@ -1452,6 +1453,7 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 		SaveForAuto   bool     `json:"save_for_auto_update"`
 		EnableAuto    bool     `json:"enable_auto_update"`
 		IntervalHours int      `json:"interval_hours"`
+		RunHour       int      `json:"run_hour"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -1513,6 +1515,7 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 	if req.SaveForAuto {
 		cfg := geoIPAutoUpdateConfig{
 			Enabled:       req.EnableAuto,
+			RunHour:       clampRunHour(req.RunHour),
 			IntervalHours: req.IntervalHours,
 			AccountID:     accountID,
 			LicenseKey:    licenseKey,
@@ -1546,6 +1549,7 @@ func (s *Server) handleAdminToolsGeoIPAutoUpdate(w http.ResponseWriter, r *http.
 		// Never expose raw credentials in API response.
 		writeJSON(w, http.StatusOK, map[string]any{
 			"enabled":         cfg.Enabled,
+			"run_hour":        cfg.RunHour,
 			"interval_hours":  cfg.IntervalHours,
 			"edition_ids":     cfg.EditionIDs,
 			"last_run_at":     cfg.LastRunAt,
@@ -1554,6 +1558,7 @@ func (s *Server) handleAdminToolsGeoIPAutoUpdate(w http.ResponseWriter, r *http.
 	case http.MethodPost:
 		var req struct {
 			Enabled       bool     `json:"enabled"`
+			RunHour       int      `json:"run_hour"`
 			IntervalHours int      `json:"interval_hours"`
 			EditionIDs    []string `json:"edition_ids"`
 			Username      string   `json:"username"`
@@ -1569,6 +1574,7 @@ func (s *Server) handleAdminToolsGeoIPAutoUpdate(w http.ResponseWriter, r *http.
 			return
 		}
 		cfg.Enabled = req.Enabled
+		cfg.RunHour = clampRunHour(req.RunHour)
 		cfg.IntervalHours = req.IntervalHours
 		if cfg.IntervalHours < 0 {
 			cfg.IntervalHours = 0
@@ -1589,6 +1595,7 @@ func (s *Server) handleAdminToolsGeoIPAutoUpdate(w http.ResponseWriter, r *http.
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":         "ok",
 			"enabled":        cfg.Enabled,
+			"run_hour":       cfg.RunHour,
 			"interval_hours": cfg.IntervalHours,
 			"edition_ids":    cfg.EditionIDs,
 		})
@@ -1684,16 +1691,23 @@ func (s *Server) runGeoIPUpdateSchedulerPass(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	if !cfg.Enabled || cfg.IntervalHours <= 0 {
+	if !cfg.Enabled {
 		return
 	}
 	if strings.TrimSpace(cfg.AccountID) == "" || strings.TrimSpace(cfg.LicenseKey) == "" || len(cfg.EditionIDs) == 0 {
 		return
 	}
-	now := time.Now().UTC()
+	now := time.Now()
+	runHour := clampRunHour(cfg.RunHour)
+	if now.Hour() != runHour {
+		return
+	}
 	if t, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(cfg.LastRunAt)); parseErr == nil {
-		if now.Sub(t.UTC()) < (time.Duration(cfg.IntervalHours) * time.Hour) {
-			return
+		local := t.In(now.Location())
+		y1, m1, d1 := now.Date()
+		y2, m2, d2 := local.Date()
+		if y1 == y2 && m1 == m2 && d1 == d2 {
+			return // already ran today
 		}
 	}
 
@@ -1704,7 +1718,7 @@ func (s *Server) runGeoIPUpdateSchedulerPass(ctx context.Context) {
 	for _, editionID := range sanitizeMMDBEditionIDs(cfg.EditionIDs) {
 		_, _ = downloadMaxMindMMDB(ctx, cfg.AccountID, cfg.LicenseKey, editionID, destDir)
 	}
-	cfg.LastRunAt = now.Format(time.RFC3339)
+	cfg.LastRunAt = now.UTC().Format(time.RFC3339)
 	_ = s.saveGeoIPAutoUpdateConfig(ctx, cfg)
 }
 
@@ -1720,6 +1734,14 @@ func (s *Server) loadGeoIPAutoUpdateConfig(ctx context.Context) (geoIPAutoUpdate
 	var cfg geoIPAutoUpdateConfig
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		return geoIPAutoUpdateConfig{}, nil
+	}
+	if cfg.RunHour < 0 || cfg.RunHour > 23 {
+		// Backward compatibility with older interval-only config.
+		if cfg.IntervalHours > 0 {
+			cfg.RunHour = 3
+		} else {
+			cfg.RunHour = 0
+		}
 	}
 	cfg.EditionIDs = sanitizeMMDBEditionIDs(cfg.EditionIDs)
 	return cfg, nil
@@ -1753,6 +1775,16 @@ func sanitizeMMDBEditionIDs(in []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func clampRunHour(v int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > 23 {
+		return 23
+	}
+	return v
 }
 
 func downloadMaxMindMMDB(ctx context.Context, accountID, licenseKey, editionID, destDir string) (string, error) {

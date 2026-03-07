@@ -37,6 +37,7 @@ type DownloadResponse = {
 
 type AutoUpdateResponse = {
   enabled: boolean;
+  run_hour?: number;
   interval_hours: number;
   edition_ids: string[];
   last_run_at?: string;
@@ -57,7 +58,7 @@ export default function ToolsPage() {
   const [payload, setPayload] = useState<GeoIPCatalogResponse | null>(null);
   const [selectedEditionIDs, setSelectedEditionIDs] = useState<string[]>([]);
   const [downloadResult, setDownloadResult] = useState<DownloadResponse | null>(null);
-  const [intervalHours, setIntervalHours] = useState(24);
+  const [runHour, setRunHour] = useState(3);
   const [autoEnabled, setAutoEnabled] = useState(false);
   const [autoLastRun, setAutoLastRun] = useState("");
   const [hasStoredCredentials, setHasStoredCredentials] = useState(false);
@@ -66,7 +67,8 @@ export default function ToolsPage() {
   const loadAutoConfig = async () => {
     const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
     setAutoEnabled(Boolean(cfg.enabled));
-    setIntervalHours(Math.max(1, Number(cfg.interval_hours || 24)));
+    const hour = Number(cfg.run_hour ?? 3);
+    setRunHour(Math.min(23, Math.max(0, Number.isFinite(hour) ? hour : 3)));
     setAutoLastRun(String(cfg.last_run_at ?? ""));
     if (Array.isArray(cfg.edition_ids) && cfg.edition_ids.length) {
       setSelectedEditionIDs(cfg.edition_ids);
@@ -178,7 +180,7 @@ export default function ToolsPage() {
       setError("");
       await apiPost("/api/admin/tools/geoip/auto-update", {
         enabled: autoEnabled,
-        interval_hours: Math.max(1, Number(intervalHours || 1)),
+        run_hour: Math.min(23, Math.max(0, Number(runHour || 0))),
         edition_ids: selectedEditionIDs,
         username: username.trim(),
         password: password.trim()
@@ -337,7 +339,7 @@ export default function ToolsPage() {
               </div>
 
               <div className="card" style={{ marginTop: 12 }}>
-                <h4 style={{ marginTop: 0 }}>Auto update timer (hours)</h4>
+                <h4 style={{ marginTop: 0 }}>Auto update schedule (daily)</h4>
                 <div className="inline-form">
                   <label className="field">
                     <span className="checkbox-row">
@@ -346,12 +348,13 @@ export default function ToolsPage() {
                     </span>
                   </label>
                   <label className="field">
-                    <span>Interval (hours)</span>
+                    <span>Run hour (0-23)</span>
                     <input
                       type="number"
-                      min={1}
-                      value={intervalHours}
-                      onChange={(e) => setIntervalHours(Math.max(1, Number(e.target.value || 1)))}
+                      min={0}
+                      max={23}
+                      value={runHour}
+                      onChange={(e) => setRunHour(Math.min(23, Math.max(0, Number(e.target.value || 0))))}
                       style={{ width: 120 }}
                     />
                   </label>
