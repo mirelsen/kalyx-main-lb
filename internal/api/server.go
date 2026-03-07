@@ -254,7 +254,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.validateInternalToken(r) {
+	if !s.validateRotateToken(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -1096,6 +1096,7 @@ type SystemIPDiscoveryItem struct {
 	IPs      []string `json:"ips"`
 	IPSources map[string]string `json:"ip_sources,omitempty"`
 	UIDomain string `json:"ui_domain,omitempty"`
+	UIPort   string `json:"ui_port,omitempty"`
 	Error    string   `json:"error,omitempty"`
 }
 
@@ -1124,6 +1125,7 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 		IPs:      ensureStringSlice(mainIPs),
 		IPSources: mainSources,
 		UIDomain: mainDomain,
+		UIPort:   strings.TrimSpace(mainCfg.UIPort),
 	}
 	if mainErr != nil {
 		mainItem.Error = mainErr.Error()
@@ -1769,6 +1771,7 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 			IPs:      ensureStringSlice(ips),
 			IPSources: ipSources,
 			UIDomain: mainDomain,
+			UIPort:   strings.TrimSpace(mainCfg.UIPort),
 		}
 		if err != nil {
 			item.Error = err.Error()
@@ -1789,6 +1792,7 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 			IPs:      ensureStringSlice(mainIPs),
 			IPSources: mainSources,
 			UIDomain: mainDomain,
+			UIPort:   strings.TrimSpace(mainCfg.UIPort),
 		}
 		if mainErr != nil {
 			mainItem.Error = mainErr.Error()
@@ -2763,6 +2767,16 @@ func (s *Server) validateInternalToken(r *http.Request) bool {
 		return false
 	}
 	return token != "" && token == s.cfg.InternalAPIToken
+}
+
+func (s *Server) validateRotateToken(r *http.Request) bool {
+	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	rotateToken := strings.TrimSpace(s.cfg.RotateAPIToken)
+	if rotateToken != "" {
+		return token != "" && token == rotateToken
+	}
+	// Backward compatibility fallback.
+	return s.validateInternalToken(r)
 }
 
 func (s *Server) buildPlaybackURL(line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {

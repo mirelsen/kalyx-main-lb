@@ -16,6 +16,7 @@ type Config struct {
 	AdminUser              string
 	AdminPass              string
 	InternalAPIToken       string
+	RotateAPIToken         string
 	LBNodeName             string
 	LBPublicIP             string
 	LBID                   string
@@ -55,6 +56,7 @@ func Load() Config {
 		AdminUser:              getEnv("ADMIN_USERNAME", ""),
 		AdminPass:              getEnv("ADMIN_PASSWORD", ""),
 		InternalAPIToken:       getEnv("INTERNAL_API_TOKEN", ""),
+		RotateAPIToken:         getEnv("ROTATE_API_TOKEN", ""),
 		LBNodeName:             getEnv("LB_NODE_NAME", "lb-1"),
 		LBPublicIP:             getEnv("LB_PUBLIC_IP", "127.0.0.1"),
 		LBID:                   getEnv("LB_ID", ""),

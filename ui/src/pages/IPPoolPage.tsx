@@ -21,6 +21,7 @@ type SystemIPDiscoveryItem = {
   ips?: string[] | null;
   ip_sources?: Record<string, string> | null;
   ui_domain?: string;
+  ui_port?: string;
   error?: string;
 };
 
@@ -138,6 +139,13 @@ export default function IPPoolPage() {
     return familyList[0] ?? "-";
   }, [mainDiscovery, activeFamily]);
 
+  const rotateBaseURL = useMemo(() => {
+    const host = String(mainDiscovery?.ui_domain ?? "").trim();
+    const port = String(mainDiscovery?.ui_port ?? "").trim() || "8443";
+    if (!host) return "https://<MAIN_DOMAIN>:8443/api/internal/ip-pool/rotate";
+    return `https://${host}:${port}/api/internal/ip-pool/rotate`;
+  }, [mainDiscovery]);
+
   const onSetState = async (entry: Entry, nextState: "ACTIVE" | "DISABLED") => {
     try {
       setBusy(true);
@@ -151,7 +159,7 @@ export default function IPPoolPage() {
   };
 
   const buildRotateCommand = (node: string) =>
-    `curl -sS -X POST "http://127.0.0.1:8080/api/internal/ip-pool/rotate" -H "Authorization: Bearer $INTERNAL_API_TOKEN" -H "Content-Type: application/json" -d '{"node":"${node}","family":"${activeFamily}"}'`;
+    `wget -qO- --header="Authorization: Bearer $KALYX_ROTATE_TOKEN" --header="Content-Type: application/json" --post-data='{"node":"${node}","family":"${activeFamily}"}' "${rotateBaseURL}"`;
 
   const onDeleteEntry = async (entry: Entry) => {
     const ok = window.confirm(`Sterg IP-ul ${entry.ip} din pool?`);
