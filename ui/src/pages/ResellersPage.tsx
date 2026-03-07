@@ -56,6 +56,7 @@ export default function ResellersPage() {
   const [creditBalance, setCreditBalance] = useState(0);
   const [creditLedger, setCreditLedger] = useState<CreditLedgerItem[]>([]);
   const [creditUserID, setCreditUserID] = useState(0);
+  const [addCreditsAmount, setAddCreditsAmount] = useState(0);
   const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
   const [settings, setSettings] = useState<ResellerSettings | null>(null);
   const [settingsCredits, setSettingsCredits] = useState(0);
@@ -86,6 +87,11 @@ export default function ResellersPage() {
   };
 
   const loadCredits = async () => {
+    if (role === "ADMIN" && creditUserID <= 0) {
+      setCreditBalance(0);
+      setCreditLedger([]);
+      return;
+    }
     const path = role === "ADMIN" && creditUserID > 0 ? `/api/admin/credits?user_id=${creditUserID}` : "/api/admin/credits";
     const resp = await apiGet<{ balance: number; ledger: CreditLedgerItem[] }>(path);
     setCreditBalance(Number(resp.balance ?? 0));
@@ -102,6 +108,11 @@ export default function ResellersPage() {
     void loadCredits();
   }, []);
 
+  useEffect(() => {
+    if (role === "ADMIN" && creditUserID <= 0) return;
+    void loadCredits();
+  }, [creditUserID, role]);
+
   const orderedPackages = useMemo(() => packageCredits, [packageCredits]);
   const settingsTargets = useMemo(() => {
     const out: ManagedUser[] = [];
@@ -112,6 +123,13 @@ export default function ResellersPage() {
     }
     return out.sort((a, b) => a.username.localeCompare(b.username));
   }, [role, resellers, subresellers]);
+
+  useEffect(() => {
+    if (role !== "ADMIN") return;
+    if (creditUserID > 0) return;
+    if (settingsTargets.length <= 0) return;
+    setCreditUserID(settingsTargets[0].id);
+  }, [role, creditUserID, settingsTargets]);
 
   const buildSettingsSnapshot = (nextSettings: ResellerSettings | null, nextLinePrice: number, nextOverrides: Record<string, string>) => JSON.stringify({
     settings: nextSettings ? {
@@ -178,6 +196,24 @@ export default function ResellersPage() {
       await loadCredits();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete user");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onAddCredits = async () => {
+    if (role !== "ADMIN" || creditUserID <= 0 || addCreditsAmount <= 0) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/credits", { user_id: creditUserID, amount: addCreditsAmount });
+      setAddCreditsAmount(0);
+      await loadCredits();
+      if (editingUser && editingUser.id === creditUserID) {
+        setSettingsCredits((old) => old + addCreditsAmount);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add credits");
     } finally {
       setBusy(false);
     }
@@ -437,9 +473,19 @@ export default function ResellersPage() {
                 ))}
               </select>
             </label>
-            <button className="btn btn-secondary" onClick={() => void loadCredits()} disabled={busy}>Refresh Balance</button>
             <span className="page-note">{`Balance: ${creditBalance.toFixed(2)}`}</span>
           </div>
+          {role === "ADMIN" ? (
+            <div className="inline-form" style={{ marginTop: 12 }}>
+              <label className="field">
+                <span>Add Credits</span>
+                <input type="number" min={0} step="0.01" value={addCreditsAmount} onChange={(e) => setAddCreditsAmount(Number(e.target.value))} />
+              </label>
+              <button className="btn btn-primary" onClick={() => void onAddCredits()} disabled={busy || creditUserID <= 0 || addCreditsAmount <= 0}>
+                Add Credits
+              </button>
+            </div>
+          ) : null}
           <div className="inline-form" style={{ marginTop: 12 }}>
             <span className="page-note">{`Owner: ${settingsTargets.find((it) => it.id === creditUserID)?.owner_username_cache || "-"}`}</span>
             <button className="btn btn-primary" onClick={() => void onOpenSettingsFromCredits()} disabled={busy || creditUserID <= 0}>
