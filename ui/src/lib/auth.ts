@@ -1,4 +1,4 @@
-export type Role = "ADMIN" | "RESELLER" | "SUBRESELLER";
+export type Role = "ADMIN" | "RESELLER" | "SUBRESELLER" | "CLIENT";
 
 export type Session = {
   authorization: string;

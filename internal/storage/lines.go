@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"kalyx/internal/security"
@@ -16,10 +18,17 @@ import (
 type Line struct {
 	ID              int64      `json:"id"`
 	OwnerResellerID int64      `json:"owner_reseller_id"`
+	ClientUserID    *int64     `json:"client_user_id,omitempty"`
 	Username        string     `json:"username"`
 	Status          string     `json:"status"`
 	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
 	MaxConnections  int        `json:"max_connections"`
+	FirstIP         string     `json:"first_ip,omitempty"`
+	FirstCountry    string     `json:"first_country,omitempty"`
+	FirstASN        *int64     `json:"first_asn,omitempty"`
+	AllowedASN      []int64    `json:"allowed_asn,omitempty"`
+	LastLoginAt     *time.Time `json:"last_login_at,omitempty"`
+	LastChannel     string     `json:"last_channel,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
@@ -75,7 +84,9 @@ FROM lines
 
 func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64) ([]Line, error) {
 	query := `
-SELECT id, owner_reseller_id, username, status, expires_at, max_connections, created_at, updated_at
+SELECT id, owner_reseller_id, client_user_id, username, status, expires_at, max_connections,
+       first_ip::text, first_country, first_asn, allowed_asn, last_login_at, last_channel,
+       created_at, updated_at
 FROM lines
 `
 	args := []any{}
@@ -95,13 +106,27 @@ FROM lines
 	for rows.Next() {
 		var ln Line
 		var expiresAt sql.NullTime
+		var clientUserID sql.NullInt64
+		var firstIP sql.NullString
+		var firstCountry sql.NullString
+		var firstASN sql.NullInt64
+		var allowedASNRaw []byte
+		var lastLoginAt sql.NullTime
+		var lastChannel sql.NullString
 		if err := rows.Scan(
 			&ln.ID,
 			&ln.OwnerResellerID,
+			&clientUserID,
 			&ln.Username,
 			&ln.Status,
 			&expiresAt,
 			&ln.MaxConnections,
+			&firstIP,
+			&firstCountry,
+			&firstASN,
+			&allowedASNRaw,
+			&lastLoginAt,
+			&lastChannel,
 			&ln.CreatedAt,
 			&ln.UpdatedAt,
 		); err != nil {
@@ -110,6 +135,30 @@ FROM lines
 		if expiresAt.Valid {
 			t := expiresAt.Time
 			ln.ExpiresAt = &t
+		}
+		if clientUserID.Valid {
+			v := clientUserID.Int64
+			ln.ClientUserID = &v
+		}
+		if firstIP.Valid {
+			ln.FirstIP = firstIP.String
+		}
+		if firstCountry.Valid {
+			ln.FirstCountry = firstCountry.String
+		}
+		if firstASN.Valid {
+			v := firstASN.Int64
+			ln.FirstASN = &v
+		}
+		if len(allowedASNRaw) > 0 {
+			_ = json.Unmarshal(allowedASNRaw, &ln.AllowedASN)
+		}
+		if lastLoginAt.Valid {
+			t := lastLoginAt.Time
+			ln.LastLoginAt = &t
+		}
+		if lastChannel.Valid {
+			ln.LastChannel = lastChannel.String
 		}
 		out = append(out, ln)
 	}
@@ -277,12 +326,20 @@ VALUES ($1, $2, $3, $4, NULLIF($5, '')::inet, $6, $7::jsonb)
 	return err
 }
 
-func (r *Repository) ValidateLineCredentials(ctx context.Context, username, password string) (Line, error) {
+func (r *Repository) ValidateLineCredentials(ctx context.Context, username, password, loginIP, loginCountry, lastChannel string, loginASN int64) (Line, error) {
 	var line Line
 	var pwHash string
 	var expiresAt sql.NullTime
+	var firstIP sql.NullString
+	var firstCountry sql.NullString
+	var firstASN sql.NullInt64
+	var allowedASNRaw []byte
+	var lastLoginAt sql.NullTime
+	var lastSeenChannel sql.NullString
 	err := r.db.QueryRowContext(ctx, `
-SELECT id, owner_reseller_id, username, password_hash, status, expires_at, max_connections, created_at, updated_at
+SELECT id, owner_reseller_id, username, password_hash, status, expires_at, max_connections,
+       first_ip::text, first_country, first_asn, allowed_asn, last_login_at, last_channel,
+       created_at, updated_at
 FROM lines
 WHERE username = $1
 `, username).Scan(
@@ -293,6 +350,12 @@ WHERE username = $1
 		&line.Status,
 		&expiresAt,
 		&line.MaxConnections,
+		&firstIP,
+		&firstCountry,
+		&firstASN,
+		&allowedASNRaw,
+		&lastLoginAt,
+		&lastSeenChannel,
 		&line.CreatedAt,
 		&line.UpdatedAt,
 	)
@@ -302,6 +365,26 @@ WHERE username = $1
 	if expiresAt.Valid {
 		t := expiresAt.Time
 		line.ExpiresAt = &t
+	}
+	if firstIP.Valid {
+		line.FirstIP = firstIP.String
+	}
+	if firstCountry.Valid {
+		line.FirstCountry = firstCountry.String
+	}
+	if firstASN.Valid {
+		v := firstASN.Int64
+		line.FirstASN = &v
+	}
+	if len(allowedASNRaw) > 0 {
+		_ = json.Unmarshal(allowedASNRaw, &line.AllowedASN)
+	}
+	if lastLoginAt.Valid {
+		t := lastLoginAt.Time
+		line.LastLoginAt = &t
+	}
+	if lastSeenChannel.Valid {
+		line.LastChannel = lastSeenChannel.String
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(pwHash), []byte(password)); err != nil {
@@ -313,16 +396,27 @@ WHERE username = $1
 	if line.ExpiresAt != nil && time.Now().After(*line.ExpiresAt) {
 		return Line{}, fmt.Errorf("line expired")
 	}
+	if err := r.ApplyLineLoginMetadata(ctx, line.ID, loginIP, loginCountry, loginASN, lastChannel); err != nil {
+		return Line{}, err
+	}
 	return line, nil
 }
 
-func (r *Repository) ValidatePlaylistKey(ctx context.Context, plainKey string) (Line, error) {
+func (r *Repository) ValidatePlaylistKey(ctx context.Context, plainKey, loginIP, loginCountry, lastChannel string, loginASN int64) (Line, error) {
 	keyHash := security.SHA256Hex(plainKey)
 
 	var line Line
 	var expiresAt sql.NullTime
+	var firstIP sql.NullString
+	var firstCountry sql.NullString
+	var firstASN sql.NullInt64
+	var allowedASNRaw []byte
+	var lastLoginAt sql.NullTime
+	var lastSeenChannel sql.NullString
 	err := r.db.QueryRowContext(ctx, `
-SELECT l.id, l.owner_reseller_id, l.username, l.status, l.expires_at, l.max_connections, l.created_at, l.updated_at
+SELECT l.id, l.owner_reseller_id, l.username, l.status, l.expires_at, l.max_connections,
+       l.first_ip::text, l.first_country, l.first_asn, l.allowed_asn, l.last_login_at, l.last_channel,
+       l.created_at, l.updated_at
 FROM playlist_keys pk
 JOIN lines l ON l.id = pk.line_id
 WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
@@ -333,6 +427,12 @@ WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
 		&line.Status,
 		&expiresAt,
 		&line.MaxConnections,
+		&firstIP,
+		&firstCountry,
+		&firstASN,
+		&allowedASNRaw,
+		&lastLoginAt,
+		&lastSeenChannel,
 		&line.CreatedAt,
 		&line.UpdatedAt,
 	)
@@ -342,6 +442,26 @@ WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
 	if expiresAt.Valid {
 		t := expiresAt.Time
 		line.ExpiresAt = &t
+	}
+	if firstIP.Valid {
+		line.FirstIP = firstIP.String
+	}
+	if firstCountry.Valid {
+		line.FirstCountry = firstCountry.String
+	}
+	if firstASN.Valid {
+		v := firstASN.Int64
+		line.FirstASN = &v
+	}
+	if len(allowedASNRaw) > 0 {
+		_ = json.Unmarshal(allowedASNRaw, &line.AllowedASN)
+	}
+	if lastLoginAt.Valid {
+		t := lastLoginAt.Time
+		line.LastLoginAt = &t
+	}
+	if lastSeenChannel.Valid {
+		line.LastChannel = lastSeenChannel.String
 	}
 	if line.Status != "ACTIVE" {
 		return Line{}, fmt.Errorf("line not active")
@@ -355,8 +475,96 @@ UPDATE playlist_keys
 SET last_seen_at = NOW()
 WHERE key_hash = $1
 `, keyHash)
+	if err := r.ApplyLineLoginMetadata(ctx, line.ID, loginIP, loginCountry, loginASN, lastChannel); err != nil {
+		return Line{}, err
+	}
 
 	return line, nil
+}
+
+func (r *Repository) ApplyLineLoginMetadata(ctx context.Context, lineID int64, loginIP, loginCountry string, loginASN int64, lastChannel string) error {
+	if lineID <= 0 {
+		return nil
+	}
+	loginIP = strings.TrimSpace(loginIP)
+	loginCountry = strings.TrimSpace(strings.ToUpper(loginCountry))
+	lastChannel = strings.TrimSpace(lastChannel)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		firstASN     sql.NullInt64
+		allowedASNRaw []byte
+	)
+	if err := tx.QueryRowContext(ctx, `
+SELECT first_asn, allowed_asn
+FROM lines
+WHERE id = $1
+FOR UPDATE
+`, lineID).Scan(&firstASN, &allowedASNRaw); err != nil {
+		return err
+	}
+	allowed := []int64{}
+	if len(allowedASNRaw) > 0 {
+		_ = json.Unmarshal(allowedASNRaw, &allowed)
+	}
+	if firstASN.Valid && loginASN > 0 && firstASN.Int64 != loginASN {
+		allowedMap := map[int64]bool{}
+		for _, asn := range allowed {
+			allowedMap[asn] = true
+		}
+		if !allowedMap[loginASN] {
+			_ = r.InsertAuditEvent(ctx, nil, "LINE_ASN_BLOCK", "line", fmt.Sprintf("%d", lineID), loginIP, "", map[string]any{
+				"line_id":    lineID,
+				"first_asn":  firstASN.Int64,
+				"login_asn":  loginASN,
+				"allowed_asn": allowed,
+			})
+			return fmt.Errorf("asn locked")
+		}
+	}
+	isFirstASNBind := !firstASN.Valid && loginASN > 0
+
+	_, err = tx.ExecContext(ctx, `
+UPDATE lines
+SET
+    first_ip = COALESCE(first_ip, NULLIF($2, '')::inet),
+    first_country = COALESCE(first_country, NULLIF($3, '')),
+    first_asn = CASE WHEN first_asn IS NULL AND $4 > 0 THEN $4 ELSE first_asn END,
+    last_login_at = NOW(),
+    last_channel = CASE WHEN NULLIF($5, '') IS NULL THEN last_channel ELSE $5 END,
+    updated_at = NOW()
+WHERE id = $1
+`, lineID, loginIP, loginCountry, loginASN, lastChannel)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if isFirstASNBind {
+		_ = r.InsertAuditEvent(ctx, nil, "LINE_FIRST_ASN_BIND", "line", fmt.Sprintf("%d", lineID), loginIP, "", map[string]any{
+			"line_id": lineID,
+			"asn":     loginASN,
+			"country": loginCountry,
+		})
+	}
+	return nil
+}
+
+func (r *Repository) LinkLineClientUser(ctx context.Context, lineID, clientUserID int64) error {
+	if lineID <= 0 || clientUserID <= 0 {
+		return fmt.Errorf("invalid line/client user id")
+	}
+	_, err := r.db.ExecContext(ctx, `
+UPDATE lines
+SET client_user_id = $2, updated_at = NOW()
+WHERE id = $1
+`, lineID, clientUserID)
+	return err
 }
 
 func randomURLSafeToken(size int) (string, error) {

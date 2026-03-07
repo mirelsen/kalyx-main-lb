@@ -30,6 +30,8 @@ import (
 	"kalyx/internal/config"
 	"kalyx/internal/security"
 	"kalyx/internal/storage"
+
+	"github.com/oschwald/geoip2-golang"
 )
 
 type Server struct {
@@ -62,6 +64,7 @@ const (
 	RoleAdmin       Role = "ADMIN"
 	RoleReseller    Role = "RESELLER"
 	RoleSubreseller Role = "SUBRESELLER"
+	RoleClient      Role = "CLIENT"
 )
 
 type RequestUser struct {
@@ -139,6 +142,9 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/ip-pool/rotate-token", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolRotateToken)))
 	s.mux.Handle("/api/admin/ip-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPool)))
 	s.mux.Handle("/api/admin/ip-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolByID)))
+	s.mux.Handle("/api/admin/credits", s.authMiddleware(http.HandlerFunc(s.handleAdminCredits)))
+	s.mux.Handle("/api/admin/credits/transfer", s.authMiddleware(http.HandlerFunc(s.handleAdminCreditsTransfer)))
+	s.mux.Handle("/api/admin/line-pricing", s.authMiddleware(http.HandlerFunc(s.handleAdminLinePricing)))
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -166,7 +172,9 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing username/password"})
 		return
 	}
-	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password)
+	ip := clientIP(r)
+	country, asn := s.lookupGeoIPContext(ip)
+	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, country, "", asn)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
 		return
@@ -205,7 +213,9 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing username/password", http.StatusBadRequest)
 		return
 	}
-	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password)
+	ip := clientIP(r)
+	country, asn := s.lookupGeoIPContext(ip)
+	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, country, "playlist:m3u", asn)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -244,7 +254,9 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	line, err := s.repo.ValidatePlaylistKey(r.Context(), key)
+	ip := clientIP(r)
+	country, asn := s.lookupGeoIPContext(ip)
+	line, err := s.repo.ValidatePlaylistKey(r.Context(), key, ip, country, "playlist:key", asn)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -446,6 +458,9 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "PANEL_LOGIN", "user", fmt.Sprintf("%d", user.ID), clientIP(r), r.UserAgent(), map[string]any{
+		"role": user.Role,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
 			"id":                user.ID,
@@ -1831,6 +1846,195 @@ func (s *Server) handleAdminLogsGeoIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleAdminCredits(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller && user.Role != RoleSubreseller) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		targetUserID := user.ID
+		if user.Role == RoleAdmin {
+			if raw := strings.TrimSpace(r.URL.Query().Get("user_id")); raw != "" {
+				if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+					targetUserID = parsed
+				}
+			}
+		}
+		balance, err := s.repo.GetUserCredits(r.Context(), targetUserID)
+		if err != nil {
+			http.Error(w, "failed to load credits", http.StatusInternalServerError)
+			return
+		}
+		ledger, _ := s.repo.ListCreditLedger(r.Context(), &targetUserID, 200)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"user_id": targetUserID,
+			"balance": balance,
+			"ledger":  ledger,
+		})
+	case http.MethodPost:
+		if user.Role != RoleAdmin {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			UserID int64   `json:"user_id"`
+			Amount float64 `json:"amount"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if req.UserID <= 0 || req.Amount <= 0 {
+			http.Error(w, "user_id and amount are required", http.StatusBadRequest)
+			return
+		}
+		target, err := s.repo.GetUserByID(r.Context(), req.UserID)
+		if err != nil {
+			http.Error(w, "target user not found", http.StatusNotFound)
+			return
+		}
+		role := strings.ToUpper(strings.TrimSpace(target.Role))
+		if role != string(RoleReseller) && role != string(RoleSubreseller) {
+			http.Error(w, "credits allowed only for reseller/subreseller", http.StatusBadRequest)
+			return
+		}
+		actorID := user.ID
+		if err := s.repo.AddCredits(r.Context(), &actorID, req.UserID, req.Amount, "ADMIN_CREDIT_TOPUP", map[string]any{
+			"target_role": role,
+		}); err != nil {
+			http.Error(w, "failed to add credits", http.StatusInternalServerError)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CREDIT_TOPUP", "user", fmt.Sprintf("%d", req.UserID), clientIP(r), r.UserAgent(), map[string]any{
+			"amount": req.Amount,
+		})
+		balance, _ := s.repo.GetUserCredits(r.Context(), req.UserID)
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "balance": balance})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminCreditsTransfer(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ToUserID int64   `json:"to_user_id"`
+		Amount   float64 `json:"amount"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if req.ToUserID <= 0 || req.Amount <= 0 {
+		http.Error(w, "to_user_id and amount are required", http.StatusBadRequest)
+		return
+	}
+	target, err := s.repo.GetUserByID(r.Context(), req.ToUserID)
+	if err != nil {
+		http.Error(w, "target user not found", http.StatusNotFound)
+		return
+	}
+	if strings.ToUpper(strings.TrimSpace(target.Role)) != string(RoleSubreseller) {
+		http.Error(w, "transfer target must be subreseller", http.StatusBadRequest)
+		return
+	}
+	if user.Role == RoleReseller && target.OwnerUserID != user.ID {
+		http.Error(w, "target subreseller not owned by reseller", http.StatusForbidden)
+		return
+	}
+	fromUserID := user.ID
+	if user.Role == RoleAdmin {
+		if target.OwnerUserID <= 0 {
+			http.Error(w, "subreseller has no owner reseller", http.StatusBadRequest)
+			return
+		}
+		fromUserID = target.OwnerUserID
+	}
+	if err := s.repo.CreditTransfer(r.Context(), user.ID, fromUserID, req.ToUserID, req.Amount, map[string]any{
+		"mode": "reseller_to_subreseller",
+	}); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CREDIT_TRANSFER", "user", fmt.Sprintf("%d", req.ToUserID), clientIP(r), r.UserAgent(), map[string]any{
+		"from_user_id": fromUserID,
+		"to_user_id":   req.ToUserID,
+		"amount":       req.Amount,
+	})
+	balanceTo, _ := s.repo.GetUserCredits(r.Context(), req.ToUserID)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "to_balance": balanceTo})
+}
+
+func (s *Server) handleAdminLinePricing(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller && user.Role != RoleSubreseller) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		targetUserID := user.ID
+		if user.Role == RoleAdmin {
+			if raw := strings.TrimSpace(r.URL.Query().Get("user_id")); raw != "" {
+				if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+					targetUserID = parsed
+				}
+			}
+		}
+		price, err := s.repo.GetLinePrice(r.Context(), targetUserID)
+		if err != nil {
+			http.Error(w, "failed to load line price", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"user_id": targetUserID, "price": price})
+	case http.MethodPost:
+		var req struct {
+			UserID int64   `json:"user_id"`
+			Price  float64 `json:"price"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if req.Price <= 0 {
+			http.Error(w, "price must be > 0", http.StatusBadRequest)
+			return
+		}
+		targetUserID := user.ID
+		if user.Role == RoleAdmin && req.UserID > 0 {
+			targetUserID = req.UserID
+		}
+		if user.Role == RoleReseller && req.UserID > 0 && req.UserID != user.ID {
+			target, err := s.repo.GetUserByID(r.Context(), req.UserID)
+			if err != nil || target.OwnerUserID != user.ID {
+				http.Error(w, "invalid target for reseller pricing", http.StatusForbidden)
+				return
+			}
+			targetUserID = req.UserID
+		}
+		if err := s.repo.SetLinePrice(r.Context(), targetUserID, req.Price); err != nil {
+			http.Error(w, "failed to save line price", http.StatusInternalServerError)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "LINE_PRICE_UPDATE", "user", fmt.Sprintf("%d", targetUserID), clientIP(r), r.UserAgent(), map[string]any{
+			"price": req.Price,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "user_id": targetUserID, "price": req.Price})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) runGeoIPUpdateScheduler() {
@@ -3533,6 +3737,31 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ownerID := resolveOwnerResellerID(user, req.OwnerResellerID)
+		role, roleErr := s.repo.GetUserRole(r.Context(), ownerID)
+		if roleErr != nil {
+			http.Error(w, "invalid owner", http.StatusBadRequest)
+			return
+		}
+		normalizedOwnerRole := strings.ToUpper(strings.TrimSpace(role))
+		var debitedAmount float64
+		if normalizedOwnerRole == string(RoleReseller) || normalizedOwnerRole == string(RoleSubreseller) {
+			price, priceErr := s.repo.GetLinePrice(r.Context(), ownerID)
+			if priceErr != nil {
+				http.Error(w, "failed to resolve line price", http.StatusInternalServerError)
+				return
+			}
+			var actorID *int64
+			if user.ID > 0 {
+				actorID = &user.ID
+			}
+			if consumeErr := s.repo.ConsumeCreditsForLine(r.Context(), actorID, ownerID, price, map[string]any{
+				"line_username": strings.TrimSpace(req.Username),
+			}); consumeErr != nil {
+				http.Error(w, consumeErr.Error(), http.StatusBadRequest)
+				return
+			}
+			debitedAmount = price
+		}
 		line, playlistKey, err := s.repo.CreateLine(r.Context(), storage.CreateLineInput{
 			OwnerResellerID: ownerID,
 			Username:        strings.TrimSpace(req.Username),
@@ -3541,12 +3770,27 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			MaxConnections:  req.MaxConnections,
 		}, s.cfg.EncKey)
 		if err != nil {
+			if debitedAmount > 0 {
+				var actorID *int64
+				if user.ID > 0 {
+					actorID = &user.ID
+				}
+				_ = s.repo.AddCredits(r.Context(), actorID, ownerID, debitedAmount, "LINE_CREATE_REFUND", map[string]any{
+					"reason": "line_create_failed_refund",
+				})
+			}
 			http.Error(w, "failed to create line", http.StatusInternalServerError)
 			return
+		}
+		clientUserID, clientErr := s.repo.CreateClientUser(r.Context(), ownerID, strings.TrimSpace(req.Username), req.Password)
+		if clientErr == nil {
+			_ = s.repo.LinkLineClientUser(r.Context(), line.ID, clientUserID)
+			line.ClientUserID = &clientUserID
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"line":         line,
 			"playlist_key": playlistKey,
+			"credits_used": debitedAmount,
 		})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -3792,6 +4036,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 					Role:            Role(role),
 					OwnerResellerID: authUser.OwnerResellerID,
 				}
+				_ = s.repo.TouchUserLogin(r.Context(), authUser.ID, clientIP(r))
 				ctx := context.WithValue(r.Context(), requestUserKey, user)
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
@@ -3850,7 +4095,7 @@ func isAllowedMonths(v int) bool {
 }
 
 func isValidRole(role string) bool {
-	return role == string(RoleAdmin) || role == string(RoleReseller) || role == string(RoleSubreseller)
+	return role == string(RoleAdmin) || role == string(RoleReseller) || role == string(RoleSubreseller) || role == string(RoleClient)
 }
 
 func ownerScope(user RequestUser) *int64 {
@@ -3868,8 +4113,8 @@ func resolveOwnerResellerID(user RequestUser, requested int64) int64 {
 		}
 		return user.ID
 	}
-	if user.OwnerResellerID > 0 {
-		return user.OwnerResellerID
+	if user.Role == RoleSubreseller {
+		return user.ID
 	}
 	return user.ID
 }
@@ -3913,6 +4158,59 @@ func clientIP(r *http.Request) string {
 	}
 	host := strings.TrimSpace(strings.Split(r.RemoteAddr, ":")[0])
 	return host
+}
+
+func (s *Server) lookupGeoIPContext(ipRaw string) (string, int64) {
+	ipRaw = strings.TrimSpace(ipRaw)
+	if ipRaw == "" {
+		return "", 0
+	}
+	ip := net.ParseIP(ipRaw)
+	if ip == nil {
+		return "", 0
+	}
+	lookup := func(paths []string, fn func(*geoip2.Reader) (string, int64)) (string, int64) {
+		for _, p := range paths {
+			if strings.TrimSpace(p) == "" {
+				continue
+			}
+			if _, err := os.Stat(p); err != nil {
+				continue
+			}
+			db, err := geoip2.Open(p)
+			if err != nil {
+				continue
+			}
+			country, asn := fn(db)
+			_ = db.Close()
+			return country, asn
+		}
+		return "", 0
+	}
+	_, asn := lookup([]string{
+		"/app/data/geoip/GeoLite2-ASN.mmdb",
+		"/app/data/geoip/GeoIP2-ISP.mmdb",
+		"/app/data/geoip/GeoIP2-Connection-Type.mmdb",
+	}, func(db *geoip2.Reader) (string, int64) {
+		rec, err := db.ASN(ip)
+		if err != nil || rec == nil {
+			return "", 0
+		}
+		return "", int64(rec.AutonomousSystemNumber)
+	})
+	country, _ := lookup([]string{
+		"/app/data/geoip/GeoLite2-Country.mmdb",
+		"/app/data/geoip/GeoLite2-City.mmdb",
+		"/app/data/geoip/GeoIP2-City.mmdb",
+		"/app/data/geoip/GeoIP2-Country.mmdb",
+	}, func(db *geoip2.Reader) (string, int64) {
+		rec, err := db.Country(ip)
+		if err != nil || rec == nil {
+			return "", 0
+		}
+		return strings.TrimSpace(strings.ToUpper(rec.Country.IsoCode)), 0
+	})
+	return country, asn
 }
 
 func (s *Server) validateInternalToken(r *http.Request) bool {
