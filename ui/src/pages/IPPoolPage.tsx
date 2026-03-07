@@ -405,11 +405,11 @@ export default function IPPoolPage() {
                       <th colSpan={5}>
                         <div className="pool-active-banner">
                           <span>{`Active stream IP: ${active?.ip ?? "-"}`}</span>
-                          <span>{`Node: lb:${group.lbID}`}</span>
+                          <span>{`Node: ${group.name}`}</span>
                         </div>
                         <div className="pool-cmd-wrap">
-                          <span className="pool-cmd-label">{`Next IP one-liner (lb:${group.lbID}):`}</span>
-                          <code className="pool-oneliner">{buildRotateCommand(`lb:${group.lbID}`)}</code>
+                          <span className="pool-cmd-label">{`Next IP one-liner (${group.name}):`}</span>
+                          <code className="pool-oneliner">{buildRotateCommand(group.name)}</code>
                         </div>
                       </th>
                     </tr>
@@ -432,7 +432,7 @@ export default function IPPoolPage() {
                               {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
                             </span>
                           </td>
-                          <td>{entry.lb_node_id ?? "-"}</td>
+                          <td>{group.name}</td>
                           <td className="actions">
                             <button className="btn btn-secondary" onClick={() => void onSetState(entry, "ACTIVE")} disabled={busy || String(entry.state).toUpperCase() === "ACTIVE"}>
                               Enable

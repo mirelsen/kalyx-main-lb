@@ -324,14 +324,21 @@ func (s *Server) handleInternalIPPoolRotate(w http.ResponseWriter, r *http.Reque
 	}
 	var lbNodeID *int64
 	if node != "main" {
-		if !strings.HasPrefix(node, "lb:") {
-			http.Error(w, "invalid node", http.StatusBadRequest)
-			return
-		}
-		lbID, parseErr := parseLBServerID(node)
-		if parseErr != nil {
-			http.Error(w, "invalid node", http.StatusBadRequest)
-			return
+		var lbID int64
+		if strings.HasPrefix(node, "lb:") {
+			parsedID, parseErr := parseLBServerID(node)
+			if parseErr != nil {
+				http.Error(w, "invalid node", http.StatusBadRequest)
+				return
+			}
+			lbID = parsedID
+		} else {
+			parsedID, resolveErr := s.resolveLBNodeIDByName(r.Context(), node)
+			if resolveErr != nil {
+				http.Error(w, "invalid node", http.StatusBadRequest)
+				return
+			}
+			lbID = parsedID
 		}
 		lbNodeID = &lbID
 	}
@@ -347,6 +354,23 @@ func (s *Server) handleInternalIPPoolRotate(w http.ResponseWriter, r *http.Reque
 		"previous": previous,
 		"active":   next,
 	})
+}
+
+func (s *Server) resolveLBNodeIDByName(ctx context.Context, nodeName string) (int64, error) {
+	target := strings.ToLower(strings.TrimSpace(nodeName))
+	if target == "" {
+		return 0, fmt.Errorf("invalid lb node name")
+	}
+	nodes, err := s.repo.ListLBNodes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, n := range nodes {
+		if strings.ToLower(strings.TrimSpace(n.Name)) == target {
+			return n.ID, nil
+		}
+	}
+	return 0, fmt.Errorf("lb node not found")
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
