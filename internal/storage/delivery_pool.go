@@ -236,7 +236,6 @@ SELECT id
 FROM ip_pool_entries
 WHERE lb_node_id IS NOT DISTINCT FROM $1
   AND family(ip) = $2
-  AND UPPER(state) <> 'DISABLED'
 ORDER BY id ASC
 `, scope, family)
 	if err != nil {

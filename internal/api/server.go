@@ -2819,7 +2819,13 @@ func (s *Server) validateInternalToken(r *http.Request) bool {
 }
 
 func (s *Server) validateRotateToken(r *http.Request) bool {
-	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	token := strings.TrimSpace(r.Header.Get("X-Kalyx-Rotate-Token"))
+	if token == "" {
+		token = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if token == "" {
+		token = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	}
 	rotateToken := ""
 	if dbToken, err := s.repo.GetRuntimeSecret(r.Context(), "ip_pool_rotate_token"); err == nil {
 		rotateToken = strings.TrimSpace(dbToken)
