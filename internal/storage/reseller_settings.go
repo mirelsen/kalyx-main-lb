@@ -40,11 +40,11 @@ type ResellerPackageCredit struct {
 
 func resellerDefaultPackages() []ResellerPackageCredit {
 	return []ResellerPackageCredit{
-		{PackageCode: "full_1m", PackageName: "ful", DefaultCredits: 1.00},
-		{PackageCode: "full_2m", PackageName: "ful 2 luni", DefaultCredits: 2.00},
-		{PackageCode: "full_3m", PackageName: "ful 3 luni", DefaultCredits: 3.00},
-		{PackageCode: "full_6m", PackageName: "ful 6 luni", DefaultCredits: 5.00},
-		{PackageCode: "full_1y", PackageName: "ful 1 an", DefaultCredits: 10.00},
+		{PackageCode: "full_1m", PackageName: "full", DefaultCredits: 1.00},
+		{PackageCode: "full_2m", PackageName: "full 2 luni", DefaultCredits: 2.00},
+		{PackageCode: "full_3m", PackageName: "full 3 luni", DefaultCredits: 3.00},
+		{PackageCode: "full_6m", PackageName: "full 6 luni", DefaultCredits: 5.00},
+		{PackageCode: "full_1y", PackageName: "full 1 an", DefaultCredits: 10.00},
 		{PackageCode: "full_1m_2conn", PackageName: "1luna+2conex", DefaultCredits: 1.50},
 		{PackageCode: "full_6m_2conn", PackageName: "6luni+2conex", DefaultCredits: 6.00},
 		{PackageCode: "full_6m_3conn", PackageName: "6luni+3conex", DefaultCredits: 7.00},

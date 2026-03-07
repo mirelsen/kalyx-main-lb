@@ -43,6 +43,35 @@ type PasswordDialog = {
   password: string;
 };
 
+type CreatePackageCode =
+  | "full_24h"
+  | "full_2m"
+  | "full_3m"
+  | "full_6m"
+  | "full_1y"
+  | "full_1m_2conn"
+  | "full_6m_2conn"
+  | "full_6m_3conn"
+  | "full_1y_2conn"
+  | "add_1conn"
+  | "add_2conn"
+  | "full_1y_3conn";
+
+const createPackageOptions: { code: CreatePackageCode; label: string; months: number; maxConnections: number; test24h?: boolean }[] = [
+  { code: "full_24h", label: "full", months: 0, maxConnections: 1, test24h: true },
+  { code: "full_2m", label: "full 2 luni", months: 2, maxConnections: 1 },
+  { code: "full_3m", label: "full 3 luni", months: 3, maxConnections: 1 },
+  { code: "full_6m", label: "full 6 luni", months: 6, maxConnections: 1 },
+  { code: "full_1y", label: "full 1 an", months: 12, maxConnections: 1 },
+  { code: "full_1m_2conn", label: "1luna+2conex", months: 1, maxConnections: 2 },
+  { code: "full_6m_2conn", label: "6luni+2conex", months: 6, maxConnections: 2 },
+  { code: "full_6m_3conn", label: "6luni+3conex", months: 6, maxConnections: 3 },
+  { code: "full_1y_2conn", label: "1an+2conex", months: 12, maxConnections: 2 },
+  { code: "add_1conn", label: "+ 1 conex", months: 1, maxConnections: 2 },
+  { code: "add_2conn", label: "+2Conex(1 CREDIT)", months: 1, maxConnections: 3 },
+  { code: "full_1y_3conn", label: "1 an -3conex/luni", months: 12, maxConnections: 3 }
+];
+
 export default function LinesPage() {
   const navigate = useNavigate();
   const role = getRole();
@@ -55,10 +84,8 @@ export default function LinesPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [newUsername, setNewUsername] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [newMaxConnections, setNewMaxConnections] = useState(1);
+  const [newPackageCode, setNewPackageCode] = useState<CreatePackageCode>("full_24h");
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
-  const [newExpiryPreset, setNewExpiryPreset] = useState<"1m" | "2m" | "3m" | "6m" | "12m" | "manual">("1m");
-  const [newExpiresAt, setNewExpiresAt] = useState("");
   const [openActionId, setOpenActionId] = useState<number | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
   const [extendPeriod, setExtendPeriod] = useState("1m");
@@ -193,18 +220,18 @@ export default function LinesPage() {
     event.preventDefault();
     const username = newUsername.trim() || generateUsername();
     const password = newPassword.trim() || generatePassword();
-    const payload: Record<string, unknown> = { owner_reseller_id: newOwnerResellerID, username, password, max_connections: newMaxConnections };
-    if (newExpiryPreset === "manual") {
-      if (!newExpiresAt) {
-        setError("Select manual expiration date.");
-        return;
-      }
-      payload.expires_at = `${newExpiresAt}T00:00:00Z`;
+    const selectedPackage = createPackageOptions.find((item) => item.code === newPackageCode) ?? createPackageOptions[0];
+    const payload: Record<string, unknown> = {
+      owner_reseller_id: newOwnerResellerID,
+      username,
+      password,
+      max_connections: selectedPackage.maxConnections
+    };
+    if (selectedPackage.test24h) {
+      payload.test_24h = true;
     } else {
-      const monthsByPreset: Record<string, number> = { "1m": 1, "2m": 2, "3m": 3, "6m": 6, "12m": 12 };
-      const months = monthsByPreset[newExpiryPreset] ?? 1;
       const next = new Date();
-      next.setUTCMonth(next.getUTCMonth() + months);
+      next.setUTCMonth(next.getUTCMonth() + selectedPackage.months);
       payload.expires_at = next.toISOString();
     }
     try {
@@ -214,10 +241,8 @@ export default function LinesPage() {
       setShowCreate(false);
       setNewUsername(username);
       setNewPassword(password);
-      setNewMaxConnections(1);
+      setNewPackageCode("full_24h");
       setNewOwnerResellerID(0);
-      setNewExpiryPreset("1m");
-      setNewExpiresAt("");
       await Promise.all([loadLines(), loadCredits()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create line");
@@ -390,7 +415,16 @@ export default function LinesPage() {
               <form className="inline-form" onSubmit={onCreateLine}>
                 <label className="field"><span>Username</span><input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} placeholder="auto-generate if blank" /></label>
                 <label className="field"><span>Password</span><input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="auto-generate if blank" /></label>
-                <label className="field"><span>Max Connections</span><input type="number" min={1} value={newMaxConnections} onChange={(e) => setNewMaxConnections(Number(e.target.value))} /></label>
+                <label className="field">
+                  <span>Package</span>
+                  <select value={newPackageCode} onChange={(e) => setNewPackageCode(e.target.value as CreatePackageCode)}>
+                    {createPackageOptions.map((pkg) => (
+                      <option key={pkg.code} value={pkg.code}>
+                        {pkg.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 {role !== "SUBRESELLER" ? (
                   <label className="field">
                     <span>Owner</span>
@@ -403,18 +437,6 @@ export default function LinesPage() {
                     </select>
                   </label>
                 ) : null}
-                <label className="field">
-                  <span>Expiration</span>
-                  <select value={newExpiryPreset} onChange={(e) => setNewExpiryPreset(e.target.value as "1m" | "2m" | "3m" | "6m" | "12m" | "manual")}>
-                    <option value="1m">1 month</option>
-                    <option value="2m">2 months</option>
-                    <option value="3m">3 months</option>
-                    <option value="6m">6 months</option>
-                    <option value="12m">12 months</option>
-                    <option value="manual">Manual date</option>
-                  </select>
-                </label>
-                {newExpiryPreset === "manual" ? <label className="field"><span>Expiration Date</span><input type="date" value={newExpiresAt} onChange={(e) => setNewExpiresAt(e.target.value)} /></label> : null}
                 <button className="btn btn-primary" type="submit" disabled={busy}>Create</button>
               </form>
             </section>
