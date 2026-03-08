@@ -134,3 +134,23 @@ WHERE created_at < NOW() - make_interval(days => $1)
 	affected, _ := res.RowsAffected()
 	return affected, nil
 }
+
+func (r *Repository) DeleteAuditLogsByActionPrefixOlderThanDays(ctx context.Context, actionPrefix string, days int) (int64, error) {
+	prefix := strings.TrimSpace(actionPrefix)
+	if prefix == "" {
+		return 0, fmt.Errorf("action prefix is required")
+	}
+	if days < 1 {
+		days = 1
+	}
+	res, err := r.db.ExecContext(ctx, `
+DELETE FROM audit_logs
+WHERE action LIKE $1
+  AND created_at < NOW() - make_interval(days => $2)
+`, prefix+"%", days)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
+}

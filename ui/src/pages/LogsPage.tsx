@@ -19,19 +19,24 @@ type LogsResponse = {
   items: LogItem[];
 };
 
+type LogScope = "geoip" | "auth" | "credits";
+
 type LogSettingsResponse = {
+  scope: LogScope;
   retention_days: number;
+  never_delete?: boolean;
   last_cleanup_at?: string;
 };
 
 export default function LogsPage() {
-  const [activeTab, setActiveTab] = useState<"geoip" | "auth" | "credits">("geoip");
+  const [activeTab, setActiveTab] = useState<LogScope>("geoip");
   const [items, setItems] = useState<LogItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retentionDays, setRetentionDays] = useState(30);
+  const [neverDelete, setNeverDelete] = useState(false);
 
-  const loadLogs = async (tab: "geoip" | "auth" | "credits", silent = false) => {
+  const loadLogs = async (tab: LogScope, silent = false) => {
     if (!silent) setBusy(true);
     try {
       const path = tab === "geoip" ? "/api/admin/logs/geoip?limit=300" : tab === "auth" ? "/api/admin/logs/auth?limit=400" : "/api/admin/logs/credits?limit=500";
@@ -52,14 +57,15 @@ export default function LogsPage() {
   useEffect(() => {
     void (async () => {
       try {
-        const resp = await apiGet<LogSettingsResponse>("/api/admin/logs/settings");
+        const resp = await apiGet<LogSettingsResponse>(`/api/admin/logs/settings?scope=${activeTab}`);
         const n = Number(resp.retention_days ?? 30);
         setRetentionDays(Number.isFinite(n) ? Math.min(3650, Math.max(1, Math.floor(n))) : 30);
+        setNeverDelete(Boolean(resp.never_delete));
       } catch {
         // keep defaults
       }
     })();
-  }, []);
+  }, [activeTab]);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -107,10 +113,13 @@ export default function LogsPage() {
       setBusy(true);
       setError("");
       const resp = await apiPost<LogSettingsResponse>("/api/admin/logs/settings", {
-        retention_days: Math.min(3650, Math.max(1, Math.floor(retentionDays || 30)))
+        scope: activeTab,
+        retention_days: Math.min(3650, Math.max(1, Math.floor(retentionDays || 30))),
+        never_delete: neverDelete
       });
       const n = Number(resp.retention_days ?? retentionDays);
       setRetentionDays(Number.isFinite(n) ? Math.min(3650, Math.max(1, Math.floor(n))) : 30);
+      setNeverDelete(Boolean(resp.never_delete));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save log retention");
     } finally {
@@ -159,11 +168,20 @@ export default function LogsPage() {
             min={1}
             max={3650}
             value={retentionDays}
+            disabled={neverDelete}
             onChange={(e) => setRetentionDays(Math.min(3650, Math.max(1, Number(e.target.value || 30))))}
           />
         </label>
+        <label className="inline-check">
+          <input
+            type="checkbox"
+            checked={neverDelete}
+            onChange={(e) => setNeverDelete(e.target.checked)}
+          />
+          Never delete
+        </label>
         <button className="btn btn-secondary" onClick={() => void onSaveRetention()} disabled={busy}>
-          Save retention
+          Save {activeTab.toUpperCase()}
         </button>
       </FilterBar>
       {activeTab === "geoip" ? (

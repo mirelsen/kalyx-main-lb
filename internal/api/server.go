@@ -2038,8 +2038,79 @@ func (s *Server) handleAdminLogsCredits(w http.ResponseWriter, r *http.Request) 
 }
 
 type auditLogsSettings struct {
+	GeoIP   auditLogsTabSettings `json:"geoip"`
+	Auth    auditLogsTabSettings `json:"auth"`
+	Credits auditLogsTabSettings `json:"credits"`
+}
+
+type auditLogsTabSettings struct {
 	RetentionDays int    `json:"retention_days"`
+	NeverDelete   bool   `json:"never_delete"`
 	LastCleanupAt string `json:"last_cleanup_at,omitempty"`
+}
+
+func defaultAuditLogsSettings() auditLogsSettings {
+	return auditLogsSettings{
+		GeoIP:   auditLogsTabSettings{RetentionDays: 30},
+		Auth:    auditLogsTabSettings{RetentionDays: 30},
+		Credits: auditLogsTabSettings{RetentionDays: 30},
+	}
+}
+
+func normalizeAuditLogsTabSettings(tab auditLogsTabSettings) auditLogsTabSettings {
+	if tab.NeverDelete {
+		return tab
+	}
+	if tab.RetentionDays < 1 {
+		tab.RetentionDays = 30
+	}
+	if tab.RetentionDays > 3650 {
+		tab.RetentionDays = 3650
+	}
+	return tab
+}
+
+func (cfg auditLogsSettings) forScope(scope string) (auditLogsTabSettings, bool) {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "geoip":
+		return cfg.GeoIP, true
+	case "auth":
+		return cfg.Auth, true
+	case "credits":
+		return cfg.Credits, true
+	default:
+		return auditLogsTabSettings{}, false
+	}
+}
+
+func (cfg *auditLogsSettings) setForScope(scope string, tab auditLogsTabSettings) bool {
+	tab = normalizeAuditLogsTabSettings(tab)
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "geoip":
+		cfg.GeoIP = tab
+		return true
+	case "auth":
+		cfg.Auth = tab
+		return true
+	case "credits":
+		cfg.Credits = tab
+		return true
+	default:
+		return false
+	}
+}
+
+func auditLogScopeActionPrefix(scope string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "geoip":
+		return "GEOIP_", true
+	case "auth":
+		return "PANEL_LOGIN", true
+	case "credits":
+		return "CREDIT_", true
+	default:
+		return "", false
+	}
 }
 
 func (s *Server) handleAdminLogsSettings(w http.ResponseWriter, r *http.Request) {
@@ -2055,32 +2126,59 @@ func (s *Server) handleAdminLogsSettings(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "failed to load logs settings", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, http.StatusOK, cfg)
+		scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+		if scope == "" {
+			scope = "geoip"
+		}
+		tab, ok := cfg.forScope(scope)
+		if !ok {
+			http.Error(w, "invalid scope", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"scope":           scope,
+			"retention_days":  tab.RetentionDays,
+			"never_delete":    tab.NeverDelete,
+			"last_cleanup_at": tab.LastCleanupAt,
+		})
 	case http.MethodPost:
 		var req struct {
-			RetentionDays int `json:"retention_days"`
+			Scope         string `json:"scope"`
+			RetentionDays int    `json:"retention_days"`
+			NeverDelete   bool   `json:"never_delete"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
+		}
+		scope := strings.ToLower(strings.TrimSpace(req.Scope))
+		if scope == "" {
+			scope = "geoip"
 		}
 		cfg, err := s.loadAuditLogsSettings(r.Context())
 		if err != nil {
 			http.Error(w, "failed to load logs settings", http.StatusInternalServerError)
 			return
 		}
-		cfg.RetentionDays = req.RetentionDays
-		if cfg.RetentionDays < 1 {
-			cfg.RetentionDays = 1
+		tab, ok := cfg.forScope(scope)
+		if !ok {
+			http.Error(w, "invalid scope", http.StatusBadRequest)
+			return
 		}
-		if cfg.RetentionDays > 3650 {
-			cfg.RetentionDays = 3650
-		}
+		tab.NeverDelete = req.NeverDelete
+		tab.RetentionDays = req.RetentionDays
+		cfg.setForScope(scope, tab)
 		if err := s.saveAuditLogsSettings(r.Context(), cfg); err != nil {
 			http.Error(w, "failed to save logs settings", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, http.StatusOK, cfg)
+		tab, _ = cfg.forScope(scope)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"scope":           scope,
+			"retention_days":  tab.RetentionDays,
+			"never_delete":    tab.NeverDelete,
+			"last_cleanup_at": tab.LastCleanupAt,
+		})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -2110,21 +2208,24 @@ func (s *Server) handleAdminLogsCleanup(w http.ResponseWriter, r *http.Request) 
 	var deleted int64
 	switch scope {
 	case "geoip":
-		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "GEOIP_")
+		prefix, _ := auditLogScopeActionPrefix(scope)
+		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), prefix)
 		if err != nil {
 			http.Error(w, "failed to cleanup geoip logs", http.StatusInternalServerError)
 			return
 		}
 		deleted = n
 	case "auth":
-		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "PANEL_LOGIN")
+		prefix, _ := auditLogScopeActionPrefix(scope)
+		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), prefix)
 		if err != nil {
 			http.Error(w, "failed to cleanup auth logs", http.StatusInternalServerError)
 			return
 		}
 		deleted = n
 	case "credits":
-		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "CREDIT_")
+		prefix, _ := auditLogScopeActionPrefix(scope)
+		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), prefix)
 		if err != nil {
 			http.Error(w, "failed to cleanup credits logs", http.StatusInternalServerError)
 			return
@@ -2704,17 +2805,28 @@ func (s *Server) runAuditLogsRetentionPass(ctx context.Context) {
 		return
 	}
 	now := time.Now().UTC()
-	if t, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(cfg.LastCleanupAt)); parseErr == nil {
-		y1, m1, d1 := now.Date()
-		y2, m2, d2 := t.UTC().Date()
-		if y1 == y2 && m1 == m2 && d1 == d2 {
-			return
+	for _, scope := range []string{"geoip", "auth", "credits"} {
+		tab, ok := cfg.forScope(scope)
+		if !ok || tab.NeverDelete {
+			continue
 		}
+		if t, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(tab.LastCleanupAt)); parseErr == nil {
+			y1, m1, d1 := now.Date()
+			y2, m2, d2 := t.UTC().Date()
+			if y1 == y2 && m1 == m2 && d1 == d2 {
+				continue
+			}
+		}
+		prefix, ok := auditLogScopeActionPrefix(scope)
+		if !ok {
+			continue
+		}
+		if _, err := s.repo.DeleteAuditLogsByActionPrefixOlderThanDays(ctx, prefix, tab.RetentionDays); err != nil {
+			continue
+		}
+		tab.LastCleanupAt = now.Format(time.RFC3339)
+		cfg.setForScope(scope, tab)
 	}
-	if _, err := s.repo.DeleteAuditLogsOlderThanDays(ctx, cfg.RetentionDays); err != nil {
-		return
-	}
-	cfg.LastCleanupAt = now.Format(time.RFC3339)
 	_ = s.saveAuditLogsSettings(ctx, cfg)
 }
 
@@ -2827,30 +2939,38 @@ func (s *Server) loadAuditLogsSettings(ctx context.Context) (auditLogsSettings, 
 	if err != nil {
 		return auditLogsSettings{}, err
 	}
-	cfg := auditLogsSettings{RetentionDays: 30}
+	cfg := defaultAuditLogsSettings()
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return cfg, nil
 	}
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return auditLogsSettings{RetentionDays: 30}, nil
+		var legacy struct {
+			RetentionDays int    `json:"retention_days"`
+			LastCleanupAt string `json:"last_cleanup_at,omitempty"`
+		}
+		if legacyErr := json.Unmarshal([]byte(raw), &legacy); legacyErr != nil {
+			return defaultAuditLogsSettings(), nil
+		}
+		legacyTab := normalizeAuditLogsTabSettings(auditLogsTabSettings{
+			RetentionDays: legacy.RetentionDays,
+			LastCleanupAt: legacy.LastCleanupAt,
+		})
+		cfg.GeoIP = legacyTab
+		cfg.Auth = legacyTab
+		cfg.Credits = legacyTab
+		return cfg, nil
 	}
-	if cfg.RetentionDays < 1 {
-		cfg.RetentionDays = 1
-	}
-	if cfg.RetentionDays > 3650 {
-		cfg.RetentionDays = 3650
-	}
+	cfg.GeoIP = normalizeAuditLogsTabSettings(cfg.GeoIP)
+	cfg.Auth = normalizeAuditLogsTabSettings(cfg.Auth)
+	cfg.Credits = normalizeAuditLogsTabSettings(cfg.Credits)
 	return cfg, nil
 }
 
 func (s *Server) saveAuditLogsSettings(ctx context.Context, cfg auditLogsSettings) error {
-	if cfg.RetentionDays < 1 {
-		cfg.RetentionDays = 1
-	}
-	if cfg.RetentionDays > 3650 {
-		cfg.RetentionDays = 3650
-	}
+	cfg.GeoIP = normalizeAuditLogsTabSettings(cfg.GeoIP)
+	cfg.Auth = normalizeAuditLogsTabSettings(cfg.Auth)
+	cfg.Credits = normalizeAuditLogsTabSettings(cfg.Credits)
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
