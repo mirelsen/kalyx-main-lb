@@ -670,9 +670,9 @@ FOR UPDATE
 UPDATE lines
 SET
     first_ip = COALESCE(first_ip, NULLIF($2, '')::inet),
-    first_country = COALESCE(first_country, NULLIF($3, '')),
-    first_city = COALESCE(first_city, NULLIF($4, '')),
-    first_isp = COALESCE(first_isp, NULLIF($5, '')),
+    first_country = CASE WHEN NULLIF($3, '') IS NULL THEN first_country ELSE $3 END,
+    first_city = CASE WHEN NULLIF($4, '') IS NULL THEN first_city ELSE $4 END,
+    first_isp = CASE WHEN NULLIF($5, '') IS NULL THEN first_isp ELSE $5 END,
     first_asn = CASE WHEN first_asn IS NULL AND $6 > 0 THEN $6 ELSE first_asn END,
     last_login_at = NOW(),
     last_channel = CASE WHEN NULLIF($7, '') IS NULL THEN last_channel ELSE $7 END,
