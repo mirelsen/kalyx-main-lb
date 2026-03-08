@@ -141,6 +141,19 @@ export default function LinesPage() {
     const code = String(raw ?? "").trim().toUpperCase();
     return /^[A-Z]{2}$/.test(code) ? code : "";
   };
+  const resetCreateLineForm = () => {
+    setNewUsername("");
+    setNewPassword("");
+    setNewPackageCode("demo_24h");
+    setNewOwnerResellerID(0);
+  };
+  const onToggleCreate = () => {
+    setShowCreate((old) => {
+      const next = !old;
+      if (next) resetCreateLineForm();
+      return next;
+    });
+  };
   const isRefreshPaused = () =>
     openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || showCreate;
 
@@ -318,11 +331,8 @@ export default function LinesPage() {
       setBusy(true);
       setError("");
       await apiPost("/api/lines", payload);
+      resetCreateLineForm();
       setShowCreate(false);
-      setNewUsername(username);
-      setNewPassword(password);
-      setNewPackageCode("demo_24h");
-      setNewOwnerResellerID(0);
       await Promise.all([loadLines(), loadCredits()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create line");
@@ -537,7 +547,7 @@ export default function LinesPage() {
         title="Users"
         rightSlot={
           activeTab === "lines" ? (
-            <button className="btn btn-primary" type="button" onClick={() => setShowCreate((old) => !old)}>
+            <button className="btn btn-primary" type="button" onClick={onToggleCreate}>
               {showCreate ? "Close Create" : "+ New User"}
             </button>
           ) : null
