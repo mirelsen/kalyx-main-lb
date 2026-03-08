@@ -61,6 +61,20 @@ type InstalledMMDBResponse = {
   files: InstalledMMDBFile[];
 };
 
+type TMDBCredentialsResponse = {
+  has_api_key: boolean;
+  api_key_hint?: string;
+};
+
+type TMDBTestResponse = {
+  status: string;
+  images?: {
+    secure_base_url?: string;
+    poster_sizes?: string[];
+    backdrop_sizes?: string[];
+  };
+};
+
 const manualMMDBEditionOptions: { id: string; filename: string }[] = [
   { id: "GeoLite2-Country", filename: "GeoLite2-Country.mmdb" },
   { id: "GeoLite2-City", filename: "GeoLite2-City.mmdb" },
@@ -74,7 +88,7 @@ const manualMMDBEditionOptions: { id: string; filename: string }[] = [
 ];
 
 export default function ToolsPage() {
-  const [activeTab, setActiveTab] = useState<"geoip">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -89,6 +103,10 @@ export default function ToolsPage() {
   const [storedAccountID, setStoredAccountID] = useState("");
   const [installedFiles, setInstalledFiles] = useState<InstalledMMDBFile[]>([]);
   const [forceDownload, setForceDownload] = useState(false);
+  const [tmdbApiKey, setTmdbApiKey] = useState("");
+  const [tmdbHasKey, setTmdbHasKey] = useState(false);
+  const [tmdbKeyHint, setTmdbKeyHint] = useState("");
+  const [tmdbTestResult, setTmdbTestResult] = useState<TMDBTestResponse | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
@@ -117,10 +135,16 @@ export default function ToolsPage() {
     setInstalledFiles(Array.isArray(resp.files) ? resp.files : []);
   };
 
+  const loadTMDBCredentials = async () => {
+    const resp = await apiGet<TMDBCredentialsResponse>("/api/admin/tools/tmdb/credentials");
+    setTmdbHasKey(Boolean(resp.has_api_key));
+    setTmdbKeyHint(String(resp.api_key_hint ?? ""));
+  };
+
   useEffect(() => {
     void (async () => {
       try {
-        await Promise.all([loadAutoConfig(), loadCredentials(), loadInstalledFiles()]);
+        await Promise.all([loadAutoConfig(), loadCredentials(), loadInstalledFiles(), loadTMDBCredentials()]);
       } catch {
         // Keep defaults.
       }
@@ -287,6 +311,60 @@ export default function ToolsPage() {
     }
   };
 
+  const onSaveTMDBKey = async () => {
+    const key = tmdbApiKey.trim();
+    if (!key) {
+      setError("TMDB API key is required.");
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      setTmdbTestResult(null);
+      await apiPost("/api/admin/tools/tmdb/credentials", { api_key: key });
+      setTmdbApiKey("");
+      await loadTMDBCredentials();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save TMDB API key");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onTestTMDBKey = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      setTmdbTestResult(null);
+      const resp = await apiPost<TMDBTestResponse>("/api/admin/tools/tmdb/test", {
+        api_key: tmdbApiKey.trim()
+      });
+      setTmdbTestResult(resp);
+      await loadTMDBCredentials();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "TMDB test failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDeleteTMDBKey = async () => {
+    const ok = await showConfirmDialog("Delete saved TMDB API key?");
+    if (!ok) return;
+    try {
+      setBusy(true);
+      setError("");
+      setTmdbTestResult(null);
+      await apiDelete("/api/admin/tools/tmdb/credentials");
+      setTmdbApiKey("");
+      await loadTMDBCredentials();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete TMDB API key");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const formatDayHourMinute = (raw: string) => {
     const d = new Date(raw);
     if (Number.isNaN(d.getTime())) return raw || "-";
@@ -311,6 +389,9 @@ export default function ToolsPage() {
       <FilterBar>
         <button className={`btn ${activeTab === "geoip" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("geoip")}>
           GeoIP
+        </button>
+        <button className={`btn ${activeTab === "tmdb" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("tmdb")}>
+          TMDB
         </button>
       </FilterBar>
 
@@ -566,6 +647,73 @@ export default function ToolsPage() {
                 </a>
               </p>
             </>
+          ) : null}
+        </section>
+      ) : null}
+      {activeTab === "tmdb" ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>TMDB Integration</h3>
+          <p className="page-note">
+            API key-ul TMDB este folosit pentru metadata VOD/seriale (titlu, overview, rating, poster, backdrop etc.) prin backend-ul panelului.
+          </p>
+          {error ? <p className="error-text">{error}</p> : null}
+
+          <div className="inline-form">
+            <label className="field">
+              <span>TMDB API Key</span>
+              <input
+                type="password"
+                value={tmdbApiKey}
+                onChange={(e) => setTmdbApiKey(e.target.value)}
+                placeholder="Paste TMDB API key"
+                autoComplete="off"
+              />
+            </label>
+            <button className="btn btn-secondary" onClick={() => void onTestTMDBKey()} disabled={busy || (!tmdbApiKey.trim() && !tmdbHasKey)}>
+              Test
+            </button>
+            <button className="btn btn-primary" onClick={() => void onSaveTMDBKey()} disabled={busy || !tmdbApiKey.trim()}>
+              Save Key
+            </button>
+            <button className="btn btn-danger" onClick={() => void onDeleteTMDBKey()} disabled={busy || !tmdbHasKey}>
+              Delete Key
+            </button>
+          </div>
+
+          <div className="inline-actions" style={{ marginTop: 10 }}>
+            <span className="page-note">{`Stored key: ${tmdbHasKey ? "yes" : "no"}`}</span>
+            {tmdbKeyHint ? <span className="page-note">{`Key preview: ${tmdbKeyHint}`}</span> : null}
+          </div>
+
+          {tmdbTestResult?.status === "ok" ? (
+            <div className="card" style={{ marginTop: 12 }}>
+              <h4 style={{ marginTop: 0 }}>TMDB Test Result</h4>
+              <p className="page-note">Connection successful.</p>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Field</th>
+                      <th>Value</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>secure_base_url</td>
+                      <td>{String(tmdbTestResult.images?.secure_base_url ?? "-")}</td>
+                    </tr>
+                    <tr>
+                      <td>poster_sizes</td>
+                      <td>{Array.isArray(tmdbTestResult.images?.poster_sizes) ? tmdbTestResult.images.poster_sizes.join(", ") : "-"}</td>
+                    </tr>
+                    <tr>
+                      <td>backdrop_sizes</td>
+                      <td>{Array.isArray(tmdbTestResult.images?.backdrop_sizes) ? tmdbTestResult.images.backdrop_sizes.join(", ") : "-"}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           ) : null}
         </section>
       ) : null}

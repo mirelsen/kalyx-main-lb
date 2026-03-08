@@ -150,6 +150,9 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/geoip/auto-update", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPAutoUpdate)))
 	s.mux.Handle("/api/admin/tools/geoip/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCredentials)))
 	s.mux.Handle("/api/admin/tools/geoip/files", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPFiles)))
+	s.mux.Handle("/api/admin/tools/tmdb/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBCredentials)))
+	s.mux.Handle("/api/admin/tools/tmdb/test", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBTest)))
+	s.mux.Handle("/api/admin/tools/tmdb/search", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBSearch)))
 	s.mux.Handle("/api/admin/profile", s.authMiddleware(http.HandlerFunc(s.handleAdminProfile)))
 	s.mux.Handle("/api/admin/logs/geoip", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsGeoIP)))
 	s.mux.Handle("/api/admin/logs/auth", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsAuth)))
@@ -1913,6 +1916,315 @@ func (s *Server) handleAdminToolsGeoIPFiles(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+type tmdbConfig struct {
+	APIKey    string `json:"api_key"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+func validateTMDBAPIKey(raw string) error {
+	key := strings.TrimSpace(raw)
+	if key == "" {
+		return fmt.Errorf("tmdb api key is required")
+	}
+	if len(key) < 16 || len(key) > 128 {
+		return fmt.Errorf("invalid tmdb api key length")
+	}
+	if strings.ContainsAny(key, " \t\r\n") {
+		return fmt.Errorf("invalid tmdb api key (contains spaces)")
+	}
+	return nil
+}
+
+func tmdbAPIKeyPreview(raw string) string {
+	key := strings.TrimSpace(raw)
+	if len(key) <= 8 {
+		return key
+	}
+	return fmt.Sprintf("%s...%s", key[:4], key[len(key)-4:])
+}
+
+func (s *Server) handleAdminToolsTMDBCredentials(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		cfg, err := s.loadTMDBConfig(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load tmdb credentials", http.StatusInternalServerError)
+			return
+		}
+		key := strings.TrimSpace(cfg.APIKey)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"has_api_key":  key != "",
+			"api_key_hint": tmdbAPIKeyPreview(key),
+		})
+	case http.MethodPost:
+		var req struct {
+			APIKey string `json:"api_key"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		key := strings.TrimSpace(req.APIKey)
+		if err := validateTMDBAPIKey(key); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		cfg := tmdbConfig{
+			APIKey:    key,
+			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		}
+		if err := s.saveTMDBConfig(r.Context(), cfg); err != nil {
+			http.Error(w, "failed to save tmdb credentials", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":       "ok",
+			"has_api_key":  true,
+			"api_key_hint": tmdbAPIKeyPreview(key),
+		})
+	case http.MethodDelete:
+		if err := s.saveTMDBConfig(r.Context(), tmdbConfig{}); err != nil {
+			http.Error(w, "failed to delete tmdb credentials", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":       "ok",
+			"has_api_key":  false,
+			"api_key_hint": "",
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminToolsTMDBTest(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		APIKey string `json:"api_key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	key := strings.TrimSpace(req.APIKey)
+	if key == "" {
+		cfg, err := s.loadTMDBConfig(r.Context())
+		if err == nil {
+			key = strings.TrimSpace(cfg.APIKey)
+		}
+	}
+	if err := validateTMDBAPIKey(key); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	body, status, err := callTMDB(r.Context(), key, "/configuration", nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	if status < 200 || status >= 300 {
+		snippet := strings.TrimSpace(string(body))
+		if len(snippet) > 300 {
+			snippet = snippet[:300]
+		}
+		if snippet != "" {
+			http.Error(w, fmt.Sprintf("tmdb test failed: http %d - %s", status, snippet), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, fmt.Sprintf("tmdb test failed: http %d", status), http.StatusBadRequest)
+		return
+	}
+	var payload struct {
+		Images map[string]any `json:"images"`
+	}
+	_ = json.Unmarshal(body, &payload)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"images": payload.Images,
+	})
+}
+
+func (s *Server) handleAdminToolsTMDBSearch(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		APIKey           string `json:"api_key"`
+		Query            string `json:"query"`
+		MediaType        string `json:"media_type"`
+		Language         string `json:"language"`
+		Page             int    `json:"page"`
+		Year             int    `json:"year"`
+		FirstAirDateYear int    `json:"first_air_date_year"`
+		IncludeAdult     bool   `json:"include_adult"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	query := strings.TrimSpace(req.Query)
+	if query == "" {
+		http.Error(w, "query is required", http.StatusBadRequest)
+		return
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(req.MediaType))
+	switch mediaType {
+	case "", "multi":
+		mediaType = "multi"
+	case "movie", "tv":
+	default:
+		http.Error(w, "invalid media_type (allowed: multi, movie, tv)", http.StatusBadRequest)
+		return
+	}
+	key := strings.TrimSpace(req.APIKey)
+	if key == "" {
+		cfg, err := s.loadTMDBConfig(r.Context())
+		if err == nil {
+			key = strings.TrimSpace(cfg.APIKey)
+		}
+	}
+	if err := validateTMDBAPIKey(key); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	values := neturl.Values{}
+	values.Set("query", query)
+	values.Set("include_adult", strconv.FormatBool(req.IncludeAdult))
+	if strings.TrimSpace(req.Language) != "" {
+		values.Set("language", strings.TrimSpace(req.Language))
+	}
+	if req.Page > 0 {
+		values.Set("page", strconv.Itoa(req.Page))
+	}
+	if req.Year > 0 {
+		values.Set("year", strconv.Itoa(req.Year))
+	}
+	if req.FirstAirDateYear > 0 {
+		values.Set("first_air_date_year", strconv.Itoa(req.FirstAirDateYear))
+	}
+
+	body, status, err := callTMDB(r.Context(), key, fmt.Sprintf("/search/%s", mediaType), values)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	if status < 200 || status >= 300 {
+		snippet := strings.TrimSpace(string(body))
+		if len(snippet) > 300 {
+			snippet = snippet[:300]
+		}
+		if snippet != "" {
+			http.Error(w, fmt.Sprintf("tmdb search failed: http %d - %s", status, snippet), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, fmt.Sprintf("tmdb search failed: http %d", status), http.StatusBadRequest)
+		return
+	}
+
+	var raw struct {
+		Page         int                      `json:"page"`
+		TotalPages   int                      `json:"total_pages"`
+		TotalResults int                      `json:"total_results"`
+		Results      []map[string]interface{} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		http.Error(w, "invalid tmdb response", http.StatusBadGateway)
+		return
+	}
+
+	items := make([]map[string]any, 0, len(raw.Results))
+	for _, row := range raw.Results {
+		id, _ := row["id"].(float64)
+		voteAvg, _ := row["vote_average"].(float64)
+		voteCount, _ := row["vote_count"].(float64)
+		popularity, _ := row["popularity"].(float64)
+		posterPath, _ := row["poster_path"].(string)
+		backdropPath, _ := row["backdrop_path"].(string)
+		title, _ := row["title"].(string)
+		if title == "" {
+			title, _ = row["name"].(string)
+		}
+		media, _ := row["media_type"].(string)
+		if media == "" {
+			media = mediaType
+		}
+		item := map[string]any{
+			"tmdb_id":           int64(id),
+			"media_type":        media,
+			"title":             title,
+			"original_title":    row["original_title"],
+			"name":              row["name"],
+			"original_name":     row["original_name"],
+			"overview":          row["overview"],
+			"vote_average":      voteAvg,
+			"vote_count":        int64(voteCount),
+			"popularity":        popularity,
+			"release_date":      row["release_date"],
+			"first_air_date":    row["first_air_date"],
+			"poster_path":       posterPath,
+			"backdrop_path":     backdropPath,
+			"poster_url":        "",
+			"backdrop_url":      "",
+			"original_language": row["original_language"],
+		}
+		if posterPath != "" {
+			item["poster_url"] = fmt.Sprintf("https://image.tmdb.org/t/p/w500%s", posterPath)
+		}
+		if backdropPath != "" {
+			item["backdrop_url"] = fmt.Sprintf("https://image.tmdb.org/t/p/w780%s", backdropPath)
+		}
+		items = append(items, item)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":        "ok",
+		"page":          raw.Page,
+		"total_pages":   raw.TotalPages,
+		"total_results": raw.TotalResults,
+		"items":         items,
+	})
+}
+
+func callTMDB(ctx context.Context, apiKey, endpointPath string, params neturl.Values) ([]byte, int, error) {
+	values := neturl.Values{}
+	for key, v := range params {
+		values[key] = append([]string(nil), v...)
+	}
+	values.Set("api_key", strings.TrimSpace(apiKey))
+	url := fmt.Sprintf("https://api.themoviedb.org/3%s?%s", endpointPath, values.Encode())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	return body, resp.StatusCode, nil
+}
+
 type adminProfileSettings struct {
 	Email                string `json:"email"`
 	LogoutTimeoutMinutes int    `json:"logout_timeout_minutes"`
@@ -3302,6 +3614,32 @@ func (s *Server) saveGeoIPDownloadMeta(ctx context.Context, store geoIPDownloadM
 		return err
 	}
 	return s.repo.UpsertRuntimeSecret(ctx, "geoip_download_meta", string(raw))
+}
+
+func (s *Server) loadTMDBConfig(ctx context.Context) (tmdbConfig, error) {
+	raw, err := s.repo.GetRuntimeSecret(ctx, "tmdb_config")
+	if err != nil {
+		return tmdbConfig{}, err
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return tmdbConfig{}, nil
+	}
+	var cfg tmdbConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return tmdbConfig{}, nil
+	}
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	return cfg, nil
+}
+
+func (s *Server) saveTMDBConfig(ctx context.Context, cfg tmdbConfig) error {
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, "tmdb_config", string(raw))
 }
 
 func sanitizeMMDBEditionIDs(in []string) []string {
