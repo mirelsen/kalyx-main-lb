@@ -543,7 +543,7 @@ export default function LinesPage() {
             </label>
           </FilterBar>
           <section className="card">
-            <div className="table-wrap">
+            <div className="table-wrap lines-table-wrap">
               <table className="table">
                 <thead>
                   <tr>

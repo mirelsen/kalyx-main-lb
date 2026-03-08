@@ -812,10 +812,10 @@ select {
 
 .action-menu {
   position: absolute;
-  top: calc(100% + 6px);
-  bottom: auto;
+  top: auto;
   right: auto;
-  left: 0;
+  left: calc(100% - 2px);
+  bottom: calc(100% - 2px);
   z-index: 50;
   min-width: 190px;
   background: #18243a;
@@ -825,6 +825,10 @@ select {
   padding: 6px;
   display: grid;
   gap: 4px;
+}
+
+.lines-table-wrap {
+  overflow: visible;
 }
 
 .action-menu-item {
@@ -1102,6 +1106,11 @@ select {
     white-space: normal;
     word-break: normal;
     overflow-wrap: anywhere;
+  }
+
+  .lines-table-wrap {
+    overflow-x: auto;
+    overflow-y: visible;
   }
 
   .pool-oneliner {
