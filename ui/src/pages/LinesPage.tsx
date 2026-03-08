@@ -137,13 +137,9 @@ export default function LinesPage() {
   };
   const generateUsername = () => `${randomFromCharset(1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")}${randomFromCharset(13, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")}`;
   const generatePassword = () => randomFromCharset(16, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%");
-  const countryCodeToFlag = (raw?: string) => {
+  const normalizeCountryCode = (raw?: string) => {
     const code = String(raw ?? "").trim().toUpperCase();
-    if (!/^[A-Z]{2}$/.test(code)) return "";
-    const A = 0x1f1e6;
-    const first = code.charCodeAt(0) - 65 + A;
-    const second = code.charCodeAt(1) - 65 + A;
-    return String.fromCodePoint(first, second);
+    return /^[A-Z]{2}$/.test(code) ? code : "";
   };
   const isRefreshPaused = () =>
     openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || showCreate;
@@ -643,7 +639,18 @@ export default function LinesPage() {
                       </td>
                       <td>
                         <div className="geo-cell">
-                          <span>{`${countryCodeToFlag(line.first_country)} ${String(line.first_country || "--").toUpperCase()}`.trim()}</span>
+                          <span className="country-badge">
+                            {normalizeCountryCode(line.first_country) ? (
+                              <img
+                                src={`https://flagcdn.com/16x12/${normalizeCountryCode(line.first_country).toLowerCase()}.png`}
+                                alt={normalizeCountryCode(line.first_country)}
+                                width={16}
+                                height={12}
+                                loading="lazy"
+                              />
+                            ) : null}
+                            <span>{normalizeCountryCode(line.first_country) || "--"}</span>
+                          </span>
                           <small className="muted-row">{line.first_city || "-"}</small>
                         </div>
                       </td>
@@ -658,7 +665,9 @@ export default function LinesPage() {
                               title={line.isp_lock_enabled ? "ISP locked" : "ISP not locked"}
                               aria-label={line.isp_lock_enabled ? "ISP locked" : "ISP not locked"}
                             >
-                              {line.isp_lock_enabled ? "🔒" : "🔓"}
+                              <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm-3 8V7a3 3 0 0 1 6 0v3H9Zm3 4a2 2 0 0 1 1 3.73V19h-2v-1.27A2 2 0 0 1 12 14Z" />
+                              </svg>
                             </button>
                             <small className={`isp-lock-label ${line.isp_lock_enabled ? "isp-lock-label-locked" : "isp-lock-label-open"}`}>
                               {line.isp_lock_enabled ? "locked" : "not locked"}

@@ -637,6 +637,18 @@ select {
   gap: 4px;
 }
 
+.country-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.country-badge img {
+  border: 1px solid #2a3858;
+  border-radius: 2px;
+  display: block;
+}
+
 .isp-lock-row {
   display: inline-flex;
   align-items: center;
@@ -654,18 +666,25 @@ select {
   padding: 0;
   cursor: pointer;
   line-height: 1;
-  font-size: 12px;
   background: #0c1423;
+}
+
+.isp-lock-toggle svg {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
 }
 
 .isp-lock-locked {
   border-color: #c95c5c;
   background: #4a1f1f;
+  color: #ff4a4a;
 }
 
 .isp-lock-open {
   border-color: #3d8c62;
   background: #173827;
+  color: #31d86b;
 }
 
 .isp-lock-label {
