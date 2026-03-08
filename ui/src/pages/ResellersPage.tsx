@@ -56,7 +56,7 @@ export default function ResellersPage() {
   const [creditBalance, setCreditBalance] = useState(0);
   const [creditLedger, setCreditLedger] = useState<CreditLedgerItem[]>([]);
   const [creditUserID, setCreditUserID] = useState(0);
-  const [addCreditsAmount, setAddCreditsAmount] = useState(0);
+  const [addCreditsAmountText, setAddCreditsAmountText] = useState("0.50");
   const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
   const [settings, setSettings] = useState<ResellerSettings | null>(null);
   const [settingsCredits, setSettingsCredits] = useState(0);
@@ -202,15 +202,16 @@ export default function ResellersPage() {
   };
 
   const onAddCredits = async () => {
-    if (role !== "ADMIN" || creditUserID <= 0 || addCreditsAmount <= 0) return;
+    const parsedAmount = Number.parseFloat(addCreditsAmountText.replace(",", "."));
+    if (role !== "ADMIN" || creditUserID <= 0 || !Number.isFinite(parsedAmount) || parsedAmount <= 0) return;
     try {
       setBusy(true);
       setError("");
-      await apiPost("/api/admin/credits", { user_id: creditUserID, amount: addCreditsAmount });
-      setAddCreditsAmount(0);
+      await apiPost("/api/admin/credits", { user_id: creditUserID, amount: parsedAmount });
+      setAddCreditsAmountText("0.00");
       await loadCredits();
       if (editingUser && editingUser.id === creditUserID) {
-        setSettingsCredits((old) => old + addCreditsAmount);
+        setSettingsCredits((old) => old + parsedAmount);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to add credits");
@@ -479,9 +480,19 @@ export default function ResellersPage() {
             <div className="inline-form" style={{ marginTop: 12 }}>
               <label className="field">
                 <span>Add Credits</span>
-                <input type="number" min={0} step="0.01" value={addCreditsAmount} onChange={(e) => setAddCreditsAmount(Number(e.target.value))} />
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={addCreditsAmountText}
+                  onChange={(e) => setAddCreditsAmountText(e.target.value)}
+                  placeholder="0.50"
+                />
               </label>
-              <button className="btn btn-primary" onClick={() => void onAddCredits()} disabled={busy || creditUserID <= 0 || addCreditsAmount <= 0}>
+              <button
+                className="btn btn-primary"
+                onClick={() => void onAddCredits()}
+                disabled={busy || creditUserID <= 0 || !Number.isFinite(Number.parseFloat(addCreditsAmountText.replace(",", "."))) || Number.parseFloat(addCreditsAmountText.replace(",", ".")) <= 0}
+              >
                 Add Credits
               </button>
             </div>
