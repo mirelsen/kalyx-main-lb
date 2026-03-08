@@ -4919,6 +4919,17 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		normalizedOwnerRole := strings.ToUpper(strings.TrimSpace(role))
+		if normalizedOwnerRole == string(RoleReseller) || normalizedOwnerRole == string(RoleSubreseller) {
+			balance, balErr := s.repo.GetUserCredits(r.Context(), ownerID)
+			if balErr != nil {
+				http.Error(w, "failed to read credits balance", http.StatusInternalServerError)
+				return
+			}
+			if balance <= 0 {
+				http.Error(w, "insufficient credits: balance is 0 (demo also requires credits)", http.StatusBadRequest)
+				return
+			}
+		}
 		var debitedAmount float64
 		if !req.Demo && (normalizedOwnerRole == string(RoleReseller) || normalizedOwnerRole == string(RoleSubreseller)) {
 			price, priceErr := s.repo.GetLinePackagePrice(r.Context(), ownerID, strings.TrimSpace(req.PackageCode))

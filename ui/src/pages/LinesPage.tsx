@@ -335,7 +335,11 @@ export default function LinesPage() {
       setShowCreate(false);
       await Promise.all([loadLines(), loadCredits()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create line");
+      const message = err instanceof Error ? err.message : "Failed to create line";
+      if (message.toLowerCase().includes("insufficient credits")) {
+        window.alert("Nu mai ai credite disponibile pentru a crea user (inclusiv DEMO).");
+      }
+      setError(message);
     } finally {
       setBusy(false);
     }

@@ -343,6 +343,7 @@ export default function LogsPage() {
                   <th>Package</th>
                   <th>Credits</th>
                   <th>Added By</th>
+                  <th>Deleted By</th>
                   <th>Assigned To</th>
                 </tr>
               </thead>
@@ -357,15 +358,16 @@ export default function LogsPage() {
                         <td>{String(meta.line_username ?? meta.line_id ?? row.target_id ?? "-")}</td>
                         <td>{String(meta.package_code ?? (meta.test_24h ? "demo" : "-"))}</td>
                         <td>{Number(meta.credits_used ?? 0).toFixed(2)}</td>
-                        <td>{String(meta.created_by_name ?? meta.extended_by_name ?? meta.deleted_by_name ?? "-")}</td>
+                        <td>{String(meta.created_by_name ?? meta.extended_by_name ?? "-")}</td>
+                        <td>{String(meta.deleted_by_name ?? "-")}</td>
                         <td>{String(meta.assigned_to ?? meta.owner_username ?? "-")}</td>
                       </tr>
                     );
                   })
                 ) : (
                   <tr>
-                    <td colSpan={7} className="muted-row">
-                      No client creation/extend logs yet.
+                    <td colSpan={8} className="muted-row">
+                      No client lifecycle logs yet.
                     </td>
                   </tr>
                 )}
