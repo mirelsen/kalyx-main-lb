@@ -48,6 +48,17 @@ type Server struct {
 	networkPrevAt   time.Time
 	dnsRotateMu     sync.Mutex
 	geoIPUpdateMu   sync.Mutex
+	geoIPReadersMu  sync.RWMutex
+	geoIPReaders    map[string]*geoip2.Reader
+	geoIPCacheMu    sync.RWMutex
+	geoIPCache      map[string]geoIPLookupInfo
+}
+
+type geoIPLookupInfo struct {
+	Country   string
+	ASN       int64
+	ISP       string
+	CheckedAt time.Time
 }
 
 type ProvisionJob struct {
@@ -85,6 +96,8 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		repo:            repo,
 		provisionJobs:   map[string]*ProvisionJob{},
 		provisionSSHKey: "/app/deploy/ssh/main_lb_ed25519",
+		geoIPReaders:    map[string]*geoip2.Reader{},
+		geoIPCache:      map[string]geoIPLookupInfo{},
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
@@ -467,8 +480,13 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "PANEL_LOGIN", "user", fmt.Sprintf("%d", user.ID), clientIP(r), r.UserAgent(), map[string]any{
-		"role": user.Role,
+	ip := clientIP(r)
+	geo := s.lookupGeoIPInfo(ip)
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "PANEL_LOGIN", "user", fmt.Sprintf("%d", user.ID), ip, r.UserAgent(), map[string]any{
+		"role":    user.Role,
+		"country": geo.Country,
+		"asn":     geo.ASN,
+		"isp":     geo.ISP,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
@@ -5052,56 +5070,100 @@ func clientIP(r *http.Request) string {
 }
 
 func (s *Server) lookupGeoIPContext(ipRaw string) (string, int64) {
+	info := s.lookupGeoIPInfo(ipRaw)
+	return info.Country, info.ASN
+}
+
+func (s *Server) lookupGeoIPInfo(ipRaw string) geoIPLookupInfo {
 	ipRaw = strings.TrimSpace(ipRaw)
 	if ipRaw == "" {
-		return "", 0
+		return geoIPLookupInfo{}
 	}
 	ip := net.ParseIP(ipRaw)
 	if ip == nil {
-		return "", 0
+		return geoIPLookupInfo{}
 	}
-	lookup := func(paths []string, fn func(*geoip2.Reader) (string, int64)) (string, int64) {
-		for _, p := range paths {
-			if strings.TrimSpace(p) == "" {
-				continue
-			}
-			if _, err := os.Stat(p); err != nil {
-				continue
-			}
-			db, err := geoip2.Open(p)
-			if err != nil {
-				continue
-			}
-			country, asn := fn(db)
-			_ = db.Close()
-			return country, asn
-		}
-		return "", 0
+	key := ip.String()
+	now := time.Now().UTC()
+	s.geoIPCacheMu.RLock()
+	cached, ok := s.geoIPCache[key]
+	s.geoIPCacheMu.RUnlock()
+	if ok && now.Sub(cached.CheckedAt) <= 15*time.Minute {
+		return cached
 	}
-	_, asn := lookup([]string{
+
+	out := geoIPLookupInfo{}
+	if db := s.getGeoIPReader([]string{
 		"/app/data/geoip/GeoLite2-ASN.mmdb",
 		"/app/data/geoip/GeoIP2-ISP.mmdb",
 		"/app/data/geoip/GeoIP2-Connection-Type.mmdb",
-	}, func(db *geoip2.Reader) (string, int64) {
-		rec, err := db.ASN(ip)
-		if err != nil || rec == nil {
-			return "", 0
+	}); db != nil {
+		if rec, err := db.ASN(ip); err == nil && rec != nil {
+			out.ASN = int64(rec.AutonomousSystemNumber)
+			out.ISP = strings.TrimSpace(rec.AutonomousSystemOrganization)
 		}
-		return "", int64(rec.AutonomousSystemNumber)
-	})
-	country, _ := lookup([]string{
+	}
+	if db := s.getGeoIPReader([]string{
+		"/app/data/geoip/GeoIP2-ISP.mmdb",
+	}); db != nil {
+		if rec, err := db.ISP(ip); err == nil && rec != nil {
+			if v := strings.TrimSpace(rec.ISP); v != "" {
+				out.ISP = v
+			} else if v := strings.TrimSpace(rec.Organization); v != "" {
+				out.ISP = v
+			}
+		}
+	}
+	if db := s.getGeoIPReader([]string{
 		"/app/data/geoip/GeoLite2-Country.mmdb",
 		"/app/data/geoip/GeoLite2-City.mmdb",
 		"/app/data/geoip/GeoIP2-City.mmdb",
 		"/app/data/geoip/GeoIP2-Country.mmdb",
-	}, func(db *geoip2.Reader) (string, int64) {
-		rec, err := db.Country(ip)
-		if err != nil || rec == nil {
-			return "", 0
+	}); db != nil {
+		if rec, err := db.Country(ip); err == nil && rec != nil {
+			out.Country = strings.TrimSpace(strings.ToUpper(rec.Country.IsoCode))
 		}
-		return strings.TrimSpace(strings.ToUpper(rec.Country.IsoCode)), 0
-	})
-	return country, asn
+	}
+	out.CheckedAt = now
+	s.geoIPCacheMu.Lock()
+	if len(s.geoIPCache) > 20000 {
+		s.geoIPCache = map[string]geoIPLookupInfo{}
+	}
+	s.geoIPCache[key] = out
+	s.geoIPCacheMu.Unlock()
+	return out
+}
+
+func (s *Server) getGeoIPReader(paths []string) *geoip2.Reader {
+	for _, p := range paths {
+		path := strings.TrimSpace(p)
+		if path == "" {
+			continue
+		}
+		s.geoIPReadersMu.RLock()
+		if db, ok := s.geoIPReaders[path]; ok && db != nil {
+			s.geoIPReadersMu.RUnlock()
+			return db
+		}
+		s.geoIPReadersMu.RUnlock()
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		db, err := geoip2.Open(path)
+		if err != nil {
+			continue
+		}
+		s.geoIPReadersMu.Lock()
+		if existing, ok := s.geoIPReaders[path]; ok && existing != nil {
+			s.geoIPReadersMu.Unlock()
+			_ = db.Close()
+			return existing
+		}
+		s.geoIPReaders[path] = db
+		s.geoIPReadersMu.Unlock()
+		return db
+	}
+	return nil
 }
 
 func (s *Server) validateInternalToken(r *http.Request) bool {
