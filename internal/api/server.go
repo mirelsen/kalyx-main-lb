@@ -1992,7 +1992,7 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 			OwnerUserID:   ownerUserID,
 			OwnerUsername: ownerUsername,
 			Status:        "ACTIVE",
-		})
+		}, s.cfg.EncKey)
 		if err != nil {
 			http.Error(w, "failed to create user", http.StatusBadRequest)
 			return
@@ -2019,6 +2019,10 @@ func (s *Server) handleAdminUserByID(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasSuffix(r.URL.Path, "/settings") {
 		s.handleAdminUserSettings(w, r, user)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/password") {
+		s.handleAdminUserPassword(w, r, user)
 		return
 	}
 	userID, err := extractID(r.URL.Path, "/api/admin/users/")
@@ -2065,6 +2069,67 @@ func (s *Server) handleAdminUserByID(w http.ResponseWriter, r *http.Request) {
 			"role": target.Role,
 		})
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminUserPassword(w http.ResponseWriter, r *http.Request, actor RequestUser) {
+	trimmed := strings.TrimPrefix(r.URL.Path, "/api/admin/users/")
+	trimmed = strings.TrimSuffix(trimmed, "/password")
+	trimmed = strings.Trim(trimmed, "/")
+	userID, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || userID <= 0 {
+		http.Error(w, "invalid user id", http.StatusBadRequest)
+		return
+	}
+	target, err := s.repo.GetUserByID(r.Context(), userID)
+	if err != nil {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	if actor.Role == RoleReseller && target.OwnerUserID != actor.ID {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		password, err := s.repo.GetManagedUserPassword(r.Context(), userID, s.cfg.EncKey)
+		if err != nil {
+			http.Error(w, "password unavailable, set a new password first", http.StatusBadRequest)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &actor.ID, "SHOW_PASSWORD", "user", fmt.Sprintf("%d", userID), clientIP(r), r.UserAgent(), map[string]any{
+			"target_role": target.Role,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"user_id":   userID,
+			"username":  target.Username,
+			"password":  password,
+			"user_role": target.Role,
+		})
+	case http.MethodPatch:
+		var req struct {
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if strings.TrimSpace(req.Password) == "" {
+			http.Error(w, "password is required", http.StatusBadRequest)
+			return
+		}
+		if err := s.repo.SetManagedUserPassword(r.Context(), userID, req.Password, s.cfg.EncKey); err != nil {
+			http.Error(w, "failed to update password", http.StatusBadRequest)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &actor.ID, "UPDATE_USER_PASSWORD", "user", fmt.Sprintf("%d", userID), clientIP(r), r.UserAgent(), map[string]any{
+			"target_role": target.Role,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": "ok",
+		})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

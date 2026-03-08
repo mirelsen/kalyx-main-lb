@@ -42,6 +42,13 @@ type PackageCredit = {
   override_credits?: number;
 };
 
+type ManagedPasswordDialog = {
+  userID: number;
+  username: string;
+  password: string;
+  newPassword: string;
+};
+
 export default function ResellersPage() {
   const role = getRole();
   const [activeTab, setActiveTab] = useState<"resellers" | "subresellers" | "credits">(role === "ADMIN" ? "resellers" : "subresellers");
@@ -63,6 +70,7 @@ export default function ResellersPage() {
   const [packageCredits, setPackageCredits] = useState<PackageCredit[]>([]);
   const [overrideDraft, setOverrideDraft] = useState<Record<string, string>>({});
   const [settingsSnapshot, setSettingsSnapshot] = useState("");
+  const [passwordDialog, setPasswordDialog] = useState<ManagedPasswordDialog | null>(null);
 
   const loadManagedUsers = async (targetRole: "RESELLER" | "SUBRESELLER") => {
     if (targetRole === "RESELLER") {
@@ -229,6 +237,53 @@ export default function ResellersPage() {
       setError(err instanceof Error ? err.message : "Failed to update user status");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const onShowManagedPassword = async (item: ManagedUser) => {
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiGet<{ password: string }>(`/api/admin/users/${item.id}/password`);
+      const current = String(resp.password ?? "");
+      setPasswordDialog({
+        userID: item.id,
+        username: item.username,
+        password: current,
+        newPassword: current
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load password");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSaveManagedPassword = async () => {
+    if (!passwordDialog) return;
+    const nextPassword = passwordDialog.newPassword.trim();
+    if (!nextPassword) {
+      setError("Password cannot be empty.");
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      await apiPatch(`/api/admin/users/${passwordDialog.userID}/password`, { password: nextPassword });
+      setPasswordDialog((old) => (old ? { ...old, password: nextPassword, newPassword: nextPassword } : old));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save password");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCopyManagedPassword = async () => {
+    if (!passwordDialog) return;
+    try {
+      await navigator.clipboard.writeText(passwordDialog.password);
+    } catch {
+      // noop
     }
   };
 
@@ -403,6 +458,7 @@ export default function ResellersPage() {
                           <button className="btn btn-secondary" onClick={() => void onDeleteManagedUser(u)}>Delete</button>
                         </>
                       ) : null}
+                      <button className="btn btn-secondary" onClick={() => void onShowManagedPassword(u)}>Show Password</button>
                       <button className="btn btn-primary" onClick={() => void openSettingsEditor(u)}>Edit</button>
                     </td>
                   </tr>
@@ -444,6 +500,7 @@ export default function ResellersPage() {
                     <td style={{ display: "flex", gap: 8 }}>
                       <button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button>
                       <button className="btn btn-secondary" onClick={() => void onDeleteManagedUser(u)}>Delete</button>
+                      <button className="btn btn-secondary" onClick={() => void onShowManagedPassword(u)}>Show Password</button>
                       <button className="btn btn-primary" onClick={() => void openSettingsEditor(u)}>Edit</button>
                     </td>
                   </tr>
@@ -530,7 +587,6 @@ export default function ResellersPage() {
             <label className="field"><span>Member Group</span><input value={settings.member_group} onChange={(e) => setSettings((old) => old ? { ...old, member_group: e.target.value } : old)} /></label>
             <label className="field"><span>Reseller DNS</span><input value={settings.reseller_dns} onChange={(e) => setSettings((old) => old ? { ...old, reseller_dns: e.target.value } : old)} /></label>
             <label className="field"><span>Credits</span><input value={settingsCredits.toFixed(2)} readOnly /></label>
-            <label className="field"><span>Verified</span><span className="checkbox-row"><input type="checkbox" checked={settings.verified} onChange={(e) => setSettings((old) => old ? { ...old, verified: e.target.checked } : old)} />Enabled</span></label>
             <label className="field"><span>Enable Credit Expiration</span><span className="checkbox-row"><input type="checkbox" checked={settings.credit_expiration_enabled} onChange={(e) => setSettings((old) => old ? { ...old, credit_expiration_enabled: e.target.checked } : old)} />Enabled</span></label>
             {settings.credit_expiration_enabled ? (
               <label className="field">
@@ -542,7 +598,6 @@ export default function ResellersPage() {
                 />
               </label>
             ) : null}
-            <label className="field"><span>Package Override</span><span className="checkbox-row"><input type="checkbox" checked={settings.package_override_enabled} onChange={(e) => setSettings((old) => old ? { ...old, package_override_enabled: e.target.checked } : old)} />Enabled</span></label>
           </div>
 
           <div className="field" style={{ marginTop: 8 }}>
@@ -584,6 +639,32 @@ export default function ResellersPage() {
             <button className="btn btn-secondary" onClick={() => void requestCloseSettings()} disabled={busy}>Close</button>
           </div>
         </section>
+      ) : null}
+
+      {passwordDialog ? (
+        <div className="modal-overlay" onClick={() => setPasswordDialog(null)}>
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{`Password for user : ${passwordDialog.username}`}</h3>
+            </div>
+            <div className="modal-body">
+              <div className="secret-box">{passwordDialog.password}</div>
+              <label className="field" style={{ marginTop: 10 }}>
+                <span>New Password</span>
+                <input
+                  type="text"
+                  value={passwordDialog.newPassword}
+                  onChange={(e) => setPasswordDialog((old) => (old ? { ...old, newPassword: e.target.value } : old))}
+                />
+              </label>
+            </div>
+            <div className="actions">
+              <button className="btn btn-secondary" type="button" onClick={() => void onCopyManagedPassword()}>Copy</button>
+              <button className="btn btn-primary" type="button" onClick={() => void onSaveManagedPassword()} disabled={busy}>Save Password</button>
+              <button className="btn btn-secondary" type="button" onClick={() => setPasswordDialog(null)}>Close</button>
+            </div>
+          </section>
+        </div>
       ) : null}
     </>
   );

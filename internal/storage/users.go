@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"kalyx/internal/security"
+
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -223,7 +225,7 @@ WHERE 1=1
 	return out, rows.Err()
 }
 
-func (r *Repository) CreateManagedUser(ctx context.Context, in CreateUserInput) (UserAccount, error) {
+func (r *Repository) CreateManagedUser(ctx context.Context, in CreateUserInput, encKey string) (UserAccount, error) {
 	role := strings.TrimSpace(strings.ToUpper(in.Role))
 	if role != "ADMIN" && role != "RESELLER" && role != "SUBRESELLER" && role != "CLIENT" {
 		return UserAccount{}, fmt.Errorf("invalid role")
@@ -236,6 +238,10 @@ func (r *Repository) CreateManagedUser(ctx context.Context, in CreateUserInput) 
 		status = "ACTIVE"
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return UserAccount{}, err
+	}
+	passwordEnc, err := security.EncryptString(in.Password, encKey)
 	if err != nil {
 		return UserAccount{}, err
 	}
@@ -252,10 +258,10 @@ func (r *Repository) CreateManagedUser(ctx context.Context, in CreateUserInput) 
 	var ownerUser sql.NullInt64
 	var ownerUserName sql.NullString
 	err = r.db.QueryRowContext(ctx, `
-INSERT INTO users (username, password_hash, role, owner_reseller_id, owner_user_id, owner_username_cache, status)
-VALUES ($1, $2, $3, $4, $4, COALESCE($5, ''), $6)
+INSERT INTO users (username, password_hash, password_enc, enc_version, role, owner_reseller_id, owner_user_id, owner_username_cache, status)
+VALUES ($1, $2, $3, 1, $4, $5, $5, COALESCE($6, ''), $7)
 RETURNING id, username, role, owner_reseller_id, owner_user_id, owner_username_cache, status
-`, strings.TrimSpace(in.Username), string(hash), role, owner, ownerUsername, status).Scan(
+`, strings.TrimSpace(in.Username), string(hash), passwordEnc, role, owner, ownerUsername, status).Scan(
 		&out.ID, &out.Username, &out.Role, &ownerReseller, &ownerUser, &ownerUserName, &out.Status,
 	)
 	if err != nil {
@@ -271,6 +277,47 @@ RETURNING id, username, role, owner_reseller_id, owner_user_id, owner_username_c
 		out.OwnerUsername = ownerUserName.String
 	}
 	return out, nil
+}
+
+func (r *Repository) GetManagedUserPassword(ctx context.Context, userID int64, encKey string) (string, error) {
+	if userID <= 0 {
+		return "", fmt.Errorf("invalid user id")
+	}
+	var payload string
+	if err := r.db.QueryRowContext(ctx, `
+SELECT password_enc FROM users WHERE id = $1
+`, userID).Scan(&payload); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(payload) == "" {
+		return "", fmt.Errorf("password not available for this user")
+	}
+	return security.DecryptString(payload, encKey)
+}
+
+func (r *Repository) SetManagedUserPassword(ctx context.Context, userID int64, password string, encKey string) error {
+	if userID <= 0 {
+		return fmt.Errorf("invalid user id")
+	}
+	if strings.TrimSpace(password) == "" {
+		return fmt.Errorf("password is required")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	passwordEnc, err := security.EncryptString(password, encKey)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `
+UPDATE users
+SET password_hash = $2,
+    password_enc = $3,
+    enc_version = 1
+WHERE id = $1
+`, userID, string(hash), passwordEnc)
+	return err
 }
 
 func (r *Repository) UpdateManagedUser(ctx context.Context, userID int64, in UpdateUserInput) error {
