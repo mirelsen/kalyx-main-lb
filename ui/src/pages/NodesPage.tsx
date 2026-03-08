@@ -4,6 +4,7 @@ import StatusBadge from "../components/StatusBadge";
 import { apiDelete, apiGet, apiPost } from "../lib/api";
 import { formatLogTime } from "../lib/datetime";
 import type { CSSProperties } from "react";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type Node = {
   id: string;
@@ -107,6 +108,7 @@ export default function NodesPage() {
   const [provisionError, setProvisionError] = useState("");
   const [provisionMirroredCount, setProvisionMirroredCount] = useState(0);
   const [actionLogs, setActionLogs] = useState<string[]>([]);
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const appendActionLog = (line: string) => {
     const stamp = formatLogTime();
@@ -237,11 +239,11 @@ export default function NodesPage() {
 
   const onDeleteLB = async (serverID: string, serverName: string) => {
     if (!serverID.startsWith("lb:")) return;
-    const ok1 = window.confirm(
+    const ok1 = await showConfirmDialog(
       `Delete LB "${serverName}"?\n\nThis will UNINSTALL it via SSH (docker compose down + remove ~/kalyx) and also remove it from MAIN database.`
     );
     if (!ok1) return;
-    const ok2 = window.confirm(`Last confirmation:\n\nAre you sure you want to DELETE "${serverName}"?`);
+    const ok2 = await showConfirmDialog(`Last confirmation:\n\nAre you sure you want to DELETE "${serverName}"?`);
     if (!ok2) return;
     try {
       setBusyDeleteServerID(serverID);
@@ -484,6 +486,7 @@ export default function NodesPage() {
         </div>
         <textarea className="log-view" value={actionLogs.join("\n")} readOnly />
       </section>
+      {dialogElement}
     </>
   );
 }

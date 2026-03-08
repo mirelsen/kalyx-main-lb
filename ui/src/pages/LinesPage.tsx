@@ -5,6 +5,7 @@ import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type Line = {
   id: number;
@@ -115,7 +116,7 @@ export default function LinesPage() {
   const [extendPackageCode, setExtendPackageCode] = useState<CreatePackageCode>("full_1m");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const [notesDialog, setNotesDialog] = useState<NotesDialog | null>(null);
-  const [infoDialog, setInfoDialog] = useState<string | null>(null);
+  const { showConfirmDialog, showInfoDialog, dialogElement, isDialogOpen } = usePanelDialogs();
   const [resellers, setResellers] = useState<ManagedUser[]>([]);
   const [subresellers, setSubresellers] = useState<ManagedUser[]>([]);
   const [newManagedUsername, setNewManagedUsername] = useState("");
@@ -156,7 +157,7 @@ export default function LinesPage() {
     });
   };
   const isRefreshPaused = () =>
-    openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || infoDialog !== null || showCreate;
+    openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || isDialogOpen || showCreate;
 
   async function loadLines(options?: { silent?: boolean }) {
     const silent = options?.silent === true;
@@ -226,7 +227,7 @@ export default function LinesPage() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, infoDialog, showCreate, rowsPerPage]);
+  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, isDialogOpen, showCreate, rowsPerPage]);
 
   const filtered = useMemo(
     () =>
@@ -273,7 +274,7 @@ export default function LinesPage() {
         editedPassword: resp.password
       });
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to read password");
+      await showInfoDialog(err instanceof Error ? err.message : "Failed to read password");
     }
   };
   const closePasswordDialog = () => setPasswordDialog(null);
@@ -289,17 +290,17 @@ export default function LinesPage() {
     if (!passwordDialog) return;
     const nextPassword = passwordDialog.editedPassword.trim();
     if (!nextPassword) {
-      alert("Password is required.");
+      await showInfoDialog("Password is required.");
       return;
     }
-    const ok = window.confirm(`Save new password for user ${passwordDialog.username}?`);
+    const ok = await showConfirmDialog(`Save new password for user ${passwordDialog.username}?`);
     if (!ok) return;
     try {
       setBusy(true);
       await apiPatch(`/api/lines/${passwordDialog.lineId}/password`, { password: nextPassword });
       setPasswordDialog((old) => (old ? { ...old, password: nextPassword, editedPassword: nextPassword } : old));
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to save password");
+      await showInfoDialog(err instanceof Error ? err.message : "Failed to save password");
     } finally {
       setBusy(false);
     }
@@ -339,7 +340,7 @@ export default function LinesPage() {
       const message = err instanceof Error ? err.message : "Failed to create line";
       if (message.toLowerCase().includes("insufficient credits")) {
         setError("");
-        setInfoDialog("Insufficient credits!");
+        await showInfoDialog("Insufficient credits!");
         return;
       }
       setError(message);
@@ -452,7 +453,7 @@ export default function LinesPage() {
     await onExtendLine(lineId, packageCode);
   };
   const onDisable = async (lineId: number) => {
-    if (!window.confirm("Disable this user?")) return;
+    if (!(await showConfirmDialog("Disable this user?"))) return;
     try {
       setBusy(true);
       await apiPatch(`/api/lines/${lineId}`, { status: "SUSPENDED" });
@@ -464,7 +465,7 @@ export default function LinesPage() {
     }
   };
   const onEnable = async (lineId: number) => {
-    if (!window.confirm("Enable this user?")) return;
+    if (!(await showConfirmDialog("Enable this user?"))) return;
     try {
       setBusy(true);
       await apiPatch(`/api/lines/${lineId}`, { status: "ACTIVE" });
@@ -476,8 +477,8 @@ export default function LinesPage() {
     }
   };
   const onDeletePermanent = async (lineId: number) => {
-    if (!window.confirm("Delete this user permanently from database?")) return;
-    if (!window.confirm("Confirm again: this action is irreversible. Continue?")) return;
+    if (!(await showConfirmDialog("Delete this user permanently from database?"))) return;
+    if (!(await showConfirmDialog("Confirm again: this action is irreversible. Continue?"))) return;
     try {
       setBusy(true);
       await apiDelete(`/api/lines/${lineId}`);
@@ -493,11 +494,11 @@ export default function LinesPage() {
       await apiPatch(`/api/lines/${line.id}`, { max_connections: Math.max(1, line.max_connections + 1) });
       await loadLines();
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to add connection");
+      await showInfoDialog(err instanceof Error ? err.message : "Failed to add connection");
     }
   };
   const onKillConnection = async (lineId: number) => {
-    if (!window.confirm("Kill active sessions for this user?")) return;
+    if (!(await showConfirmDialog("Kill active sessions for this user?"))) return;
     try {
       setBusy(true);
       await apiPost(`/api/lines/${lineId}/kill`, {});
@@ -512,10 +513,10 @@ export default function LinesPage() {
     const hasISP = String(line.first_isp ?? "").trim() !== "";
     const next = !Boolean(line.isp_lock_enabled);
     if (next && !hasISP) {
-      alert("Nu poti activa ISP lock pana nu exista ISP detectat la prima conectare.");
+      await showInfoDialog("Nu poti activa ISP lock pana nu exista ISP detectat la prima conectare.");
       return;
     }
-    const ok = window.confirm(next ? `Activezi ISP lock pentru ${line.username}?` : `Dezactivezi ISP lock pentru ${line.username}?`);
+    const ok = await showConfirmDialog(next ? `Activezi ISP lock pentru ${line.username}?` : `Dezactivezi ISP lock pentru ${line.username}?`);
     if (!ok) return;
     try {
       setBusy(true);
@@ -912,20 +913,6 @@ export default function LinesPage() {
         </div>
       ) : null}
 
-      {infoDialog ? (
-        <div className="modal-overlay" onClick={() => setInfoDialog(null)}>
-          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header"><h3>Info</h3></div>
-            <div className="modal-body">
-              <div className="secret-box">{infoDialog}</div>
-            </div>
-            <div className="actions">
-              <button className="btn btn-primary" type="button" onClick={() => setInfoDialog(null)}>OK</button>
-            </div>
-          </section>
-        </div>
-      ) : null}
-
       {notesDialog ? (
         <div className="modal-overlay" onClick={() => !busy && setNotesDialog(null)}>
           <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
@@ -948,6 +935,7 @@ export default function LinesPage() {
           </section>
         </div>
       ) : null}
+      {dialogElement}
     </>
   );
 }

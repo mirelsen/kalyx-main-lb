@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiGet, apiPost } from "../lib/api";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type LogItem = {
   id: number;
@@ -36,6 +37,7 @@ export default function LogsPage() {
   const [error, setError] = useState("");
   const [retentionDays, setRetentionDays] = useState(30);
   const [neverDelete, setNeverDelete] = useState(false);
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadLogs = async (tab: LogScope, silent = false) => {
     if (!silent) setBusy(true);
@@ -138,7 +140,7 @@ export default function LogsPage() {
   };
 
   const onDeleteLogs = async () => {
-    const ok = window.confirm(`Stergi logurile pentru tabul ${activeTab.toUpperCase()}?`);
+    const ok = await showConfirmDialog(`Stergi logurile pentru tabul ${activeTab.toUpperCase()}?`);
     if (!ok) return;
     try {
       setBusy(true);
@@ -422,6 +424,7 @@ export default function LogsPage() {
           </div>
         </section>
       ) : null}
+      {dialogElement}
     </>
   );
 }

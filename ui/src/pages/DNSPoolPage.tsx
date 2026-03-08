@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type DNSEntry = {
   id: number;
@@ -49,6 +50,7 @@ export default function DNSPoolPage() {
   const [uiDNSBusy, setUIDNSBusy] = useState(false);
   const [uiPort, setUIPort] = useState("8443");
   const [streamDNS, setStreamDNS] = useState("");
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const uiDNSDirtyRef = useRef(false);
 
   async function loadAll(options?: { silent?: boolean }) {
@@ -222,7 +224,7 @@ export default function DNSPoolPage() {
   };
 
   const onDeleteEntry = async (item: DNSEntry) => {
-    const ok = window.confirm(`Sterg DNS-ul ${item.hostname} din pool?`);
+    const ok = await showConfirmDialog(`Sterg DNS-ul ${item.hostname} din pool?`);
     if (!ok) return;
     try {
       setBusy(true);
@@ -618,6 +620,7 @@ export default function DNSPoolPage() {
           })}
         </div>
       </section>
+      {dialogElement}
     </>
   );
 }

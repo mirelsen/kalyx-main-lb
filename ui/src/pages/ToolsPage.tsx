@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPost } from "../lib/api";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type GeoIPResult = {
   id: string;
@@ -88,6 +89,7 @@ export default function ToolsPage() {
   const [storedAccountID, setStoredAccountID] = useState("");
   const [installedFiles, setInstalledFiles] = useState<InstalledMMDBFile[]>([]);
   const [forceDownload, setForceDownload] = useState(false);
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
     const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
@@ -268,7 +270,7 @@ export default function ToolsPage() {
   };
 
   const onDeleteCredentials = async () => {
-    const ok = window.confirm("Delete saved MaxMind credentials?");
+    const ok = await showConfirmDialog("Delete saved MaxMind credentials?");
     if (!ok) return;
     try {
       setBusy(true);
@@ -567,6 +569,7 @@ export default function ToolsPage() {
           ) : null}
         </section>
       ) : null}
+      {dialogElement}
     </>
   );
 }

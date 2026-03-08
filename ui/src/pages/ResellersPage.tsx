@@ -4,6 +4,7 @@ import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type ManagedUser = {
   id: number;
@@ -70,6 +71,7 @@ export default function ResellersPage() {
   const [overrideDraft, setOverrideDraft] = useState<Record<string, string>>({});
   const [settingsSnapshot, setSettingsSnapshot] = useState("");
   const [passwordDialog, setPasswordDialog] = useState<ManagedPasswordDialog | null>(null);
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const defaultMemberGroupForRole = (rawRole?: string) => {
     const roleName = String(rawRole ?? "").trim().toUpperCase();
     if (roleName === "RESELLER") return "Reseller";
@@ -184,8 +186,8 @@ export default function ResellersPage() {
   };
 
   const onDeleteManagedUser = async (item: ManagedUser) => {
-    if (!window.confirm(`Delete user ${item.username}?`)) return;
-    if (!window.confirm("Confirm delete: this action is irreversible.")) return;
+    if (!(await showConfirmDialog(`Delete user ${item.username}?`))) return;
+    if (!(await showConfirmDialog("Confirm delete: this action is irreversible."))) return;
     try {
       setBusy(true);
       setError("");
@@ -327,12 +329,12 @@ export default function ResellersPage() {
       closeSettingsEditor();
       return true;
     }
-    const saveNow = window.confirm("Ai modificari nesalvate. Vrei sa salvezi acum?");
+    const saveNow = await showConfirmDialog("Ai modificari nesalvate. Vrei sa salvezi acum?");
     if (saveNow) {
       const saved = await onSaveSettings(true);
       return saved;
     }
-    const discard = window.confirm("Renunti la modificarile nesalvate?");
+    const discard = await showConfirmDialog("Renunti la modificarile nesalvate?");
     if (!discard) return false;
     closeSettingsEditor();
     return true;
@@ -655,6 +657,7 @@ export default function ResellersPage() {
           </section>
         </div>
       ) : null}
+      {dialogElement}
     </>
   );
 }

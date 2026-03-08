@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import { apiGet, apiPatch } from "../lib/api";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type Line = {
   id: number;
@@ -35,6 +36,7 @@ export default function UserEditPage() {
   const [expiresAt, setExpiresAt] = useState("");
   const [allowedASNText, setAllowedASNText] = useState("");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   useEffect(() => {
     let mounted = true;
@@ -128,7 +130,7 @@ export default function UserEditPage() {
       setError("Password is required.");
       return;
     }
-    const ok = window.confirm(`Save new password for user ${passwordDialog.username}?`);
+    const ok = await showConfirmDialog(`Save new password for user ${passwordDialog.username}?`);
     if (!ok) return;
     try {
       setBusy(true);
@@ -235,6 +237,7 @@ export default function UserEditPage() {
           </section>
         </div>
       ) : null}
+      {dialogElement}
     </>
   );
 }

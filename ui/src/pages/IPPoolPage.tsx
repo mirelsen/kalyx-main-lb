@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type Entry = {
   id: number;
@@ -39,6 +40,7 @@ export default function IPPoolPage() {
   const [rotateTokenBusy, setRotateTokenBusy] = useState(false);
   const [testTarget, setTestTarget] = useState("main");
   const [testIP, setTestIP] = useState("");
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   async function loadEntries(options?: { silent?: boolean }) {
     const silent = options?.silent === true;
@@ -212,7 +214,7 @@ export default function IPPoolPage() {
   };
 
   const onDeleteEntry = async (entry: Entry) => {
-    const ok = window.confirm(`Sterg IP-ul ${entry.ip} din pool?`);
+    const ok = await showConfirmDialog(`Sterg IP-ul ${entry.ip} din pool?`);
     if (!ok) return;
     try {
       setBusy(true);
@@ -528,6 +530,7 @@ export default function IPPoolPage() {
           })}
         </div>
       </section>
+      {dialogElement}
     </>
   );
 }
