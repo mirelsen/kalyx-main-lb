@@ -43,8 +43,10 @@ type CreditLedgerItem = {
 };
 
 type PasswordDialog = {
+  lineId: number;
   username: string;
   password: string;
+  editedPassword: string;
 };
 
 type NotesDialog = {
@@ -242,7 +244,12 @@ export default function LinesPage() {
     try {
       const resp = await apiGet<{ password: string }>(`/api/lines/${lineId}/password`);
       const line = items.find((x) => x.id === lineId);
-      setPasswordDialog({ username: line?.username ?? `#${lineId}`, password: resp.password });
+      setPasswordDialog({
+        lineId,
+        username: line?.username ?? `#${lineId}`,
+        password: resp.password,
+        editedPassword: resp.password
+      });
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to read password");
     }
@@ -251,9 +258,28 @@ export default function LinesPage() {
   const copyPassword = async () => {
     if (!passwordDialog) return;
     try {
-      await navigator.clipboard.writeText(passwordDialog.password);
+      await navigator.clipboard.writeText(passwordDialog.editedPassword);
     } catch {
       // noop
+    }
+  };
+  const savePassword = async () => {
+    if (!passwordDialog) return;
+    const nextPassword = passwordDialog.editedPassword.trim();
+    if (!nextPassword) {
+      alert("Password is required.");
+      return;
+    }
+    const ok = window.confirm(`Save new password for user ${passwordDialog.username}?`);
+    if (!ok) return;
+    try {
+      setBusy(true);
+      await apiPatch(`/api/lines/${passwordDialog.lineId}/password`, { password: nextPassword });
+      setPasswordDialog((old) => (old ? { ...old, password: nextPassword, editedPassword: nextPassword } : old));
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to save password");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -771,9 +797,18 @@ export default function LinesPage() {
         <div className="modal-overlay" onClick={closePasswordDialog}>
           <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header"><h3>Password for user : {passwordDialog.username}</h3></div>
-            <div className="modal-body"><div className="secret-box">{passwordDialog.password}</div></div>
+            <div className="modal-body">
+              <label className="field">
+                <span>Password</span>
+                <input
+                  value={passwordDialog.editedPassword}
+                  onChange={(e) => setPasswordDialog((old) => (old ? { ...old, editedPassword: e.target.value } : old))}
+                />
+              </label>
+            </div>
             <div className="actions">
               <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>Copy</button>
+              <button className="btn btn-primary" type="button" onClick={() => void savePassword()} disabled={busy}>Save</button>
               <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>OK</button>
             </div>
           </section>

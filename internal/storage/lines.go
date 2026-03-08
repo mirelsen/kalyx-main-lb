@@ -382,6 +382,32 @@ SELECT password_enc FROM lines WHERE id = $1
 	return security.DecryptString(payload, encKey)
 }
 
+func (r *Repository) SetLinePassword(ctx context.Context, lineID int64, password string, encKey string) error {
+	if lineID <= 0 {
+		return fmt.Errorf("invalid line id")
+	}
+	if strings.TrimSpace(password) == "" {
+		return fmt.Errorf("password is required")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	passwordEnc, err := security.EncryptString(password, encKey)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `
+UPDATE lines
+SET password_hash = $2,
+    password_enc = $3,
+    enc_version = 1,
+    updated_at = NOW()
+WHERE id = $1
+`, lineID, string(hash), passwordEnc)
+	return err
+}
+
 func (r *Repository) InsertAudit(ctx context.Context, actorUserID int64, action, targetType string, targetID int64, ip, userAgent string) error {
 	metadata := fmt.Sprintf(`{"target_id":"%d"}`, targetID)
 	_, err := r.db.ExecContext(ctx, `

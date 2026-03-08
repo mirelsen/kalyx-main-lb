@@ -4798,30 +4798,66 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.HasSuffix(r.URL.Path, "/password") && r.Method == http.MethodGet {
+	if strings.HasSuffix(r.URL.Path, "/password") {
 		if !canShowPassword(user) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		password, err := s.repo.GetLinePassword(r.Context(), lineID, s.cfg.EncKey)
-		if err != nil {
-			http.Error(w, "line not found", http.StatusNotFound)
+		switch r.Method {
+		case http.MethodGet:
+			password, err := s.repo.GetLinePassword(r.Context(), lineID, s.cfg.EncKey)
+			if err != nil {
+				http.Error(w, "line not found", http.StatusNotFound)
+				return
+			}
+			_ = s.repo.InsertAudit(
+				r.Context(),
+				user.ID,
+				"SHOW_PASSWORD",
+				"line",
+				lineID,
+				clientIP(r),
+				r.UserAgent(),
+			)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"line_id":  lineID,
+				"password": password,
+			})
+			return
+		case http.MethodPatch:
+			var req struct {
+				Password string `json:"password"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "invalid json", http.StatusBadRequest)
+				return
+			}
+			if strings.TrimSpace(req.Password) == "" {
+				http.Error(w, "password is required", http.StatusBadRequest)
+				return
+			}
+			if err := s.repo.SetLinePassword(r.Context(), lineID, req.Password, s.cfg.EncKey); err != nil {
+				http.Error(w, "failed to update line password", http.StatusInternalServerError)
+				return
+			}
+			_ = s.repo.InsertAudit(
+				r.Context(),
+				user.ID,
+				"UPDATE_LINE_PASSWORD",
+				"line",
+				lineID,
+				clientIP(r),
+				r.UserAgent(),
+			)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"line_id": lineID,
+				"status":  "ok",
+			})
+			return
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		_ = s.repo.InsertAudit(
-			r.Context(),
-			user.ID,
-			"SHOW_PASSWORD",
-			"line",
-			lineID,
-			clientIP(r),
-			r.UserAgent(),
-		)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"line_id":  lineID,
-			"password": password,
-		})
-		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/extend") && r.Method == http.MethodPost {
 		if !canManageLines(user) {
