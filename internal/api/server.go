@@ -2134,6 +2134,42 @@ func (s *Server) handleAdminLogsClients(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "failed to list client logs", http.StatusInternalServerError)
 		return
 	}
+	usernameByID := map[int64]string{}
+	resolveName := func(id int64) string {
+		if id <= 0 {
+			return "-"
+		}
+		if cached, ok := usernameByID[id]; ok {
+			return cached
+		}
+		name := fmt.Sprintf("#%d", id)
+		if u, getErr := s.repo.GetUserByID(r.Context(), id); getErr == nil {
+			candidate := strings.TrimSpace(u.Username)
+			if candidate != "" {
+				name = candidate
+			}
+		}
+		usernameByID[id] = name
+		return name
+	}
+	for i := range items {
+		if items[i].Metadata == nil {
+			items[i].Metadata = map[string]any{}
+		}
+		assignedTo := strings.TrimSpace(fmt.Sprintf("%v", items[i].Metadata["owner_username"]))
+		if assignedTo == "" || assignedTo == "<nil>" {
+			rawOwnerID := strings.TrimSpace(fmt.Sprintf("%v", items[i].Metadata["owner_user_id"]))
+			if rawOwnerID != "" && rawOwnerID != "<nil>" {
+				if ownerID, parseErr := strconv.ParseInt(rawOwnerID, 10, 64); parseErr == nil && ownerID > 0 {
+					assignedTo = resolveName(ownerID)
+				}
+			}
+		}
+		if assignedTo == "" || assignedTo == "<nil>" {
+			assignedTo = "-"
+		}
+		items[i].Metadata["assigned_to"] = assignedTo
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
