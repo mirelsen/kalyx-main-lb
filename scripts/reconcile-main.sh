@@ -198,6 +198,14 @@ limit_req_zone \$binary_remote_addr zone=api_auth:10m rate=10r/s;
 limit_req_zone \$binary_remote_addr zone=playlist_req:10m rate=20r/s;
 limit_req_zone \$binary_remote_addr zone=playback_req:10m rate=40r/s;
 limit_conn_zone \$binary_remote_addr zone=per_ip_conn:10m;
+map \$http_x_real_ip \$kalyx_real_ip {
+    default \$http_x_real_ip;
+    ""      \$remote_addr;
+}
+map \$http_x_forwarded_for \$kalyx_forwarded_for {
+    default "\$http_x_forwarded_for, \$remote_addr";
+    ""      "\$remote_addr";
+}
 
 server {
     listen 80;
@@ -255,8 +263,8 @@ ${allowlist}
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header Authorization \$http_authorization;
         proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
@@ -266,13 +274,20 @@ ${allowlist}
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header Authorization \$http_authorization;
         proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
     }
-    location /api/      { proxy_pass \$api_upstream; }
+    location /api/ {
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
     location /          { proxy_pass \$ui_upstream; }
 }
 EOF
@@ -287,6 +302,14 @@ limit_req_zone \$binary_remote_addr zone=api_auth:10m rate=10r/s;
 limit_req_zone \$binary_remote_addr zone=playlist_req:10m rate=20r/s;
 limit_req_zone \$binary_remote_addr zone=playback_req:10m rate=40r/s;
 limit_conn_zone \$binary_remote_addr zone=per_ip_conn:10m;
+map \$http_x_real_ip \$kalyx_real_ip {
+    default \$http_x_real_ip;
+    ""      \$remote_addr;
+}
+map \$http_x_forwarded_for \$kalyx_forwarded_for {
+    default "\$http_x_forwarded_for, \$remote_addr";
+    ""      "\$remote_addr";
+}
 
 server {
     listen 80;
@@ -320,8 +343,8 @@ ${allowlist}
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header Authorization \$http_authorization;
         proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
@@ -331,13 +354,20 @@ ${allowlist}
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header Authorization \$http_authorization;
         proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
     }
-    location /api/      { proxy_pass \$api_upstream; }
+    location /api/ {
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
     location /          { proxy_pass \$ui_upstream; }
 }
 EOF
