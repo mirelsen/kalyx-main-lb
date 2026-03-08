@@ -2372,8 +2372,7 @@ func (s *Server) handleAdminLogsCleanup(w http.ResponseWriter, r *http.Request) 
 		}
 		deleted = n
 	case "credits":
-		prefix, _ := auditLogScopeActionPrefix(scope)
-		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), prefix)
+		n, err := s.repo.DeleteCreditLedger(r.Context())
 		if err != nil {
 			http.Error(w, "failed to cleanup credits logs", http.StatusInternalServerError)
 			return
@@ -2406,7 +2405,7 @@ func (s *Server) handleAdminLogsCleanup(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "failed to cleanup logs", http.StatusInternalServerError)
 			return
 		}
-		c, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "CREDIT_")
+		c, err := s.repo.DeleteCreditLedger(r.Context())
 		if err != nil {
 			http.Error(w, "failed to cleanup logs", http.StatusInternalServerError)
 			return
@@ -2991,12 +2990,18 @@ func (s *Server) runAuditLogsRetentionPass(ctx context.Context) {
 				continue
 			}
 		}
-		prefix, ok := auditLogScopeActionPrefix(scope)
-		if !ok {
-			continue
-		}
-		if _, err := s.repo.DeleteAuditLogsByActionPrefixOlderThanDays(ctx, prefix, tab.RetentionDays); err != nil {
-			continue
+		if scope == "credits" {
+			if _, err := s.repo.DeleteCreditLedgerOlderThanDays(ctx, tab.RetentionDays); err != nil {
+				continue
+			}
+		} else {
+			prefix, ok := auditLogScopeActionPrefix(scope)
+			if !ok {
+				continue
+			}
+			if _, err := s.repo.DeleteAuditLogsByActionPrefixOlderThanDays(ctx, prefix, tab.RetentionDays); err != nil {
+				continue
+			}
 		}
 		tab.LastCleanupAt = now.Format(time.RFC3339)
 		cfg.setForScope(scope, tab)

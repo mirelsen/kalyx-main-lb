@@ -292,3 +292,27 @@ FROM credit_ledger
 	}
 	return out, rows.Err()
 }
+
+func (r *Repository) DeleteCreditLedger(ctx context.Context) (int64, error) {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM credit_ledger`)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
+}
+
+func (r *Repository) DeleteCreditLedgerOlderThanDays(ctx context.Context, days int) (int64, error) {
+	if days < 1 {
+		days = 1
+	}
+	res, err := r.db.ExecContext(ctx, `
+DELETE FROM credit_ledger
+WHERE created_at < NOW() - make_interval(days => $1)
+`, days)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
+}
