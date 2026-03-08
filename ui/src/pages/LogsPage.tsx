@@ -300,8 +300,8 @@ export default function LogsPage() {
                   <th>Time</th>
                   <th>Action</th>
                   <th>Amount</th>
-                  <th>From</th>
-                  <th>To</th>
+                  <th>From (sender)</th>
+                  <th>To (receiver)</th>
                 </tr>
               </thead>
               <tbody>
@@ -313,8 +313,8 @@ export default function LogsPage() {
                         <td>{fmt(row.created_at)}</td>
                         <td>{row.action}</td>
                         <td>{Number(row.amount ?? meta.amount ?? 0).toFixed(2)}</td>
-                        <td>{String(row.from_user_id ?? meta.from_user_id ?? "-")}</td>
-                        <td>{String(row.to_user_id ?? meta.to_user_id ?? "-")}</td>
+                        <td>{String(meta.from_label ?? row.from_user_id ?? meta.from_user_id ?? "SYSTEM")}</td>
+                        <td>{String(meta.to_label ?? row.to_user_id ?? meta.to_user_id ?? "CONSUMED")}</td>
                       </tr>
                     );
                   })

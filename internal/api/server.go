@@ -2066,7 +2066,45 @@ func (s *Server) handleAdminLogsCredits(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "failed to list credit logs", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	usernameByID := map[int64]string{}
+	resolveName := func(id int64) string {
+		if id <= 0 {
+			return "-"
+		}
+		if cached, ok := usernameByID[id]; ok {
+			return cached
+		}
+		name := fmt.Sprintf("#%d", id)
+		if u, getErr := s.repo.GetUserByID(r.Context(), id); getErr == nil {
+			candidate := strings.TrimSpace(u.Username)
+			if candidate != "" {
+				name = candidate
+			}
+		}
+		usernameByID[id] = name
+		return name
+	}
+	filtered := make([]storage.CreditLedgerEntry, 0, len(items))
+	for _, item := range items {
+		if strings.Contains(strings.ToUpper(strings.TrimSpace(item.Action)), "_REFUND") {
+			continue
+		}
+		if item.Metadata == nil {
+			item.Metadata = map[string]any{}
+		}
+		fromLabel := "SYSTEM"
+		if item.FromUserID != nil {
+			fromLabel = resolveName(*item.FromUserID)
+		}
+		toLabel := "CONSUMED"
+		if item.ToUserID != nil {
+			toLabel = resolveName(*item.ToUserID)
+		}
+		item.Metadata["from_label"] = fromLabel
+		item.Metadata["to_label"] = toLabel
+		filtered = append(filtered, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": filtered})
 }
 
 func (s *Server) handleAdminLogsClients(w http.ResponseWriter, r *http.Request) {
@@ -4873,15 +4911,6 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			Status:          lineStatus,
 		}, s.cfg.EncKey)
 		if err != nil {
-			if debitedAmount > 0 {
-				var actorID *int64
-				if user.ID > 0 {
-					actorID = &user.ID
-				}
-				_ = s.repo.AddCredits(r.Context(), actorID, ownerID, debitedAmount, "LINE_CREATE_REFUND", map[string]any{
-					"reason": "line_create_failed_refund",
-				})
-			}
 			http.Error(w, "failed to create line", http.StatusInternalServerError)
 			return
 		}
@@ -5078,17 +5107,6 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := s.repo.ExtendLine(r.Context(), lineID, req.Months, req.Test24h); err != nil {
-			if debitedAmount > 0 {
-				var actorID *int64
-				if user.ID > 0 {
-					actorID = &user.ID
-				}
-				_ = s.repo.AddCredits(r.Context(), actorID, ownerID, debitedAmount, "LINE_EXTEND_REFUND", map[string]any{
-					"line_id":      lineID,
-					"package_code": packageCode,
-					"reason":       "line_extend_failed_refund",
-				})
-			}
 			http.Error(w, "failed to extend line", http.StatusInternalServerError)
 			return
 		}
