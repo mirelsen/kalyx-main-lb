@@ -273,6 +273,7 @@ select {
 .table-wrap {
   width: 100%;
   overflow-x: auto;
+  overflow-y: visible;
 }
 
 .table th,
@@ -811,8 +812,10 @@ select {
 
 .action-menu {
   position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
+  top: auto;
+  bottom: calc(100% + 6px);
+  right: 0;
+  left: auto;
   z-index: 50;
   min-width: 190px;
   background: #18243a;

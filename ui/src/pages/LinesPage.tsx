@@ -2,7 +2,6 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
-import StatusBadge from "../components/StatusBadge";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
@@ -94,6 +93,9 @@ export default function LinesPage() {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [sessionState, setSessionState] = useState<"" | "ONLINE" | "OFFLINE">("");
+  const [agentFilter, setAgentFilter] = useState("");
+  const [servedByFilter, setServedByFilter] = useState("");
+  const [rowsPerPage, setRowsPerPage] = useState<"50" | "100" | "250" | "all">("50");
   const [items, setItems] = useState<Line[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -136,7 +138,7 @@ export default function LinesPage() {
     const silent = options?.silent === true;
     try {
       if (!silent) setError("");
-      const resp = await apiGet<{ items: Line[] }>("/api/lines");
+      const resp = await apiGet<{ items: Line[] }>(`/api/lines?limit=${rowsPerPage}`);
       setItems(resp.items ?? []);
     } catch (err) {
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load lines");
@@ -179,6 +181,11 @@ export default function LinesPage() {
 
   useEffect(() => {
     if (activeTab !== "lines") return;
+    void loadLines();
+  }, [rowsPerPage, activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== "lines") return;
     const refreshFast = () => {
       if (isRefreshPaused()) return;
       void loadLines({ silent: true });
@@ -195,7 +202,7 @@ export default function LinesPage() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, showCreate]);
+  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, showCreate, rowsPerPage]);
 
   const filtered = useMemo(
     () =>
@@ -204,10 +211,15 @@ export default function LinesPage() {
         const activeSessions = Number(line.active_sessions ?? 0);
         const isOnline = activeSessions > 0;
         const matchesSession = !sessionState || (sessionState === "ONLINE" ? isOnline : !isOnline);
-        const matchesSearch = !search.trim() || line.username.toLowerCase().includes(search.trim().toLowerCase());
-        return matchesStatus && matchesSearch && matchesSession;
+        const q = search.trim().toLowerCase();
+        const matchesSearch = !q || line.username.toLowerCase().includes(q);
+        const ua = agentFilter.trim().toLowerCase();
+        const matchesAgent = !ua || String(line.last_user_agent ?? "").toLowerCase().includes(ua);
+        const served = servedByFilter.trim().toLowerCase();
+        const matchesServedBy = !served || String(line.last_served_by ?? "").toLowerCase().includes(served);
+        return matchesStatus && matchesSearch && matchesSession && matchesAgent && matchesServedBy;
       }),
-    [items, search, status, sessionState]
+    [items, search, status, sessionState, agentFilter, servedByFilter]
   );
   const ownerOptions = useMemo(() => {
     if (role === "ADMIN") {
@@ -518,6 +530,17 @@ export default function LinesPage() {
               <option value="ONLINE">ONLINE</option>
               <option value="OFFLINE">OFFLINE</option>
             </select>
+            <input placeholder="Filter user-agent..." value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)} />
+            <input placeholder="Filter served by..." value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)} />
+            <label className="field" style={{ marginLeft: "auto" }}>
+              <span>Show</span>
+              <select value={rowsPerPage} onChange={(e) => setRowsPerPage(e.target.value as "50" | "100" | "250" | "all")}>
+                <option value="50">50</option>
+                <option value="100">100</option>
+                <option value="250">250</option>
+                <option value="all">all</option>
+              </select>
+            </label>
           </FilterBar>
           <section className="card">
             <div className="table-wrap">
@@ -526,14 +549,13 @@ export default function LinesPage() {
                   <tr>
                     <th>Username</th>
                     <th>Type</th>
-                    <th>Status</th>
                     <th>Expires</th>
                     <th>Active</th>
                     <th>Owner</th>
                     <th>Watching</th>
                     <th>User-Agent</th>
                     <th>Served By</th>
-                    <th>Sessions</th>
+                    <th>Status</th>
                     <th>Notes</th>
                     <th>Manage</th>
                   </tr>
@@ -547,7 +569,6 @@ export default function LinesPage() {
                           {line.status === "DEMO" ? "DEMO" : "PAID"}
                         </span>
                       </td>
-                      <td><StatusBadge value={line.status} /></td>
                       <td>{formatDateTimeUniversal(line.expires_at)}</td>
                       <td>{line.max_connections}</td>
                       <td>{line.owner_username || `#${line.owner_reseller_id}`}</td>

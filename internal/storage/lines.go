@@ -90,7 +90,7 @@ FROM lines
 	return m, nil
 }
 
-func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64) ([]Line, error) {
+func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64, limit int) ([]Line, error) {
 	query := `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
        l.first_ip::text, l.first_country, l.first_asn, l.allowed_asn, l.last_login_at, l.last_channel,
@@ -104,7 +104,14 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 		query += " WHERE l.owner_reseller_id = $1"
 		args = append(args, *ownerResellerID)
 	}
-	query += " ORDER BY id DESC LIMIT 200"
+	if limit > 0 {
+		if limit > 5000 {
+			limit = 5000
+		}
+		query += fmt.Sprintf(" ORDER BY id DESC LIMIT %d", limit)
+	} else {
+		query += " ORDER BY id DESC"
+	}
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -278,14 +285,14 @@ func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLine
 		return nil
 	}
 
-	var allowedASN any = nil
+	allowedASN := ""
 	if in.AllowedASN != nil {
 		raw, _ := json.Marshal(*in.AllowedASN)
 		allowedASN = string(raw)
 	}
-	var notes any = nil
+	var notes sql.NullString
 	if in.Notes != nil {
-		notes = *in.Notes
+		notes = sql.NullString{String: strings.TrimSpace(*in.Notes), Valid: true}
 	}
 
 	_, err := r.db.ExecContext(ctx, `
@@ -294,8 +301,8 @@ SET
     status = COALESCE($2, status),
     expires_at = COALESCE($3, expires_at),
     max_connections = COALESCE($4, max_connections),
-    allowed_asn = COALESCE(NULLIF($5, '')::jsonb, allowed_asn),
-    notes = CASE WHEN $6 IS NULL THEN notes ELSE $6 END,
+    allowed_asn = CASE WHEN $5 = '' THEN allowed_asn ELSE $5::jsonb END,
+    notes = COALESCE($6, notes),
     updated_at = NOW()
 WHERE id = $1
 `, lineID, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes)

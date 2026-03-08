@@ -4601,7 +4601,15 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		lines, err := s.repo.ListLines(r.Context(), nil)
+		limit := 200
+		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+			if strings.EqualFold(raw, "all") {
+				limit = 0
+			} else if v, parseErr := strconv.Atoi(raw); parseErr == nil {
+				limit = v
+			}
+		}
+		lines, err := s.repo.ListLines(r.Context(), nil, limit)
 		if err != nil {
 			http.Error(w, "failed to list lines", http.StatusInternalServerError)
 			return
