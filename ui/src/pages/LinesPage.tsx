@@ -14,6 +14,10 @@ type Line = {
   status: string;
   expires_at?: string;
   max_connections: number;
+  first_country?: string;
+  first_city?: string;
+  first_isp?: string;
+  isp_lock_enabled?: boolean;
   first_asn?: number;
   allowed_asn?: number[];
   last_login_at?: string;
@@ -133,6 +137,14 @@ export default function LinesPage() {
   };
   const generateUsername = () => `${randomFromCharset(1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")}${randomFromCharset(13, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")}`;
   const generatePassword = () => randomFromCharset(16, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%");
+  const countryCodeToFlag = (raw?: string) => {
+    const code = String(raw ?? "").trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(code)) return "";
+    const A = 0x1f1e6;
+    const first = code.charCodeAt(0) - 65 + A;
+    const second = code.charCodeAt(1) - 65 + A;
+    return String.fromCodePoint(first, second);
+  };
   const isRefreshPaused = () =>
     openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || showCreate;
 
@@ -471,6 +483,25 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
+  const onToggleISPLock = async (line: Line) => {
+    const hasISP = String(line.first_isp ?? "").trim() !== "";
+    const next = !Boolean(line.isp_lock_enabled);
+    if (next && !hasISP) {
+      alert("Nu poti activa ISP lock pana nu exista ISP detectat la prima conectare.");
+      return;
+    }
+    const ok = window.confirm(next ? `Activezi ISP lock pentru ${line.username}?` : `Dezactivezi ISP lock pentru ${line.username}?`);
+    if (!ok) return;
+    try {
+      setBusy(true);
+      await apiPatch(`/api/lines/${line.id}`, { isp_lock_enabled: next });
+      await loadLines();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update ISP lock");
+    } finally {
+      setBusy(false);
+    }
+  };
   const openNotesEditor = (line: Line) => {
     setNotesDialog({
       lineId: line.id,
@@ -577,6 +608,8 @@ export default function LinesPage() {
                     <th>Active</th>
                     <th>Owner</th>
                     <th>Watching</th>
+                    <th>Country / City</th>
+                    <th>ISP</th>
                     <th>User-Agent</th>
                     <th>Served By</th>
                     <th>Status</th>
@@ -607,6 +640,25 @@ export default function LinesPage() {
                             <small className="muted-row">{line.last_login_at ? formatDateTimeUniversal(line.last_login_at) : "-"}</small>
                           </div>
                         )}
+                      </td>
+                      <td>
+                        <div className="geo-cell">
+                          <span>{`${countryCodeToFlag(line.first_country)} ${String(line.first_country || "--").toUpperCase()}`.trim()}</span>
+                          <small className="muted-row">{line.first_city || "-"}</small>
+                        </div>
+                      </td>
+                      <td>
+                        <div className="geo-cell">
+                          <span>{line.first_isp || "-"}</span>
+                          <button
+                            className={`btn btn-mini ${line.isp_lock_enabled ? "btn-danger" : "btn-secondary"}`}
+                            onClick={() => void onToggleISPLock(line)}
+                            disabled={busy}
+                            title={line.isp_lock_enabled ? "ISP lock activ" : "ISP lock inactiv"}
+                          >
+                            {line.isp_lock_enabled ? "ISP LOCK ON" : "ISP LOCK OFF"}
+                          </button>
+                        </div>
                       </td>
                       <td>{line.last_user_agent || "-"}</td>
                       <td>{line.last_served_by || "-"}</td>

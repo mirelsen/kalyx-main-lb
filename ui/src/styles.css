@@ -632,6 +632,11 @@ select {
   gap: 3px;
 }
 
+.geo-cell {
+  display: grid;
+  gap: 4px;
+}
+
 .ip-source-list {
   display: grid;
   gap: 6px;

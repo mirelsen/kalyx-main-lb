@@ -199,8 +199,8 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	country, asn := s.lookupGeoIPContext(ip)
-	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, country, "", r.UserAgent(), asn)
+	geo := s.lookupGeoIPInfo(ip)
+	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, geo.Country, geo.City, geo.ISP, "", r.UserAgent(), geo.ASN)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
 		return
@@ -240,8 +240,8 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	country, asn := s.lookupGeoIPContext(ip)
-	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, country, "playlist:m3u", r.UserAgent(), asn)
+	geo := s.lookupGeoIPInfo(ip)
+	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, geo.Country, geo.City, geo.ISP, "playlist:m3u", r.UserAgent(), geo.ASN)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -281,8 +281,8 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := clientIP(r)
-	country, asn := s.lookupGeoIPContext(ip)
-	line, err := s.repo.ValidatePlaylistKey(r.Context(), key, ip, country, "playlist:key", r.UserAgent(), asn)
+	geo := s.lookupGeoIPInfo(ip)
+	line, err := s.repo.ValidatePlaylistKey(r.Context(), key, ip, geo.Country, geo.City, geo.ISP, "playlist:key", r.UserAgent(), geo.ASN)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -4996,6 +4996,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			MaxConnections *int       `json:"max_connections"`
 			AllowedASN     []int64    `json:"allowed_asn"`
 			Notes          *string    `json:"notes"`
+			ISPLockEnabled *bool      `json:"isp_lock_enabled"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -5036,6 +5037,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			MaxConnections: req.MaxConnections,
 			AllowedASN:     allowedASN,
 			Notes:          req.Notes,
+			ISPLockEnabled: req.ISPLockEnabled,
 		}); err != nil {
 			http.Error(w, "failed to update line", http.StatusInternalServerError)
 			return
