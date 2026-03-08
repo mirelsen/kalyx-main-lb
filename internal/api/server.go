@@ -1335,7 +1335,7 @@ func (s *Server) handleAdminToolsGeoIPCatalog(w http.ResponseWriter, r *http.Req
 	if accountID == "" || licenseKey == "" {
 		cfg, err := s.loadGeoIPAutoUpdateConfig(r.Context())
 		if err == nil {
-			if accountID == "" {
+			if accountID == "" || (licenseKey == "" && strings.TrimSpace(cfg.AccountID) != "") {
 				accountID = strings.TrimSpace(cfg.AccountID)
 			}
 			if licenseKey == "" {
@@ -1528,7 +1528,7 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 	if accountID == "" || licenseKey == "" {
 		cfg, err := s.loadGeoIPAutoUpdateConfig(r.Context())
 		if err == nil {
-			if accountID == "" {
+			if accountID == "" || (licenseKey == "" && strings.TrimSpace(cfg.AccountID) != "") {
 				accountID = strings.TrimSpace(cfg.AccountID)
 			}
 			if licenseKey == "" {
@@ -2955,6 +2955,11 @@ func downloadMaxMindMMDB(ctx context.Context, accountID, licenseKey, editionID, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		msg := strings.TrimSpace(string(rawBody))
+		if msg != "" {
+			return "", geoIPEditionRemoteMeta{}, fmt.Errorf("download failed: http %d - %s", resp.StatusCode, msg)
+		}
 		return "", geoIPEditionRemoteMeta{}, fmt.Errorf("download failed: http %d", resp.StatusCode)
 	}
 	meta := geoIPEditionRemoteMeta{
