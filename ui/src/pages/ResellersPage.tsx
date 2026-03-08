@@ -31,7 +31,6 @@ type ResellerSettings = {
   verified: boolean;
   credit_expiration_enabled: boolean;
   credit_expire_at?: string;
-  package_override_enabled: boolean;
   notes: string;
 };
 
@@ -39,7 +38,6 @@ type PackageCredit = {
   package_code: string;
   package_name: string;
   default_credits: number;
-  override_credits?: number;
 };
 
 export default function ResellersPage() {
@@ -60,9 +58,8 @@ export default function ResellersPage() {
   const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
   const [settings, setSettings] = useState<ResellerSettings | null>(null);
   const [settingsCredits, setSettingsCredits] = useState(0);
-  const [settingsLinePrice, setSettingsLinePrice] = useState(1);
   const [packageCredits, setPackageCredits] = useState<PackageCredit[]>([]);
-  const [overrideDraft, setOverrideDraft] = useState<Record<string, string>>({});
+  const [packageCreditsDraft, setPackageCreditsDraft] = useState<Record<string, string>>({});
   const [settingsSnapshot, setSettingsSnapshot] = useState("");
 
   const loadManagedUsers = async (targetRole: "RESELLER" | "SUBRESELLER") => {
@@ -131,7 +128,7 @@ export default function ResellersPage() {
     setCreditUserID(settingsTargets[0].id);
   }, [role, creditUserID, settingsTargets]);
 
-  const buildSettingsSnapshot = (nextSettings: ResellerSettings | null, nextLinePrice: number, nextOverrides: Record<string, string>) => JSON.stringify({
+  const buildSettingsSnapshot = (nextSettings: ResellerSettings | null, nextCredits: Record<string, string>) => JSON.stringify({
     settings: nextSettings ? {
       email: nextSettings.email,
       member_group: nextSettings.member_group,
@@ -139,18 +136,16 @@ export default function ResellersPage() {
       verified: nextSettings.verified,
       credit_expiration_enabled: nextSettings.credit_expiration_enabled,
       credit_expire_at: nextSettings.credit_expire_at || "",
-      package_override_enabled: nextSettings.package_override_enabled,
       notes: nextSettings.notes
     } : null,
-    line_price: Number(nextLinePrice || 0),
-    overrides: Object.keys(nextOverrides).sort().map((key) => [key, (nextOverrides[key] ?? "").trim()])
+    package_credits: Object.keys(nextCredits).sort().map((key) => [key, (nextCredits[key] ?? "").trim()])
   });
 
   const isSettingsDirty = useMemo(() => {
     if (!editingUser || !settings) return false;
     if (!settingsSnapshot) return false;
-    return buildSettingsSnapshot(settings, settingsLinePrice, overrideDraft) !== settingsSnapshot;
-  }, [editingUser, settings, settingsLinePrice, overrideDraft, settingsSnapshot]);
+    return buildSettingsSnapshot(settings, packageCreditsDraft) !== settingsSnapshot;
+  }, [editingUser, settings, packageCreditsDraft, settingsSnapshot]);
 
   const onCreateManagedUser = async (targetRole: "ADMIN" | "RESELLER" | "SUBRESELLER") => {
     if (!newManagedUsername.trim() || !newManagedPassword.trim()) return;
@@ -243,20 +238,18 @@ export default function ResellersPage() {
         settings: ResellerSettings;
         packages: PackageCredit[];
         credits: number;
-        line_price: number;
       }>(`/api/admin/users/${item.id}/settings`);
       setEditingUser(resp.user ?? item);
       setSettings(resp.settings);
       setSettingsCredits(Number(resp.credits ?? 0));
-      setSettingsLinePrice(Number(resp.line_price ?? 1));
       const items = resp.packages ?? [];
       setPackageCredits(items);
       const nextDraft: Record<string, string> = {};
       items.forEach((pkg) => {
-        nextDraft[pkg.package_code] = pkg.override_credits != null ? String(pkg.override_credits) : "";
+        nextDraft[pkg.package_code] = String(pkg.default_credits ?? 0);
       });
-      setOverrideDraft(nextDraft);
-      setSettingsSnapshot(buildSettingsSnapshot(resp.settings, Number(resp.line_price ?? 1), nextDraft));
+      setPackageCreditsDraft(nextDraft);
+      setSettingsSnapshot(buildSettingsSnapshot(resp.settings, nextDraft));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load reseller settings");
     } finally {
@@ -268,7 +261,7 @@ export default function ResellersPage() {
     setEditingUser(null);
     setSettings(null);
     setPackageCredits([]);
-    setOverrideDraft({});
+    setPackageCreditsDraft({});
     setSettingsSnapshot("");
   };
 
@@ -294,11 +287,15 @@ export default function ResellersPage() {
     try {
       setBusy(true);
       setError("");
-      const package_overrides = orderedPackages.map((pkg) => {
-        const raw = (overrideDraft[pkg.package_code] ?? "").trim();
+      const package_credits = orderedPackages.map((pkg) => {
+        const raw = (packageCreditsDraft[pkg.package_code] ?? "").trim();
+        const parsed = Number.parseFloat(raw.replace(",", "."));
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          throw new Error(`Valoare invalida la pachetul "${pkg.package_name}".`);
+        }
         return {
           package_code: pkg.package_code,
-          override_credits: raw === "" ? null : Number(raw)
+          credits: parsed
         };
       });
       await apiPatch(`/api/admin/users/${editingUser.id}/settings`, {
@@ -308,10 +305,8 @@ export default function ResellersPage() {
         verified: settings.verified,
         credit_expiration_enabled: settings.credit_expiration_enabled,
         credit_expire_at: settings.credit_expiration_enabled && settings.credit_expire_at ? new Date(settings.credit_expire_at).toISOString() : null,
-        package_override_enabled: settings.package_override_enabled,
         notes: settings.notes,
-        line_price: settingsLinePrice,
-        package_overrides
+        package_credits
       });
       closeSettingsEditor();
       await Promise.all([loadCredits(), loadManagedUsers("RESELLER"), loadManagedUsers("SUBRESELLER")]);
@@ -535,7 +530,6 @@ export default function ResellersPage() {
             <label className="field"><span>Member Group</span><input value={settings.member_group} onChange={(e) => setSettings((old) => old ? { ...old, member_group: e.target.value } : old)} /></label>
             <label className="field"><span>Reseller DNS</span><input value={settings.reseller_dns} onChange={(e) => setSettings((old) => old ? { ...old, reseller_dns: e.target.value } : old)} /></label>
             <label className="field"><span>Credits</span><input value={settingsCredits.toFixed(2)} readOnly /></label>
-            <label className="field"><span>Credit Value / Line</span><input type="number" min={0.01} step="0.01" value={settingsLinePrice} onChange={(e) => setSettingsLinePrice(Number(e.target.value))} /></label>
             <label className="field"><span>Verified</span><span className="checkbox-row"><input type="checkbox" checked={settings.verified} onChange={(e) => setSettings((old) => old ? { ...old, verified: e.target.checked } : old)} />Enabled</span></label>
             <label className="field"><span>Enable Credit Expiration</span><span className="checkbox-row"><input type="checkbox" checked={settings.credit_expiration_enabled} onChange={(e) => setSettings((old) => old ? { ...old, credit_expiration_enabled: e.target.checked } : old)} />Enabled</span></label>
             {settings.credit_expiration_enabled ? (
@@ -548,7 +542,6 @@ export default function ResellersPage() {
                 />
               </label>
             ) : null}
-            <label className="field"><span>Package Override</span><span className="checkbox-row"><input type="checkbox" checked={settings.package_override_enabled} onChange={(e) => setSettings((old) => old ? { ...old, package_override_enabled: e.target.checked } : old)} />Enabled</span></label>
           </div>
 
           <div className="field" style={{ marginTop: 8 }}>
@@ -558,18 +551,17 @@ export default function ResellersPage() {
 
           <div className="table-wrap" style={{ marginTop: 12 }}>
             <table className="table">
-              <thead><tr><th>#</th><th>Package</th><th>Credits</th><th>Override</th></tr></thead>
+              <thead><tr><th>#</th><th>Package</th><th>Credits</th></tr></thead>
               <tbody>
                 {orderedPackages.map((pkg, idx) => (
                   <tr key={pkg.package_code}>
                     <td>{idx + 1}</td>
                     <td>{pkg.package_name}</td>
-                    <td>{pkg.default_credits.toFixed(2)}</td>
                     <td>
                       <input
-                        value={overrideDraft[pkg.package_code] ?? ""}
-                        onChange={(e) => setOverrideDraft((old) => ({ ...old, [pkg.package_code]: e.target.value }))}
-                        placeholder="leave blank for default"
+                        value={packageCreditsDraft[pkg.package_code] ?? ""}
+                        onChange={(e) => setPackageCreditsDraft((old) => ({ ...old, [pkg.package_code]: e.target.value }))}
+                        placeholder="0.00"
                       />
                     </td>
                   </tr>

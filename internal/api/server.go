@@ -2121,31 +2121,23 @@ func (s *Server) handleAdminUserSettings(w http.ResponseWriter, r *http.Request,
 			Verified                *bool      `json:"verified"`
 			CreditExpirationEnabled *bool      `json:"credit_expiration_enabled"`
 			CreditExpireAt          *time.Time `json:"credit_expire_at"`
-			PackageOverrideEnabled  *bool      `json:"package_override_enabled"`
 			Notes                   *string    `json:"notes"`
-			LinePrice               *float64   `json:"line_price"`
-			PackageOverrides        []struct {
-				PackageCode     string   `json:"package_code"`
-				OverrideCredits *float64 `json:"override_credits"`
-			} `json:"package_overrides"`
+			PackageCredits          []struct {
+				PackageCode string  `json:"package_code"`
+				Credits     float64 `json:"credits"`
+			} `json:"package_credits"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		if req.LinePrice != nil && *req.LinePrice > 0 {
-			if err := s.repo.SetLinePrice(r.Context(), userID, *req.LinePrice); err != nil {
-				http.Error(w, "failed to set line price", http.StatusBadRequest)
-				return
-			}
-		}
-		for _, item := range req.PackageOverrides {
+		for _, item := range req.PackageCredits {
 			code := strings.TrimSpace(item.PackageCode)
 			if code == "" {
 				continue
 			}
-			if err := s.repo.UpsertResellerPackageOverride(r.Context(), userID, code, item.OverrideCredits); err != nil {
-				http.Error(w, "failed to save package override", http.StatusBadRequest)
+			if err := s.repo.UpsertResellerPackageCredit(r.Context(), userID, code, item.Credits); err != nil {
+				http.Error(w, "failed to save package credits", http.StatusBadRequest)
 				return
 			}
 		}
@@ -2156,7 +2148,6 @@ func (s *Server) handleAdminUserSettings(w http.ResponseWriter, r *http.Request,
 			Verified:                req.Verified,
 			CreditExpirationEnabled: req.CreditExpirationEnabled,
 			CreditExpireAt:          req.CreditExpireAt,
-			PackageOverrideEnabled:  req.PackageOverrideEnabled,
 			Notes:                   req.Notes,
 		})
 		if err != nil {
@@ -4059,6 +4050,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			MaxConnections  int        `json:"max_connections"`
 			Test24h         bool       `json:"test_24h"`
 			Demo            bool       `json:"demo"`
+			PackageCode     string     `json:"package_code"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -4101,7 +4093,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		normalizedOwnerRole := strings.ToUpper(strings.TrimSpace(role))
 		var debitedAmount float64
 		if !req.Demo && (normalizedOwnerRole == string(RoleReseller) || normalizedOwnerRole == string(RoleSubreseller)) {
-			price, priceErr := s.repo.GetLinePrice(r.Context(), ownerID)
+			price, priceErr := s.repo.GetLinePackagePrice(r.Context(), ownerID, strings.TrimSpace(req.PackageCode))
 			if priceErr != nil {
 				http.Error(w, "failed to resolve line price", http.StatusInternalServerError)
 				return
@@ -4112,6 +4104,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 			if consumeErr := s.repo.ConsumeCreditsForLine(r.Context(), actorID, ownerID, price, map[string]any{
 				"line_username": strings.TrimSpace(req.Username),
+				"package_code":  strings.TrimSpace(req.PackageCode),
 			}); consumeErr != nil {
 				http.Error(w, consumeErr.Error(), http.StatusBadRequest)
 				return

@@ -58,20 +58,20 @@ type CreatePackageCode =
   | "add_2conn"
   | "full_1y_3conn";
 
-const createPackageOptions: { code: CreatePackageCode; label: string; months: number; maxConnections: number; test24h?: boolean }[] = [
-  { code: "demo_24h", label: "demo", months: 0, maxConnections: 1, test24h: true },
-  { code: "full_24h", label: "full", months: 0, maxConnections: 1, test24h: true },
-  { code: "full_2m", label: "full 2 luni", months: 2, maxConnections: 1 },
-  { code: "full_3m", label: "full 3 luni", months: 3, maxConnections: 1 },
-  { code: "full_6m", label: "full 6 luni", months: 6, maxConnections: 1 },
-  { code: "full_1y", label: "full 1 an", months: 12, maxConnections: 1 },
-  { code: "full_1m_2conn", label: "1luna+2conex", months: 1, maxConnections: 2 },
-  { code: "full_6m_2conn", label: "6luni+2conex", months: 6, maxConnections: 2 },
-  { code: "full_6m_3conn", label: "6luni+3conex", months: 6, maxConnections: 3 },
-  { code: "full_1y_2conn", label: "1an+2conex", months: 12, maxConnections: 2 },
-  { code: "add_1conn", label: "+ 1 conex", months: 1, maxConnections: 2 },
-  { code: "add_2conn", label: "+2Conex(1 CREDIT)", months: 1, maxConnections: 3 },
-  { code: "full_1y_3conn", label: "1 an -3conex/luni", months: 12, maxConnections: 3 }
+const createPackageOptions: { code: CreatePackageCode; billingCode: string; label: string; months: number; maxConnections: number; test24h?: boolean }[] = [
+  { code: "demo_24h", billingCode: "", label: "demo", months: 0, maxConnections: 1, test24h: true },
+  { code: "full_24h", billingCode: "full_24h", label: "full", months: 0, maxConnections: 1, test24h: true },
+  { code: "full_2m", billingCode: "full_2m", label: "full 2 luni", months: 2, maxConnections: 1 },
+  { code: "full_3m", billingCode: "full_3m", label: "full 3 luni", months: 3, maxConnections: 1 },
+  { code: "full_6m", billingCode: "full_6m", label: "full 6 luni", months: 6, maxConnections: 1 },
+  { code: "full_1y", billingCode: "full_1y", label: "full 1 an", months: 12, maxConnections: 1 },
+  { code: "full_1m_2conn", billingCode: "full_1m_2conn", label: "1luna+2conex", months: 1, maxConnections: 2 },
+  { code: "full_6m_2conn", billingCode: "full_6m_2conn", label: "6luni+2conex", months: 6, maxConnections: 2 },
+  { code: "full_6m_3conn", billingCode: "full_6m_3conn", label: "6luni+3conex", months: 6, maxConnections: 3 },
+  { code: "full_1y_2conn", billingCode: "full_1y_2conn", label: "1an+2conex", months: 12, maxConnections: 2 },
+  { code: "add_1conn", billingCode: "add_1conn", label: "+ 1 conex", months: 1, maxConnections: 2 },
+  { code: "add_2conn", billingCode: "add_2conn", label: "+2Conex(1 CREDIT)", months: 1, maxConnections: 3 },
+  { code: "full_1y_3conn", billingCode: "full_1y_3conn", label: "1 an -3conex/luni", months: 12, maxConnections: 3 }
 ];
 
 export default function LinesPage() {
@@ -231,6 +231,8 @@ export default function LinesPage() {
     };
     if (selectedPackage.code === "demo_24h") {
       payload.demo = true;
+    } else {
+      payload.package_code = selectedPackage.billingCode;
     }
     if (selectedPackage.test24h) {
       payload.test_24h = true;
