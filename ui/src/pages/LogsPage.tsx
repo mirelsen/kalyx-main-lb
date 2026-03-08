@@ -7,6 +7,7 @@ type LogItem = {
   id: number;
   action: string;
   created_at: string;
+  actor_user_id?: number;
   metadata?: Record<string, unknown>;
   ip?: string;
   target_id?: string;
@@ -19,7 +20,7 @@ type LogsResponse = {
   items: LogItem[];
 };
 
-type LogScope = "geoip" | "auth" | "credits";
+type LogScope = "geoip" | "auth" | "credits" | "clients" | "endusers";
 
 type LogSettingsResponse = {
   scope: LogScope;
@@ -39,7 +40,16 @@ export default function LogsPage() {
   const loadLogs = async (tab: LogScope, silent = false) => {
     if (!silent) setBusy(true);
     try {
-      const path = tab === "geoip" ? "/api/admin/logs/geoip?limit=300" : tab === "auth" ? "/api/admin/logs/auth?limit=400" : "/api/admin/logs/credits?limit=500";
+      const path =
+        tab === "geoip"
+          ? "/api/admin/logs/geoip?limit=300"
+          : tab === "auth"
+            ? "/api/admin/logs/auth?limit=400"
+            : tab === "credits"
+              ? "/api/admin/logs/credits?limit=500"
+              : tab === "clients"
+                ? "/api/admin/logs/clients?limit=500"
+                : "/api/admin/logs/endusers?limit=500";
       const resp = await apiGet<LogsResponse>(path);
       setItems(Array.isArray(resp.items) ? resp.items : []);
       setError("");
@@ -154,6 +164,12 @@ export default function LogsPage() {
         </button>
         <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("credits")}>
           Credits
+        </button>
+        <button className={`btn ${activeTab === "clients" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("clients")}>
+          Clients
+        </button>
+        <button className={`btn ${activeTab === "endusers" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("endusers")}>
+          End-users
         </button>
         <button className="btn btn-secondary" onClick={() => void loadLogs(activeTab)} disabled={busy}>
           Refresh
@@ -306,6 +322,96 @@ export default function LogsPage() {
                   <tr>
                     <td colSpan={5} className="muted-row">
                       No credit logs yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+      {activeTab === "clients" ? (
+        <section className="card">
+          {error ? <p className="error-text">{error}</p> : null}
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Action</th>
+                  <th>Line</th>
+                  <th>Package</th>
+                  <th>Credits</th>
+                  <th>Owner User ID</th>
+                  <th>Added By</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.length ? (
+                  items.map((row) => {
+                    const meta = row.metadata ?? {};
+                    return (
+                      <tr key={`client-log-${row.id}`}>
+                        <td>{fmt(row.created_at)}</td>
+                        <td>{row.action}</td>
+                        <td>{String(meta.line_username ?? meta.line_id ?? row.target_id ?? "-")}</td>
+                        <td>{String(meta.package_code ?? "-")}</td>
+                        <td>{Number(meta.credits_used ?? 0).toFixed(2)}</td>
+                        <td>{String(meta.owner_user_id ?? "-")}</td>
+                        <td>{String(meta.created_by_id ?? meta.extended_by_id ?? row.actor_user_id ?? "-")}</td>
+                      </tr>
+                    );
+                  })
+                ) : (
+                  <tr>
+                    <td colSpan={7} className="muted-row">
+                      No client creation/extend logs yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+      {activeTab === "endusers" ? (
+        <section className="card">
+          {error ? <p className="error-text">{error}</p> : null}
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Action</th>
+                  <th>User</th>
+                  <th>IP</th>
+                  <th>City</th>
+                  <th>Country</th>
+                  <th>ISP</th>
+                  <th>Last Stream</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.length ? (
+                  items.map((row) => {
+                    const meta = row.metadata ?? {};
+                    return (
+                      <tr key={`enduser-log-${row.id}`}>
+                        <td>{fmt(row.created_at)}</td>
+                        <td>{row.action}</td>
+                        <td>{String(meta.username ?? row.target_id ?? "-")}</td>
+                        <td>{formatIP(row.ip)}</td>
+                        <td>{String(meta.city ?? "-")}</td>
+                        <td>{String(meta.country ?? "-")}</td>
+                        <td>{String(meta.isp ?? "-")}</td>
+                        <td>{String(meta.last_stream ?? "-")}</td>
+                      </tr>
+                    );
+                  })
+                ) : (
+                  <tr>
+                    <td colSpan={8} className="muted-row">
+                      No end-user login logs yet.
                     </td>
                   </tr>
                 )}

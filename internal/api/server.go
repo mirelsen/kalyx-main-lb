@@ -154,6 +154,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/logs/geoip", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsGeoIP)))
 	s.mux.Handle("/api/admin/logs/auth", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsAuth)))
 	s.mux.Handle("/api/admin/logs/credits", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCredits)))
+	s.mux.Handle("/api/admin/logs/clients", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsClients)))
+	s.mux.Handle("/api/admin/logs/endusers", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsEndUsers)))
 	s.mux.Handle("/api/admin/logs/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsSettings)))
 	s.mux.Handle("/api/admin/logs/cleanup", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCleanup)))
 	s.mux.Handle("/api/admin/users", s.authMiddleware(http.HandlerFunc(s.handleAdminUsers)))
@@ -210,6 +212,15 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	if line.ExpiresAt != nil {
 		expDate = strconv.FormatInt(line.ExpiresAt.Unix(), 10)
 	}
+	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_LOGIN_PLAYER_API", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+		"line_id":     line.ID,
+		"username":    line.Username,
+		"country":     geo.Country,
+		"city":        geo.City,
+		"isp":         geo.ISP,
+		"asn":         geo.ASN,
+		"last_stream": line.LastChannel,
+	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_info": map[string]any{
@@ -257,6 +268,15 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to build playback url", http.StatusInternalServerError)
 		return
 	}
+	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_LOGIN_M3U", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+		"line_id":     line.ID,
+		"username":    line.Username,
+		"country":     geo.Country,
+		"city":        geo.City,
+		"isp":         geo.ISP,
+		"asn":         geo.ASN,
+		"last_stream": line.LastChannel,
+	})
 
 	w.Header().Set("Content-Type", "application/x-mpegURL")
 	w.WriteHeader(http.StatusOK)
@@ -298,6 +318,15 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to build playback url", http.StatusInternalServerError)
 		return
 	}
+	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_LOGIN_PLAYLIST_KEY", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+		"line_id":     line.ID,
+		"username":    line.Username,
+		"country":     geo.Country,
+		"city":        geo.City,
+		"isp":         geo.ISP,
+		"asn":         geo.ASN,
+		"last_stream": line.LastChannel,
+	})
 
 	w.Header().Set("Content-Type", "application/x-mpegURL")
 	w.WriteHeader(http.StatusOK)
@@ -2040,10 +2069,72 @@ func (s *Server) handleAdminLogsCredits(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func (s *Server) handleAdminLogsClients(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	limit := 500
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			limit = n
+		}
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	items, err := s.repo.ListAuditLogsByActionPrefix(r.Context(), "CLIENT_LINE_", limit)
+	if err != nil {
+		http.Error(w, "failed to list client logs", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleAdminLogsEndUsers(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	limit := 500
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			limit = n
+		}
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	items, err := s.repo.ListAuditLogsByActionPrefix(r.Context(), "ENDUSER_", limit)
+	if err != nil {
+		http.Error(w, "failed to list end-user logs", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 type auditLogsSettings struct {
-	GeoIP   auditLogsTabSettings `json:"geoip"`
-	Auth    auditLogsTabSettings `json:"auth"`
-	Credits auditLogsTabSettings `json:"credits"`
+	GeoIP    auditLogsTabSettings `json:"geoip"`
+	Auth     auditLogsTabSettings `json:"auth"`
+	Credits  auditLogsTabSettings `json:"credits"`
+	Clients  auditLogsTabSettings `json:"clients"`
+	EndUsers auditLogsTabSettings `json:"endusers"`
 }
 
 type auditLogsTabSettings struct {
@@ -2054,9 +2145,11 @@ type auditLogsTabSettings struct {
 
 func defaultAuditLogsSettings() auditLogsSettings {
 	return auditLogsSettings{
-		GeoIP:   auditLogsTabSettings{RetentionDays: 30},
-		Auth:    auditLogsTabSettings{RetentionDays: 30},
-		Credits: auditLogsTabSettings{RetentionDays: 30},
+		GeoIP:    auditLogsTabSettings{RetentionDays: 30},
+		Auth:     auditLogsTabSettings{RetentionDays: 30},
+		Credits:  auditLogsTabSettings{RetentionDays: 30},
+		Clients:  auditLogsTabSettings{RetentionDays: 30},
+		EndUsers: auditLogsTabSettings{RetentionDays: 30},
 	}
 }
 
@@ -2081,6 +2174,10 @@ func (cfg auditLogsSettings) forScope(scope string) (auditLogsTabSettings, bool)
 		return cfg.Auth, true
 	case "credits":
 		return cfg.Credits, true
+	case "clients":
+		return cfg.Clients, true
+	case "endusers":
+		return cfg.EndUsers, true
 	default:
 		return auditLogsTabSettings{}, false
 	}
@@ -2098,6 +2195,12 @@ func (cfg *auditLogsSettings) setForScope(scope string, tab auditLogsTabSettings
 	case "credits":
 		cfg.Credits = tab
 		return true
+	case "clients":
+		cfg.Clients = tab
+		return true
+	case "endusers":
+		cfg.EndUsers = tab
+		return true
 	default:
 		return false
 	}
@@ -2111,6 +2214,10 @@ func auditLogScopeActionPrefix(scope string) (string, bool) {
 		return "PANEL_LOGIN", true
 	case "credits":
 		return "CREDIT_", true
+	case "clients":
+		return "CLIENT_LINE_", true
+	case "endusers":
+		return "ENDUSER_", true
 	default:
 		return "", false
 	}
@@ -2234,6 +2341,22 @@ func (s *Server) handleAdminLogsCleanup(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		deleted = n
+	case "clients":
+		prefix, _ := auditLogScopeActionPrefix(scope)
+		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), prefix)
+		if err != nil {
+			http.Error(w, "failed to cleanup client logs", http.StatusInternalServerError)
+			return
+		}
+		deleted = n
+	case "endusers":
+		prefix, _ := auditLogScopeActionPrefix(scope)
+		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), prefix)
+		if err != nil {
+			http.Error(w, "failed to cleanup end-user logs", http.StatusInternalServerError)
+			return
+		}
+		deleted = n
 	case "all":
 		g, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "GEOIP_")
 		if err != nil {
@@ -2250,7 +2373,17 @@ func (s *Server) handleAdminLogsCleanup(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "failed to cleanup logs", http.StatusInternalServerError)
 			return
 		}
-		deleted = g + a + c
+		cl, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "CLIENT_LINE_")
+		if err != nil {
+			http.Error(w, "failed to cleanup logs", http.StatusInternalServerError)
+			return
+		}
+		eu, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "ENDUSER_")
+		if err != nil {
+			http.Error(w, "failed to cleanup logs", http.StatusInternalServerError)
+			return
+		}
+		deleted = g + a + c + cl + eu
 	default:
 		http.Error(w, "invalid scope", http.StatusBadRequest)
 		return
@@ -2808,7 +2941,7 @@ func (s *Server) runAuditLogsRetentionPass(ctx context.Context) {
 		return
 	}
 	now := time.Now().UTC()
-	for _, scope := range []string{"geoip", "auth", "credits"} {
+	for _, scope := range []string{"geoip", "auth", "credits", "clients", "endusers"} {
 		tab, ok := cfg.forScope(scope)
 		if !ok || tab.NeverDelete {
 			continue
@@ -2962,11 +3095,15 @@ func (s *Server) loadAuditLogsSettings(ctx context.Context) (auditLogsSettings, 
 		cfg.GeoIP = legacyTab
 		cfg.Auth = legacyTab
 		cfg.Credits = legacyTab
+		cfg.Clients = legacyTab
+		cfg.EndUsers = legacyTab
 		return cfg, nil
 	}
 	cfg.GeoIP = normalizeAuditLogsTabSettings(cfg.GeoIP)
 	cfg.Auth = normalizeAuditLogsTabSettings(cfg.Auth)
 	cfg.Credits = normalizeAuditLogsTabSettings(cfg.Credits)
+	cfg.Clients = normalizeAuditLogsTabSettings(cfg.Clients)
+	cfg.EndUsers = normalizeAuditLogsTabSettings(cfg.EndUsers)
 	return cfg, nil
 }
 
@@ -2974,6 +3111,8 @@ func (s *Server) saveAuditLogsSettings(ctx context.Context, cfg auditLogsSetting
 	cfg.GeoIP = normalizeAuditLogsTabSettings(cfg.GeoIP)
 	cfg.Auth = normalizeAuditLogsTabSettings(cfg.Auth)
 	cfg.Credits = normalizeAuditLogsTabSettings(cfg.Credits)
+	cfg.Clients = normalizeAuditLogsTabSettings(cfg.Clients)
+	cfg.EndUsers = normalizeAuditLogsTabSettings(cfg.EndUsers)
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -4751,6 +4890,16 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			_ = s.repo.LinkLineClientUser(r.Context(), line.ID, clientUserID)
 			line.ClientUserID = &clientUserID
 		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CLIENT_LINE_CREATE", "line", fmt.Sprintf("%d", line.ID), clientIP(r), r.UserAgent(), map[string]any{
+			"line_id":         line.ID,
+			"line_username":   line.Username,
+			"owner_user_id":   ownerID,
+			"owner_username":  line.OwnerUsername,
+			"package_code":    strings.TrimSpace(req.PackageCode),
+			"credits_used":    debitedAmount,
+			"created_by_id":   user.ID,
+			"created_by_role": user.Role,
+		})
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"line":         line,
 			"playlist_key": playlistKey,
@@ -4943,6 +5092,16 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			clientIP(r),
 			r.UserAgent(),
 		)
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CLIENT_LINE_EXTEND", "line", fmt.Sprintf("%d", lineID), clientIP(r), r.UserAgent(), map[string]any{
+			"line_id":          lineID,
+			"owner_user_id":    ownerID,
+			"package_code":     packageCode,
+			"credits_used":     debitedAmount,
+			"extended_by_id":   user.ID,
+			"extended_by_role": user.Role,
+			"months":           req.Months,
+			"test_24h":         req.Test24h,
+		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"line_id":      lineID,
 			"credits_used": debitedAmount,
