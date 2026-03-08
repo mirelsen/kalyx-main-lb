@@ -70,6 +70,12 @@ export default function ResellersPage() {
   const [overrideDraft, setOverrideDraft] = useState<Record<string, string>>({});
   const [settingsSnapshot, setSettingsSnapshot] = useState("");
   const [passwordDialog, setPasswordDialog] = useState<ManagedPasswordDialog | null>(null);
+  const defaultMemberGroupForRole = (rawRole?: string) => {
+    const roleName = String(rawRole ?? "").trim().toUpperCase();
+    if (roleName === "RESELLER") return "Reseller";
+    if (roleName === "SUBRESELLER") return "Subreseller";
+    return "";
+  };
 
   const loadManagedUsers = async (targetRole: "RESELLER" | "SUBRESELLER") => {
     if (targetRole === "RESELLER") {
@@ -284,8 +290,13 @@ export default function ResellersPage() {
         packages: PackageCredit[];
         credits: number;
       }>(`/api/admin/users/${item.id}/settings`);
-      setEditingUser(resp.user ?? item);
-      setSettings(resp.settings);
+      const resolvedUser = resp.user ?? item;
+      setEditingUser(resolvedUser);
+      const nextSettings: ResellerSettings = {
+        ...resp.settings,
+        member_group: String(resp.settings?.member_group ?? "").trim() || defaultMemberGroupForRole(resolvedUser.role)
+      };
+      setSettings(nextSettings);
       setSettingsCredits(Number(resp.credits ?? 0));
       const items = resp.packages ?? [];
       setPackageCredits(items);
@@ -294,7 +305,7 @@ export default function ResellersPage() {
         nextDraft[pkg.package_code] = pkg.override_credits != null ? String(pkg.override_credits) : "";
       });
       setOverrideDraft(nextDraft);
-      setSettingsSnapshot(buildSettingsSnapshot(resp.settings, nextDraft));
+      setSettingsSnapshot(buildSettingsSnapshot(nextSettings, nextDraft));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load reseller settings");
     } finally {
