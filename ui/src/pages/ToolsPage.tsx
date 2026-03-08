@@ -133,16 +133,31 @@ export default function ToolsPage() {
     };
   }, [payload]);
 
-  const mmdbAvailableRows = useMemo(
-    () => (payload?.results ?? []).filter((x) => String(x.format).toLowerCase() === "mmdb" && x.available),
+  const mmdbRows = useMemo(
+    () => (payload?.results ?? []).filter((x) => String(x.format).toLowerCase() === "mmdb"),
     [payload]
   );
-  const selectableMMDBRows = useMemo(
+  const mmdbAvailableRows = useMemo(
+    () => mmdbRows.filter((x) => x.available),
+    [mmdbRows]
+  );
+  const selectableMMDBRows = useMemo<Array<{ id: string; filename: string; available: boolean; http_status: number; error?: string }>>(
     () =>
-      mmdbAvailableRows.length
-        ? mmdbAvailableRows.map((x) => ({ id: x.id, filename: x.filename || `${x.id}.mmdb` }))
-        : manualMMDBEditionOptions,
-    [mmdbAvailableRows]
+      mmdbRows.length
+        ? mmdbRows.map((x) => ({
+          id: x.id,
+          filename: x.filename || `${x.id}.mmdb`,
+          available: x.available,
+          http_status: x.http_status,
+          error: x.error
+        }))
+        : manualMMDBEditionOptions.map((x) => ({
+          id: x.id,
+          filename: x.filename,
+          available: true,
+          http_status: 200
+        })),
+    [mmdbRows]
   );
 
   const canReuseStoredCredentials = (currentUser: string, currentPass: string) =>
@@ -377,7 +392,9 @@ export default function ToolsPage() {
                         <span className="checkbox-row">
                           <input type="checkbox" checked={selectedEditionIDs.includes(row.id)} onChange={() => toggleEdition(row.id)} />
                           <span>{row.filename || `${row.id}.mmdb`}</span>
+                          <small style={{ marginLeft: 8, opacity: 0.8 }}>{row.available ? "OK" : `HTTP ${row.http_status || "-"}`}</small>
                         </span>
+                        {row.error ? <small className="page-note">{row.error}</small> : null}
                       </label>
                     ))}
                   </div>
