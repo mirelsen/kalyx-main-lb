@@ -1508,6 +1508,7 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 		Username      string   `json:"username"`
 		Password      string   `json:"password"`
 		EditionIDs    []string `json:"edition_ids"`
+		Force         bool     `json:"force"`
 		SaveForAuto   bool     `json:"save_for_auto_update"`
 		EnableAuto    bool     `json:"enable_auto_update"`
 		IntervalHours int      `json:"interval_hours"`
@@ -1565,7 +1566,7 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 			Status:    "ok",
 		}
 		remoteStatus, remoteMeta, probeErr := fetchMaxMindDownloadHeaders(r.Context(), maxMindDownloadURL(editionID, "mmdb"), accountID, licenseKey)
-		if probeErr == nil && remoteStatus >= 200 && remoteStatus < 300 {
+		if !req.Force && probeErr == nil && remoteStatus >= 200 && remoteStatus < 300 {
 			if prevMeta, ok := metaStore.Editions[editionID]; ok && maxMindMetaEquivalent(prevMeta, remoteMeta) {
 				item.Status = "skipped"
 				item.Error = "already up to date"
@@ -2355,6 +2356,8 @@ func (s *Server) handleAdminLinePricing(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) runGeoIPUpdateScheduler() {
+	// Trigger a pass on startup so we don't miss today's window after restarts.
+	s.runGeoIPUpdateSchedulerPass(context.Background())
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for range ticker.C {
@@ -2378,7 +2381,8 @@ func (s *Server) runGeoIPUpdateSchedulerPass(ctx context.Context) {
 	}
 	now := time.Now()
 	runHour := clampRunHour(cfg.RunHour)
-	if now.Hour() != runHour {
+	// Run once per day at or after run_hour; avoids missing updates if service restarts later.
+	if now.Hour() < runHour {
 		return
 	}
 	if t, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(cfg.LastRunAt)); parseErr == nil {

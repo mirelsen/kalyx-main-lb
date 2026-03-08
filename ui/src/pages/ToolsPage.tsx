@@ -60,6 +60,18 @@ type InstalledMMDBResponse = {
   files: InstalledMMDBFile[];
 };
 
+const manualMMDBEditionOptions: { id: string; filename: string }[] = [
+  { id: "GeoLite2-Country", filename: "GeoLite2-Country.mmdb" },
+  { id: "GeoLite2-City", filename: "GeoLite2-City.mmdb" },
+  { id: "GeoLite2-ASN", filename: "GeoLite2-ASN.mmdb" },
+  { id: "GeoIP2-Country", filename: "GeoIP2-Country.mmdb" },
+  { id: "GeoIP2-City", filename: "GeoIP2-City.mmdb" },
+  { id: "GeoIP2-Enterprise", filename: "GeoIP2-Enterprise.mmdb" },
+  { id: "GeoIP2-ISP", filename: "GeoIP2-ISP.mmdb" },
+  { id: "GeoIP2-Connection-Type", filename: "GeoIP2-Connection-Type.mmdb" },
+  { id: "GeoIP2-Domain", filename: "GeoIP2-Domain.mmdb" }
+];
+
 export default function ToolsPage() {
   const [activeTab, setActiveTab] = useState<"geoip">("geoip");
   const [username, setUsername] = useState("");
@@ -75,6 +87,7 @@ export default function ToolsPage() {
   const [hasStoredCredentials, setHasStoredCredentials] = useState(false);
   const [storedAccountID, setStoredAccountID] = useState("");
   const [installedFiles, setInstalledFiles] = useState<InstalledMMDBFile[]>([]);
+  const [forceDownload, setForceDownload] = useState(false);
 
   const loadAutoConfig = async () => {
     const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
@@ -124,6 +137,13 @@ export default function ToolsPage() {
     () => (payload?.results ?? []).filter((x) => String(x.format).toLowerCase() === "mmdb" && x.available),
     [payload]
   );
+  const selectableMMDBRows = useMemo(
+    () =>
+      mmdbAvailableRows.length
+        ? mmdbAvailableRows.map((x) => ({ id: x.id, filename: x.filename || `${x.id}.mmdb` }))
+        : manualMMDBEditionOptions,
+    [mmdbAvailableRows]
+  );
 
   const canReuseStoredCredentials = (currentUser: string, currentPass: string) =>
     hasStoredCredentials && currentPass === "" && (currentUser === "" || currentUser === storedAccountID);
@@ -168,7 +188,8 @@ export default function ToolsPage() {
       const resp = await apiPost<DownloadResponse>("/api/admin/tools/geoip/download", {
         username: username.trim(),
         password: password.trim(),
-        edition_ids: selectedEditionIDs
+        edition_ids: selectedEditionIDs,
+        force: forceDownload
       });
       setDownloadResult(resp);
       await Promise.all([loadAutoConfig(), loadInstalledFiles()]);
@@ -349,9 +370,9 @@ export default function ToolsPage() {
             <>
               <div className="card" style={{ marginTop: 12 }}>
                 <h4 style={{ marginTop: 0 }}>MMDB files selection</h4>
-                {mmdbAvailableRows.length ? (
+                {selectableMMDBRows.length ? (
                   <div className="inline-form">
-                    {mmdbAvailableRows.map((row) => (
+                    {selectableMMDBRows.map((row) => (
                       <label key={`sel-${row.id}`} className="field" style={{ minWidth: 260 }}>
                         <span className="checkbox-row">
                           <input type="checkbox" checked={selectedEditionIDs.includes(row.id)} onChange={() => toggleEdition(row.id)} />
@@ -360,10 +381,19 @@ export default function ToolsPage() {
                       </label>
                     ))}
                   </div>
-                ) : (
-                  <p className="muted-row">No downloadable MMDB editions available for this account.</p>
-                )}
+                ) : null}
+                {!mmdbAvailableRows.length ? (
+                  <p className="page-note" style={{ marginTop: 8 }}>
+                    Catalog probe did not return downloadable MMDB entries; you can still select editions manually and use override download.
+                  </p>
+                ) : null}
                 <div className="inline-actions" style={{ marginTop: 10 }}>
+                  <label className="field">
+                    <span className="checkbox-row">
+                      <input type="checkbox" checked={forceDownload} onChange={(e) => setForceDownload(e.target.checked)} />
+                      Force override download (re-download even if unchanged)
+                    </span>
+                  </label>
                   <button className="btn btn-primary" onClick={() => void onDownloadNow()} disabled={busy || selectedEditionIDs.length === 0 || (!hasStoredCredentials && (!username.trim() || !password.trim()))}>
                     {busy ? "Downloading..." : "Download Now"}
                   </button>
