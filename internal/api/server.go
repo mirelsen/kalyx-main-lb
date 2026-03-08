@@ -4890,14 +4890,23 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			_ = s.repo.LinkLineClientUser(r.Context(), line.ID, clientUserID)
 			line.ClientUserID = &clientUserID
 		}
+		loggedPackageCode := strings.TrimSpace(req.PackageCode)
+		if req.Demo || strings.EqualFold(lineStatus, "DEMO") {
+			loggedPackageCode = "demo"
+		}
+		createdByName := fmt.Sprintf("#%d", user.ID)
+		if actor, actorErr := s.repo.GetUserByID(r.Context(), user.ID); actorErr == nil && strings.TrimSpace(actor.Username) != "" {
+			createdByName = strings.TrimSpace(actor.Username)
+		}
 		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CLIENT_LINE_CREATE", "line", fmt.Sprintf("%d", line.ID), clientIP(r), r.UserAgent(), map[string]any{
 			"line_id":         line.ID,
 			"line_username":   line.Username,
 			"owner_user_id":   ownerID,
 			"owner_username":  line.OwnerUsername,
-			"package_code":    strings.TrimSpace(req.PackageCode),
+			"package_code":    loggedPackageCode,
 			"credits_used":    debitedAmount,
 			"created_by_id":   user.ID,
+			"created_by_name": createdByName,
 			"created_by_role": user.Role,
 		})
 		writeJSON(w, http.StatusCreated, map[string]any{
@@ -5092,12 +5101,24 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			clientIP(r),
 			r.UserAgent(),
 		)
+		loggedPackageCode := packageCode
+		if strings.EqualFold(loggedPackageCode, "demo_24h") {
+			loggedPackageCode = "demo"
+		}
+		if loggedPackageCode == "" && req.Test24h {
+			loggedPackageCode = "demo"
+		}
+		extendedByName := fmt.Sprintf("#%d", user.ID)
+		if actor, actorErr := s.repo.GetUserByID(r.Context(), user.ID); actorErr == nil && strings.TrimSpace(actor.Username) != "" {
+			extendedByName = strings.TrimSpace(actor.Username)
+		}
 		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CLIENT_LINE_EXTEND", "line", fmt.Sprintf("%d", lineID), clientIP(r), r.UserAgent(), map[string]any{
 			"line_id":          lineID,
 			"owner_user_id":    ownerID,
-			"package_code":     packageCode,
+			"package_code":     loggedPackageCode,
 			"credits_used":     debitedAmount,
 			"extended_by_id":   user.ID,
+			"extended_by_name": extendedByName,
 			"extended_by_role": user.Role,
 			"months":           req.Months,
 			"test_24h":         req.Test24h,

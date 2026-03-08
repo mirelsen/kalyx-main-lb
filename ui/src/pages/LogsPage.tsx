@@ -342,7 +342,6 @@ export default function LogsPage() {
                   <th>Line</th>
                   <th>Package</th>
                   <th>Credits</th>
-                  <th>Owner User ID</th>
                   <th>Added By</th>
                 </tr>
               </thead>
@@ -355,16 +354,15 @@ export default function LogsPage() {
                         <td>{fmt(row.created_at)}</td>
                         <td>{row.action}</td>
                         <td>{String(meta.line_username ?? meta.line_id ?? row.target_id ?? "-")}</td>
-                        <td>{String(meta.package_code ?? "-")}</td>
+                        <td>{String(meta.package_code ?? (meta.test_24h ? "demo" : "-"))}</td>
                         <td>{Number(meta.credits_used ?? 0).toFixed(2)}</td>
-                        <td>{String(meta.owner_user_id ?? "-")}</td>
-                        <td>{String(meta.created_by_id ?? meta.extended_by_id ?? row.actor_user_id ?? "-")}</td>
+                        <td>{String(meta.created_by_name ?? meta.extended_by_name ?? "-")}</td>
                       </tr>
                     );
                   })
                 ) : (
                   <tr>
-                    <td colSpan={7} className="muted-row">
+                    <td colSpan={6} className="muted-row">
                       No client creation/extend logs yet.
                     </td>
                   </tr>
