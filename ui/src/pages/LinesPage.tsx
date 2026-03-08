@@ -446,6 +446,18 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
+  const onEnable = async (lineId: number) => {
+    if (!window.confirm("Enable this user?")) return;
+    try {
+      setBusy(true);
+      await apiPatch(`/api/lines/${lineId}`, { status: "ACTIVE" });
+      await loadLines();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to enable line");
+    } finally {
+      setBusy(false);
+    }
+  };
   const onDeletePermanent = async (lineId: number) => {
     if (!window.confirm("Delete this user permanently from database?")) return;
     if (!window.confirm("Confirm again: this action is irreversible. Continue?")) return;
@@ -618,8 +630,8 @@ export default function LinesPage() {
                     <tr key={line.id}>
                       <td>{line.username}</td>
                       <td>
-                        <span className={`status ${line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
-                          {line.status === "DEMO" ? "DEMO" : "PAID"}
+                        <span className={`status ${line.status === "SUSPENDED" || line.status === "EXPIRED" ? "status-disabled" : line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
+                          {line.status === "SUSPENDED" ? "DISABLED" : line.status === "EXPIRED" ? "EXPIRED" : line.status === "DEMO" ? "DEMO" : "PAID"}
                         </span>
                       </td>
                       <td>{formatDateTimeUniversal(line.expires_at)}</td>
@@ -696,7 +708,11 @@ export default function LinesPage() {
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>Kill connection</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>Notes</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDisable(line.id); }} disabled={busy}>Disable user</button>
+                            {line.status === "SUSPENDED" || line.status === "EXPIRED" ? (
+                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onEnable(line.id); }} disabled={busy}>Enable user</button>
+                            ) : (
+                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDisable(line.id); }} disabled={busy}>Disable user</button>
+                            )}
                             <button className="action-menu-item danger" onClick={() => { setOpenActionId(null); void onDeletePermanent(line.id); }} disabled={busy}>Delete user</button>
                           </div>
                         ) : null}
