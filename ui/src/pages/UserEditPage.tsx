@@ -16,8 +16,10 @@ type Line = {
 };
 
 type PasswordDialog = {
+  lineId: number;
   username: string;
   password: string;
+  editedPassword: string;
 };
 
 export default function UserEditPage() {
@@ -98,8 +100,10 @@ export default function UserEditPage() {
     try {
       const resp = await apiGet<{ password: string }>(`/api/lines/${line.id}/password`);
       setPasswordDialog({
+        lineId: line.id,
         username: line.username,
-        password: resp.password
+        password: resp.password,
+        editedPassword: resp.password
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to read password");
@@ -111,9 +115,30 @@ export default function UserEditPage() {
   const copyPassword = async () => {
     if (!passwordDialog) return;
     try {
-      await navigator.clipboard.writeText(passwordDialog.password);
+      await navigator.clipboard.writeText(passwordDialog.editedPassword);
     } catch {
       // Silent fallback, no popup messages.
+    }
+  };
+
+  const savePassword = async () => {
+    if (!passwordDialog) return;
+    const nextPassword = passwordDialog.editedPassword.trim();
+    if (!nextPassword) {
+      setError("Password is required.");
+      return;
+    }
+    const ok = window.confirm(`Save new password for user ${passwordDialog.username}?`);
+    if (!ok) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiPatch(`/api/lines/${passwordDialog.lineId}/password`, { password: nextPassword });
+      setPasswordDialog((old) => (old ? { ...old, password: nextPassword, editedPassword: nextPassword } : old));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save password");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -188,11 +213,20 @@ export default function UserEditPage() {
               <h3>Password for user : {passwordDialog.username}</h3>
             </div>
             <div className="modal-body">
-              <div className="secret-box">{passwordDialog.password}</div>
+              <label className="field">
+                <span>Password</span>
+                <input
+                  value={passwordDialog.editedPassword}
+                  onChange={(e) => setPasswordDialog((old) => (old ? { ...old, editedPassword: e.target.value } : old))}
+                />
+              </label>
             </div>
             <div className="actions">
               <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>
                 Copy
+              </button>
+              <button className="btn btn-primary" type="button" onClick={() => void savePassword()} disabled={busy}>
+                Save
               </button>
               <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>
                 OK
