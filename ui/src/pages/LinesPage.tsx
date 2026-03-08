@@ -641,12 +641,9 @@ export default function LinesPage() {
                         <div className="geo-cell">
                           <span className="country-badge">
                             {normalizeCountryCode(line.first_country) ? (
-                              <img
-                                src={`https://flagcdn.com/16x12/${normalizeCountryCode(line.first_country).toLowerCase()}.png`}
-                                alt={normalizeCountryCode(line.first_country)}
-                                width={16}
-                                height={12}
-                                loading="lazy"
+                              <span
+                                className={`fi fi-${normalizeCountryCode(line.first_country).toLowerCase()} country-flag-icon`}
+                                aria-label={normalizeCountryCode(line.first_country)}
                               />
                             ) : null}
                             <span>{normalizeCountryCode(line.first_country) || "--"}</span>
