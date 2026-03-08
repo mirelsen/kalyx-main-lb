@@ -558,7 +558,14 @@ export default function ResellersPage() {
                   <tr key={pkg.package_code}>
                     <td>{idx + 1}</td>
                     <td>{pkg.package_name}</td>
-                    <td>{pkg.default_credits.toFixed(2)}</td>
+                    <td>{
+                      (() => {
+                        const raw = (overrideDraft[pkg.package_code] ?? "").trim();
+                        if (raw === "") return pkg.default_credits.toFixed(2);
+                        const parsed = Number.parseFloat(raw.replace(",", "."));
+                        return Number.isFinite(parsed) && parsed > 0 ? parsed.toFixed(2) : pkg.default_credits.toFixed(2);
+                      })()
+                    }</td>
                     <td>
                       <input
                         value={overrideDraft[pkg.package_code] ?? ""}
