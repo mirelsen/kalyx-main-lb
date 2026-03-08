@@ -174,6 +174,32 @@ func (a *PlaybackAuthorizer) ActiveSessionsMetrics(ctx context.Context, perLineL
 	return total, top, nil
 }
 
+func (a *PlaybackAuthorizer) KillLineSessions(ctx context.Context, lineID int64) (int, error) {
+	if lineID <= 0 {
+		return 0, nil
+	}
+	pattern := fmt.Sprintf("lease:%d:*", lineID)
+	var cursor uint64
+	deleted := 0
+	for {
+		keys, nextCursor, err := a.rdb.Scan(ctx, cursor, pattern, 500).Result()
+		if err != nil {
+			return deleted, err
+		}
+		if len(keys) > 0 {
+			if err := a.rdb.Del(ctx, keys...).Err(); err != nil {
+				return deleted, err
+			}
+			deleted += len(keys)
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+	return deleted, nil
+}
+
 func readInt64Claim(claims jwt.MapClaims, key string) (int64, error) {
 	v, ok := claims[key]
 	if !ok {

@@ -18,6 +18,11 @@ type Line = {
   first_asn?: number;
   allowed_asn?: number[];
   last_login_at?: string;
+  last_channel?: string;
+  last_user_agent?: string;
+  last_served_by?: string;
+  notes?: string;
+  active_sessions?: number;
 };
 
 type ManagedUser = {
@@ -41,6 +46,12 @@ type CreditLedgerItem = {
 type PasswordDialog = {
   username: string;
   password: string;
+};
+
+type NotesDialog = {
+  lineId: number;
+  username: string;
+  notes: string;
 };
 
 type CreatePackageCode =
@@ -82,6 +93,7 @@ export default function LinesPage() {
   const [activeTab, setActiveTab] = useState<"lines" | "resellers" | "subresellers" | "credits">("lines");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
+  const [sessionState, setSessionState] = useState<"" | "ONLINE" | "OFFLINE">("");
   const [items, setItems] = useState<Line[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -94,6 +106,7 @@ export default function LinesPage() {
   const [extendLine, setExtendLine] = useState<Line | null>(null);
   const [extendPeriod, setExtendPeriod] = useState("1m");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
+  const [notesDialog, setNotesDialog] = useState<NotesDialog | null>(null);
   const [resellers, setResellers] = useState<ManagedUser[]>([]);
   const [subresellers, setSubresellers] = useState<ManagedUser[]>([]);
   const [newManagedUsername, setNewManagedUsername] = useState("");
@@ -116,7 +129,8 @@ export default function LinesPage() {
   };
   const generateUsername = () => `${randomFromCharset(1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")}${randomFromCharset(13, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")}`;
   const generatePassword = () => randomFromCharset(16, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%");
-  const isRefreshPaused = () => openActionId !== null || extendLine !== null || passwordDialog !== null || showCreate;
+  const isRefreshPaused = () =>
+    openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || showCreate;
 
   async function loadLines(options?: { silent?: boolean }) {
     const silent = options?.silent === true;
@@ -181,9 +195,20 @@ export default function LinesPage() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeTab, openActionId, extendLine, passwordDialog, showCreate]);
+  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, showCreate]);
 
-  const filtered = useMemo(() => items.filter((line) => (!status || line.status === status) && (!search.trim() || line.username.toLowerCase().includes(search.trim().toLowerCase()))), [items, search, status]);
+  const filtered = useMemo(
+    () =>
+      items.filter((line) => {
+        const matchesStatus = !status || line.status === status;
+        const activeSessions = Number(line.active_sessions ?? 0);
+        const isOnline = activeSessions > 0;
+        const matchesSession = !sessionState || (sessionState === "ONLINE" ? isOnline : !isOnline);
+        const matchesSearch = !search.trim() || line.username.toLowerCase().includes(search.trim().toLowerCase());
+        return matchesStatus && matchesSearch && matchesSession;
+      }),
+    [items, search, status, sessionState]
+  );
   const ownerOptions = useMemo(() => {
     if (role === "ADMIN") {
       return [
@@ -398,6 +423,38 @@ export default function LinesPage() {
       alert(err instanceof Error ? err.message : "Failed to add connection");
     }
   };
+  const onKillConnection = async (lineId: number) => {
+    if (!window.confirm("Kill active sessions for this user?")) return;
+    try {
+      setBusy(true);
+      await apiPost(`/api/lines/${lineId}/kill`, {});
+      await loadLines();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to kill sessions");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const openNotesEditor = (line: Line) => {
+    setNotesDialog({
+      lineId: line.id,
+      username: line.username,
+      notes: String(line.notes ?? "")
+    });
+  };
+  const saveNotes = async () => {
+    if (!notesDialog) return;
+    try {
+      setBusy(true);
+      await apiPatch(`/api/lines/${notesDialog.lineId}`, { notes: notesDialog.notes });
+      setNotesDialog(null);
+      await loadLines();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save notes");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <>
@@ -456,23 +513,71 @@ export default function LinesPage() {
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="">All Statuses</option><option value="ACTIVE">ACTIVE</option><option value="DEMO">DEMO</option><option value="SUSPENDED">SUSPENDED</option><option value="EXPIRED">EXPIRED</option>
             </select>
+            <select value={sessionState} onChange={(e) => setSessionState(e.target.value as "" | "ONLINE" | "OFFLINE")}>
+              <option value="">All sessions</option>
+              <option value="ONLINE">ONLINE</option>
+              <option value="OFFLINE">OFFLINE</option>
+            </select>
           </FilterBar>
           <section className="card">
             <div className="table-wrap">
               <table className="table">
                 <thead>
-                  <tr><th>Username</th><th>Status</th><th>Expires At</th><th>Max Connections</th><th>Owner</th><th>ASN lock</th><th>Last Login</th><th>Action</th></tr>
+                  <tr>
+                    <th>Username</th>
+                    <th>Type</th>
+                    <th>Status</th>
+                    <th>Expires</th>
+                    <th>Active</th>
+                    <th>Owner</th>
+                    <th>Watching</th>
+                    <th>User-Agent</th>
+                    <th>Served By</th>
+                    <th>Sessions</th>
+                    <th>Notes</th>
+                    <th>Manage</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {filtered.map((line) => (
                     <tr key={line.id}>
                       <td>{line.username}</td>
+                      <td>
+                        <span className={`status ${line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
+                          {line.status === "DEMO" ? "DEMO" : "PAID"}
+                        </span>
+                      </td>
                       <td><StatusBadge value={line.status} /></td>
                       <td>{formatDateTimeUniversal(line.expires_at)}</td>
                       <td>{line.max_connections}</td>
                       <td>{line.owner_username || `#${line.owner_reseller_id}`}</td>
-                      <td>{line.first_asn ? `First: ${line.first_asn} | Allowed: ${(line.allowed_asn ?? []).join(",") || "-"}` : "-"}</td>
-                      <td>{formatDateTimeUniversal(line.last_login_at)}</td>
+                      <td>
+                        {Number(line.active_sessions ?? 0) > 0 ? (
+                          <div className="dns-cell">
+                            <span>{line.last_channel || "Live stream"}</span>
+                          </div>
+                        ) : (
+                          <div className="dns-cell">
+                            <span className="muted-row">{line.last_channel ? `Last: ${line.last_channel}` : "-"}</span>
+                            <small className="muted-row">{line.last_login_at ? formatDateTimeUniversal(line.last_login_at) : "-"}</small>
+                          </div>
+                        )}
+                      </td>
+                      <td>{line.last_user_agent || "-"}</td>
+                      <td>{line.last_served_by || "-"}</td>
+                      <td>
+                        <span className={`status ${Number(line.active_sessions ?? 0) > 0 ? "status-online" : "status-offline"}`}>
+                          {Number(line.active_sessions ?? 0) > 0 ? `ONLINE (${Number(line.active_sessions ?? 0)})` : "OFFLINE"}
+                        </span>
+                      </td>
+                      <td>
+                        <span
+                          className={`status ${line.notes?.trim() ? "status-online" : "status-offline"}`}
+                          title={line.notes?.trim() || "No notes"}
+                        >
+                          {line.notes?.trim() ? "NOTE ON" : "NOTE OFF"}
+                        </span>
+                      </td>
                       <td className="action-menu-wrap">
                         <button className="btn btn-secondary" onClick={() => setOpenActionId((old) => (old === line.id ? null : line.id))}>Action</button>
                         {openActionId === line.id ? (
@@ -480,6 +585,8 @@ export default function LinesPage() {
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>Edit User</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPeriod("1m"); }} disabled={busy}>Extend user</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>Kill connection</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>Notes</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDisable(line.id); }} disabled={busy}>Disable user</button>
                             <button className="action-menu-item danger" onClick={() => { setOpenActionId(null); void onDeletePermanent(line.id); }} disabled={busy}>Delete user</button>
                           </div>
@@ -643,6 +750,29 @@ export default function LinesPage() {
             <div className="actions">
               <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>Copy</button>
               <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>OK</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {notesDialog ? (
+        <div className="modal-overlay" onClick={() => !busy && setNotesDialog(null)}>
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header"><h3>Notes for user : {notesDialog.username}</h3></div>
+            <div className="modal-body">
+              <label className="field">
+                <span>Notes</span>
+                <textarea
+                  value={notesDialog.notes}
+                  onChange={(e) => setNotesDialog((old) => (old ? { ...old, notes: e.target.value } : old))}
+                  rows={5}
+                  placeholder="Add internal notes for this user..."
+                />
+              </label>
+            </div>
+            <div className="actions">
+              <button className="btn btn-secondary" type="button" onClick={() => setNotesDialog(null)} disabled={busy}>Cancel</button>
+              <button className="btn btn-primary" type="button" onClick={() => void saveNotes()} disabled={busy}>Save</button>
             </div>
           </section>
         </div>

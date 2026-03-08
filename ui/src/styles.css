@@ -678,7 +678,8 @@ select {
 }
 
 .field input,
-.field select {
+.field select,
+.field textarea {
   min-width: 180px;
 }
 

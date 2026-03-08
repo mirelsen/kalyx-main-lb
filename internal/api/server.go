@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"kalyx/internal/config"
+	"kalyx/internal/edge"
 	"kalyx/internal/security"
 	"kalyx/internal/storage"
 
@@ -52,6 +53,7 @@ type Server struct {
 	geoIPReaders    map[string]*geoip2.Reader
 	geoIPCacheMu    sync.RWMutex
 	geoIPCache      map[string]geoIPLookupInfo
+	playbackAuthz   *edge.PlaybackAuthorizer
 }
 
 type geoIPLookupInfo struct {
@@ -99,6 +101,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		provisionSSHKey: "/app/deploy/ssh/main_lb_ed25519",
 		geoIPReaders:    map[string]*geoip2.Reader{},
 		geoIPCache:      map[string]geoIPLookupInfo{},
+		playbackAuthz:   edge.NewPlaybackAuthorizer(cfg.RedisAddr),
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
@@ -197,7 +200,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r)
 	country, asn := s.lookupGeoIPContext(ip)
-	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, country, "", asn)
+	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, country, "", r.UserAgent(), asn)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
 		return
@@ -238,7 +241,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r)
 	country, asn := s.lookupGeoIPContext(ip)
-	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, country, "playlist:m3u", asn)
+	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, country, "playlist:m3u", r.UserAgent(), asn)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -249,7 +252,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	streamID := "1001"
-	url, err := s.buildPlaybackURL(line, streamID, targets)
+	url, err := s.buildPlaybackURL(r.Context(), line, streamID, targets)
 	if err != nil {
 		http.Error(w, "failed to build playback url", http.StatusInternalServerError)
 		return
@@ -279,7 +282,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 
 	ip := clientIP(r)
 	country, asn := s.lookupGeoIPContext(ip)
-	line, err := s.repo.ValidatePlaylistKey(r.Context(), key, ip, country, "playlist:key", asn)
+	line, err := s.repo.ValidatePlaylistKey(r.Context(), key, ip, country, "playlist:key", r.UserAgent(), asn)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -290,7 +293,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	streamID := "1001"
-	url, err := s.buildPlaybackURL(line, streamID, targets)
+	url, err := s.buildPlaybackURL(r.Context(), line, streamID, targets)
 	if err != nil {
 		http.Error(w, "failed to build playback url", http.StatusInternalServerError)
 		return
@@ -4619,6 +4622,16 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 			lines = filtered
 		}
+		if s.playbackAuthz != nil && len(lines) > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+			_, perLine, sessErr := s.playbackAuthz.ActiveSessionsMetrics(ctx, 100000)
+			cancel()
+			if sessErr == nil {
+				for i := range lines {
+					lines[i].ActiveSessions = perLine[lines[i].ID]
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"items": lines,
 			"scope": map[string]any{
@@ -4842,6 +4855,38 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if strings.HasSuffix(r.URL.Path, "/kill") && r.Method == http.MethodPost {
+		if !canManageLines(user) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if s.playbackAuthz == nil {
+			http.Error(w, "playback session manager unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		deleted, err := s.playbackAuthz.KillLineSessions(ctx, lineID)
+		cancel()
+		if err != nil {
+			http.Error(w, "failed to kill sessions", http.StatusInternalServerError)
+			return
+		}
+		_ = s.repo.InsertAudit(
+			r.Context(),
+			user.ID,
+			"KILL_LINE_SESSIONS",
+			"line",
+			lineID,
+			clientIP(r),
+			r.UserAgent(),
+		)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"line_id":         lineID,
+			"killed_sessions": deleted,
+			"message":         "sessions cleared",
+		})
+		return
+	}
 
 	switch r.Method {
 	case http.MethodPatch:
@@ -4854,6 +4899,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt      *time.Time `json:"expires_at"`
 			MaxConnections *int       `json:"max_connections"`
 			AllowedASN     []int64    `json:"allowed_asn"`
+			Notes          *string    `json:"notes"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -4893,6 +4939,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt:      req.ExpiresAt,
 			MaxConnections: req.MaxConnections,
 			AllowedASN:     allowedASN,
+			Notes:          req.Notes,
 		}); err != nil {
 			http.Error(w, "failed to update line", http.StatusInternalServerError)
 			return
@@ -5103,6 +5150,7 @@ func extractLineID(path string) (int64, error) {
 	trimmed := strings.TrimPrefix(path, "/api/lines/")
 	trimmed = strings.TrimSuffix(trimmed, "/password")
 	trimmed = strings.TrimSuffix(trimmed, "/extend")
+	trimmed = strings.TrimSuffix(trimmed, "/kill")
 	trimmed = strings.Trim(trimmed, "/")
 	if trimmed == "" {
 		return 0, fmt.Errorf("missing line id")
@@ -5374,8 +5422,13 @@ func generateSecureToken(size int) (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-func (s *Server) buildPlaybackURL(line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
+func (s *Server) buildPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
 	target := selectStickyWeightedTarget(line.ID, streamID, targets)
+	servedBy := strings.TrimSpace(target.LBID)
+	if servedBy == "" {
+		servedBy = "main"
+	}
+	_ = s.repo.SetLineServedBy(ctx, line.ID, servedBy)
 	jwtToken, err := security.SignPlaybackJWT(
 		s.cfg.JWTSignKey,
 		line.ID,

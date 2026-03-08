@@ -30,6 +30,10 @@ type Line struct {
 	AllowedASN      []int64    `json:"allowed_asn,omitempty"`
 	LastLoginAt     *time.Time `json:"last_login_at,omitempty"`
 	LastChannel     string     `json:"last_channel,omitempty"`
+	LastUserAgent   string     `json:"last_user_agent,omitempty"`
+	LastServedBy    string     `json:"last_served_by,omitempty"`
+	Notes           string     `json:"notes,omitempty"`
+	ActiveSessions  int        `json:"active_sessions,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
@@ -48,6 +52,7 @@ type UpdateLineInput struct {
 	ExpiresAt      *time.Time
 	MaxConnections *int
 	AllowedASN     *[]int64
+	Notes          *string
 }
 
 type Repository struct {
@@ -89,6 +94,7 @@ func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64) ([]L
 	query := `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
        l.first_ip::text, l.first_country, l.first_asn, l.allowed_asn, l.last_login_at, l.last_channel,
+       l.last_user_agent, l.last_served_by, l.notes,
        l.created_at, l.updated_at
 FROM lines l
 LEFT JOIN users u ON u.id = l.owner_reseller_id
@@ -117,6 +123,9 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 		var allowedASNRaw []byte
 		var lastLoginAt sql.NullTime
 		var lastChannel sql.NullString
+		var lastUserAgent sql.NullString
+		var lastServedBy sql.NullString
+		var notes sql.NullString
 		if err := rows.Scan(
 			&ln.ID,
 			&ln.OwnerResellerID,
@@ -132,6 +141,9 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 			&allowedASNRaw,
 			&lastLoginAt,
 			&lastChannel,
+			&lastUserAgent,
+			&lastServedBy,
+			&notes,
 			&ln.CreatedAt,
 			&ln.UpdatedAt,
 		); err != nil {
@@ -164,6 +176,15 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 		}
 		if lastChannel.Valid {
 			ln.LastChannel = lastChannel.String
+		}
+		if lastUserAgent.Valid {
+			ln.LastUserAgent = lastUserAgent.String
+		}
+		if lastServedBy.Valid {
+			ln.LastServedBy = lastServedBy.String
+		}
+		if notes.Valid {
+			ln.Notes = notes.String
 		}
 		out = append(out, ln)
 	}
@@ -253,16 +274,18 @@ VALUES ($1, $2, 'ACTIVE')
 }
 
 func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLineInput) error {
-	if in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil {
-		if in.AllowedASN == nil {
-			return nil
-		}
+	if in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil {
+		return nil
 	}
 
 	var allowedASN any = nil
 	if in.AllowedASN != nil {
 		raw, _ := json.Marshal(*in.AllowedASN)
 		allowedASN = string(raw)
+	}
+	var notes any = nil
+	if in.Notes != nil {
+		notes = *in.Notes
 	}
 
 	_, err := r.db.ExecContext(ctx, `
@@ -272,9 +295,10 @@ SET
     expires_at = COALESCE($3, expires_at),
     max_connections = COALESCE($4, max_connections),
     allowed_asn = COALESCE(NULLIF($5, '')::jsonb, allowed_asn),
+    notes = CASE WHEN $6 IS NULL THEN notes ELSE $6 END,
     updated_at = NOW()
 WHERE id = $1
-`, lineID, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN)
+`, lineID, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes)
 	return err
 }
 
@@ -360,7 +384,7 @@ VALUES ($1, $2, $3, $4, NULLIF($5, '')::inet, $6, $7::jsonb)
 	return err
 }
 
-func (r *Repository) ValidateLineCredentials(ctx context.Context, username, password, loginIP, loginCountry, lastChannel string, loginASN int64) (Line, error) {
+func (r *Repository) ValidateLineCredentials(ctx context.Context, username, password, loginIP, loginCountry, lastChannel, userAgent string, loginASN int64) (Line, error) {
 	var line Line
 	var pwHash string
 	var expiresAt sql.NullTime
@@ -430,13 +454,13 @@ WHERE username = $1
 	if line.ExpiresAt != nil && time.Now().After(*line.ExpiresAt) {
 		return Line{}, fmt.Errorf("line expired")
 	}
-	if err := r.ApplyLineLoginMetadata(ctx, line.ID, loginIP, loginCountry, loginASN, lastChannel); err != nil {
+	if err := r.ApplyLineLoginMetadata(ctx, line.ID, loginIP, loginCountry, loginASN, lastChannel, userAgent); err != nil {
 		return Line{}, err
 	}
 	return line, nil
 }
 
-func (r *Repository) ValidatePlaylistKey(ctx context.Context, plainKey, loginIP, loginCountry, lastChannel string, loginASN int64) (Line, error) {
+func (r *Repository) ValidatePlaylistKey(ctx context.Context, plainKey, loginIP, loginCountry, lastChannel, userAgent string, loginASN int64) (Line, error) {
 	keyHash := security.SHA256Hex(plainKey)
 
 	var line Line
@@ -509,20 +533,21 @@ UPDATE playlist_keys
 SET last_seen_at = NOW()
 WHERE key_hash = $1
 `, keyHash)
-	if err := r.ApplyLineLoginMetadata(ctx, line.ID, loginIP, loginCountry, loginASN, lastChannel); err != nil {
+	if err := r.ApplyLineLoginMetadata(ctx, line.ID, loginIP, loginCountry, loginASN, lastChannel, userAgent); err != nil {
 		return Line{}, err
 	}
 
 	return line, nil
 }
 
-func (r *Repository) ApplyLineLoginMetadata(ctx context.Context, lineID int64, loginIP, loginCountry string, loginASN int64, lastChannel string) error {
+func (r *Repository) ApplyLineLoginMetadata(ctx context.Context, lineID int64, loginIP, loginCountry string, loginASN int64, lastChannel, userAgent string) error {
 	if lineID <= 0 {
 		return nil
 	}
 	loginIP = strings.TrimSpace(loginIP)
 	loginCountry = strings.TrimSpace(strings.ToUpper(loginCountry))
 	lastChannel = strings.TrimSpace(lastChannel)
+	userAgent = strings.TrimSpace(userAgent)
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -570,9 +595,10 @@ SET
     first_asn = CASE WHEN first_asn IS NULL AND $4 > 0 THEN $4 ELSE first_asn END,
     last_login_at = NOW(),
     last_channel = CASE WHEN NULLIF($5, '') IS NULL THEN last_channel ELSE $5 END,
+    last_user_agent = CASE WHEN NULLIF($6, '') IS NULL THEN last_user_agent ELSE $6 END,
     updated_at = NOW()
 WHERE id = $1
-`, lineID, loginIP, loginCountry, loginASN, lastChannel)
+`, lineID, loginIP, loginCountry, loginASN, lastChannel, userAgent)
 	if err != nil {
 		return err
 	}
@@ -587,6 +613,20 @@ WHERE id = $1
 		})
 	}
 	return nil
+}
+
+func (r *Repository) SetLineServedBy(ctx context.Context, lineID int64, servedBy string) error {
+	servedBy = strings.TrimSpace(servedBy)
+	if lineID <= 0 {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `
+UPDATE lines
+SET last_served_by = CASE WHEN NULLIF($2, '') IS NULL THEN last_served_by ELSE $2 END,
+    updated_at = NOW()
+WHERE id = $1
+`, lineID, servedBy)
+	return err
 }
 
 func (r *Repository) LinkLineClientUser(ctx context.Context, lineID, clientUserID int64) error {
