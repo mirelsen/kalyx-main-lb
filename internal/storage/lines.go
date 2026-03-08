@@ -370,6 +370,12 @@ func (r *Repository) GetLineOwner(ctx context.Context, lineID int64) (int64, err
 	return owner, err
 }
 
+func (r *Repository) GetLineUsername(ctx context.Context, lineID int64) (string, error) {
+	var username string
+	err := r.db.QueryRowContext(ctx, `SELECT username FROM lines WHERE id = $1`, lineID).Scan(&username)
+	return username, err
+}
+
 func (r *Repository) ExtendLine(ctx context.Context, lineID int64, months int, test24h bool) error {
 	if test24h {
 		_, err := r.db.ExecContext(ctx, `

@@ -357,7 +357,7 @@ export default function LogsPage() {
                         <td>{String(meta.line_username ?? meta.line_id ?? row.target_id ?? "-")}</td>
                         <td>{String(meta.package_code ?? (meta.test_24h ? "demo" : "-"))}</td>
                         <td>{Number(meta.credits_used ?? 0).toFixed(2)}</td>
-                        <td>{String(meta.created_by_name ?? meta.extended_by_name ?? "-")}</td>
+                        <td>{String(meta.created_by_name ?? meta.extended_by_name ?? meta.deleted_by_name ?? "-")}</td>
                         <td>{String(meta.assigned_to ?? meta.owner_username ?? "-")}</td>
                       </tr>
                     );

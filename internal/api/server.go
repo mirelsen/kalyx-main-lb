@@ -5290,6 +5290,18 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		lineUsername := fmt.Sprintf("#%d", lineID)
+		if uname, getErr := s.repo.GetLineUsername(r.Context(), lineID); getErr == nil && strings.TrimSpace(uname) != "" {
+			lineUsername = strings.TrimSpace(uname)
+		}
+		ownerUsername := "-"
+		if owner, ownerErr := s.repo.GetUserByID(r.Context(), ownerID); ownerErr == nil && strings.TrimSpace(owner.Username) != "" {
+			ownerUsername = strings.TrimSpace(owner.Username)
+		}
+		deletedByName := fmt.Sprintf("#%d", user.ID)
+		if actor, actorErr := s.repo.GetUserByID(r.Context(), user.ID); actorErr == nil && strings.TrimSpace(actor.Username) != "" {
+			deletedByName = strings.TrimSpace(actor.Username)
+		}
 		if err := s.repo.DeleteLine(r.Context(), lineID); err != nil {
 			http.Error(w, "failed to delete line", http.StatusInternalServerError)
 			return
@@ -5303,6 +5315,15 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			clientIP(r),
 			r.UserAgent(),
 		)
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CLIENT_LINE_DELETE", "line", fmt.Sprintf("%d", lineID), clientIP(r), r.UserAgent(), map[string]any{
+			"line_id":         lineID,
+			"line_username":   lineUsername,
+			"owner_user_id":   ownerID,
+			"owner_username":  ownerUsername,
+			"deleted_by_id":   user.ID,
+			"deleted_by_name": deletedByName,
+			"deleted_by_role": user.Role,
+		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"line_id": lineID,
 			"message": "line deleted",
