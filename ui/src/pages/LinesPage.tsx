@@ -46,6 +46,7 @@ type PasswordDialog = {
 type CreatePackageCode =
   | "demo_24h"
   | "full_24h"
+  | "full_1m"
   | "full_2m"
   | "full_3m"
   | "full_6m"
@@ -61,6 +62,7 @@ type CreatePackageCode =
 const createPackageOptions: { code: CreatePackageCode; billingCode: string; label: string; months: number; maxConnections: number; test24h?: boolean }[] = [
   { code: "demo_24h", billingCode: "", label: "demo", months: 0, maxConnections: 1, test24h: true },
   { code: "full_24h", billingCode: "full_24h", label: "full", months: 0, maxConnections: 1, test24h: true },
+  { code: "full_1m", billingCode: "full_1m", label: "full 1 luna", months: 1, maxConnections: 1 },
   { code: "full_2m", billingCode: "full_2m", label: "full 2 luni", months: 2, maxConnections: 1 },
   { code: "full_3m", billingCode: "full_3m", label: "full 3 luni", months: 3, maxConnections: 1 },
   { code: "full_6m", billingCode: "full_6m", label: "full 6 luni", months: 6, maxConnections: 1 },

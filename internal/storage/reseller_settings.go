@@ -32,14 +32,16 @@ type UpdateResellerSettingsInput struct {
 }
 
 type ResellerPackageCredit struct {
-	PackageCode    string  `json:"package_code"`
-	PackageName    string  `json:"package_name"`
-	DefaultCredits float64 `json:"default_credits"`
+	PackageCode     string   `json:"package_code"`
+	PackageName     string   `json:"package_name"`
+	DefaultCredits  float64  `json:"default_credits"`
+	OverrideCredits *float64 `json:"override_credits,omitempty"`
 }
 
 func resellerDefaultPackages() []ResellerPackageCredit {
 	return []ResellerPackageCredit{
 		{PackageCode: "full_24h", PackageName: "full", DefaultCredits: 1.00},
+		{PackageCode: "full_1m", PackageName: "full 1 luna", DefaultCredits: 1.00},
 		{PackageCode: "full_2m", PackageName: "full 2 luni", DefaultCredits: 2.00},
 		{PackageCode: "full_3m", PackageName: "full 3 luni", DefaultCredits: 3.00},
 		{PackageCode: "full_6m", PackageName: "full 6 luni", DefaultCredits: 5.00},
@@ -70,39 +72,12 @@ func (r *Repository) EnsureResellerPackageDefaults(ctx context.Context, userID i
 	if userID <= 0 {
 		return fmt.Errorf("invalid user id")
 	}
-	// Normalize legacy code full_1m -> full_24h for existing installs.
-	if _, err := r.db.ExecContext(ctx, `
-DELETE FROM reseller_package_overrides
-WHERE user_id = $1
-  AND package_code = 'full_1m'
-  AND EXISTS (
-    SELECT 1
-    FROM reseller_package_overrides s
-    WHERE s.user_id = $1 AND s.package_code = 'full_24h'
-  )
-`, userID); err != nil {
-		return err
-	}
-	if _, err := r.db.ExecContext(ctx, `
-UPDATE reseller_package_overrides
-SET package_code = 'full_24h', package_name = 'full', updated_at = NOW()
-WHERE user_id = $1
-  AND package_code = 'full_1m'
-  AND NOT EXISTS (
-    SELECT 1
-    FROM reseller_package_overrides s
-    WHERE s.user_id = $1 AND s.package_code = 'full_24h'
-  )
-`, userID); err != nil {
-		return err
-	}
 	for _, item := range resellerDefaultPackages() {
 		_, err := r.db.ExecContext(ctx, `
 INSERT INTO reseller_package_overrides (user_id, package_code, package_name, default_credits)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id, package_code) DO UPDATE
 SET package_name = EXCLUDED.package_name,
-    default_credits = EXCLUDED.default_credits,
     updated_at = NOW()
 `, userID, item.PackageCode, item.PackageName, item.DefaultCredits)
 		if err != nil {
@@ -193,16 +168,16 @@ ORDER BY id ASC
 		if err := rows.Scan(&item.PackageCode, &item.PackageName, &item.DefaultCredits, &override); err != nil {
 			return nil, err
 		}
-		// When override exists, expose effective price in the same column.
-		if override.Valid && override.Float64 > 0 {
-			item.DefaultCredits = override.Float64
+		if override.Valid {
+			v := override.Float64
+			item.OverrideCredits = &v
 		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
 }
 
-func (r *Repository) UpsertResellerPackageCredit(ctx context.Context, userID int64, packageCode string, credits float64) error {
+func (r *Repository) UpsertResellerPackageOverride(ctx context.Context, userID int64, packageCode string, overrideCredits *float64) error {
 	if userID <= 0 {
 		return fmt.Errorf("invalid user id")
 	}
@@ -210,14 +185,14 @@ func (r *Repository) UpsertResellerPackageCredit(ctx context.Context, userID int
 		return fmt.Errorf("invalid package code")
 	}
 	_ = r.EnsureResellerPackageDefaults(ctx, userID)
-	if credits <= 0 {
-		return fmt.Errorf("credits must be > 0")
+	if overrideCredits != nil && *overrideCredits <= 0 {
+		return fmt.Errorf("override credits must be > 0")
 	}
 	_, err := r.db.ExecContext(ctx, `
 UPDATE reseller_package_overrides
-SET default_credits = $3, override_credits = NULL, updated_at = NOW()
+SET override_credits = $3, updated_at = NOW()
 WHERE user_id = $1 AND package_code = $2
-`, userID, packageCode, credits)
+`, userID, packageCode, overrideCredits)
 	return err
 }
 
@@ -237,16 +212,6 @@ FROM reseller_package_overrides
 WHERE user_id = $1 AND package_code = $2
 `, userID, code).Scan(&out)
 	if err == sql.ErrNoRows {
-		if code == "full_24h" {
-			legacyErr := r.db.QueryRowContext(ctx, `
-SELECT COALESCE(override_credits, default_credits)::float8
-FROM reseller_package_overrides
-WHERE user_id = $1 AND package_code = 'full_1m'
-`, userID).Scan(&out)
-			if legacyErr == nil {
-				return out, nil
-			}
-		}
 		return r.GetLinePrice(ctx, userID)
 	}
 	return out, err

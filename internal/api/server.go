@@ -2121,23 +2121,24 @@ func (s *Server) handleAdminUserSettings(w http.ResponseWriter, r *http.Request,
 			Verified                *bool      `json:"verified"`
 			CreditExpirationEnabled *bool      `json:"credit_expiration_enabled"`
 			CreditExpireAt          *time.Time `json:"credit_expire_at"`
+			PackageOverrideEnabled  *bool      `json:"package_override_enabled"`
 			Notes                   *string    `json:"notes"`
-			PackageCredits          []struct {
-				PackageCode string  `json:"package_code"`
-				Credits     float64 `json:"credits"`
-			} `json:"package_credits"`
+			PackageOverrides        []struct {
+				PackageCode     string   `json:"package_code"`
+				OverrideCredits *float64 `json:"override_credits"`
+			} `json:"package_overrides"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		for _, item := range req.PackageCredits {
+		for _, item := range req.PackageOverrides {
 			code := strings.TrimSpace(item.PackageCode)
 			if code == "" {
 				continue
 			}
-			if err := s.repo.UpsertResellerPackageCredit(r.Context(), userID, code, item.Credits); err != nil {
-				http.Error(w, "failed to save package credits", http.StatusBadRequest)
+			if err := s.repo.UpsertResellerPackageOverride(r.Context(), userID, code, item.OverrideCredits); err != nil {
+				http.Error(w, "failed to save package override", http.StatusBadRequest)
 				return
 			}
 		}
@@ -2148,6 +2149,7 @@ func (s *Server) handleAdminUserSettings(w http.ResponseWriter, r *http.Request,
 			Verified:                req.Verified,
 			CreditExpirationEnabled: req.CreditExpirationEnabled,
 			CreditExpireAt:          req.CreditExpireAt,
+			PackageOverrideEnabled:  req.PackageOverrideEnabled,
 			Notes:                   req.Notes,
 		})
 		if err != nil {
