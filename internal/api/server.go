@@ -1347,6 +1347,10 @@ func (s *Server) handleAdminToolsGeoIPCatalog(w http.ResponseWriter, r *http.Req
 		http.Error(w, "username and password are required (or save credentials first)", http.StatusBadRequest)
 		return
 	}
+	if err := validateMaxMindCredentials(accountID, licenseKey); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	type editionProbe struct {
 		ID     string `json:"id"`
@@ -1477,6 +1481,27 @@ func maxMindMetaEquivalent(prev, curr geoIPEditionRemoteMeta) bool {
 	return false
 }
 
+func validateMaxMindCredentials(accountID, licenseKey string) error {
+	id := strings.TrimSpace(accountID)
+	key := strings.TrimSpace(licenseKey)
+	if id == "" || key == "" {
+		return fmt.Errorf("account id and license key are required")
+	}
+	for _, ch := range id {
+		if ch < '0' || ch > '9' {
+			return fmt.Errorf("maxmind account id must be numeric")
+		}
+	}
+	// MaxMind license keys are long random tokens; reject obvious panel passwords.
+	if len(key) < 16 {
+		return fmt.Errorf("invalid maxmind license key (too short)")
+	}
+	if strings.ContainsAny(key, " \t\r\n") {
+		return fmt.Errorf("invalid maxmind license key (contains spaces)")
+	}
+	return nil
+}
+
 type geoIPAutoUpdateConfig struct {
 	Enabled       bool     `json:"enabled"`
 	RunHour       int      `json:"run_hour"`
@@ -1538,6 +1563,10 @@ func (s *Server) handleAdminToolsGeoIPDownload(w http.ResponseWriter, r *http.Re
 	}
 	if accountID == "" || licenseKey == "" {
 		http.Error(w, "username and password are required (or save credentials first)", http.StatusBadRequest)
+		return
+	}
+	if err := validateMaxMindCredentials(accountID, licenseKey); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	editionIDs := sanitizeMMDBEditionIDs(req.EditionIDs)
@@ -1734,6 +1763,10 @@ func (s *Server) handleAdminToolsGeoIPCredentials(w http.ResponseWriter, r *http
 		licenseKey := strings.TrimSpace(req.Password)
 		if accountID == "" || licenseKey == "" {
 			http.Error(w, "username and password are required", http.StatusBadRequest)
+			return
+		}
+		if err := validateMaxMindCredentials(accountID, licenseKey); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		cfg, err := s.loadGeoIPAutoUpdateConfig(r.Context())

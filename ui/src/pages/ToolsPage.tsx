@@ -309,11 +309,11 @@ export default function ToolsPage() {
           <div className="inline-form">
             <label className="field">
               <span>MaxMind User (Account ID)</span>
-              <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="ex: 123456" />
+              <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="ex: 123456" autoComplete="off" />
             </label>
             <label className="field">
               <span>MaxMind Password (License Key)</span>
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="License key" />
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="License key (nu parola de panel)" autoComplete="new-password" />
             </label>
             <button
               className="btn btn-primary"
