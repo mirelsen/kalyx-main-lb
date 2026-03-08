@@ -106,7 +106,7 @@ export default function LinesPage() {
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
   const [openActionId, setOpenActionId] = useState<number | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
-  const [extendPeriod, setExtendPeriod] = useState("1m");
+  const [extendPackageCode, setExtendPackageCode] = useState<CreatePackageCode>("full_1m");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const [notesDialog, setNotesDialog] = useState<NotesDialog | null>(null);
   const [resellers, setResellers] = useState<ManagedUser[]>([]);
@@ -377,14 +377,12 @@ export default function LinesPage() {
     }
   };
 
-  const onExtendLine = async (lineId: number, period: string) => {
-    const payload: { months: number; test_24h: boolean } = { months: 1, test_24h: false };
-    if (period === "1d") {
-      payload.months = 0;
-      payload.test_24h = true;
-    } else if (period === "3m") payload.months = 3;
-    else if (period === "6m") payload.months = 6;
-    else if (period === "12m") payload.months = 12;
+  const onExtendLine = async (lineId: number, packageCode: CreatePackageCode) => {
+    const selectedPackage = createPackageOptions.find((item) => item.code === packageCode);
+    if (!selectedPackage) return;
+    const payload: Record<string, unknown> = {
+      package_code: selectedPackage.billingCode || selectedPackage.code
+    };
     try {
       setBusy(true);
       await apiPost(`/api/lines/${lineId}/extend`, payload);
@@ -398,9 +396,9 @@ export default function LinesPage() {
   const onConfirmExtend = async () => {
     if (!extendLine) return;
     const lineId = extendLine.id;
-    const period = extendPeriod;
+    const packageCode = extendPackageCode;
     setExtendLine(null);
-    await onExtendLine(lineId, period);
+    await onExtendLine(lineId, packageCode);
   };
   const onDisable = async (lineId: number) => {
     if (!window.confirm("Disable this user?")) return;
@@ -604,7 +602,7 @@ export default function LinesPage() {
                         {openActionId === line.id ? (
                           <div className="action-menu">
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>Edit User</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPeriod("1m"); }} disabled={busy}>Extend user</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); }} disabled={busy}>Extend user</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>Kill connection</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>Notes</button>
@@ -752,9 +750,15 @@ export default function LinesPage() {
             </div>
             <div className="modal-body">
               <label className="field">
-                <span>Select Period :</span>
-                <select value={extendPeriod} onChange={(e) => setExtendPeriod(e.target.value)}>
-                  <option value="1d">1 Day</option><option value="1m">1 Month</option><option value="3m">3 Month</option><option value="6m">6 Month</option><option value="12m">12 Month</option>
+                <span>Select Package :</span>
+                <select value={extendPackageCode} onChange={(e) => setExtendPackageCode(e.target.value as CreatePackageCode)}>
+                  {createPackageOptions
+                    .filter((pkg) => pkg.code !== "demo_24h")
+                    .map((pkg) => (
+                      <option key={`extend-pkg-${pkg.code}`} value={pkg.code}>
+                        {pkg.label}
+                      </option>
+                    ))}
                 </select>
               </label>
             </div>

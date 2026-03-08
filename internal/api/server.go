@@ -4712,7 +4712,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			if user.ID > 0 {
 				actorID = &user.ID
 			}
-			if consumeErr := s.repo.ConsumeCreditsForLine(r.Context(), actorID, ownerID, price, map[string]any{
+			if consumeErr := s.repo.ConsumeCreditsForLine(r.Context(), actorID, ownerID, price, "LINE_CREATE_DEBIT", map[string]any{
 				"line_username": strings.TrimSpace(req.Username),
 				"package_code":  strings.TrimSpace(req.PackageCode),
 			}); consumeErr != nil {
@@ -4829,12 +4829,23 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			Months  int  `json:"months"`
-			Test24h bool `json:"test_24h"`
+			Months      int    `json:"months"`
+			Test24h     bool   `json:"test_24h"`
+			PackageCode string `json:"package_code"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
+		}
+		packageCode := strings.TrimSpace(req.PackageCode)
+		if packageCode != "" {
+			months, test24h, ok := resolveLineExtendPackage(packageCode)
+			if !ok {
+				http.Error(w, "invalid package_code", http.StatusBadRequest)
+				return
+			}
+			req.Months = months
+			req.Test24h = test24h
 		}
 		if req.Test24h && req.Months > 0 {
 			http.Error(w, "choose either test_24h or months", http.StatusBadRequest)
@@ -4844,7 +4855,46 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "months must be one of: 1,2,3,6,12", http.StatusBadRequest)
 			return
 		}
+		var debitedAmount float64
+		if packageCode != "" && !strings.EqualFold(packageCode, "demo_24h") {
+			role, roleErr := s.repo.GetUserRole(r.Context(), ownerID)
+			if roleErr != nil {
+				http.Error(w, "invalid owner", http.StatusBadRequest)
+				return
+			}
+			normalizedOwnerRole := strings.ToUpper(strings.TrimSpace(role))
+			if normalizedOwnerRole == string(RoleReseller) || normalizedOwnerRole == string(RoleSubreseller) {
+				price, priceErr := s.repo.GetLinePackagePrice(r.Context(), ownerID, packageCode)
+				if priceErr != nil {
+					http.Error(w, "failed to resolve extend package price", http.StatusInternalServerError)
+					return
+				}
+				var actorID *int64
+				if user.ID > 0 {
+					actorID = &user.ID
+				}
+				if consumeErr := s.repo.ConsumeCreditsForLine(r.Context(), actorID, ownerID, price, "LINE_EXTEND_DEBIT", map[string]any{
+					"line_id":      lineID,
+					"package_code": packageCode,
+				}); consumeErr != nil {
+					http.Error(w, consumeErr.Error(), http.StatusBadRequest)
+					return
+				}
+				debitedAmount = price
+			}
+		}
 		if err := s.repo.ExtendLine(r.Context(), lineID, req.Months, req.Test24h); err != nil {
+			if debitedAmount > 0 {
+				var actorID *int64
+				if user.ID > 0 {
+					actorID = &user.ID
+				}
+				_ = s.repo.AddCredits(r.Context(), actorID, ownerID, debitedAmount, "LINE_EXTEND_REFUND", map[string]any{
+					"line_id":      lineID,
+					"package_code": packageCode,
+					"reason":       "line_extend_failed_refund",
+				})
+			}
 			http.Error(w, "failed to extend line", http.StatusInternalServerError)
 			return
 		}
@@ -4858,8 +4908,10 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			r.UserAgent(),
 		)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"line_id": lineID,
-			"message": "line extended",
+			"line_id":      lineID,
+			"credits_used": debitedAmount,
+			"package_code": packageCode,
+			"message":      "line extended",
 		})
 		return
 	}
@@ -5121,6 +5173,25 @@ func isAllowedExpiry(expiresAt time.Time) bool {
 
 func isAllowedMonths(v int) bool {
 	return v == 1 || v == 2 || v == 3 || v == 6 || v == 12
+}
+
+func resolveLineExtendPackage(code string) (months int, test24h bool, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "demo_24h", "full_24h":
+		return 0, true, true
+	case "full_1m", "full_1m_2conn", "add_1conn", "add_2conn":
+		return 1, false, true
+	case "full_2m":
+		return 2, false, true
+	case "full_3m":
+		return 3, false, true
+	case "full_6m", "full_6m_2conn", "full_6m_3conn":
+		return 6, false, true
+	case "full_1y", "full_1y_2conn", "full_1y_3conn":
+		return 12, false, true
+	default:
+		return 0, false, false
+	}
 }
 
 func isValidRole(role string) bool {

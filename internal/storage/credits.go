@@ -10,14 +10,14 @@ import (
 )
 
 type CreditLedgerEntry struct {
-	ID         int64          `json:"id"`
-	ActorUserID *int64        `json:"actor_user_id,omitempty"`
-	FromUserID *int64         `json:"from_user_id,omitempty"`
-	ToUserID   *int64         `json:"to_user_id,omitempty"`
-	Amount     float64        `json:"amount"`
-	Action     string         `json:"action"`
-	Metadata   map[string]any `json:"metadata"`
-	CreatedAt  string         `json:"created_at"`
+	ID          int64          `json:"id"`
+	ActorUserID *int64         `json:"actor_user_id,omitempty"`
+	FromUserID  *int64         `json:"from_user_id,omitempty"`
+	ToUserID    *int64         `json:"to_user_id,omitempty"`
+	Amount      float64        `json:"amount"`
+	Action      string         `json:"action"`
+	Metadata    map[string]any `json:"metadata"`
+	CreatedAt   string         `json:"created_at"`
 }
 
 func (r *Repository) EnsureUserCredits(ctx context.Context, userID int64) error {
@@ -78,12 +78,15 @@ ON CONFLICT (user_id) DO UPDATE SET price = EXCLUDED.price, updated_at = NOW()
 	return err
 }
 
-func (r *Repository) ConsumeCreditsForLine(ctx context.Context, actorUserID *int64, ownerUserID int64, amount float64, metadata map[string]any) error {
+func (r *Repository) ConsumeCreditsForLine(ctx context.Context, actorUserID *int64, ownerUserID int64, amount float64, action string, metadata map[string]any) error {
 	if ownerUserID <= 0 {
 		return fmt.Errorf("invalid owner user id")
 	}
 	if amount <= 0 {
 		return nil
+	}
+	if strings.TrimSpace(action) == "" {
+		action = "LINE_CREATE_DEBIT"
 	}
 	if metadata == nil {
 		metadata = map[string]any{}
@@ -125,8 +128,8 @@ WHERE user_id = $1
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO credit_ledger (actor_user_id, from_user_id, to_user_id, amount, action, metadata)
-VALUES ($1, $2, NULL, $3, 'LINE_CREATE_DEBIT', $4::jsonb)
-`, actor, ownerUserID, amount, string(metaRaw)); err != nil {
+VALUES ($1, $2, NULL, $3, $4, $5::jsonb)
+`, actor, ownerUserID, amount, action, string(metaRaw)); err != nil {
 		return err
 	}
 
