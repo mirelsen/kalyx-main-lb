@@ -637,6 +637,49 @@ select {
   gap: 4px;
 }
 
+.isp-lock-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.isp-lock-toggle {
+  border: 1px solid #2a3858;
+  border-radius: 999px;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  line-height: 1;
+  font-size: 12px;
+  background: #0c1423;
+}
+
+.isp-lock-locked {
+  border-color: #c95c5c;
+  background: #4a1f1f;
+}
+
+.isp-lock-open {
+  border-color: #3d8c62;
+  background: #173827;
+}
+
+.isp-lock-label {
+  font-size: 11px;
+}
+
+.isp-lock-label-locked {
+  color: #ff9f9f;
+}
+
+.isp-lock-label-open {
+  color: #7cf0b2;
+}
+
 .ip-source-list {
   display: grid;
   gap: 6px;

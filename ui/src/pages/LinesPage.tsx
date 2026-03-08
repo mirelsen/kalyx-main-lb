@@ -650,14 +650,20 @@ export default function LinesPage() {
                       <td>
                         <div className="geo-cell">
                           <span>{line.first_isp || "-"}</span>
-                          <button
-                            className={`btn btn-mini ${line.isp_lock_enabled ? "btn-danger" : "btn-secondary"}`}
-                            onClick={() => void onToggleISPLock(line)}
-                            disabled={busy}
-                            title={line.isp_lock_enabled ? "ISP lock activ" : "ISP lock inactiv"}
-                          >
-                            {line.isp_lock_enabled ? "ISP LOCK ON" : "ISP LOCK OFF"}
-                          </button>
+                          <div className="isp-lock-row">
+                            <button
+                              className={`isp-lock-toggle ${line.isp_lock_enabled ? "isp-lock-locked" : "isp-lock-open"}`}
+                              onClick={() => void onToggleISPLock(line)}
+                              disabled={busy}
+                              title={line.isp_lock_enabled ? "ISP locked" : "ISP not locked"}
+                              aria-label={line.isp_lock_enabled ? "ISP locked" : "ISP not locked"}
+                            >
+                              {line.isp_lock_enabled ? "🔒" : "🔓"}
+                            </button>
+                            <small className={`isp-lock-label ${line.isp_lock_enabled ? "isp-lock-label-locked" : "isp-lock-label-open"}`}>
+                              {line.isp_lock_enabled ? "locked" : "not locked"}
+                            </small>
+                          </div>
                         </div>
                       </td>
                       <td>{line.last_user_agent || "-"}</td>
