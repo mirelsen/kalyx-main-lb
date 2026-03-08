@@ -115,6 +115,7 @@ export default function LinesPage() {
   const [extendPackageCode, setExtendPackageCode] = useState<CreatePackageCode>("full_1m");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const [notesDialog, setNotesDialog] = useState<NotesDialog | null>(null);
+  const [infoDialog, setInfoDialog] = useState<string | null>(null);
   const [resellers, setResellers] = useState<ManagedUser[]>([]);
   const [subresellers, setSubresellers] = useState<ManagedUser[]>([]);
   const [newManagedUsername, setNewManagedUsername] = useState("");
@@ -155,7 +156,7 @@ export default function LinesPage() {
     });
   };
   const isRefreshPaused = () =>
-    openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || showCreate;
+    openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || infoDialog !== null || showCreate;
 
   async function loadLines(options?: { silent?: boolean }) {
     const silent = options?.silent === true;
@@ -225,7 +226,7 @@ export default function LinesPage() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, showCreate, rowsPerPage]);
+  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, infoDialog, showCreate, rowsPerPage]);
 
   const filtered = useMemo(
     () =>
@@ -337,7 +338,9 @@ export default function LinesPage() {
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to create line";
       if (message.toLowerCase().includes("insufficient credits")) {
-        window.alert("Nu mai ai credite disponibile pentru a crea user (inclusiv DEMO).");
+        setError("");
+        setInfoDialog("Insufficient credits!");
+        return;
       }
       setError(message);
     } finally {
@@ -904,6 +907,20 @@ export default function LinesPage() {
               <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>Copy</button>
               <button className="btn btn-primary" type="button" onClick={() => void savePassword()} disabled={busy}>Save</button>
               <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>OK</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {infoDialog ? (
+        <div className="modal-overlay" onClick={() => setInfoDialog(null)}>
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header"><h3>Info</h3></div>
+            <div className="modal-body">
+              <div className="secret-box">{infoDialog}</div>
+            </div>
+            <div className="actions">
+              <button className="btn btn-primary" type="button" onClick={() => setInfoDialog(null)}>OK</button>
             </div>
           </section>
         </div>
