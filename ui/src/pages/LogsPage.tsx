@@ -219,6 +219,7 @@ export default function LogsPage() {
                   <th>Action</th>
                   <th>User</th>
                   <th>Role</th>
+                  <th>City</th>
                   <th>Country</th>
                   <th>ISP</th>
                   <th>ASN</th>
@@ -235,6 +236,7 @@ export default function LogsPage() {
                         <td>{row.action}</td>
                         <td>{row.target_id || "-"}</td>
                         <td>{String(meta.role ?? "-")}</td>
+                        <td>{String(meta.city ?? "-")}</td>
                         <td>{String(meta.country ?? "-")}</td>
                         <td>{String(meta.isp ?? "-")}</td>
                         <td>{String(meta.asn ?? "-")}</td>
@@ -244,7 +246,7 @@ export default function LogsPage() {
                   })
                 ) : (
                   <tr>
-                    <td colSpan={8} className="muted-row">
+                    <td colSpan={9} className="muted-row">
                       No auth logs yet.
                     </td>
                   </tr>

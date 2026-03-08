@@ -55,6 +55,7 @@ type Server struct {
 }
 
 type geoIPLookupInfo struct {
+	City      string
 	Country   string
 	ASN       int64
 	ISP       string
@@ -484,6 +485,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	geo := s.lookupGeoIPInfo(ip)
 	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "PANEL_LOGIN", "user", fmt.Sprintf("%d", user.ID), ip, r.UserAgent(), map[string]any{
 		"role":    user.Role,
+		"city":    geo.City,
 		"country": geo.Country,
 		"asn":     geo.ASN,
 		"isp":     geo.ISP,
@@ -5115,9 +5117,31 @@ func (s *Server) lookupGeoIPInfo(ipRaw string) geoIPLookupInfo {
 		}
 	}
 	if db := s.getGeoIPReader([]string{
-		"/app/data/geoip/GeoLite2-Country.mmdb",
 		"/app/data/geoip/GeoLite2-City.mmdb",
 		"/app/data/geoip/GeoIP2-City.mmdb",
+	}); db != nil {
+		if rec, err := db.City(ip); err == nil && rec != nil {
+			if len(rec.City.Names) > 0 {
+				if v := strings.TrimSpace(rec.City.Names["en"]); v != "" {
+					out.City = v
+				}
+			}
+			if out.City == "" {
+				for _, v := range rec.City.Names {
+					name := strings.TrimSpace(v)
+					if name != "" {
+						out.City = name
+						break
+					}
+				}
+			}
+			if out.Country == "" {
+				out.Country = strings.TrimSpace(strings.ToUpper(rec.Country.IsoCode))
+			}
+		}
+	}
+	if db := s.getGeoIPReader([]string{
+		"/app/data/geoip/GeoLite2-Country.mmdb",
 		"/app/data/geoip/GeoIP2-Country.mmdb",
 	}); db != nil {
 		if rec, err := db.Country(ip); err == nil && rec != nil {
