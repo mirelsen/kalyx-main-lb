@@ -573,7 +573,7 @@ export default function ResellersPage() {
             <label className="field"><span>Username</span><input value={editingUser.username} readOnly /></label>
             <label className="field"><span>Email Address</span><input value={settings.email} onChange={(e) => setSettings((old) => old ? { ...old, email: e.target.value } : old)} /></label>
             <label className="field"><span>Owner</span><input value={editingUser.owner_username_cache || String(editingUser.owner_user_id || "-")} readOnly /></label>
-            <label className="field"><span>Member Group</span><input value={settings.member_group} onChange={(e) => setSettings((old) => old ? { ...old, member_group: e.target.value } : old)} /></label>
+            <label className="field"><span>Member Group</span><input value={defaultMemberGroupForRole(editingUser.role)} readOnly /></label>
             <label className="field"><span>Reseller DNS</span><input value={settings.reseller_dns} onChange={(e) => setSettings((old) => old ? { ...old, reseller_dns: e.target.value } : old)} /></label>
             <label className="field"><span>Credits</span><input value={settingsCredits.toFixed(2)} readOnly /></label>
             <label className="field"><span>Enable Credit Expiration</span><span className="checkbox-row"><input type="checkbox" checked={settings.credit_expiration_enabled} onChange={(e) => setSettings((old) => old ? { ...old, credit_expiration_enabled: e.target.checked } : old)} />Enabled</span></label>
