@@ -89,6 +89,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	s.routes()
 	go s.runDNSRotateScheduler()
 	go s.runGeoIPUpdateScheduler()
+	go s.runAuditLogsRetentionScheduler()
 	return s
 }
 
@@ -136,6 +137,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/logs/geoip", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsGeoIP)))
 	s.mux.Handle("/api/admin/logs/auth", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsAuth)))
 	s.mux.Handle("/api/admin/logs/credits", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCredits)))
+	s.mux.Handle("/api/admin/logs/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsSettings)))
+	s.mux.Handle("/api/admin/logs/cleanup", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCleanup)))
 	s.mux.Handle("/api/admin/users", s.authMiddleware(http.HandlerFunc(s.handleAdminUsers)))
 	s.mux.Handle("/api/admin/users/", s.authMiddleware(http.HandlerFunc(s.handleAdminUserByID)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
@@ -1981,6 +1984,127 @@ func (s *Server) handleAdminLogsCredits(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+type auditLogsSettings struct {
+	RetentionDays int    `json:"retention_days"`
+	LastCleanupAt string `json:"last_cleanup_at,omitempty"`
+}
+
+func (s *Server) handleAdminLogsSettings(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		cfg, err := s.loadAuditLogsSettings(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load logs settings", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, cfg)
+	case http.MethodPost:
+		var req struct {
+			RetentionDays int `json:"retention_days"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		cfg, err := s.loadAuditLogsSettings(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load logs settings", http.StatusInternalServerError)
+			return
+		}
+		cfg.RetentionDays = req.RetentionDays
+		if cfg.RetentionDays < 1 {
+			cfg.RetentionDays = 1
+		}
+		if cfg.RetentionDays > 3650 {
+			cfg.RetentionDays = 3650
+		}
+		if err := s.saveAuditLogsSettings(r.Context(), cfg); err != nil {
+			http.Error(w, "failed to save logs settings", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, cfg)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminLogsCleanup(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Scope string `json:"scope"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" {
+		scope = "all"
+	}
+	var deleted int64
+	switch scope {
+	case "geoip":
+		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "GEOIP_")
+		if err != nil {
+			http.Error(w, "failed to cleanup geoip logs", http.StatusInternalServerError)
+			return
+		}
+		deleted = n
+	case "auth":
+		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "PANEL_LOGIN")
+		if err != nil {
+			http.Error(w, "failed to cleanup auth logs", http.StatusInternalServerError)
+			return
+		}
+		deleted = n
+	case "credits":
+		n, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "CREDIT_")
+		if err != nil {
+			http.Error(w, "failed to cleanup credits logs", http.StatusInternalServerError)
+			return
+		}
+		deleted = n
+	case "all":
+		g, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "GEOIP_")
+		if err != nil {
+			http.Error(w, "failed to cleanup logs", http.StatusInternalServerError)
+			return
+		}
+		a, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "PANEL_LOGIN")
+		if err != nil {
+			http.Error(w, "failed to cleanup logs", http.StatusInternalServerError)
+			return
+		}
+		c, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "CREDIT_")
+		if err != nil {
+			http.Error(w, "failed to cleanup logs", http.StatusInternalServerError)
+			return
+		}
+		deleted = g + a + c
+	default:
+		http.Error(w, "invalid scope", http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"scope":   scope,
+		"deleted": deleted,
+	})
+}
+
 func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller) {
@@ -2512,6 +2636,35 @@ func (s *Server) runGeoIPUpdateScheduler() {
 	}
 }
 
+func (s *Server) runAuditLogsRetentionScheduler() {
+	s.runAuditLogsRetentionPass(context.Background())
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.runAuditLogsRetentionPass(context.Background())
+	}
+}
+
+func (s *Server) runAuditLogsRetentionPass(ctx context.Context) {
+	cfg, err := s.loadAuditLogsSettings(ctx)
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	if t, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(cfg.LastCleanupAt)); parseErr == nil {
+		y1, m1, d1 := now.Date()
+		y2, m2, d2 := t.UTC().Date()
+		if y1 == y2 && m1 == m2 && d1 == d2 {
+			return
+		}
+	}
+	if _, err := s.repo.DeleteAuditLogsOlderThanDays(ctx, cfg.RetentionDays); err != nil {
+		return
+	}
+	cfg.LastCleanupAt = now.Format(time.RFC3339)
+	_ = s.saveAuditLogsSettings(ctx, cfg)
+}
+
 func (s *Server) runGeoIPUpdateSchedulerPass(ctx context.Context) {
 	s.geoIPUpdateMu.Lock()
 	defer s.geoIPUpdateMu.Unlock()
@@ -2614,6 +2767,42 @@ func (s *Server) loadAdminProfileSettings(ctx context.Context, userID int64) (ad
 		cfg.LogoutTimeoutMinutes = 30
 	}
 	return cfg, nil
+}
+
+func (s *Server) loadAuditLogsSettings(ctx context.Context) (auditLogsSettings, error) {
+	raw, err := s.repo.GetRuntimeSecret(ctx, "audit_logs_settings")
+	if err != nil {
+		return auditLogsSettings{}, err
+	}
+	cfg := auditLogsSettings{RetentionDays: 30}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return cfg, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return auditLogsSettings{RetentionDays: 30}, nil
+	}
+	if cfg.RetentionDays < 1 {
+		cfg.RetentionDays = 1
+	}
+	if cfg.RetentionDays > 3650 {
+		cfg.RetentionDays = 3650
+	}
+	return cfg, nil
+}
+
+func (s *Server) saveAuditLogsSettings(ctx context.Context, cfg auditLogsSettings) error {
+	if cfg.RetentionDays < 1 {
+		cfg.RetentionDays = 1
+	}
+	if cfg.RetentionDays > 3650 {
+		cfg.RetentionDays = 3650
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, "audit_logs_settings", string(raw))
 }
 
 func (s *Server) saveAdminProfileSettings(ctx context.Context, userID int64, cfg adminProfileSettings) error {
@@ -4765,19 +4954,9 @@ func loggingMiddleware(next http.Handler) http.Handler {
 }
 
 func clientIP(r *http.Request) string {
-	var normalize func(string) string
-	normalize = func(raw string) string {
+	normalize := func(raw string) string {
 		v := strings.TrimSpace(raw)
 		if v == "" {
-			return ""
-		}
-		if strings.Contains(v, ",") {
-			parts := strings.Split(v, ",")
-			for _, part := range parts {
-				if ip := normalize(part); ip != "" {
-					return ip
-				}
-			}
 			return ""
 		}
 		if strings.Contains(v, "/") {
@@ -4796,6 +4975,27 @@ func clientIP(r *http.Request) string {
 		}
 		return ""
 	}
+	pickBest := func(raw string) string {
+		firstValid := ""
+		for _, part := range strings.Split(strings.TrimSpace(raw), ",") {
+			ipRaw := normalize(part)
+			if ipRaw == "" {
+				continue
+			}
+			if firstValid == "" {
+				firstValid = ipRaw
+			}
+			ip := net.ParseIP(ipRaw)
+			if ip == nil {
+				continue
+			}
+			// Prefer globally routable IP when chain includes private proxy hops.
+			if ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+				return ipRaw
+			}
+		}
+		return firstValid
+	}
 	for _, key := range []string{
 		"CF-Connecting-IP",
 		"X-Forwarded-For",
@@ -4803,11 +5003,11 @@ func clientIP(r *http.Request) string {
 		"True-Client-IP",
 		"X-Client-IP",
 	} {
-		if ip := normalize(r.Header.Get(key)); ip != "" {
+		if ip := pickBest(r.Header.Get(key)); ip != "" {
 			return ip
 		}
 	}
-	if ip := normalize(r.RemoteAddr); ip != "" {
+	if ip := pickBest(r.RemoteAddr); ip != "" {
 		return ip
 	}
 	return strings.TrimSpace(r.RemoteAddr)

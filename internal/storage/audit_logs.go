@@ -4,20 +4,21 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
 
 type AuditLogEntry struct {
-	ID         int64          `json:"id"`
-	ActorUserID *int64        `json:"actor_user_id,omitempty"`
-	Action     string         `json:"action"`
-	TargetType string         `json:"target_type,omitempty"`
-	TargetID   string         `json:"target_id,omitempty"`
-	IP         string         `json:"ip,omitempty"`
-	UserAgent  string         `json:"user_agent,omitempty"`
-	CreatedAt  string         `json:"created_at"`
-	Metadata   map[string]any `json:"metadata"`
+	ID          int64          `json:"id"`
+	ActorUserID *int64         `json:"actor_user_id,omitempty"`
+	Action      string         `json:"action"`
+	TargetType  string         `json:"target_type,omitempty"`
+	TargetID    string         `json:"target_id,omitempty"`
+	IP          string         `json:"ip,omitempty"`
+	UserAgent   string         `json:"user_agent,omitempty"`
+	CreatedAt   string         `json:"created_at"`
+	Metadata    map[string]any `json:"metadata"`
 }
 
 func (r *Repository) InsertAuditEvent(
@@ -101,4 +102,35 @@ LIMIT $2
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (r *Repository) DeleteAuditLogsByActionPrefix(ctx context.Context, actionPrefix string) (int64, error) {
+	prefix := strings.TrimSpace(actionPrefix)
+	if prefix == "" {
+		return 0, fmt.Errorf("action prefix is required")
+	}
+	res, err := r.db.ExecContext(ctx, `
+DELETE FROM audit_logs
+WHERE action LIKE $1
+`, prefix+"%")
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
+}
+
+func (r *Repository) DeleteAuditLogsOlderThanDays(ctx context.Context, days int) (int64, error) {
+	if days < 1 {
+		days = 1
+	}
+	res, err := r.db.ExecContext(ctx, `
+DELETE FROM audit_logs
+WHERE created_at < NOW() - make_interval(days => $1)
+`, days)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
 }

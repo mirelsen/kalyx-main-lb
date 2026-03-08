@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
-import { apiGet } from "../lib/api";
+import { apiGet, apiPost } from "../lib/api";
 
 type LogItem = {
   id: number;
@@ -19,11 +19,17 @@ type LogsResponse = {
   items: LogItem[];
 };
 
+type LogSettingsResponse = {
+  retention_days: number;
+  last_cleanup_at?: string;
+};
+
 export default function LogsPage() {
   const [activeTab, setActiveTab] = useState<"geoip" | "auth" | "credits">("geoip");
   const [items, setItems] = useState<LogItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [retentionDays, setRetentionDays] = useState(30);
 
   const loadLogs = async (tab: "geoip" | "auth" | "credits", silent = false) => {
     if (!silent) setBusy(true);
@@ -42,6 +48,18 @@ export default function LogsPage() {
   useEffect(() => {
     void loadLogs(activeTab);
   }, [activeTab]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const resp = await apiGet<LogSettingsResponse>("/api/admin/logs/settings");
+        const n = Number(resp.retention_days ?? 30);
+        setRetentionDays(Number.isFinite(n) ? Math.min(3650, Math.max(1, Math.floor(n))) : 30);
+      } catch {
+        // keep defaults
+      }
+    })();
+  }, []);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -84,6 +102,37 @@ export default function LogsPage() {
     return v;
   };
 
+  const onSaveRetention = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<LogSettingsResponse>("/api/admin/logs/settings", {
+        retention_days: Math.min(3650, Math.max(1, Math.floor(retentionDays || 30)))
+      });
+      const n = Number(resp.retention_days ?? retentionDays);
+      setRetentionDays(Number.isFinite(n) ? Math.min(3650, Math.max(1, Math.floor(n))) : 30);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save log retention");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDeleteLogs = async () => {
+    const ok = window.confirm(`Stergi logurile pentru tabul ${activeTab.toUpperCase()}?`);
+    if (!ok) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/logs/cleanup", { scope: activeTab });
+      await loadLogs(activeTab);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete logs");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title="Logs" />
@@ -99,6 +148,22 @@ export default function LogsPage() {
         </button>
         <button className="btn btn-secondary" onClick={() => void loadLogs(activeTab)} disabled={busy}>
           Refresh
+        </button>
+        <button className="btn btn-danger" onClick={() => void onDeleteLogs()} disabled={busy}>
+          Delete tab logs
+        </button>
+        <label className="field" style={{ minWidth: 210 }}>
+          <span>Retention (days)</span>
+          <input
+            type="number"
+            min={1}
+            max={3650}
+            value={retentionDays}
+            onChange={(e) => setRetentionDays(Math.min(3650, Math.max(1, Number(e.target.value || 30))))}
+          />
+        </label>
+        <button className="btn btn-secondary" onClick={() => void onSaveRetention()} disabled={busy}>
+          Save retention
         </button>
       </FilterBar>
       {activeTab === "geoip" ? (
