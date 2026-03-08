@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { clearSession, getRole } from "../lib/auth";
+import { apiGet } from "../lib/api";
+import { clearSession, getAdminIconDataURL, getAdminLogoutTimeoutMinutes, getRole, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
 import { navItems } from "../lib/navigation";
 
 type AppShellProps = {
@@ -13,10 +14,50 @@ export default function AppShell({ children }: AppShellProps) {
   const location = useLocation();
   const visibleItems = navItems.filter((item) => item.roles.includes(role));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [adminIcon, setAdminIcon] = useState(getAdminIconDataURL());
 
   useEffect(() => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (role !== "ADMIN") return;
+    void (async () => {
+      try {
+        const resp = await apiGet<{ logout_timeout_minutes?: number; icon_data_url?: string }>("/api/admin/profile");
+        const timeout = Number(resp.logout_timeout_minutes ?? 30);
+        if (Number.isFinite(timeout)) {
+          setAdminLogoutTimeoutMinutes(timeout);
+        }
+        const icon = String(resp.icon_data_url ?? "");
+        setAdminIconDataURL(icon);
+        setAdminIcon(icon);
+      } catch {
+        // keep local fallback
+      }
+    })();
+  }, [role]);
+
+  useEffect(() => {
+    const timeoutMs = getAdminLogoutTimeoutMinutes() * 60_000;
+    let timer: number | null = null;
+    const touch = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      timer = window.setTimeout(() => {
+        clearSession();
+        navigate("/login");
+      }, timeoutMs);
+    };
+    touch();
+    const events: Array<keyof WindowEventMap> = ["mousemove", "mousedown", "keydown", "touchstart", "scroll"];
+    events.forEach((evt) => window.addEventListener(evt, touch, { passive: true }));
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      events.forEach((evt) => window.removeEventListener(evt, touch));
+    };
+  }, [navigate, location.pathname]);
 
   const onLogout = () => {
     clearSession();
@@ -49,7 +90,8 @@ export default function AppShell({ children }: AppShellProps) {
           ))}
         </nav>
         <div className="nav-actions">
-          <span className="role-badge">{role}</span>
+          {role === "ADMIN" && adminIcon ? <img src={adminIcon} alt="admin icon" style={{ width: 26, height: 26, borderRadius: 6, objectFit: "cover" }} /> : null}
+          {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{role}</NavLink> : <span className="role-badge">{role}</span>}
           <button className="btn btn-secondary" onClick={onLogout}>
             Logout
           </button>
@@ -75,7 +117,7 @@ export default function AppShell({ children }: AppShellProps) {
           ))}
         </nav>
         <div className="mobile-drawer-footer">
-          <span className="role-badge">{role}</span>
+          {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{role}</NavLink> : <span className="role-badge">{role}</span>}
           <button className="btn btn-secondary" onClick={onLogout}>
             Logout
           </button>

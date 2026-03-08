@@ -8,6 +8,8 @@ export type Session = {
 };
 
 const SESSION_KEY = "kalyx_ui_session";
+const ADMIN_LOGOUT_TIMEOUT_KEY = "kalyx_admin_logout_timeout_minutes";
+const ADMIN_ICON_KEY = "kalyx_admin_icon_data_url";
 
 export function getSession(): Session | null {
   const raw = localStorage.getItem(SESSION_KEY);
@@ -35,4 +37,28 @@ export function setSession(session: Session): void {
 
 export function clearSession(): void {
   localStorage.removeItem(SESSION_KEY);
+}
+
+export function getAdminLogoutTimeoutMinutes(): number {
+  const raw = localStorage.getItem(ADMIN_LOGOUT_TIMEOUT_KEY);
+  const parsed = Number(raw ?? "30");
+  if (!Number.isFinite(parsed)) return 30;
+  return Math.min(1440, Math.max(1, Math.floor(parsed)));
+}
+
+export function setAdminLogoutTimeoutMinutes(minutes: number): void {
+  const normalized = Math.min(1440, Math.max(1, Math.floor(minutes)));
+  localStorage.setItem(ADMIN_LOGOUT_TIMEOUT_KEY, String(normalized));
+}
+
+export function getAdminIconDataURL(): string {
+  return localStorage.getItem(ADMIN_ICON_KEY) ?? "";
+}
+
+export function setAdminIconDataURL(dataURL: string): void {
+  if (!dataURL) {
+    localStorage.removeItem(ADMIN_ICON_KEY);
+    return;
+  }
+  localStorage.setItem(ADMIN_ICON_KEY, dataURL);
 }

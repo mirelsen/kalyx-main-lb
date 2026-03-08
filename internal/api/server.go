@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -131,6 +132,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/geoip/auto-update", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPAutoUpdate)))
 	s.mux.Handle("/api/admin/tools/geoip/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCredentials)))
 	s.mux.Handle("/api/admin/tools/geoip/files", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPFiles)))
+	s.mux.Handle("/api/admin/profile", s.authMiddleware(http.HandlerFunc(s.handleAdminProfile)))
 	s.mux.Handle("/api/admin/logs/geoip", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsGeoIP)))
 	s.mux.Handle("/api/admin/logs/auth", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsAuth)))
 	s.mux.Handle("/api/admin/logs/credits", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCredits)))
@@ -1823,6 +1825,86 @@ func (s *Server) handleAdminToolsGeoIPFiles(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+type adminProfileSettings struct {
+	Email                string `json:"email"`
+	LogoutTimeoutMinutes int    `json:"logout_timeout_minutes"`
+	IconDataURL          string `json:"icon_data_url"`
+	UpdatedAt            string `json:"updated_at,omitempty"`
+}
+
+func (s *Server) handleAdminProfile(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		cfg, err := s.loadAdminProfileSettings(r.Context(), user.ID)
+		if err != nil {
+			http.Error(w, "failed to load admin profile", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, cfg)
+	case http.MethodPatch:
+		cfg, err := s.loadAdminProfileSettings(r.Context(), user.ID)
+		if err != nil {
+			http.Error(w, "failed to load admin profile", http.StatusInternalServerError)
+			return
+		}
+		var req struct {
+			Email                *string `json:"email"`
+			LogoutTimeoutMinutes *int    `json:"logout_timeout_minutes"`
+			IconDataURL          *string `json:"icon_data_url"`
+			Password             *string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if req.Email != nil {
+			cfg.Email = strings.TrimSpace(*req.Email)
+		}
+		if req.LogoutTimeoutMinutes != nil {
+			minutes := *req.LogoutTimeoutMinutes
+			if minutes < 1 {
+				minutes = 1
+			}
+			if minutes > 1440 {
+				minutes = 1440
+			}
+			cfg.LogoutTimeoutMinutes = minutes
+		}
+		if req.IconDataURL != nil {
+			icon, err := sanitizeAdminIconDataURL(*req.IconDataURL)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			cfg.IconDataURL = icon
+		}
+		if req.Password != nil && strings.TrimSpace(*req.Password) != "" {
+			if err := s.repo.SetManagedUserPassword(r.Context(), user.ID, strings.TrimSpace(*req.Password), s.cfg.EncKey); err != nil {
+				http.Error(w, "failed to update password", http.StatusBadRequest)
+				return
+			}
+		}
+		cfg.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		if err := s.saveAdminProfileSettings(r.Context(), user.ID, cfg); err != nil {
+			http.Error(w, "failed to save admin profile", http.StatusInternalServerError)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "UPDATE_ADMIN_PROFILE", "user", fmt.Sprintf("%d", user.ID), clientIP(r), r.UserAgent(), map[string]any{
+			"email_set":       cfg.Email != "",
+			"icon_set":        cfg.IconDataURL != "",
+			"timeout_minutes": cfg.LogoutTimeoutMinutes,
+		})
+		writeJSON(w, http.StatusOK, cfg)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
 func (s *Server) handleAdminLogsGeoIP(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -2504,6 +2586,75 @@ func (s *Server) runGeoIPUpdateSchedulerPass(ctx context.Context) {
 	}
 	cfg.LastRunAt = now.UTC().Format(time.RFC3339)
 	_ = s.saveGeoIPAutoUpdateConfig(ctx, cfg)
+}
+
+func (s *Server) loadAdminProfileSettings(ctx context.Context, userID int64) (adminProfileSettings, error) {
+	key := fmt.Sprintf("admin_profile_settings_%d", userID)
+	raw, err := s.repo.GetRuntimeSecret(ctx, key)
+	if err != nil {
+		return adminProfileSettings{}, err
+	}
+	cfg := adminProfileSettings{
+		Email:                "",
+		LogoutTimeoutMinutes: 30,
+		IconDataURL:          "",
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return cfg, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return adminProfileSettings{
+			Email:                "",
+			LogoutTimeoutMinutes: 30,
+			IconDataURL:          "",
+		}, nil
+	}
+	if cfg.LogoutTimeoutMinutes < 1 || cfg.LogoutTimeoutMinutes > 1440 {
+		cfg.LogoutTimeoutMinutes = 30
+	}
+	return cfg, nil
+}
+
+func (s *Server) saveAdminProfileSettings(ctx context.Context, userID int64, cfg adminProfileSettings) error {
+	if cfg.LogoutTimeoutMinutes < 1 {
+		cfg.LogoutTimeoutMinutes = 1
+	}
+	if cfg.LogoutTimeoutMinutes > 1440 {
+		cfg.LogoutTimeoutMinutes = 1440
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf("admin_profile_settings_%d", userID)
+	return s.repo.UpsertRuntimeSecret(ctx, key, string(raw))
+}
+
+func sanitizeAdminIconDataURL(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	validPrefix := strings.HasPrefix(v, "data:image/png;base64,") ||
+		strings.HasPrefix(v, "data:image/jpeg;base64,") ||
+		strings.HasPrefix(v, "data:image/webp;base64,")
+	if !validPrefix {
+		return "", fmt.Errorf("icon must be png, jpeg, or webp")
+	}
+	idx := strings.Index(v, ",")
+	if idx <= 0 || idx >= len(v)-1 {
+		return "", fmt.Errorf("invalid icon data")
+	}
+	payload := v[idx+1:]
+	decoded, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return "", fmt.Errorf("invalid base64 icon data")
+	}
+	if len(decoded) > 1024*1024 {
+		return "", fmt.Errorf("icon too large (max 1MB)")
+	}
+	return v, nil
 }
 
 func (s *Server) loadGeoIPAutoUpdateConfig(ctx context.Context) (geoIPAutoUpdateConfig, error) {

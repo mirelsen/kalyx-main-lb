@@ -21,6 +21,7 @@ import StreamsPage from "./pages/StreamsPage";
 import ToolsPage from "./pages/ToolsPage";
 import UserEditPage from "./pages/UserEditPage";
 import VodPage from "./pages/VodPage";
+import AdminSettingsPage from "./pages/AdminSettingsPage";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const location = useLocation();
@@ -79,6 +80,14 @@ function ProtectedApp() {
           element={
             <RequireRole allowed={["ADMIN"]}>
               <SecurityPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/admin/settings"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <AdminSettingsPage />
             </RequireRole>
           }
         />

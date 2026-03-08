@@ -58,7 +58,6 @@ export default function ResellersPage() {
   const [subresellers, setSubresellers] = useState<ManagedUser[]>([]);
   const [newManagedUsername, setNewManagedUsername] = useState("");
   const [newManagedPassword, setNewManagedPassword] = useState("");
-  const [newResellerRole, setNewResellerRole] = useState<"RESELLER" | "ADMIN">("RESELLER");
   const [newSubOwnerUserID, setNewSubOwnerUserID] = useState(0);
   const [creditBalance, setCreditBalance] = useState(0);
   const [creditLedger, setCreditLedger] = useState<CreditLedgerItem[]>([]);
@@ -74,16 +73,8 @@ export default function ResellersPage() {
 
   const loadManagedUsers = async (targetRole: "RESELLER" | "SUBRESELLER") => {
     if (targetRole === "RESELLER") {
-      const [resellerResp, adminResp] = role === "ADMIN"
-        ? await Promise.all([
-          apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=RESELLER"),
-          apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=ADMIN")
-        ])
-        : await Promise.all([
-          apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=RESELLER"),
-          Promise.resolve({ items: [] as ManagedUser[] })
-        ]);
-      const next = [...(adminResp.items ?? []), ...(resellerResp.items ?? [])];
+      const resellerResp = await apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=RESELLER");
+      const next = [...(resellerResp.items ?? [])];
       setResellers(next);
       const firstRealReseller = (resellerResp.items ?? [])[0];
       if (firstRealReseller && newSubOwnerUserID <= 0) setNewSubOwnerUserID(firstRealReseller.id);
@@ -158,7 +149,7 @@ export default function ResellersPage() {
     return buildSettingsSnapshot(settings, overrideDraft) !== settingsSnapshot;
   }, [editingUser, settings, overrideDraft, settingsSnapshot]);
 
-  const onCreateManagedUser = async (targetRole: "ADMIN" | "RESELLER" | "SUBRESELLER") => {
+  const onCreateManagedUser = async (targetRole: "RESELLER" | "SUBRESELLER") => {
     if (!newManagedUsername.trim() || !newManagedPassword.trim()) return;
     try {
       setBusy(true);
@@ -178,11 +169,7 @@ export default function ResellersPage() {
       await apiPost("/api/admin/users", payload);
       setNewManagedUsername("");
       setNewManagedPassword("");
-      if (targetRole === "ADMIN") {
-        await loadManagedUsers("RESELLER");
-      } else {
-        await loadManagedUsers(targetRole);
-      }
+      await loadManagedUsers(targetRole);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create managed user");
     } finally {
@@ -429,16 +416,7 @@ export default function ResellersPage() {
           <div className="inline-form">
             <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
             <label className="field"><span>Password</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
-            {role === "ADMIN" ? (
-              <label className="field">
-                <span>Role</span>
-                <select value={newResellerRole} onChange={(e) => setNewResellerRole(e.target.value as "RESELLER" | "ADMIN")}>
-                  <option value="RESELLER">RESELLER</option>
-                  <option value="ADMIN">ADMIN</option>
-                </select>
-              </label>
-            ) : null}
-            <button className="btn btn-primary" onClick={() => void onCreateManagedUser(newResellerRole)} disabled={busy}>{newResellerRole === "ADMIN" ? "Create Admin" : "Create Reseller"}</button>
+            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("RESELLER")} disabled={busy}>Create Reseller</button>
             <button className="btn btn-secondary" onClick={() => void loadManagedUsers("RESELLER")} disabled={busy}>Refresh</button>
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
