@@ -4765,12 +4765,52 @@ func loggingMiddleware(next http.Handler) http.Handler {
 }
 
 func clientIP(r *http.Request) string {
-	forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0])
-	if forwarded != "" {
-		return forwarded
+	var normalize func(string) string
+	normalize = func(raw string) string {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return ""
+		}
+		if strings.Contains(v, ",") {
+			parts := strings.Split(v, ",")
+			for _, part := range parts {
+				if ip := normalize(part); ip != "" {
+					return ip
+				}
+			}
+			return ""
+		}
+		if strings.Contains(v, "/") {
+			if ip, _, err := net.ParseCIDR(v); err == nil && ip != nil {
+				return ip.String()
+			}
+		}
+		if ip := net.ParseIP(v); ip != nil {
+			return ip.String()
+		}
+		if host, _, err := net.SplitHostPort(v); err == nil {
+			host = strings.TrimSpace(host)
+			if ip := net.ParseIP(host); ip != nil {
+				return ip.String()
+			}
+		}
+		return ""
 	}
-	host := strings.TrimSpace(strings.Split(r.RemoteAddr, ":")[0])
-	return host
+	for _, key := range []string{
+		"CF-Connecting-IP",
+		"X-Forwarded-For",
+		"X-Real-IP",
+		"True-Client-IP",
+		"X-Client-IP",
+	} {
+		if ip := normalize(r.Header.Get(key)); ip != "" {
+			return ip
+		}
+	}
+	if ip := normalize(r.RemoteAddr); ip != "" {
+		return ip
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }
 
 func (s *Server) lookupGeoIPContext(ipRaw string) (string, int64) {

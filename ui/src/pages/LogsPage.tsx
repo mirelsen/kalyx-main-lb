@@ -76,6 +76,14 @@ export default function LogsPage() {
     return Number.isFinite(v) ? v : 0;
   };
 
+  const formatIP = (raw?: string) => {
+    const v = String(raw ?? "").trim();
+    if (!v) return "-";
+    if (v.endsWith("/32")) return v.slice(0, -3);
+    if (v.endsWith("/128")) return v.slice(0, -4);
+    return v;
+  };
+
   return (
     <>
       <PageHeader title="Logs" />
@@ -159,7 +167,7 @@ export default function LogsPage() {
                         <td>{row.action}</td>
                         <td>{row.target_id || "-"}</td>
                         <td>{String(meta.role ?? "-")}</td>
-                        <td>{row.ip || "-"}</td>
+                        <td>{formatIP(row.ip)}</td>
                       </tr>
                     );
                   })

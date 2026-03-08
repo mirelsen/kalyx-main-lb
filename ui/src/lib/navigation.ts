@@ -14,7 +14,6 @@ export const navItems: NavItem[] = [
   { label: "VOD", path: "/vod", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { label: "Bouquets", path: "/bouquets", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { label: "Tools", path: "/tools", roles: ["ADMIN"] },
-  { label: "Admin", path: "/admin/settings", roles: ["ADMIN"] },
   { label: "Logs", path: "/logs", roles: ["ADMIN"] },
   { label: "Security", path: "/security", roles: ["ADMIN"] },
   { label: "Servers", path: "/infrastructure/servers", roles: ["ADMIN"] },
