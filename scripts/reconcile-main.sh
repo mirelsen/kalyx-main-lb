@@ -214,12 +214,27 @@ server {
     set \$api_upstream http://kalyx-api:8080;
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
+    location = /_gateway_auth {
+        internal;
+        proxy_pass \$api_upstream/api/internal/security/authz;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_set_header X-Original-Method \$request_method;
+        proxy_set_header User-Agent \$http_user_agent;
+        proxy_set_header Content-Length "";
+        proxy_pass_request_body off;
+    }
+    location = /api/internal/security/authz { return 404; }
 
     # Streaming endpoints (HTTP)
-    location = /player_api.php { proxy_pass \$api_upstream; }
-    location = /get.php        { proxy_pass \$api_upstream; }
-    location /p/               { proxy_pass \$api_upstream; }
-    location /live/            { proxy_pass \$api_upstream; }
+    location = /player_api.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location = /get.php        { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location /p/               { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location /live/            { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
 }
 
 server {
@@ -233,12 +248,27 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
 
     client_max_body_size 10m;
+    location = /_gateway_auth {
+        internal;
+        proxy_pass \$api_upstream/api/internal/security/authz;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_set_header X-Original-Method \$request_method;
+        proxy_set_header User-Agent \$http_user_agent;
+        proxy_set_header Content-Length "";
+        proxy_pass_request_body off;
+    }
+    location = /api/internal/security/authz { return 404; }
 
     # Streaming endpoints (HTTPS)
-    location = /player_api.php { proxy_pass \$api_upstream; }
-    location = /get.php        { proxy_pass \$api_upstream; }
-    location /p/               { proxy_pass \$api_upstream; }
-    location /live/            { proxy_pass \$api_upstream; }
+    location = /player_api.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location = /get.php        { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location /p/               { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location /live/            { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
 }
 
 server {
@@ -254,6 +284,22 @@ server {
 
     client_max_body_size 10m;
 ${allowlist}
+
+    location = /_gateway_auth {
+        internal;
+        proxy_pass \$api_upstream/api/internal/security/authz;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_set_header X-Original-Method \$request_method;
+        proxy_set_header User-Agent \$http_user_agent;
+        proxy_set_header Content-Length "";
+        proxy_pass_request_body off;
+    }
+    location = /api/internal/security/authz { return 404; }
 
     # UI + Admin/API only on UI port
     location = /healthz { proxy_pass \$api_upstream; }
@@ -280,7 +326,18 @@ ${allowlist}
         proxy_set_header Authorization \$http_authorization;
         proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
     }
+    location = /api/internal/security/lb-authz {
+        auth_basic off;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Authorization \$http_authorization;
+    }
     location /api/ {
+        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -288,7 +345,7 @@ ${allowlist}
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
-    location /          { proxy_pass \$ui_upstream; }
+    location /          { auth_request /_gateway_auth; proxy_pass \$ui_upstream; }
 }
 EOF
 }
@@ -318,12 +375,27 @@ server {
     set \$api_upstream http://kalyx-api:8080;
 
     client_max_body_size 10m;
+    location = /_gateway_auth {
+        internal;
+        proxy_pass \$api_upstream/api/internal/security/authz;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_set_header X-Original-Method \$request_method;
+        proxy_set_header User-Agent \$http_user_agent;
+        proxy_set_header Content-Length "";
+        proxy_pass_request_body off;
+    }
+    location = /api/internal/security/authz { return 404; }
 
     # Streaming endpoints only on streaming port(s)
-    location = /player_api.php { proxy_pass \$api_upstream; }
-    location = /get.php        { proxy_pass \$api_upstream; }
-    location /p/               { proxy_pass \$api_upstream; }
-    location /live/            { proxy_pass \$api_upstream; }
+    location = /player_api.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location = /get.php        { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location /p/               { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location /live/            { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
 }
 
 server {
@@ -335,6 +407,22 @@ server {
 
     client_max_body_size 10m;
 ${allowlist}
+
+    location = /_gateway_auth {
+        internal;
+        proxy_pass \$api_upstream/api/internal/security/authz;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_set_header X-Original-Method \$request_method;
+        proxy_set_header User-Agent \$http_user_agent;
+        proxy_set_header Content-Length "";
+        proxy_pass_request_body off;
+    }
+    location = /api/internal/security/authz { return 404; }
 
     location = /healthz { proxy_pass \$api_upstream; }
     location = /metrics { proxy_pass \$api_upstream; }
@@ -360,7 +448,18 @@ ${allowlist}
         proxy_set_header Authorization \$http_authorization;
         proxy_set_header X-Kalyx-Rotate-Token \$http_x_kalyx_rotate_token;
     }
+    location = /api/internal/security/lb-authz {
+        auth_basic off;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Authorization \$http_authorization;
+    }
     location /api/ {
+        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -368,7 +467,7 @@ ${allowlist}
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
-    location /          { proxy_pass \$ui_upstream; }
+    location /          { auth_request /_gateway_auth; proxy_pass \$ui_upstream; }
 }
 EOF
 }

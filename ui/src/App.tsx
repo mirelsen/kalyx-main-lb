@@ -16,6 +16,7 @@ import NotFoundPage from "./pages/NotFoundPage";
 import RevocationsPage from "./pages/RevocationsPage";
 import ResellersPage from "./pages/ResellersPage";
 import SecurityPage from "./pages/SecurityPage";
+import GatewaySecurityPage from "./pages/GatewaySecurityPage";
 import ServerSettingsPage from "./pages/ServerSettingsPage";
 import StreamsPage from "./pages/StreamsPage";
 import ToolsPage from "./pages/ToolsPage";
@@ -80,6 +81,14 @@ function ProtectedApp() {
           element={
             <RequireRole allowed={["ADMIN"]}>
               <SecurityPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/security/gateway"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <GatewaySecurityPage />
             </RequireRole>
           }
         />

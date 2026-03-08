@@ -1,0 +1,268 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+type SecurityRule struct {
+	ID            int64     `json:"id"`
+	RuleType      string    `json:"rule_type"`
+	Action        string    `json:"action"`
+	Target        string    `json:"target"`
+	Value         string    `json:"value"`
+	Scope         string    `json:"scope"`
+	Threshold     int       `json:"threshold"`
+	WindowSeconds int       `json:"window_seconds"`
+	BanSeconds    int       `json:"ban_seconds"`
+	Enabled       bool      `json:"enabled"`
+	Position      int       `json:"position"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type SecurityBan struct {
+	ID           int64      `json:"id"`
+	IP           string     `json:"ip"`
+	Scope        string     `json:"scope"`
+	Reason       string     `json:"reason"`
+	Country      string     `json:"country"`
+	ASN          *int64     `json:"asn,omitempty"`
+	ISP          string     `json:"isp"`
+	UserAgent    string     `json:"user_agent"`
+	SourceRuleID *int64     `json:"source_rule_id,omitempty"`
+	ExpiresAt    time.Time  `json:"expires_at"`
+	Active       bool       `json:"active"`
+	CreatedAt    time.Time  `json:"created_at"`
+	LiftedAt     *time.Time `json:"lifted_at,omitempty"`
+}
+
+type SecurityLog struct {
+	ID        int64           `json:"id"`
+	Decision  string          `json:"decision"`
+	Reason    string          `json:"reason"`
+	IP        string          `json:"ip"`
+	Country   string          `json:"country"`
+	ASN       *int64          `json:"asn,omitempty"`
+	ISP       string          `json:"isp"`
+	UserAgent string          `json:"user_agent"`
+	Path      string          `json:"path"`
+	Method    string          `json:"method"`
+	RuleType  string          `json:"rule_type"`
+	RuleID    *int64          `json:"rule_id,omitempty"`
+	Metadata  json.RawMessage `json:"metadata"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+func (r *Repository) ListSecurityRules(ctx context.Context) ([]SecurityRule, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id, rule_type, action, target, value, scope, threshold, window_seconds, ban_seconds, enabled, position, created_at, updated_at
+FROM security_rules
+ORDER BY rule_type ASC, position ASC, id ASC
+`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]SecurityRule, 0)
+	for rows.Next() {
+		var it SecurityRule
+		if err := rows.Scan(
+			&it.ID,
+			&it.RuleType,
+			&it.Action,
+			&it.Target,
+			&it.Value,
+			&it.Scope,
+			&it.Threshold,
+			&it.WindowSeconds,
+			&it.BanSeconds,
+			&it.Enabled,
+			&it.Position,
+			&it.CreatedAt,
+			&it.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+func (r *Repository) ReplaceSecurityRules(ctx context.Context, rules []SecurityRule) error {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM security_rules`); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	for idx, it := range rules {
+		ruleType := strings.ToLower(strings.TrimSpace(it.RuleType))
+		action := strings.ToLower(strings.TrimSpace(it.Action))
+		value := strings.TrimSpace(it.Value)
+		scope := strings.TrimSpace(it.Scope)
+		if scope == "" {
+			scope = "global"
+		}
+		target := strings.ToLower(strings.TrimSpace(it.Target))
+		if target == "" {
+			target = "both"
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO security_rules (
+    rule_type, action, target, value, scope, threshold, window_seconds, ban_seconds, enabled, position, created_at, updated_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW(),NOW())
+`, ruleType, action, target, value, scope, it.Threshold, it.WindowSeconds, it.BanSeconds, it.Enabled, idx); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *Repository) InsertSecurityBan(ctx context.Context, in SecurityBan) (int64, error) {
+	var id int64
+	err := r.db.QueryRowContext(ctx, `
+INSERT INTO security_bans (
+    ip, scope, reason, country, asn, isp, user_agent, source_rule_id, expires_at, active, created_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE,NOW())
+RETURNING id
+`, strings.TrimSpace(in.IP), strings.TrimSpace(in.Scope), strings.TrimSpace(in.Reason), strings.TrimSpace(in.Country), in.ASN, strings.TrimSpace(in.ISP), strings.TrimSpace(in.UserAgent), in.SourceRuleID, in.ExpiresAt).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func (r *Repository) ListActiveSecurityBans(ctx context.Context, limit int) ([]SecurityBan, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 2000 {
+		limit = 2000
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id, ip, scope, reason, country, asn, isp, user_agent, source_rule_id, expires_at, active, created_at, lifted_at
+FROM security_bans
+WHERE active = TRUE AND expires_at > NOW()
+ORDER BY created_at DESC
+LIMIT $1
+`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]SecurityBan, 0)
+	for rows.Next() {
+		var it SecurityBan
+		var asn sql.NullInt64
+		var sourceRuleID sql.NullInt64
+		var liftedAt sql.NullTime
+		if err := rows.Scan(
+			&it.ID,
+			&it.IP,
+			&it.Scope,
+			&it.Reason,
+			&it.Country,
+			&asn,
+			&it.ISP,
+			&it.UserAgent,
+			&sourceRuleID,
+			&it.ExpiresAt,
+			&it.Active,
+			&it.CreatedAt,
+			&liftedAt,
+		); err != nil {
+			return nil, err
+		}
+		if asn.Valid {
+			v := asn.Int64
+			it.ASN = &v
+		}
+		if sourceRuleID.Valid {
+			v := sourceRuleID.Int64
+			it.SourceRuleID = &v
+		}
+		if liftedAt.Valid {
+			v := liftedAt.Time
+			it.LiftedAt = &v
+		}
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+func (r *Repository) GetSecurityBanByID(ctx context.Context, id int64) (*SecurityBan, error) {
+	var it SecurityBan
+	var asn sql.NullInt64
+	var sourceRuleID sql.NullInt64
+	var liftedAt sql.NullTime
+	err := r.db.QueryRowContext(ctx, `
+SELECT id, ip, scope, reason, country, asn, isp, user_agent, source_rule_id, expires_at, active, created_at, lifted_at
+FROM security_bans
+WHERE id = $1
+`, id).Scan(
+		&it.ID,
+		&it.IP,
+		&it.Scope,
+		&it.Reason,
+		&it.Country,
+		&asn,
+		&it.ISP,
+		&it.UserAgent,
+		&sourceRuleID,
+		&it.ExpiresAt,
+		&it.Active,
+		&it.CreatedAt,
+		&liftedAt,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if asn.Valid {
+		v := asn.Int64
+		it.ASN = &v
+	}
+	if sourceRuleID.Valid {
+		v := sourceRuleID.Int64
+		it.SourceRuleID = &v
+	}
+	if liftedAt.Valid {
+		v := liftedAt.Time
+		it.LiftedAt = &v
+	}
+	return &it, nil
+}
+
+func (r *Repository) DeactivateSecurityBan(ctx context.Context, id int64) error {
+	_, err := r.db.ExecContext(ctx, `
+UPDATE security_bans
+SET active = FALSE,
+    lifted_at = NOW()
+WHERE id = $1
+`, id)
+	return err
+}
+
+func (r *Repository) InsertSecurityLog(ctx context.Context, in SecurityLog) error {
+	meta := strings.TrimSpace(string(in.Metadata))
+	if meta == "" {
+		meta = "{}"
+	}
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO security_logs (
+    decision, reason, ip, country, asn, isp, user_agent, path, method, rule_type, rule_id, metadata, created_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,NOW())
+`, strings.TrimSpace(in.Decision), strings.TrimSpace(in.Reason), strings.TrimSpace(in.IP), strings.TrimSpace(in.Country), in.ASN, strings.TrimSpace(in.ISP), strings.TrimSpace(in.UserAgent), strings.TrimSpace(in.Path), strings.TrimSpace(in.Method), strings.TrimSpace(in.RuleType), in.RuleID, meta)
+	return err
+}

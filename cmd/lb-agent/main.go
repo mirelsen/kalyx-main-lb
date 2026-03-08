@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,7 @@ func main() {
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	streams := newStreamManager(cfg)
 	authz := edge.NewPlaybackAuthorizer(cfg.RedisAddr)
+	gatewayPolicy := newGatewayPolicyClient(cfg)
 	defer authz.Close()
 	var rejectedSessions atomic.Int64
 
@@ -49,6 +51,19 @@ func main() {
 		token := extractJWTFromURI(originalURI)
 		if token == "" {
 			http.Error(w, "missing token", http.StatusUnauthorized)
+			return
+		}
+		clientIP := requestClientIP(r)
+		allowed, reason, policyErr := gatewayPolicy.Allow(r.Context(), clientIP, r.Method, originalURI, r.UserAgent())
+		if policyErr != nil {
+			log.Printf("gateway policy check unavailable (fail-open): %v", policyErr)
+		}
+		if policyErr == nil && !allowed {
+			rejectedSessions.Add(1)
+			if strings.TrimSpace(reason) == "" {
+				reason = "forbidden"
+			}
+			http.Error(w, reason, http.StatusForbidden)
 			return
 		}
 
@@ -73,7 +88,6 @@ func main() {
 			http.Error(w, "token revoked", http.StatusForbidden)
 			return
 		}
-		clientIP := requestClientIP(r)
 		if _, err := authz.Enforce(r.Context(), claims, token, clientIP); err != nil {
 			rejectedSessions.Add(1)
 			http.Error(w, "max connections reached", http.StatusTooManyRequests)
@@ -652,4 +666,122 @@ func isPublicBind(bind string) bool {
 	default:
 		return true
 	}
+}
+
+type gatewayPolicyClient struct {
+	url      string
+	token    string
+	http     *http.Client
+	mu       sync.Mutex
+	cache    map[string]gatewayPolicyCacheEntry
+	cacheTTL time.Duration
+	denyTTL  time.Duration
+}
+
+type gatewayPolicyCacheEntry struct {
+	Allowed   bool
+	Reason    string
+	ExpiresAt time.Time
+}
+
+func newGatewayPolicyClient(cfg config.Config) *gatewayPolicyClient {
+	u := deriveGatewayPolicyURL(cfg.MainHeartbeatURL)
+	return &gatewayPolicyClient{
+		url:      u,
+		token:    strings.TrimSpace(cfg.InternalAPIToken),
+		http:     &http.Client{Timeout: 1200 * time.Millisecond},
+		cache:    map[string]gatewayPolicyCacheEntry{},
+		cacheTTL: 2 * time.Second,
+		denyTTL:  2 * time.Second,
+	}
+}
+
+func deriveGatewayPolicyURL(heartbeatURL string) string {
+	raw := strings.TrimSpace(heartbeatURL)
+	if raw == "" {
+		return ""
+	}
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.Path = "/api/internal/security/lb-authz"
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func (c *gatewayPolicyClient) cacheKey(ip, method, path, userAgent string) string {
+	return strings.TrimSpace(ip) + "|" + strings.TrimSpace(method) + "|" + strings.TrimSpace(path) + "|" + strings.TrimSpace(userAgent)
+}
+
+func (c *gatewayPolicyClient) getFromCache(key string) (gatewayPolicyCacheEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	item, ok := c.cache[key]
+	if !ok {
+		return gatewayPolicyCacheEntry{}, false
+	}
+	if time.Now().After(item.ExpiresAt) {
+		delete(c.cache, key)
+		return gatewayPolicyCacheEntry{}, false
+	}
+	return item, true
+}
+
+func (c *gatewayPolicyClient) setCache(key string, allowed bool, reason string) {
+	ttl := c.cacheTTL
+	if !allowed {
+		ttl = c.denyTTL
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cache[key] = gatewayPolicyCacheEntry{
+		Allowed:   allowed,
+		Reason:    reason,
+		ExpiresAt: time.Now().Add(ttl),
+	}
+}
+
+func (c *gatewayPolicyClient) Allow(ctx context.Context, ip, method, path, userAgent string) (bool, string, error) {
+	if strings.TrimSpace(c.url) == "" || strings.TrimSpace(c.token) == "" {
+		return true, "", nil
+	}
+	key := c.cacheKey(ip, method, path, userAgent)
+	if cached, ok := c.getFromCache(key); ok {
+		return cached.Allowed, cached.Reason, nil
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"ip":         strings.TrimSpace(ip),
+		"path":       strings.TrimSpace(path),
+		"method":     strings.TrimSpace(method),
+		"user_agent": strings.TrimSpace(userAgent),
+	})
+	if err != nil {
+		return true, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewBuffer(payload))
+	if err != nil {
+		return true, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return true, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return true, "", fmt.Errorf("gateway policy rejected with status %d", resp.StatusCode)
+	}
+	var out struct {
+		Allow  bool   `json:"allow"`
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return true, "", err
+	}
+	c.setCache(key, out.Allow, out.Reason)
+	return out.Allow, out.Reason, nil
 }

@@ -34,6 +34,7 @@ import (
 	"kalyx/internal/storage"
 
 	"github.com/oschwald/geoip2-golang"
+	"github.com/redis/go-redis/v9"
 )
 
 type Server struct {
@@ -54,6 +55,14 @@ type Server struct {
 	geoIPCacheMu    sync.RWMutex
 	geoIPCache      map[string]geoIPLookupInfo
 	playbackAuthz   *edge.PlaybackAuthorizer
+	gatewayRedis    *redis.Client
+	gatewayPolicyMu sync.RWMutex
+	gatewayPolicy   gatewayPolicyCache
+}
+
+type gatewayPolicyCache struct {
+	LoadedAt time.Time
+	Policy   gatewayPolicy
 }
 
 type geoIPLookupInfo struct {
@@ -93,6 +102,7 @@ type contextKey string
 const requestUserKey contextKey = "requestUser"
 
 func NewServer(cfg config.Config, repo *storage.Repository) *Server {
+	gatewayRedis := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
 	s := &Server{
 		cfg:             cfg,
 		mux:             http.NewServeMux(),
@@ -102,6 +112,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		geoIPReaders:    map[string]*geoip2.Reader{},
 		geoIPCache:      map[string]geoIPLookupInfo{},
 		playbackAuthz:   edge.NewPlaybackAuthorizer(cfg.RedisAddr),
+		gatewayRedis:    gatewayRedis,
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
@@ -161,6 +172,9 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/logs/endusers", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsEndUsers)))
 	s.mux.Handle("/api/admin/logs/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsSettings)))
 	s.mux.Handle("/api/admin/logs/cleanup", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCleanup)))
+	s.mux.Handle("/api/admin/security/gateway/rules", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayRules)))
+	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
+	s.mux.Handle("/api/admin/security/gateway/bans/", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBanByID)))
 	s.mux.Handle("/api/admin/users", s.authMiddleware(http.HandlerFunc(s.handleAdminUsers)))
 	s.mux.Handle("/api/admin/users/", s.authMiddleware(http.HandlerFunc(s.handleAdminUserByID)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
@@ -176,6 +190,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/credits", s.authMiddleware(http.HandlerFunc(s.handleAdminCredits)))
 	s.mux.Handle("/api/admin/credits/transfer", s.authMiddleware(http.HandlerFunc(s.handleAdminCreditsTransfer)))
 	s.mux.Handle("/api/admin/line-pricing", s.authMiddleware(http.HandlerFunc(s.handleAdminLinePricing)))
+	s.mux.HandleFunc("/api/internal/security/authz", s.handleInternalSecurityAuthz)
+	s.mux.HandleFunc("/api/internal/security/lb-authz", s.handleInternalSecurityLBAuthz)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -2303,6 +2319,559 @@ func (s *Server) handleAdminProfile(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+type gatewayPolicy struct {
+	CountryAllow []storage.SecurityRule
+	CountryDeny  []storage.SecurityRule
+	ASNAllow     []storage.SecurityRule
+	ASNDeny      []storage.SecurityRule
+	ISPAllow     []storage.SecurityRule
+	ISPDeny      []storage.SecurityRule
+	UAAllow      []storage.SecurityRule
+	UADeny       []storage.SecurityRule
+	RateRules    []storage.SecurityRule
+}
+
+func (s *Server) invalidateGatewayPolicyCache() {
+	s.gatewayPolicyMu.Lock()
+	defer s.gatewayPolicyMu.Unlock()
+	s.gatewayPolicy = gatewayPolicyCache{}
+}
+
+func (s *Server) loadGatewayPolicyCached(ctx context.Context, force bool) (gatewayPolicy, error) {
+	s.gatewayPolicyMu.RLock()
+	cache := s.gatewayPolicy
+	s.gatewayPolicyMu.RUnlock()
+	if !force && !cache.LoadedAt.IsZero() && time.Since(cache.LoadedAt) < 5*time.Second {
+		return cache.Policy, nil
+	}
+	rows, err := s.repo.ListSecurityRules(ctx)
+	if err != nil {
+		return gatewayPolicy{}, err
+	}
+	next := gatewayPolicy{
+		CountryAllow: []storage.SecurityRule{},
+		CountryDeny:  []storage.SecurityRule{},
+		ASNAllow:     []storage.SecurityRule{},
+		ASNDeny:      []storage.SecurityRule{},
+		ISPAllow:     []storage.SecurityRule{},
+		ISPDeny:      []storage.SecurityRule{},
+		UAAllow:      []storage.SecurityRule{},
+		UADeny:       []storage.SecurityRule{},
+		RateRules:    []storage.SecurityRule{},
+	}
+	for _, rule := range rows {
+		if !rule.Enabled {
+			continue
+		}
+		ruleType := strings.ToLower(strings.TrimSpace(rule.RuleType))
+		action := strings.ToLower(strings.TrimSpace(rule.Action))
+		target := strings.ToLower(strings.TrimSpace(rule.Target))
+		if target == "" {
+			target = "both"
+		}
+		rule.Target = target
+		value := strings.TrimSpace(rule.Value)
+		switch ruleType {
+		case "country":
+			country := strings.ToUpper(value)
+			if country == "" {
+				continue
+			}
+			rule.Value = country
+			if action == "allow" {
+				next.CountryAllow = append(next.CountryAllow, rule)
+			} else if action == "deny" {
+				next.CountryDeny = append(next.CountryDeny, rule)
+			}
+		case "asn":
+			if value == "" {
+				continue
+			}
+			rule.Value = value
+			if action == "allow" {
+				next.ASNAllow = append(next.ASNAllow, rule)
+			} else if action == "deny" {
+				next.ASNDeny = append(next.ASNDeny, rule)
+			}
+		case "isp":
+			if value == "" {
+				continue
+			}
+			rule.Value = strings.ToLower(value)
+			if action == "allow" {
+				next.ISPAllow = append(next.ISPAllow, rule)
+			} else if action == "deny" {
+				next.ISPDeny = append(next.ISPDeny, rule)
+			}
+		case "user_agent":
+			if value == "" {
+				continue
+			}
+			rule.Value = strings.ToLower(value)
+			if action == "allow" {
+				next.UAAllow = append(next.UAAllow, rule)
+			} else if action == "deny" {
+				next.UADeny = append(next.UADeny, rule)
+			}
+		case "rate_limit":
+			if rule.Threshold <= 0 || rule.WindowSeconds <= 0 {
+				continue
+			}
+			if strings.TrimSpace(rule.Scope) == "" {
+				rule.Scope = "/"
+			}
+			if rule.BanSeconds <= 0 {
+				rule.BanSeconds = 300
+			}
+			next.RateRules = append(next.RateRules, rule)
+		}
+	}
+	s.gatewayPolicyMu.Lock()
+	s.gatewayPolicy = gatewayPolicyCache{
+		LoadedAt: time.Now(),
+		Policy:   next,
+	}
+	s.gatewayPolicyMu.Unlock()
+	return next, nil
+}
+
+func gatewayRuleAppliesToSource(target, source string) bool {
+	t := strings.ToLower(strings.TrimSpace(target))
+	s := strings.ToLower(strings.TrimSpace(source))
+	if s == "" {
+		s = "main"
+	}
+	switch t {
+	case "", "both", "all", "global":
+		return true
+	case "main":
+		return s == "main"
+	case "lb":
+		return s == "lb"
+	default:
+		return true
+	}
+}
+
+func rulesContainsExactValue(rules []storage.SecurityRule, candidate, source string) bool {
+	c := strings.TrimSpace(candidate)
+	if c == "" {
+		return false
+	}
+	for _, r := range rules {
+		if !gatewayRuleAppliesToSource(r.Target, source) {
+			continue
+		}
+		if strings.TrimSpace(r.Value) == c {
+			return true
+		}
+	}
+	return false
+}
+
+func hasApplicableRules(rules []storage.SecurityRule, source string) bool {
+	for _, r := range rules {
+		if gatewayRuleAppliesToSource(r.Target, source) {
+			return true
+		}
+	}
+	return false
+}
+
+func rulesContainsSubstringAny(rules []storage.SecurityRule, candidate, source string) bool {
+	if candidate == "" {
+		return false
+	}
+	lc := strings.ToLower(candidate)
+	for _, r := range rules {
+		if !gatewayRuleAppliesToSource(r.Target, source) {
+			continue
+		}
+		v := strings.ToLower(strings.TrimSpace(r.Value))
+		if v == "" {
+			continue
+		}
+		if strings.Contains(lc, v) {
+			return true
+		}
+	}
+	return false
+}
+
+func gatewayBanRedisKey(ip string) string {
+	return "gateway:ban:ip:" + strings.TrimSpace(ip)
+}
+
+func gatewayRateRedisKey(ruleID int64, ip string) string {
+	return fmt.Sprintf("gateway:rate:%d:%s", ruleID, strings.TrimSpace(ip))
+}
+
+func (s *Server) logGatewayDeny(ctx context.Context, ruleType, reason, ip, path, method, userAgent string, geo geoIPLookupInfo, ruleID *int64, meta map[string]any) {
+	rawMeta := "{}"
+	if len(meta) > 0 {
+		if b, err := json.Marshal(meta); err == nil {
+			rawMeta = string(b)
+		}
+	}
+	var asn *int64
+	if geo.ASN > 0 {
+		v := geo.ASN
+		asn = &v
+	}
+	_ = s.repo.InsertSecurityLog(ctx, storage.SecurityLog{
+		Decision:  "deny",
+		Reason:    reason,
+		IP:        ip,
+		Country:   geo.Country,
+		ASN:       asn,
+		ISP:       geo.ISP,
+		UserAgent: userAgent,
+		Path:      path,
+		Method:    method,
+		RuleType:  ruleType,
+		RuleID:    ruleID,
+		Metadata:  json.RawMessage(rawMeta),
+	})
+}
+
+type gatewayDecision struct {
+	Allowed bool
+	Reason  string
+}
+
+func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, userAgent, source string) (gatewayDecision, error) {
+	ip = strings.TrimSpace(ip)
+	path = strings.TrimSpace(path)
+	method = strings.TrimSpace(method)
+	userAgent = strings.TrimSpace(userAgent)
+	source = strings.TrimSpace(source)
+	if path == "" {
+		path = "/"
+	}
+	if method == "" {
+		method = http.MethodGet
+	}
+	if ip == "" {
+		return gatewayDecision{Allowed: true}, nil
+	}
+
+	if s.gatewayRedis != nil {
+		exists, err := s.gatewayRedis.Exists(ctx, gatewayBanRedisKey(ip)).Result()
+		if err == nil && exists > 0 {
+			geo := s.lookupGeoIPInfo(ip)
+			s.logGatewayDeny(ctx, "ban", "ip_temporarily_banned", ip, path, method, userAgent, geo, nil, map[string]any{
+				"source": source,
+			})
+			return gatewayDecision{Allowed: false, Reason: "ip_temporarily_banned"}, nil
+		}
+	}
+
+	policy, err := s.loadGatewayPolicyCached(ctx, false)
+	if err != nil {
+		return gatewayDecision{}, err
+	}
+	geo := s.lookupGeoIPInfo(ip)
+	country := strings.ToUpper(strings.TrimSpace(geo.Country))
+	asn := ""
+	if geo.ASN > 0 {
+		asn = strconv.FormatInt(geo.ASN, 10)
+	}
+	isp := strings.TrimSpace(geo.ISP)
+
+	if hasApplicableRules(policy.CountryAllow, source) && !rulesContainsExactValue(policy.CountryAllow, country, source) {
+		s.logGatewayDeny(ctx, "country", "country_not_allowed", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		return gatewayDecision{Allowed: false, Reason: "country_not_allowed"}, nil
+	}
+	if country != "" && rulesContainsExactValue(policy.CountryDeny, country, source) {
+		s.logGatewayDeny(ctx, "country", "country_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		return gatewayDecision{Allowed: false, Reason: "country_denied"}, nil
+	}
+	if hasApplicableRules(policy.ASNAllow, source) && !rulesContainsExactValue(policy.ASNAllow, asn, source) {
+		s.logGatewayDeny(ctx, "asn", "asn_not_allowed", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		return gatewayDecision{Allowed: false, Reason: "asn_not_allowed"}, nil
+	}
+	if asn != "" && rulesContainsExactValue(policy.ASNDeny, asn, source) {
+		s.logGatewayDeny(ctx, "asn", "asn_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		return gatewayDecision{Allowed: false, Reason: "asn_denied"}, nil
+	}
+	if hasApplicableRules(policy.ISPAllow, source) && !rulesContainsSubstringAny(policy.ISPAllow, isp, source) {
+		s.logGatewayDeny(ctx, "isp", "isp_not_allowed", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		return gatewayDecision{Allowed: false, Reason: "isp_not_allowed"}, nil
+	}
+	if rulesContainsSubstringAny(policy.ISPDeny, isp, source) {
+		s.logGatewayDeny(ctx, "isp", "isp_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		return gatewayDecision{Allowed: false, Reason: "isp_denied"}, nil
+	}
+	if hasApplicableRules(policy.UAAllow, source) && !rulesContainsSubstringAny(policy.UAAllow, userAgent, source) {
+		s.logGatewayDeny(ctx, "user_agent", "ua_not_allowed", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		return gatewayDecision{Allowed: false, Reason: "ua_not_allowed"}, nil
+	}
+	if rulesContainsSubstringAny(policy.UADeny, userAgent, source) {
+		s.logGatewayDeny(ctx, "user_agent", "ua_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		return gatewayDecision{Allowed: false, Reason: "ua_denied"}, nil
+	}
+
+	if s.gatewayRedis != nil {
+		for _, rule := range policy.RateRules {
+			if !gatewayRuleAppliesToSource(rule.Target, source) {
+				continue
+			}
+			scope := strings.TrimSpace(rule.Scope)
+			if scope == "" {
+				scope = "/"
+			}
+			if !strings.HasPrefix(path, scope) {
+				continue
+			}
+			key := gatewayRateRedisKey(rule.ID, ip)
+			count, incrErr := s.gatewayRedis.Incr(ctx, key).Result()
+			if incrErr != nil {
+				continue
+			}
+			if count == 1 {
+				_ = s.gatewayRedis.Expire(ctx, key, time.Duration(rule.WindowSeconds)*time.Second).Err()
+			}
+			if int(count) <= rule.Threshold {
+				continue
+			}
+			banTTL := time.Duration(rule.BanSeconds) * time.Second
+			if banTTL <= 0 {
+				banTTL = 5 * time.Minute
+			}
+			banKey := gatewayBanRedisKey(ip)
+			_ = s.gatewayRedis.Set(ctx, banKey, "1", banTTL).Err()
+			var asnPtr *int64
+			if geo.ASN > 0 {
+				v := geo.ASN
+				asnPtr = &v
+			}
+			ruleID := rule.ID
+			_, _ = s.repo.InsertSecurityBan(ctx, storage.SecurityBan{
+				IP:           ip,
+				Scope:        scope,
+				Reason:       "rate_limit_exceeded",
+				Country:      geo.Country,
+				ASN:          asnPtr,
+				ISP:          geo.ISP,
+				UserAgent:    userAgent,
+				SourceRuleID: &ruleID,
+				ExpiresAt:    time.Now().UTC().Add(banTTL),
+				Active:       true,
+			})
+			s.logGatewayDeny(ctx, "rate_limit", "rate_limit_exceeded", ip, path, method, userAgent, geo, &ruleID, map[string]any{
+				"source":         source,
+				"scope":          scope,
+				"threshold":      rule.Threshold,
+				"window_seconds": rule.WindowSeconds,
+				"ban_seconds":    rule.BanSeconds,
+				"count":          count,
+			})
+			return gatewayDecision{Allowed: false, Reason: "rate_limit_exceeded"}, nil
+		}
+	}
+	return gatewayDecision{Allowed: true}, nil
+}
+
+func (s *Server) isValidInternalBearer(r *http.Request) bool {
+	expected := strings.TrimSpace(s.cfg.InternalAPIToken)
+	if expected == "" {
+		return false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer "))
+	return token != "" && token == expected
+}
+
+func (s *Server) handleInternalSecurityAuthz(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ip := strings.TrimSpace(clientIP(r))
+	path := strings.TrimSpace(r.Header.Get("X-Original-URI"))
+	if path == "" {
+		path = strings.TrimSpace(r.URL.Query().Get("path"))
+	}
+	method := strings.TrimSpace(r.Header.Get("X-Original-Method"))
+	if method == "" {
+		method = r.Method
+	}
+	userAgent := strings.TrimSpace(r.Header.Get("User-Agent"))
+	decision, err := s.evaluateGatewayAccess(r.Context(), ip, path, method, userAgent, "main")
+	if err != nil {
+		http.Error(w, "policy service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !decision.Allowed {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
+}
+
+func (s *Server) handleInternalSecurityLBAuthz(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isValidInternalBearer(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		IP        string `json:"ip"`
+		Path      string `json:"path"`
+		Method    string `json:"method"`
+		UserAgent string `json:"user_agent"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	decision, err := s.evaluateGatewayAccess(
+		r.Context(),
+		strings.TrimSpace(req.IP),
+		strings.TrimSpace(req.Path),
+		strings.TrimSpace(req.Method),
+		strings.TrimSpace(req.UserAgent),
+		"lb",
+	)
+	if err != nil {
+		http.Error(w, "policy service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"allow":  decision.Allowed,
+		"reason": decision.Reason,
+	})
+}
+
+func (s *Server) handleAdminSecurityGatewayRules(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		items, err := s.repo.ListSecurityRules(r.Context())
+		if err != nil {
+			http.Error(w, "failed to list security rules", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodPost:
+		var req struct {
+			Items []storage.SecurityRule `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		for i := range req.Items {
+			req.Items[i].RuleType = strings.ToLower(strings.TrimSpace(req.Items[i].RuleType))
+			req.Items[i].Action = strings.ToLower(strings.TrimSpace(req.Items[i].Action))
+			req.Items[i].Target = strings.ToLower(strings.TrimSpace(req.Items[i].Target))
+			if req.Items[i].Target == "" {
+				req.Items[i].Target = "both"
+			}
+			if req.Items[i].Target != "main" && req.Items[i].Target != "lb" && req.Items[i].Target != "both" {
+				http.Error(w, "invalid target (allowed: main, lb, both)", http.StatusBadRequest)
+				return
+			}
+			req.Items[i].Value = strings.TrimSpace(req.Items[i].Value)
+			req.Items[i].Scope = strings.TrimSpace(req.Items[i].Scope)
+			if req.Items[i].Scope == "" {
+				req.Items[i].Scope = "global"
+			}
+			if req.Items[i].RuleType == "rate_limit" {
+				if req.Items[i].Threshold <= 0 || req.Items[i].WindowSeconds <= 0 {
+					http.Error(w, "invalid rate_limit rule (threshold/window_seconds must be > 0)", http.StatusBadRequest)
+					return
+				}
+				if req.Items[i].BanSeconds <= 0 {
+					req.Items[i].BanSeconds = 300
+				}
+				if req.Items[i].Action == "" {
+					req.Items[i].Action = "ban"
+				}
+			}
+		}
+		if err := s.repo.ReplaceSecurityRules(r.Context(), req.Items); err != nil {
+			http.Error(w, "failed to save security rules", http.StatusInternalServerError)
+			return
+		}
+		s.invalidateGatewayPolicyCache()
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "UPDATE_GATEWAY_SECURITY_RULES", "security", "gateway", clientIP(r), r.UserAgent(), map[string]any{
+			"rules_count": len(req.Items),
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminSecurityGatewayBans(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	limit := 300
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	items, err := s.repo.ListActiveSecurityBans(r.Context(), limit)
+	if err != nil {
+		http.Error(w, "failed to list security bans", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleAdminSecurityGatewayBanByID(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodDelete {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	rawID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/admin/security/gateway/bans/"))
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "invalid ban id", http.StatusBadRequest)
+		return
+	}
+	ban, err := s.repo.GetSecurityBanByID(r.Context(), id)
+	if err != nil {
+		http.Error(w, "failed to read ban", http.StatusInternalServerError)
+		return
+	}
+	if ban == nil {
+		http.Error(w, "ban not found", http.StatusNotFound)
+		return
+	}
+	if s.gatewayRedis != nil && strings.TrimSpace(ban.IP) != "" {
+		_ = s.gatewayRedis.Del(r.Context(), gatewayBanRedisKey(ban.IP)).Err()
+	}
+	if err := s.repo.DeactivateSecurityBan(r.Context(), id); err != nil {
+		http.Error(w, "failed to deactivate ban", http.StatusInternalServerError)
+		return
+	}
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "UNBAN_GATEWAY_IP", "security", fmt.Sprintf("%d", id), clientIP(r), r.UserAgent(), map[string]any{
+		"ip": ban.IP,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 func (s *Server) handleAdminLogsGeoIP(w http.ResponseWriter, r *http.Request) {
