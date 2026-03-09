@@ -5087,7 +5087,7 @@ func buildSettingsMainContainerApplyCommand(upserts map[string]string) string {
 	}
 	b.WriteString("chmod +x scripts/*.sh; ")
 	b.WriteString("export DB_PASSWORD=\"$(awk -F= '/^[[:space:]]*DB_PASSWORD[[:space:]]*=/{sub(/^[^=]*=/,\"\");print;exit}' .env)\"; ")
-	b.WriteString("nohup bash scripts/reconcile.sh >/tmp/kalyx-settings-apply.log 2>&1 < /dev/null & echo SETTINGS_APPLIED_MAIN_QUEUED")
+	b.WriteString("mkdir -p /tmp; : > /tmp/kalyx-settings-apply.log; nohup bash scripts/reconcile.sh >/tmp/kalyx-settings-apply.log 2>&1 < /dev/null & echo SETTINGS_APPLIED_MAIN_QUEUED")
 	return b.String()
 }
 

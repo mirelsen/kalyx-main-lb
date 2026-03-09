@@ -20,14 +20,40 @@ function buildHeaders(json = true): HeadersInit {
   return headers;
 }
 
+async function buildHttpError(resp: Response, method: string, path: string): Promise<Error> {
+  const statusLabel = `${resp.status} ${resp.statusText}`.trim();
+  const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
+  const raw = (await resp.text()).trim();
+
+  if (contentType.includes("application/json") && raw) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string; message?: string };
+      const msg = String(parsed.error ?? parsed.message ?? "").trim();
+      if (msg) {
+        return new Error(`${statusLabel}: ${msg}`);
+      }
+    } catch {
+      // Fallback to text handling below.
+    }
+  }
+
+  if (raw.includes("<html") || raw.includes("<!doctype html")) {
+    return new Error(`${statusLabel}: upstream temporary unavailable (retry in a few seconds)`);
+  }
+
+  if (raw) {
+    return new Error(`${statusLabel}: ${raw}`);
+  }
+  return new Error(`${method} ${path} failed (${statusLabel})`);
+}
+
 export async function apiGet<T>(path: string): Promise<T> {
   const resp = await fetch(buildUrl(path), {
     method: "GET",
     headers: buildHeaders(false)
   });
   if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(text || `GET ${path} failed`);
+    throw await buildHttpError(resp, "GET", path);
   }
   return (await resp.json()) as T;
 }
@@ -39,8 +65,7 @@ export async function apiPost<T>(path: string, payload: unknown): Promise<T> {
     body: JSON.stringify(payload)
   });
   if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(text || `POST ${path} failed`);
+    throw await buildHttpError(resp, "POST", path);
   }
   const contentType = resp.headers.get("content-type") ?? "";
   if (!contentType.includes("application/json")) {
@@ -56,8 +81,7 @@ export async function apiPatch<T>(path: string, payload: unknown): Promise<T> {
     body: JSON.stringify(payload)
   });
   if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(text || `PATCH ${path} failed`);
+    throw await buildHttpError(resp, "PATCH", path);
   }
   return (await resp.json()) as T;
 }
@@ -68,8 +92,7 @@ export async function apiDelete<T>(path: string): Promise<T> {
     headers: buildHeaders(false)
   });
   if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(text || `DELETE ${path} failed`);
+    throw await buildHttpError(resp, "DELETE", path);
   }
   if (resp.status === 204) {
     return {} as T;
