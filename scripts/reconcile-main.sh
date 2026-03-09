@@ -180,6 +180,21 @@ wait_for_lb_upstreams() {
   exit 1
 }
 
+cleanup_stale_recreated_main_containers() {
+  # When kalyx-api triggers reconcile from inside its own container,
+  # docker may rename the old container to "<id>_kalyx-api" during replace.
+  # Clean up only exited leftovers to keep container list tidy.
+  local suffixes=("kalyx-api" "kalyx-ui" "kalyx-nginx" "kalyx-postgres" "kalyx-redis")
+  local suffix
+  local stale
+  for suffix in "${suffixes[@]}"; do
+    stale="$(docker ps -aq --filter "name=_${suffix}" --filter "status=exited" || true)"
+    if [[ -n "${stale}" ]]; then
+      docker rm ${stale} >/dev/null 2>&1 || true
+    fi
+  done
+}
+
 restore_certs_if_missing() {
   local domain="$1"
   if [[ -d "${CERTS_DIR}/live/${domain}" ]]; then
@@ -503,6 +518,7 @@ main() {
   compose_run up -d --build --force-recreate postgres redis kalyx-api kalyx-ui nginx
   wait_for_postgres_healthy
   wait_for_upstreams
+  cleanup_stale_recreated_main_containers
   echo "MAIN reconcile complete"
 }
 
