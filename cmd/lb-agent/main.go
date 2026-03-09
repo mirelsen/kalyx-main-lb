@@ -105,6 +105,46 @@ func main() {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("/live/", func(w http.ResponseWriter, r *http.Request) {
+		token, streamIDFromPath, asset := extractPlaybackPathParts(r.URL.Path)
+		if token == "" || strings.TrimSpace(asset) == "" {
+			http.Error(w, "invalid live path", http.StatusBadRequest)
+			return
+		}
+		claims, err := validatePlaybackJWT(token, cfg.JWTSignKey)
+		if err != nil {
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+			return
+		}
+		streamIDClaim := streamIDFromClaims(claims)
+		if streamIDClaim == "" {
+			http.Error(w, "invalid claims", http.StatusForbidden)
+			return
+		}
+		if streamIDFromPath != "" && streamIDFromPath != streamIDClaim {
+			http.Error(w, "stream mismatch", http.StatusForbidden)
+			return
+		}
+
+		asset = strings.TrimSpace(filepath.Base(asset))
+		if asset == "" || asset == "." || asset == ".." {
+			http.Error(w, "invalid asset", http.StatusBadRequest)
+			return
+		}
+		streamDir := filepath.Join(cfg.FFMPEGOutputRoot, streamIDClaim)
+		target := filepath.Join(streamDir, asset)
+		if strings.HasSuffix(asset, ".m3u8") {
+			target = filepath.Join(streamDir, "index.m3u8")
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		} else if strings.HasSuffix(asset, ".ts") {
+			w.Header().Set("Content-Type", "video/mp2t")
+		}
+		if _, err := os.Stat(target); err != nil {
+			http.Error(w, "stream not ready", http.StatusNotFound)
+			return
+		}
+		http.ServeFile(w, r, target)
+	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 		defer cancel()
@@ -229,23 +269,34 @@ func validatePlaybackJWT(tokenString, signKey string) (jwt.MapClaims, error) {
 }
 
 func extractJWTAndStreamIDFromURI(uri string) (string, string) {
+	token, streamID, _ := extractPlaybackPathParts(uri)
+	return token, streamID
+}
+
+func extractPlaybackPathParts(uri string) (string, string, string) {
 	trimmed := strings.TrimSpace(uri)
 	if trimmed == "" {
-		return "", ""
+		return "", "", ""
 	}
+	trimmed = strings.SplitN(trimmed, "?", 2)[0]
 	parts := strings.Split(trimmed, "/")
-	// Expected: /live/{jwt}/{stream_id}.m3u8
+	// Expected playlist: /live/{jwt}/{stream_id}.m3u8
+	// Expected segment:  /live/{jwt}/{segment.ts}
 	for i := 0; i < len(parts)-1; i++ {
 		if parts[i] == "live" {
 			jwtToken := strings.TrimSpace(parts[i+1])
+			asset := ""
 			streamID := ""
 			if i+2 < len(parts) {
-				streamID = strings.TrimSuffix(strings.TrimSpace(parts[i+2]), ".m3u8")
+				asset = strings.TrimSpace(parts[i+2])
+				if strings.HasSuffix(asset, ".m3u8") {
+					streamID = strings.TrimSuffix(asset, ".m3u8")
+				}
 			}
-			return jwtToken, streamID
+			return jwtToken, streamID, asset
 		}
 	}
-	return "", ""
+	return "", "", ""
 }
 
 func extractJWTFromURI(uri string) string {
@@ -626,11 +677,19 @@ func hasRequiredClaims(claims jwt.MapClaims, streamID string) bool {
 		return false
 	}
 
-	claimStream, _ := claims["stream_id"].(string)
-	if strings.TrimSpace(claimStream) == "" || claimStream != streamID {
+	claimStream := streamIDFromClaims(claims)
+	if claimStream == "" {
+		return false
+	}
+	if strings.TrimSpace(streamID) != "" && claimStream != streamID {
 		return false
 	}
 	return true
+}
+
+func streamIDFromClaims(claims jwt.MapClaims) string {
+	claimStream, _ := claims["stream_id"].(string)
+	return strings.TrimSpace(claimStream)
 }
 
 func requestClientIP(r *http.Request) string {

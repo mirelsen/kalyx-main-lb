@@ -233,7 +233,7 @@ server {
 
     location /live/ {
         auth_request /_auth;
-        proxy_pass http://ffmpeg-placeholder:8080;
+        proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -273,7 +273,7 @@ server {
 
     location /live/ {
         auth_request /_auth;
-        proxy_pass http://ffmpeg-placeholder:8080;
+        proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
