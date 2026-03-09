@@ -252,10 +252,42 @@ server {
     location = /api/internal/security/authz { return 404; }
 
     # Streaming endpoints (HTTP)
-    location = /player_api.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
-    location = /get.php        { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
-    location /p/               { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
-    location /live/            { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location = /player_api.php {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location = /get.php {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /p/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /live/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
 }
 
 server {
@@ -286,10 +318,42 @@ server {
     location = /api/internal/security/authz { return 404; }
 
     # Streaming endpoints (HTTPS)
-    location = /player_api.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
-    location = /get.php        { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
-    location /p/               { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
-    location /live/            { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location = /player_api.php {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location = /get.php {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /p/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /live/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
 }
 
 server {
@@ -413,10 +477,42 @@ server {
     location = /api/internal/security/authz { return 404; }
 
     # Streaming endpoints only on streaming port(s)
-    location = /player_api.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
-    location = /get.php        { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
-    location /p/               { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
-    location /live/            { auth_request /_gateway_auth; proxy_pass \$api_upstream; }
+    location = /player_api.php {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location = /get.php {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /p/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /live/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
 }
 
 server {
