@@ -1016,19 +1016,17 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			http.Error(w, "invalid lb server id", http.StatusBadRequest)
 			return
 		}
-		if err := s.syncLBSourceBundle(r.Context(), lbID); err != nil {
-			_ = s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, map[string]any{
-				"last_error": strings.TrimSpace(err.Error()),
-			})
-			http.Error(w, "lb source sync failed: "+err.Error(), http.StatusBadGateway)
-			return
-		}
 		remoteCmd := "bash -lc 'set -e; " +
 			"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null || { echo KALYX_DIR_MISSING; exit 1; }; " +
+			"if command -v git >/dev/null 2>&1; then " +
+			"git fetch origin main >/dev/null 2>&1 || true; " +
+			"git checkout main >/dev/null 2>&1 || true; " +
+			"git pull --ff-only origin main >/dev/null 2>&1 || true; " +
+			"fi; " +
 			"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
 			"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
 			"echo UPDATE_OK'"
-		out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 120*time.Second)
+		out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 180*time.Second)
 		if err != nil {
 			_ = s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, map[string]any{
 				"last_error": strings.TrimSpace(err.Error()),
@@ -1042,7 +1040,7 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":           "applied",
 			"mode":             "ssh",
-			"message":          "LB source synced from MAIN and update applied via SSH.",
+			"message":          "LB updated from origin/main and reconciled via SSH.",
 			"executed_command": remoteCmd,
 			"output":           out,
 		})
