@@ -259,6 +259,12 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP string) string {
 	if jti, _ := claims["jti"].(string); strings.TrimSpace(jti) != "" {
 		return jti + ":" + strings.TrimSpace(clientIP)
 	}
+	// Fallback for playlists that embed a different token per channel:
+	// keep one logical session per (line_id, client_ip) so channel zapping
+	// does not trip max_connections=1.
+	if lineID, err := readInt64Claim(claims, "line_id"); err == nil && strings.TrimSpace(clientIP) != "" {
+		return fmt.Sprintf("line:%d:ip:%s", lineID, strings.TrimSpace(clientIP))
+	}
 	hash := sha256.Sum256([]byte(tokenString + "|" + clientIP))
 	return hex.EncodeToString(hash[:16])
 }
