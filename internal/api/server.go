@@ -1035,6 +1035,11 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			http.Error(w, "invalid lb server id", http.StatusBadRequest)
 			return
 		}
+		node, err := s.repo.GetLBNodeByID(r.Context(), lbID)
+		if err != nil {
+			http.Error(w, "failed to resolve lb node", http.StatusInternalServerError)
+			return
+		}
 		bundleSyncUsed := false
 		bundleSyncErr := s.syncLBSourceBundle(r.Context(), lbID)
 		if bundleSyncErr == nil {
@@ -1042,7 +1047,33 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		} else {
 			log.Printf("lb update: source bundle sync skipped for lb:%d: %v", lbID, bundleSyncErr)
 		}
+		mainHeartbeatURL := strings.TrimSpace(s.cfg.MainHeartbeatURL)
+		if shouldReplaceInternalHeartbeatURL(mainHeartbeatURL) {
+			scheme := "http"
+			defaultPort := "80"
+			if s.cfg.EnableSSL {
+				scheme = "https"
+				defaultPort = "443"
+			}
+			host := strings.TrimSpace(s.cfg.PublicDomain)
+			if host != "" {
+				uiPort := strings.TrimSpace(s.cfg.UIPort)
+				if uiPort == "" {
+					uiPort = "8443"
+				}
+				base := scheme + "://" + host
+				if uiPort != defaultPort {
+					base = base + ":" + uiPort
+				}
+				mainHeartbeatURL = base + "/api/internal/nodes/heartbeat"
+			}
+		}
 		repoURL := sanitizeForShellSingleQuoted(s.detectMainRepoOriginURL())
+		mainHeartbeatURL = strings.ReplaceAll(strings.TrimSpace(mainHeartbeatURL), "'", "")
+		internalAPIToken := strings.ReplaceAll(strings.TrimSpace(s.cfg.InternalAPIToken), "'", "")
+		lbNodeName := strings.ReplaceAll(strings.TrimSpace(node.Name), "'", "")
+		lbPublicIP := strings.ReplaceAll(strings.TrimSpace(node.PublicIP), "'", "")
+		lbIDValue := strconv.FormatInt(lbID, 10)
 		tlsDomain, useLetsEncrypt, err := s.selectLBTLSDomain(r.Context(), lbID)
 		if err != nil {
 			http.Error(w, "failed to resolve lb tls domain", http.StatusInternalServerError)
@@ -1079,6 +1110,12 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
 			"tls_domain='" + tlsDomain + "'; tls_mode='" + tlsMode + "'; tls_email='" + tlsEmail + "'; " +
 			"upsert(){ k=\"$1\"; v=\"$2\"; f=.env; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+			"upsert APP_ENV production; " +
+			"upsert MAIN_HEARTBEAT_URL \"" + mainHeartbeatURL + "\"; " +
+			"upsert INTERNAL_API_TOKEN \"" + internalAPIToken + "\"; " +
+			"upsert LB_ID \"" + lbIDValue + "\"; " +
+			"upsert LB_NODE_NAME \"" + lbNodeName + "\"; " +
+			"upsert LB_PUBLIC_IP \"" + lbPublicIP + "\"; " +
 			"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN \"$tls_domain\"; " +
 			"mkdir -p deploy/letsencrypt deploy/acme; cert_dir=\"deploy/letsencrypt/live/${tls_domain}\"; cert_file=\"${cert_dir}/fullchain.pem\"; key_file=\"${cert_dir}/privkey.pem\"; " +
 			"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
