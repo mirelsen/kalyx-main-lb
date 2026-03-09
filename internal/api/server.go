@@ -144,6 +144,11 @@ func (s *Server) routes() {
 	// Admin/reseller protected placeholders.
 	s.mux.Handle("/api/lines", s.authMiddleware(http.HandlerFunc(s.handleLines)))
 	s.mux.Handle("/api/lines/", s.authMiddleware(http.HandlerFunc(s.handleLineByID)))
+	s.mux.Handle("/api/categories", s.authMiddleware(http.HandlerFunc(s.handleCategories)))
+	s.mux.Handle("/api/categories/", s.authMiddleware(http.HandlerFunc(s.handleCategoryByID)))
+	s.mux.Handle("/api/categories/reorder", s.authMiddleware(http.HandlerFunc(s.handleCategoriesReorder)))
+	s.mux.Handle("/api/bouquets", s.authMiddleware(http.HandlerFunc(s.handleBouquets)))
+	s.mux.Handle("/api/bouquets/", s.authMiddleware(http.HandlerFunc(s.handleBouquetByID)))
 	s.mux.Handle("/api/admin/revocations", s.authMiddleware(http.HandlerFunc(s.handleAdminRevocations)))
 	s.mux.Handle("/api/admin/migrations", s.authMiddleware(http.HandlerFunc(s.handleAdminMigrations)))
 	s.mux.Handle("/api/admin/nodes", s.authMiddleware(http.HandlerFunc(s.handleAdminNodes)))
@@ -6140,6 +6145,51 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if strings.HasSuffix(r.URL.Path, "/bouquets") {
+		if !canManageLines(user) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			ids, err := s.repo.ListLineBouquetIDs(r.Context(), lineID)
+			if err != nil {
+				http.Error(w, "failed to list line bouquets", http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"bouquet_ids": ids})
+			return
+		case http.MethodPost:
+			var req struct {
+				BouquetIDs []int64 `json:"bouquet_ids"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "invalid json", http.StatusBadRequest)
+				return
+			}
+			cleanIDs := uniquePositiveInt64(req.BouquetIDs)
+			for _, bouquetID := range cleanIDs {
+				bouquet, err := s.repo.GetBouquetByID(r.Context(), bouquetID)
+				if err != nil {
+					http.Error(w, "invalid bouquet id in list", http.StatusBadRequest)
+					return
+				}
+				if !canAccessBouquet(user, bouquet) {
+					http.Error(w, "forbidden bouquet assignment", http.StatusForbidden)
+					return
+				}
+			}
+			if err := s.repo.ReplaceLineBouquets(r.Context(), lineID, cleanIDs); err != nil {
+				http.Error(w, "failed to assign line bouquets", http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+			return
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+	}
 
 	switch r.Method {
 	case http.MethodPatch:
@@ -6249,6 +6299,602 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		categoryType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
+		includeDisabled := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_disabled")), "1")
+		items, err := s.repo.ListCategories(r.Context(), categoryType, includeDisabled || isAdmin(user))
+		if err != nil {
+			http.Error(w, "failed to list categories", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodPost:
+		if !isAdmin(user) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Name      string `json:"name"`
+			Slug      string `json:"slug"`
+			Type      string `json:"type"`
+			ParentID  *int64 `json:"parent_id"`
+			SortOrder int    `json:"sort_order"`
+			Status    string `json:"status"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		item, err := normalizeCategoryPayload(req.Name, req.Slug, req.Type, req.ParentID, req.SortOrder, req.Status)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		created, err := s.repo.CreateCategory(r.Context(), item)
+		if err != nil {
+			http.Error(w, "failed to create category", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"category": created})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleCategoryByID(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	id, err := extractID(r.URL.Path, "/api/categories/")
+	if err != nil {
+		http.Error(w, "invalid category id", http.StatusBadRequest)
+		return
+	}
+	switch r.Method {
+	case http.MethodPatch:
+		existing, err := s.repo.GetCategoryByID(r.Context(), id)
+		if err != nil {
+			http.Error(w, "category not found", http.StatusNotFound)
+			return
+		}
+		var req struct {
+			Name      *string `json:"name"`
+			Slug      *string `json:"slug"`
+			Type      *string `json:"type"`
+			ParentID  *int64  `json:"parent_id"`
+			SortOrder *int    `json:"sort_order"`
+			Status    *string `json:"status"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		name := existing.Name
+		slug := existing.Slug
+		categoryType := existing.Type
+		parentID := existing.ParentID
+		sortOrder := existing.SortOrder
+		status := existing.Status
+		if req.Name != nil {
+			name = *req.Name
+		}
+		if req.Slug != nil {
+			slug = *req.Slug
+		}
+		if req.Type != nil {
+			categoryType = *req.Type
+		}
+		if req.ParentID != nil {
+			if *req.ParentID <= 0 {
+				parentID = nil
+			} else {
+				v := *req.ParentID
+				parentID = &v
+			}
+		}
+		if req.SortOrder != nil {
+			sortOrder = *req.SortOrder
+		}
+		if req.Status != nil {
+			status = *req.Status
+		}
+		item, normErr := normalizeCategoryPayload(name, slug, categoryType, parentID, sortOrder, status)
+		if normErr != nil {
+			http.Error(w, normErr.Error(), http.StatusBadRequest)
+			return
+		}
+		item.ID = id
+		if err := s.repo.UpdateCategory(r.Context(), item); err != nil {
+			http.Error(w, "failed to update category", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	case http.MethodDelete:
+		if err := s.repo.DeleteCategory(r.Context(), id); err != nil {
+			http.Error(w, "failed to delete category", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleCategoriesReorder(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	clean := uniquePositiveInt64(req.IDs)
+	if len(clean) == 0 {
+		http.Error(w, "ids are required", http.StatusBadRequest)
+		return
+	}
+	if err := s.repo.ReplaceCategoryOrder(r.Context(), clean); err != nil {
+		http.Error(w, "failed to reorder categories", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) handleBouquets(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !canManageLines(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		includeDisabled := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_disabled")), "1")
+		ownerOnly := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("owner_only")), "1")
+		ownerID := int64(0)
+		includeOwned := true
+		if isAdmin(user) {
+			if ownerOnly {
+				includeOwned = false
+			}
+		} else {
+			ownerID = user.ID
+			if ownerOnly {
+				includeOwned = false
+			}
+		}
+		items, err := s.repo.ListBouquets(r.Context(), includeDisabled || isAdmin(user), ownerID, includeOwned)
+		if err != nil {
+			http.Error(w, "failed to list bouquets", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodPost:
+		var req struct {
+			Name        string `json:"name"`
+			Slug        string `json:"slug"`
+			Description string `json:"description"`
+			Status      string `json:"status"`
+			OwnerType   string `json:"owner_type"`
+			OwnerID     *int64 `json:"owner_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		item, err := normalizeBouquetPayload(req.Name, req.Slug, req.Description, req.Status, req.OwnerType, req.OwnerID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if !isAdmin(user) {
+			item.OwnerType = "reseller"
+			v := user.ID
+			item.OwnerID = &v
+		}
+		created, err := s.repo.CreateBouquet(r.Context(), item)
+		if err != nil {
+			http.Error(w, "failed to create bouquet", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"bouquet": created})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleBouquetByID(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !canManageLines(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	path := strings.TrimSpace(r.URL.Path)
+	if strings.HasSuffix(path, "/categories") {
+		s.handleBouquetCategories(w, r, user)
+		return
+	}
+	if strings.HasSuffix(path, "/items") {
+		s.handleBouquetItems(w, r, user)
+		return
+	}
+	id, err := extractID(path, "/api/bouquets/")
+	if err != nil {
+		http.Error(w, "invalid bouquet id", http.StatusBadRequest)
+		return
+	}
+	item, err := s.repo.GetBouquetByID(r.Context(), id)
+	if err != nil {
+		http.Error(w, "bouquet not found", http.StatusNotFound)
+		return
+	}
+	if !canAccessBouquet(user, item) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		categoryIDs, _ := s.repo.ListBouquetCategoryIDs(r.Context(), id)
+		bouquetItems, _ := s.repo.ListBouquetItems(r.Context(), id)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"bouquet":      item,
+			"category_ids": categoryIDs,
+			"items":        bouquetItems,
+		})
+	case http.MethodPatch:
+		if !canModifyBouquet(user, item) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Name        *string `json:"name"`
+			Slug        *string `json:"slug"`
+			Description *string `json:"description"`
+			Status      *string `json:"status"`
+			OwnerType   *string `json:"owner_type"`
+			OwnerID     *int64  `json:"owner_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		name := item.Name
+		slug := item.Slug
+		description := item.Description
+		status := item.Status
+		ownerType := item.OwnerType
+		ownerID := item.OwnerID
+		if req.Name != nil {
+			name = *req.Name
+		}
+		if req.Slug != nil {
+			slug = *req.Slug
+		}
+		if req.Description != nil {
+			description = *req.Description
+		}
+		if req.Status != nil {
+			status = *req.Status
+		}
+		if req.OwnerType != nil {
+			ownerType = *req.OwnerType
+		}
+		if req.OwnerID != nil {
+			if *req.OwnerID <= 0 {
+				ownerID = nil
+			} else {
+				v := *req.OwnerID
+				ownerID = &v
+			}
+		}
+		normalized, normErr := normalizeBouquetPayload(name, slug, description, status, ownerType, ownerID)
+		if normErr != nil {
+			http.Error(w, normErr.Error(), http.StatusBadRequest)
+			return
+		}
+		if !isAdmin(user) {
+			normalized.OwnerType = "reseller"
+			v := user.ID
+			normalized.OwnerID = &v
+		}
+		normalized.ID = id
+		if err := s.repo.UpdateBouquet(r.Context(), normalized); err != nil {
+			http.Error(w, "failed to update bouquet", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	case http.MethodDelete:
+		if !canModifyBouquet(user, item) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if err := s.repo.DeleteBouquet(r.Context(), id); err != nil {
+			http.Error(w, "failed to delete bouquet", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleBouquetCategories(w http.ResponseWriter, r *http.Request, user RequestUser) {
+	idRaw := strings.TrimSuffix(strings.TrimSpace(r.URL.Path), "/categories")
+	id, err := extractID(idRaw, "/api/bouquets/")
+	if err != nil {
+		http.Error(w, "invalid bouquet id", http.StatusBadRequest)
+		return
+	}
+	bouquet, err := s.repo.GetBouquetByID(r.Context(), id)
+	if err != nil {
+		http.Error(w, "bouquet not found", http.StatusNotFound)
+		return
+	}
+	if !canAccessBouquet(user, bouquet) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		ids, err := s.repo.ListBouquetCategoryIDs(r.Context(), id)
+		if err != nil {
+			http.Error(w, "failed to list bouquet categories", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"category_ids": ids})
+	case http.MethodPost:
+		if !canModifyBouquet(user, bouquet) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			CategoryIDs []int64 `json:"category_ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if err := s.repo.ReplaceBouquetCategories(r.Context(), id, uniquePositiveInt64(req.CategoryIDs)); err != nil {
+			http.Error(w, "failed to update bouquet categories", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleBouquetItems(w http.ResponseWriter, r *http.Request, user RequestUser) {
+	idRaw := strings.TrimSuffix(strings.TrimSpace(r.URL.Path), "/items")
+	id, err := extractID(idRaw, "/api/bouquets/")
+	if err != nil {
+		http.Error(w, "invalid bouquet id", http.StatusBadRequest)
+		return
+	}
+	bouquet, err := s.repo.GetBouquetByID(r.Context(), id)
+	if err != nil {
+		http.Error(w, "bouquet not found", http.StatusNotFound)
+		return
+	}
+	if !canAccessBouquet(user, bouquet) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		items, err := s.repo.ListBouquetItems(r.Context(), id)
+		if err != nil {
+			http.Error(w, "failed to list bouquet items", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodPost:
+		if !canModifyBouquet(user, bouquet) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Items []storage.BouquetItem `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		items := make([]storage.BouquetItem, 0, len(req.Items))
+		for _, it := range req.Items {
+			contentType := normalizeContentType(it.ContentType)
+			if contentType == "" || it.ContentID <= 0 {
+				continue
+			}
+			items = append(items, storage.BouquetItem{
+				ContentType: contentType,
+				ContentID:   it.ContentID,
+			})
+		}
+		if err := s.repo.ReplaceBouquetItems(r.Context(), id, items); err != nil {
+			http.Error(w, "failed to update bouquet items", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func canAccessBouquet(user RequestUser, bouquet storage.Bouquet) bool {
+	if isAdmin(user) {
+		return true
+	}
+	if strings.TrimSpace(strings.ToLower(bouquet.OwnerType)) == "system" {
+		return true
+	}
+	if bouquet.OwnerID == nil {
+		return false
+	}
+	return *bouquet.OwnerID == user.ID
+}
+
+func canModifyBouquet(user RequestUser, bouquet storage.Bouquet) bool {
+	if isAdmin(user) {
+		return true
+	}
+	if strings.TrimSpace(strings.ToLower(bouquet.OwnerType)) == "system" {
+		return false
+	}
+	if bouquet.OwnerID == nil {
+		return false
+	}
+	return *bouquet.OwnerID == user.ID
+}
+
+func normalizeCategoryPayload(name, slug, categoryType string, parentID *int64, sortOrder int, status string) (storage.Category, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return storage.Category{}, fmt.Errorf("name is required")
+	}
+	normalizedType := normalizeContentType(categoryType)
+	if normalizedType == "" {
+		return storage.Category{}, fmt.Errorf("invalid type")
+	}
+	normalizedSlug := normalizeSlug(slug)
+	if normalizedSlug == "" {
+		normalizedSlug = normalizeSlug(name)
+	}
+	if normalizedSlug == "" {
+		return storage.Category{}, fmt.Errorf("invalid slug")
+	}
+	normalizedStatus := normalizeEntityStatus(status)
+	if normalizedStatus == "" {
+		return storage.Category{}, fmt.Errorf("invalid status")
+	}
+	if parentID != nil && *parentID <= 0 {
+		parentID = nil
+	}
+	return storage.Category{
+		Name:      name,
+		Slug:      normalizedSlug,
+		Type:      normalizedType,
+		ParentID:  parentID,
+		SortOrder: sortOrder,
+		Status:    normalizedStatus,
+	}, nil
+}
+
+func normalizeBouquetPayload(name, slug, description, status, ownerType string, ownerID *int64) (storage.Bouquet, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return storage.Bouquet{}, fmt.Errorf("name is required")
+	}
+	normalizedSlug := normalizeSlug(slug)
+	if normalizedSlug == "" {
+		normalizedSlug = normalizeSlug(name)
+	}
+	if normalizedSlug == "" {
+		return storage.Bouquet{}, fmt.Errorf("invalid slug")
+	}
+	normalizedStatus := normalizeEntityStatus(status)
+	if normalizedStatus == "" {
+		return storage.Bouquet{}, fmt.Errorf("invalid status")
+	}
+	normalizedOwnerType := strings.ToLower(strings.TrimSpace(ownerType))
+	if normalizedOwnerType == "" {
+		normalizedOwnerType = "system"
+	}
+	if normalizedOwnerType != "system" && normalizedOwnerType != "reseller" {
+		return storage.Bouquet{}, fmt.Errorf("invalid owner_type")
+	}
+	if normalizedOwnerType == "system" {
+		ownerID = nil
+	}
+	if ownerID != nil && *ownerID <= 0 {
+		ownerID = nil
+	}
+	return storage.Bouquet{
+		Name:        name,
+		Slug:        normalizedSlug,
+		Description: strings.TrimSpace(description),
+		Status:      normalizedStatus,
+		OwnerType:   normalizedOwnerType,
+		OwnerID:     ownerID,
+	}, nil
+}
+
+func normalizeContentType(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "live", "vod", "series", "radio":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return ""
+	}
+}
+
+func normalizeEntityStatus(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "active", "disabled":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return ""
+	}
+}
+
+func normalizeSlug(v string) string {
+	v = strings.TrimSpace(strings.ToLower(v))
+	if v == "" {
+		return ""
+	}
+	v = strings.ReplaceAll(v, " ", "-")
+	v = regexp.MustCompile(`[^a-z0-9-]+`).ReplaceAllString(v, "-")
+	v = regexp.MustCompile(`-+`).ReplaceAllString(v, "-")
+	v = strings.Trim(v, "-")
+	return v
+}
+
+func uniquePositiveInt64(input []int64) []int64 {
+	seen := map[int64]bool{}
+	out := make([]int64, 0, len(input))
+	for _, id := range input {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 func (s *Server) runDNSRotateScheduler() {
@@ -6446,6 +7092,7 @@ func extractLineID(path string) (int64, error) {
 	trimmed = strings.TrimSuffix(trimmed, "/password")
 	trimmed = strings.TrimSuffix(trimmed, "/extend")
 	trimmed = strings.TrimSuffix(trimmed, "/kill")
+	trimmed = strings.TrimSuffix(trimmed, "/bouquets")
 	trimmed = strings.Trim(trimmed, "/")
 	if trimmed == "" {
 		return 0, fmt.Errorf("missing line id")

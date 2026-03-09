@@ -3,6 +3,7 @@ import AppShell from "./components/AppShell";
 import { getRole, getToken, type Role } from "./lib/auth";
 import CatalogPage from "./pages/CatalogPage";
 import BouquetsPage from "./pages/BouquetsPage";
+import CategoriesPage from "./pages/CategoriesPage";
 import ConnectionsPage from "./pages/ConnectionsPage";
 import DashboardPage from "./pages/DashboardPage";
 import DNSPoolPage from "./pages/DNSPoolPage";
@@ -49,6 +50,14 @@ function ProtectedApp() {
         <Route path="/streams" element={<StreamsPage />} />
         <Route path="/vod" element={<VodPage />} />
         <Route path="/bouquets" element={<BouquetsPage />} />
+        <Route
+          path="/categories"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <CategoriesPage />
+            </RequireRole>
+          }
+        />
         <Route path="/catalog/:type" element={<CatalogPage />} />
         <Route path="/lines" element={<LinesPage />} />
         <Route
