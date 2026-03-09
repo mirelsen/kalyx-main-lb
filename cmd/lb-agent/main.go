@@ -744,8 +744,19 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 
 	ctx, cancel := context.WithCancel(context.Background())
 	args := []string{
+		"-y",
+		"-nostdin",
 		"-hide_banner",
 		"-loglevel", "error",
+		"-reconnect", "1",
+		"-reconnect_streamed", "1",
+		"-reconnect_at_eof", "1",
+		"-reconnect_on_network_error", "1",
+		"-reconnect_on_http_error", "4xx,5xx",
+		"-reconnect_delay_max", "5",
+		"-rw_timeout", "15000000",
+		"-probesize", "5000000",
+		"-analyzeduration", "5000000",
 	}
 	if strings.TrimSpace(userAgent) != "" {
 		args = append(args, "-user_agent", strings.TrimSpace(userAgent))
@@ -774,12 +785,19 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	}
 	args = append(args,
 		"-i", ffmpegSource,
-		"-c", "copy",
+		"-map", "0:v?",
+		"-map", "0:a?",
+		"-map", "0:s?",
+		"-c:v", "copy",
+		"-c:a", "copy",
+		"-c:s", "copy",
 		"-f", "segment",
+		"-segment_format", "mpegts",
 		"-segment_time", "10",
 		"-segment_list_size", "6",
 		"-segment_list_type", "m3u8",
 		"-segment_list_flags", "+live+delete",
+		"-segment_format_options", "mpegts_flags=+initial_discontinuity:mpegts_copyts=1",
 		"-segment_list", listFile,
 		segmentPattern,
 	)
