@@ -7858,13 +7858,6 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 	if err != nil || streamID <= 0 {
 		return "", fmt.Errorf("invalid stream id")
 	}
-	useSSL := s.cfg.EnableSSL
-	scheme := "http"
-	defaultPort := "80"
-	if useSSL {
-		scheme = "https"
-		defaultPort = "443"
-	}
 
 	resolveFromNode := func(node storage.LBNode) (string, bool) {
 		if !strings.EqualFold(strings.TrimSpace(node.Status), "ONLINE") {
@@ -7895,12 +7888,35 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 		if host == "" {
 			return "", false
 		}
-		port := defaultPort
-		if useSSL && strings.TrimSpace(md.StreamHTTPSPort) != "" {
-			port = strings.TrimSpace(md.StreamHTTPSPort)
+		httpsEnabled := s.cfg.EnableSSL
+		if md.EnableSSL {
+			httpsEnabled = true
 		}
-		if !useSSL && strings.TrimSpace(md.StreamHTTPPort) != "" {
-			port = strings.TrimSpace(md.StreamHTTPPort)
+		if md.StreamHTTPSEnabled != nil {
+			httpsEnabled = *md.StreamHTTPSEnabled
+		}
+
+		httpEnabled := true
+		if md.StreamHTTPEnabled != nil {
+			httpEnabled = *md.StreamHTTPEnabled
+		}
+		if !httpsEnabled && !httpEnabled {
+			return "", false
+		}
+
+		scheme := "http"
+		defaultPort := "80"
+		port := strings.TrimSpace(md.StreamHTTPPort)
+		if port == "" {
+			port = defaultPort
+		}
+		if httpsEnabled {
+			scheme = "https"
+			defaultPort = "443"
+			port = strings.TrimSpace(md.StreamHTTPSPort)
+			if port == "" {
+				port = defaultPort
+			}
 		}
 		addr := host
 		if port != "" && port != defaultPort {
