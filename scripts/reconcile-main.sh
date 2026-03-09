@@ -210,6 +210,97 @@ restore_certs_if_missing() {
   fi
 }
 
+render_lb_conf_ssl() {
+  local domain="$1"
+  local lb_conf_file="${ROOT_DIR}/deploy/nginx/lb.conf"
+  cat > "${lb_conf_file}" <<EOF
+server {
+    listen 80;
+    server_name ${domain};
+
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${domain};
+
+    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
+
+    client_max_body_size 10m;
+
+    location /live/ {
+        auth_request /_auth;
+        proxy_pass http://ffmpeg-placeholder:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location = /_auth {
+        internal;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_pass http://kalyx-lb-agent:8080/auth;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /metrics {
+        proxy_pass http://kalyx-lb-agent:8080/metrics;
+    }
+}
+EOF
+}
+
+render_lb_conf_http() {
+  local domain="$1"
+  local lb_conf_file="${ROOT_DIR}/deploy/nginx/lb.conf"
+  cat > "${lb_conf_file}" <<EOF
+server {
+    listen 80;
+    server_name ${domain};
+
+    client_max_body_size 10m;
+
+    location /live/ {
+        auth_request /_auth;
+        proxy_pass http://ffmpeg-placeholder:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location = /_auth {
+        internal;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_pass http://kalyx-lb-agent:8080/auth;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /metrics {
+        proxy_pass http://kalyx-lb-agent:8080/metrics;
+    }
+}
+EOF
+}
+
 render_main_conf_ssl() {
   local domain="$1"
   local allowlist
@@ -598,6 +689,16 @@ main() {
   mode="$(detect_mode)"
 
   if [[ "${mode}" == "lb" ]]; then
+    local lb_domain="${PUBLIC_DOMAIN}"
+    if [[ -z "${lb_domain}" ]]; then
+      lb_domain="_"
+    fi
+    if is_ssl_enabled; then
+      restore_certs_if_missing "${lb_domain}"
+      render_lb_conf_ssl "${lb_domain}"
+    else
+      render_lb_conf_http "${lb_domain}"
+    fi
     compose_run -f docker-compose.lb.yml up -d --build --force-recreate redis kalyx-lb-agent ffmpeg-placeholder nginx
     wait_for_lb_upstreams
     echo "LB reconcile complete"
