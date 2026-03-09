@@ -1,0 +1,480 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+type Stream struct {
+	ID         int64     `json:"id"`
+	Name       string    `json:"name"`
+	StreamType string    `json:"stream_type"`
+	BouquetID  int64     `json:"bouquet_id"`
+	Bouquet    string    `json:"bouquet_name,omitempty"`
+	Status     string    `json:"status"`
+	LogoURL    string    `json:"logo_url"`
+	EPGID      string    `json:"epg_id"`
+	Notes      string    `json:"notes"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type StreamSource struct {
+	ID         int64     `json:"id"`
+	StreamID   int64     `json:"stream_id"`
+	SourceURL  string    `json:"source_url"`
+	Priority   int       `json:"priority"`
+	IsActive   bool      `json:"is_active"`
+	SourceType string    `json:"source_type"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type StreamSettings struct {
+	ID                      int64             `json:"id"`
+	StreamID                int64             `json:"stream_id"`
+	DeliveryMode            string            `json:"delivery_mode"`
+	OnDemand                bool              `json:"on_demand"`
+	UseCache                bool              `json:"use_cache"`
+	RestartOnFail           bool              `json:"restart_on_fail"`
+	ScheduledRestartEnabled bool              `json:"scheduled_restart_enabled"`
+	ScheduledRestartTime    string            `json:"scheduled_restart_time,omitempty"`
+	ProbeTimeoutSec         int               `json:"probe_timeout_sec"`
+	ReadTimeoutSec          int               `json:"read_timeout_sec"`
+	UserAgent               string            `json:"user_agent,omitempty"`
+	HTTPReferrer            string            `json:"http_referrer,omitempty"`
+	CustomHeaders           map[string]string `json:"custom_headers_json,omitempty"`
+	CreatedAt               time.Time         `json:"created_at"`
+	UpdatedAt               time.Time         `json:"updated_at"`
+}
+
+type StreamNode struct {
+	ID        int64     `json:"id"`
+	StreamID  int64     `json:"stream_id"`
+	NodeID    int64     `json:"node_id"`
+	NodeName  string    `json:"node_name,omitempty"`
+	Role      string    `json:"role"`
+	IsEnabled bool      `json:"is_enabled"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type StreamRuntime struct {
+	ID              int64      `json:"id"`
+	StreamID        int64      `json:"stream_id"`
+	NodeID          int64      `json:"node_id"`
+	NodeName        string     `json:"node_name,omitempty"`
+	CurrentSourceID *int64     `json:"current_source_id,omitempty"`
+	IsRunning       bool       `json:"is_running"`
+	LastStartAt     *time.Time `json:"last_start_at,omitempty"`
+	LastStopAt      *time.Time `json:"last_stop_at,omitempty"`
+	LastError       string     `json:"last_error,omitempty"`
+	LastSeenAt      *time.Time `json:"last_seen_at,omitempty"`
+	ViewerCount     int        `json:"viewer_count"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+type StreamListItem struct {
+	Stream
+	SourceCount     int        `json:"source_count"`
+	Running         bool       `json:"running"`
+	RuntimeViewers  int        `json:"runtime_viewer_count"`
+	RuntimeLastSeen *time.Time `json:"runtime_last_seen_at,omitempty"`
+	RuntimeError    string     `json:"runtime_last_error,omitempty"`
+}
+
+func (r *Repository) ListStreams(ctx context.Context, includeDisabled bool) ([]StreamListItem, error) {
+	query := `
+SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at,
+       (SELECT COUNT(*)::int FROM stream_sources ss WHERE ss.stream_id = s.id) AS source_count,
+       COALESCE(rt.running, FALSE),
+       COALESCE(rt.viewers, 0),
+       rt.last_seen_at,
+       COALESCE(rt.last_error, '')
+FROM streams s
+JOIN bouquets b ON b.id = s.bouquet_id
+LEFT JOIN LATERAL (
+    SELECT
+        bool_or(sr.is_running) AS running,
+        COALESCE(SUM(sr.viewer_count), 0)::int AS viewers,
+        MAX(sr.last_seen_at) AS last_seen_at,
+        (
+            ARRAY_REMOVE(
+                ARRAY_AGG(NULLIF(TRIM(sr.last_error), '') ORDER BY sr.updated_at DESC),
+                NULL
+            )
+        )[1] AS last_error
+    FROM stream_runtime sr
+    WHERE sr.stream_id = s.id
+) rt ON TRUE
+`
+	if !includeDisabled {
+		query += " WHERE s.status = 'active'"
+	}
+	query += " ORDER BY s.id DESC"
+
+	rows, err := r.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []StreamListItem{}
+	for rows.Next() {
+		var item StreamListItem
+		var lastSeen sql.NullTime
+		if err := rows.Scan(
+			&item.ID,
+			&item.Name,
+			&item.StreamType,
+			&item.BouquetID,
+			&item.Bouquet,
+			&item.Status,
+			&item.LogoURL,
+			&item.EPGID,
+			&item.Notes,
+			&item.CreatedAt,
+			&item.UpdatedAt,
+			&item.SourceCount,
+			&item.Running,
+			&item.RuntimeViewers,
+			&lastSeen,
+			&item.RuntimeError,
+		); err != nil {
+			return nil, err
+		}
+		if lastSeen.Valid {
+			t := lastSeen.Time
+			item.RuntimeLastSeen = &t
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) CreateStream(ctx context.Context, in Stream) (Stream, error) {
+	var out Stream
+	err := r.db.QueryRowContext(ctx, `
+INSERT INTO streams (name, stream_type, bouquet_id, status, logo_url, epg_id, notes, created_at, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,NOW(),NOW())
+RETURNING id, name, stream_type, bouquet_id, status, logo_url, epg_id, notes, created_at, updated_at
+`, in.Name, in.StreamType, in.BouquetID, in.Status, in.LogoURL, in.EPGID, in.Notes).Scan(
+		&out.ID, &out.Name, &out.StreamType, &out.BouquetID, &out.Status, &out.LogoURL, &out.EPGID, &out.Notes, &out.CreatedAt, &out.UpdatedAt,
+	)
+	if err != nil {
+		return Stream{}, err
+	}
+	return out, nil
+}
+
+func (r *Repository) GetStreamByID(ctx context.Context, id int64) (Stream, error) {
+	var out Stream
+	err := r.db.QueryRowContext(ctx, `
+SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at
+FROM streams s
+JOIN bouquets b ON b.id = s.bouquet_id
+WHERE s.id = $1
+`, id).Scan(
+		&out.ID, &out.Name, &out.StreamType, &out.BouquetID, &out.Bouquet, &out.Status, &out.LogoURL, &out.EPGID, &out.Notes, &out.CreatedAt, &out.UpdatedAt,
+	)
+	if err != nil {
+		return Stream{}, err
+	}
+	return out, nil
+}
+
+func (r *Repository) UpdateStream(ctx context.Context, in Stream) error {
+	_, err := r.db.ExecContext(ctx, `
+UPDATE streams
+SET name = $2,
+    stream_type = $3,
+    bouquet_id = $4,
+    status = $5,
+    logo_url = $6,
+    epg_id = $7,
+    notes = $8,
+    updated_at = NOW()
+WHERE id = $1
+`, in.ID, in.Name, in.StreamType, in.BouquetID, in.Status, in.LogoURL, in.EPGID, in.Notes)
+	return err
+}
+
+func (r *Repository) DeleteStream(ctx context.Context, id int64) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM streams WHERE id = $1`, id)
+	return err
+}
+
+func (r *Repository) ReplaceStreamSources(ctx context.Context, streamID int64, sources []StreamSource) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM stream_sources WHERE stream_id = $1`, streamID); err != nil {
+		return err
+	}
+	for _, src := range sources {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO stream_sources (stream_id, source_url, priority, is_active, source_type, created_at, updated_at)
+VALUES ($1,$2,$3,$4,$5,NOW(),NOW())
+`, streamID, src.SourceURL, src.Priority, src.IsActive, src.SourceType); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *Repository) ListStreamSources(ctx context.Context, streamID int64) ([]StreamSource, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id, stream_id, source_url, priority, is_active, source_type, created_at, updated_at
+FROM stream_sources
+WHERE stream_id = $1
+ORDER BY priority ASC, id ASC
+`, streamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StreamSource{}
+	for rows.Next() {
+		var item StreamSource
+		if err := rows.Scan(&item.ID, &item.StreamID, &item.SourceURL, &item.Priority, &item.IsActive, &item.SourceType, &item.CreatedAt, &item.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) UpsertStreamSettings(ctx context.Context, in StreamSettings) error {
+	var customHeaders any
+	if len(in.CustomHeaders) > 0 {
+		raw, err := json.Marshal(in.CustomHeaders)
+		if err != nil {
+			return err
+		}
+		customHeaders = string(raw)
+	}
+	userAgent := strings.TrimSpace(in.UserAgent)
+	httpReferrer := strings.TrimSpace(in.HTTPReferrer)
+	scheduled := strings.TrimSpace(in.ScheduledRestartTime)
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO stream_settings (
+    stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
+    scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
+    read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
+)
+VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,NULLIF($10,''),NULLIF($11,''),$12::jsonb,NOW(),NOW())
+ON CONFLICT (stream_id) DO UPDATE
+SET delivery_mode = EXCLUDED.delivery_mode,
+    on_demand = EXCLUDED.on_demand,
+    use_cache = EXCLUDED.use_cache,
+    restart_on_fail = EXCLUDED.restart_on_fail,
+    scheduled_restart_enabled = EXCLUDED.scheduled_restart_enabled,
+    scheduled_restart_time = EXCLUDED.scheduled_restart_time,
+    probe_timeout_sec = EXCLUDED.probe_timeout_sec,
+    read_timeout_sec = EXCLUDED.read_timeout_sec,
+    user_agent = EXCLUDED.user_agent,
+    http_referrer = EXCLUDED.http_referrer,
+    custom_headers_json = EXCLUDED.custom_headers_json,
+    updated_at = NOW()
+`, in.StreamID, in.DeliveryMode, in.OnDemand, in.UseCache, in.RestartOnFail, in.ScheduledRestartEnabled, scheduled, in.ProbeTimeoutSec, in.ReadTimeoutSec, userAgent, httpReferrer, customHeaders)
+	return err
+}
+
+func (r *Repository) GetStreamSettings(ctx context.Context, streamID int64) (StreamSettings, error) {
+	var out StreamSettings
+	var scheduled sql.NullString
+	var userAgent sql.NullString
+	var httpRef sql.NullString
+	var rawHeaders []byte
+	err := r.db.QueryRowContext(ctx, `
+SELECT id, stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
+       scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec, read_timeout_sec,
+       user_agent, http_referrer, custom_headers_json, created_at, updated_at
+FROM stream_settings
+WHERE stream_id = $1
+`, streamID).Scan(
+		&out.ID, &out.StreamID, &out.DeliveryMode, &out.OnDemand, &out.UseCache, &out.RestartOnFail,
+		&out.ScheduledRestartEnabled, &scheduled, &out.ProbeTimeoutSec, &out.ReadTimeoutSec, &userAgent, &httpRef, &rawHeaders, &out.CreatedAt, &out.UpdatedAt,
+	)
+	if err != nil {
+		return StreamSettings{}, err
+	}
+	if scheduled.Valid {
+		out.ScheduledRestartTime = scheduled.String
+	}
+	if userAgent.Valid {
+		out.UserAgent = userAgent.String
+	}
+	if httpRef.Valid {
+		out.HTTPReferrer = httpRef.String
+	}
+	if len(rawHeaders) > 0 {
+		_ = json.Unmarshal(rawHeaders, &out.CustomHeaders)
+	}
+	return out, nil
+}
+
+func (r *Repository) ReplaceStreamNodes(ctx context.Context, streamID int64, nodes []StreamNode) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM stream_nodes WHERE stream_id = $1`, streamID); err != nil {
+		return err
+	}
+	for _, node := range nodes {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO stream_nodes (stream_id, node_id, role, is_enabled, created_at)
+VALUES ($1,$2,$3,$4,NOW())
+ON CONFLICT (stream_id, node_id) DO UPDATE
+SET role = EXCLUDED.role,
+    is_enabled = EXCLUDED.is_enabled
+`, streamID, node.NodeID, node.Role, node.IsEnabled); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *Repository) ListStreamNodes(ctx context.Context, streamID int64) ([]StreamNode, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT sn.id, sn.stream_id, sn.node_id, COALESCE(n.name, ''), sn.role, sn.is_enabled, sn.created_at
+FROM stream_nodes sn
+JOIN lb_nodes n ON n.id = sn.node_id
+WHERE sn.stream_id = $1
+ORDER BY CASE WHEN sn.role = 'primary' THEN 0 ELSE 1 END, sn.id ASC
+`, streamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StreamNode{}
+	for rows.Next() {
+		var item StreamNode
+		if err := rows.Scan(&item.ID, &item.StreamID, &item.NodeID, &item.NodeName, &item.Role, &item.IsEnabled, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) ListStreamRuntime(ctx context.Context, streamID int64) ([]StreamRuntime, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT sr.id, sr.stream_id, sr.node_id, COALESCE(n.name, ''), sr.current_source_id,
+       sr.is_running, sr.last_start_at, sr.last_stop_at, sr.last_error, sr.last_seen_at,
+       sr.viewer_count, sr.updated_at
+FROM stream_runtime sr
+JOIN lb_nodes n ON n.id = sr.node_id
+WHERE sr.stream_id = $1
+ORDER BY sr.updated_at DESC, sr.id DESC
+`, streamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StreamRuntime{}
+	for rows.Next() {
+		var item StreamRuntime
+		var currentSource sql.NullInt64
+		var lastStart sql.NullTime
+		var lastStop sql.NullTime
+		var lastSeen sql.NullTime
+		if err := rows.Scan(
+			&item.ID, &item.StreamID, &item.NodeID, &item.NodeName, &currentSource,
+			&item.IsRunning, &lastStart, &lastStop, &item.LastError, &lastSeen,
+			&item.ViewerCount, &item.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if currentSource.Valid {
+			v := currentSource.Int64
+			item.CurrentSourceID = &v
+		}
+		if lastStart.Valid {
+			t := lastStart.Time
+			item.LastStartAt = &t
+		}
+		if lastStop.Valid {
+			t := lastStop.Time
+			item.LastStopAt = &t
+		}
+		if lastSeen.Valid {
+			t := lastSeen.Time
+			item.LastSeenAt = &t
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) EnsureDefaultStreamSettings(ctx context.Context, streamID int64) error {
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO stream_settings (
+    stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
+    scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
+    read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
+)
+VALUES ($1, 'direct', FALSE, FALSE, TRUE, FALSE, NULL, 5, 10, NULL, NULL, NULL, NOW(), NOW())
+ON CONFLICT (stream_id) DO NOTHING
+`, streamID)
+	return err
+}
+
+func (r *Repository) ValidateLBNodeIDs(ctx context.Context, nodeIDs []int64) error {
+	if len(nodeIDs) == 0 {
+		return nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id
+FROM lb_nodes
+WHERE id = ANY($1::bigint[])
+`, pqInt64Array(nodeIDs))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	seen := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		seen[id] = true
+	}
+	for _, id := range nodeIDs {
+		if !seen[id] {
+			return fmt.Errorf("invalid node_id: %d", id)
+		}
+	}
+	return nil
+}
+
+type int64Array []int64
+
+func (a int64Array) Value() (driver.Value, error) {
+	if len(a) == 0 {
+		return "{}", nil
+	}
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, v := range a {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(fmt.Sprintf("%d", v))
+	}
+	b.WriteByte('}')
+	return b.String(), nil
+}
+
+func pqInt64Array(v []int64) any {
+	return int64Array(v)
+}

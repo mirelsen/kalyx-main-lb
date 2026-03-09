@@ -1,71 +1,665 @@
-import { useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
 import PageHeader from "../components/PageHeader";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
+import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 
-type StreamRow = {
+type StreamType = "live" | "radio" | "direct_source" | "ts_source";
+type EntityStatus = "active" | "disabled";
+type DeliveryMode = "direct" | "hls" | "pts" | "ts";
+type SourceType = "http" | "https" | "udp" | "rtmp" | "rtp" | "ts";
+type NodeRole = "primary" | "backup";
+
+type StreamListItem = {
   id: number;
   name: string;
-  state: "ONLINE" | "OFFLINE";
-  bitrate: string;
-  node: string;
+  stream_type: StreamType;
+  bouquet_id: number;
+  bouquet_name: string;
+  status: EntityStatus;
+  source_count: number;
+  running: boolean;
+  runtime_viewer_count: number;
+  runtime_last_seen_at?: string;
+  runtime_last_error?: string;
 };
 
-const streamItems: StreamRow[] = [];
+type StreamSource = {
+  source_url: string;
+  priority: number;
+  is_active: boolean;
+  source_type: SourceType;
+};
+
+type StreamSettings = {
+  delivery_mode: DeliveryMode;
+  on_demand: boolean;
+  use_cache: boolean;
+  restart_on_fail: boolean;
+  scheduled_restart_enabled: boolean;
+  scheduled_restart_time?: string;
+  probe_timeout_sec: number;
+  read_timeout_sec: number;
+  user_agent?: string;
+  http_referrer?: string;
+  custom_headers_json?: Record<string, string>;
+};
+
+type StreamNode = {
+  node_id: number;
+  role: NodeRole;
+  is_enabled: boolean;
+};
+
+type Bouquet = {
+  id: number;
+  name: string;
+  content_type: "live" | "vod" | "series" | "radio";
+  status: EntityStatus;
+};
+
+type LBNode = {
+  id: string;
+  name: string;
+  role: "MAIN" | "LB";
+};
+
+const emptySource: StreamSource = {
+  source_url: "",
+  priority: 1,
+  is_active: true,
+  source_type: "http"
+};
+
+const defaultSettings: StreamSettings = {
+  delivery_mode: "direct",
+  on_demand: false,
+  use_cache: false,
+  restart_on_fail: true,
+  scheduled_restart_enabled: false,
+  scheduled_restart_time: "",
+  probe_timeout_sec: 5,
+  read_timeout_sec: 10,
+  user_agent: "",
+  http_referrer: "",
+  custom_headers_json: {}
+};
 
 export default function StreamsPage() {
-  const [params] = useSearchParams();
-  const state = (params.get("state") ?? "all").toUpperCase();
-  const title = state === "ONLINE" ? "Online Streams" : state === "OFFLINE" ? "Offline Streams" : "Streams";
+  const { showConfirmDialog, showInfoDialog, dialogElement } = usePanelDialogs();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [streams, setStreams] = useState<StreamListItem[]>([]);
+  const [bouquets, setBouquets] = useState<Bouquet[]>([]);
+  const [nodes, setNodes] = useState<LBNode[]>([]);
+  const [selectedStreamID, setSelectedStreamID] = useState<number | null>(null);
 
-  const filtered = useMemo(() => {
-    if (state !== "ONLINE" && state !== "OFFLINE") return streamItems;
-    return streamItems.filter((item) => item.state === state);
-  }, [state]);
+  const [name, setName] = useState("");
+  const [streamType, setStreamType] = useState<StreamType>("live");
+  const [bouquetID, setBouquetID] = useState<number | "">("");
+  const [status, setStatus] = useState<EntityStatus>("active");
+  const [logoURL, setLogoURL] = useState("");
+  const [epgID, setEPGID] = useState("");
+  const [notes, setNotes] = useState("");
+  const [sources, setSources] = useState<StreamSource[]>([{ ...emptySource }]);
+  const [settings, setSettings] = useState<StreamSettings>({ ...defaultSettings });
+  const [streamNodes, setStreamNodes] = useState<StreamNode[]>([]);
+  const [runtimeRows, setRuntimeRows] = useState<
+    Array<{ node_name: string; is_running: boolean; viewer_count: number; last_seen_at?: string; last_error?: string }>
+  >([]);
+
+  const streamKpis = useMemo(() => {
+    const online = streams.filter((s) => s.running).length;
+    const offline = streams.length - online;
+    return { total: streams.length, online, offline };
+  }, [streams]);
+
+  const filteredBouquets = useMemo(() => {
+    if (streamType === "radio") {
+      return bouquets.filter((b) => b.content_type === "radio");
+    }
+    return bouquets.filter((b) => b.content_type === "live");
+  }, [bouquets, streamType]);
+
+  const load = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      const [streamResp, bouquetResp, serverResp] = await Promise.all([
+        apiGet<{ items: StreamListItem[] }>("/api/streams?include_disabled=1"),
+        apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1"),
+        apiGet<{ items: LBNode[] }>("/api/admin/servers")
+      ]);
+      setStreams(Array.isArray(streamResp.items) ? streamResp.items : []);
+      setBouquets(Array.isArray(bouquetResp.items) ? bouquetResp.items : []);
+      setNodes(
+        (Array.isArray(serverResp.items) ? serverResp.items : []).filter((item) => String(item.id).startsWith("lb:"))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load streams");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const resetEditor = () => {
+    setSelectedStreamID(null);
+    setName("");
+    setStreamType("live");
+    setBouquetID("");
+    setStatus("active");
+    setLogoURL("");
+    setEPGID("");
+    setNotes("");
+    setSources([{ ...emptySource }]);
+    setSettings({ ...defaultSettings });
+    setStreamNodes([]);
+    setRuntimeRows([]);
+  };
+
+  const openStream = async (id: number) => {
+    try {
+      setLoading(true);
+      setError("");
+      const resp = await apiGet<{
+        stream: {
+          id: number;
+          name: string;
+          stream_type: StreamType;
+          bouquet_id: number;
+          status: EntityStatus;
+          logo_url: string;
+          epg_id: string;
+          notes: string;
+        };
+        sources: StreamSource[];
+        settings: StreamSettings;
+        nodes: StreamNode[];
+        runtime: Array<{ node_name: string; is_running: boolean; viewer_count: number; last_seen_at?: string; last_error?: string }>;
+      }>(`/api/streams/${id}`);
+      setSelectedStreamID(resp.stream.id);
+      setName(resp.stream.name);
+      setStreamType(resp.stream.stream_type);
+      setBouquetID(resp.stream.bouquet_id);
+      setStatus(resp.stream.status);
+      setLogoURL(resp.stream.logo_url || "");
+      setEPGID(resp.stream.epg_id || "");
+      setNotes(resp.stream.notes || "");
+      setSources(Array.isArray(resp.sources) && resp.sources.length ? resp.sources : [{ ...emptySource }]);
+      setSettings(resp.settings ? { ...defaultSettings, ...resp.settings } : { ...defaultSettings });
+      setStreamNodes(Array.isArray(resp.nodes) ? resp.nodes : []);
+      setRuntimeRows(Array.isArray(resp.runtime) ? resp.runtime : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to open stream");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveStream = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      if (!bouquetID) {
+        await showInfoDialog("Select a bouquet before saving.", "Validation");
+        return;
+      }
+      const payload = {
+        name,
+        stream_type: streamType,
+        bouquet_id: bouquetID,
+        status,
+        logo_url: logoURL,
+        epg_id: epgID,
+        notes,
+        sources,
+        settings,
+        nodes: streamNodes
+      };
+      if (selectedStreamID) {
+        await apiPatch(`/api/streams/${selectedStreamID}`, payload);
+      } else {
+        await apiPost("/api/streams", payload);
+      }
+      await load();
+      if (selectedStreamID) {
+        await openStream(selectedStreamID);
+      } else {
+        resetEditor();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save stream");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const deleteStream = async (id: number) => {
+    const ok = await showConfirmDialog("Delete this stream?", "Delete Stream");
+    if (!ok) return;
+    try {
+      setLoading(true);
+      setError("");
+      await apiDelete(`/api/streams/${id}`);
+      if (selectedStreamID === id) resetEditor();
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete stream");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const updateSource = (idx: number, patch: Partial<StreamSource>) =>
+    setSources((prev) => prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
+  const addSource = () =>
+    setSources((prev) => [...prev, { ...emptySource, priority: prev.length ? Math.max(...prev.map((s) => s.priority)) + 1 : 1 }]);
+  const removeSource = (idx: number) => setSources((prev) => prev.filter((_, i) => i !== idx));
+
+  const updateNode = (idx: number, patch: Partial<StreamNode>) =>
+    setStreamNodes((prev) => prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
+  const addNode = () =>
+    setStreamNodes((prev) => [...prev, { node_id: 0, role: prev.some((n) => n.role === "primary") ? "backup" : "primary", is_enabled: true }]);
+  const removeNode = (idx: number) => setStreamNodes((prev) => prev.filter((_, i) => i !== idx));
+
+  const setHeaderPair = (key: string, value: string) => {
+    setSettings((prev) => {
+      const current = { ...(prev.custom_headers_json ?? {}) };
+      const cleanKey = key.trim();
+      if (!cleanKey) return prev;
+      if (!value.trim()) {
+        delete current[cleanKey];
+      } else {
+        current[cleanKey] = value.trim();
+      }
+      return { ...prev, custom_headers_json: current };
+    });
+  };
 
   return (
     <>
-      <PageHeader title={title} />
+      <PageHeader title="Streams" />
+      {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
         <div className="kpi-grid compact">
           <article className="card kpi-card">
-            <div className="kpi-label">Online Streams</div>
-            <div className="kpi-value">{streamItems.filter((item) => item.state === "ONLINE").length}</div>
+            <div className="kpi-label">Total Streams</div>
+            <div className="kpi-value">{streamKpis.total}</div>
           </article>
           <article className="card kpi-card">
-            <div className="kpi-label">Offline Streams</div>
-            <div className="kpi-value">{streamItems.filter((item) => item.state === "OFFLINE").length}</div>
+            <div className="kpi-label">Running</div>
+            <div className="kpi-value">{streamKpis.online}</div>
+          </article>
+          <article className="card kpi-card">
+            <div className="kpi-label">Stopped</div>
+            <div className="kpi-value">{streamKpis.offline}</div>
           </article>
         </div>
       </section>
       <section className="card">
+        <div className="actions" style={{ marginBottom: 10 }}>
+          <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>
+            Refresh
+          </button>
+          <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
+            New stream
+          </button>
+        </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Stream</th>
-                <th>State</th>
-                <th>Bitrate</th>
-                <th>Node</th>
+                <th>ID</th>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Bouquet</th>
+                <th>Status</th>
+                <th>Sources</th>
+                <th>Runtime</th>
+                <th>Viewers</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
-              {filtered.map((row) => (
-                <tr key={row.id}>
-                  <td>{row.name}</td>
-                  <td>{row.state}</td>
-                  <td>{row.bitrate}</td>
-                  <td>{row.node}</td>
-                </tr>
-              ))}
-              {filtered.length === 0 ? (
+              {streams.length ? (
+                streams.map((row) => (
+                  <tr key={row.id}>
+                    <td>{row.id}</td>
+                    <td>{row.name}</td>
+                    <td>{row.stream_type.toUpperCase()}</td>
+                    <td>{row.bouquet_name}</td>
+                    <td>{row.status}</td>
+                    <td>{row.source_count}</td>
+                    <td>{row.running ? "ONLINE" : "OFFLINE"}</td>
+                    <td>{row.runtime_viewer_count}</td>
+                    <td>
+                      <div className="actions">
+                        <button className="btn btn-secondary" type="button" onClick={() => void openStream(row.id)} disabled={loading}>
+                          Open
+                        </button>
+                        <button className="btn btn-danger" type="button" onClick={() => void deleteStream(row.id)} disabled={loading}>
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              ) : (
                 <tr>
-                  <td colSpan={4}>No streams in this filter yet.</td>
+                  <td colSpan={9}>No streams configured yet.</td>
                 </tr>
-              ) : null}
+              )}
             </tbody>
           </table>
         </div>
       </section>
+
+      <section className="card">
+        <h3 style={{ marginTop: 0 }}>{selectedStreamID ? `Edit stream #${selectedStreamID}` : "Create stream"}</h3>
+        <div className="inline-form">
+          <label className="field">
+            <span>Name</span>
+            <input value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>Type</span>
+            <select value={streamType} onChange={(e) => setStreamType(e.target.value as StreamType)}>
+              <option value="live">LIVE</option>
+              <option value="radio">RADIO</option>
+              <option value="direct_source">DIRECT_SOURCE</option>
+              <option value="ts_source">TS_SOURCE</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>Bouquet</span>
+            <select value={bouquetID} onChange={(e) => setBouquetID(e.target.value ? Number(e.target.value) : "")}>
+              <option value="">Select bouquet</option>
+              {filteredBouquets.map((bq) => (
+                <option key={bq.id} value={bq.id}>
+                  {`${bq.name} [${bq.content_type.toUpperCase()}]`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="inline-form">
+          <label className="field">
+            <span>Status</span>
+            <select value={status} onChange={(e) => setStatus(e.target.value as EntityStatus)}>
+              <option value="active">active</option>
+              <option value="disabled">disabled</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>Logo URL</span>
+            <input value={logoURL} onChange={(e) => setLogoURL(e.target.value)} placeholder="https://..." />
+          </label>
+          <label className="field">
+            <span>EPG ID</span>
+            <input value={epgID} onChange={(e) => setEPGID(e.target.value)} />
+          </label>
+        </div>
+        <label className="field">
+          <span>Notes</span>
+          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+        </label>
+      </section>
+
+      <section className="card">
+        <h3 style={{ marginTop: 0 }}>Sources</h3>
+        <div className="actions" style={{ marginBottom: 10 }}>
+          <button className="btn btn-secondary" type="button" onClick={addSource} disabled={loading}>
+            Add source
+          </button>
+        </div>
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>URL</th>
+                <th>Priority</th>
+                <th>Type</th>
+                <th>Active</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sources.map((src, idx) => (
+                <tr key={`src-${idx}`}>
+                  <td>
+                    <input value={src.source_url} onChange={(e) => updateSource(idx, { source_url: e.target.value })} />
+                  </td>
+                  <td>
+                    <input
+                      type="number"
+                      min={1}
+                      value={src.priority}
+                      onChange={(e) => updateSource(idx, { priority: Number(e.target.value) || 1 })}
+                    />
+                  </td>
+                  <td>
+                    <select value={src.source_type} onChange={(e) => updateSource(idx, { source_type: e.target.value as SourceType })}>
+                      <option value="http">http</option>
+                      <option value="https">https</option>
+                      <option value="udp">udp</option>
+                      <option value="rtmp">rtmp</option>
+                      <option value="rtp">rtp</option>
+                      <option value="ts">ts</option>
+                    </select>
+                  </td>
+                  <td>
+                    <input type="checkbox" checked={src.is_active} onChange={(e) => updateSource(idx, { is_active: e.target.checked })} />
+                  </td>
+                  <td>
+                    <button className="btn btn-danger" type="button" onClick={() => removeSource(idx)} disabled={loading}>
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="card">
+        <h3 style={{ marginTop: 0 }}>Delivery Settings</h3>
+        <div className="inline-form">
+          <label className="field">
+            <span>Delivery Mode</span>
+            <select value={settings.delivery_mode} onChange={(e) => setSettings((p) => ({ ...p, delivery_mode: e.target.value as DeliveryMode }))}>
+              <option value="direct">direct</option>
+              <option value="hls">hls</option>
+              <option value="pts">pts</option>
+              <option value="ts">ts</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>Probe timeout (sec)</span>
+            <input
+              type="number"
+              min={1}
+              value={settings.probe_timeout_sec}
+              onChange={(e) => setSettings((p) => ({ ...p, probe_timeout_sec: Number(e.target.value) || 1 }))}
+            />
+          </label>
+          <label className="field">
+            <span>Read timeout (sec)</span>
+            <input
+              type="number"
+              min={1}
+              value={settings.read_timeout_sec}
+              onChange={(e) => setSettings((p) => ({ ...p, read_timeout_sec: Number(e.target.value) || 1 }))}
+            />
+          </label>
+        </div>
+        <div className="inline-form">
+          <label className="field">
+            <span>
+              <input type="checkbox" checked={settings.on_demand} onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.checked }))} /> on_demand
+            </span>
+          </label>
+          <label className="field">
+            <span>
+              <input type="checkbox" checked={settings.use_cache} onChange={(e) => setSettings((p) => ({ ...p, use_cache: e.target.checked }))} /> use_cache
+            </span>
+          </label>
+          <label className="field">
+            <span>
+              <input
+                type="checkbox"
+                checked={settings.restart_on_fail}
+                onChange={(e) => setSettings((p) => ({ ...p, restart_on_fail: e.target.checked }))}
+              />{" "}
+              restart_on_fail
+            </span>
+          </label>
+          <label className="field">
+            <span>
+              <input
+                type="checkbox"
+                checked={settings.scheduled_restart_enabled}
+                onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_enabled: e.target.checked }))}
+              />{" "}
+              scheduled_restart_enabled
+            </span>
+          </label>
+          <label className="field">
+            <span>scheduled_restart_time</span>
+            <input
+              value={settings.scheduled_restart_time ?? ""}
+              onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_time: e.target.value }))}
+              placeholder="03:30"
+            />
+          </label>
+        </div>
+        <div className="inline-form">
+          <label className="field">
+            <span>User-Agent</span>
+            <input value={settings.user_agent ?? ""} onChange={(e) => setSettings((p) => ({ ...p, user_agent: e.target.value }))} />
+          </label>
+          <label className="field">
+            <span>HTTP Referrer</span>
+            <input value={settings.http_referrer ?? ""} onChange={(e) => setSettings((p) => ({ ...p, http_referrer: e.target.value }))} />
+          </label>
+          <label className="field">
+            <span>Custom Header (key:value)</span>
+            <input
+              placeholder="X-Token: abc"
+              onBlur={(e) => {
+                const raw = e.target.value;
+                const [k, ...rest] = raw.split(":");
+                setHeaderPair(k ?? "", rest.join(":"));
+                e.target.value = "";
+              }}
+            />
+          </label>
+        </div>
+      </section>
+
+      <section className="card">
+        <h3 style={{ marginTop: 0 }}>Primary / Backup Nodes</h3>
+        <div className="actions" style={{ marginBottom: 10 }}>
+          <button className="btn btn-secondary" type="button" onClick={addNode} disabled={loading}>
+            Add node
+          </button>
+        </div>
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Node</th>
+                <th>Role</th>
+                <th>Enabled</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {streamNodes.length ? (
+                streamNodes.map((node, idx) => (
+                  <tr key={`node-${idx}`}>
+                    <td>
+                      <select value={node.node_id || ""} onChange={(e) => updateNode(idx, { node_id: Number(e.target.value) || 0 })}>
+                        <option value="">Select node</option>
+                        {nodes.map((n) => (
+                          <option key={n.id} value={Number(String(n.id).replace("lb:", ""))}>
+                            {n.name}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      <select value={node.role} onChange={(e) => updateNode(idx, { role: e.target.value as NodeRole })}>
+                        <option value="primary">primary</option>
+                        <option value="backup">backup</option>
+                      </select>
+                    </td>
+                    <td>
+                      <input type="checkbox" checked={node.is_enabled} onChange={(e) => updateNode(idx, { is_enabled: e.target.checked })} />
+                    </td>
+                    <td>
+                      <button className="btn btn-danger" type="button" onClick={() => removeNode(idx)} disabled={loading}>
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={4} className="muted-row">
+                    No nodes assigned.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div className="actions" style={{ marginTop: 12 }}>
+          <button className="btn btn-primary" type="button" onClick={() => void saveStream()} disabled={loading}>
+            Save stream
+          </button>
+        </div>
+      </section>
+
+      <section className="card">
+        <h3 style={{ marginTop: 0 }}>Runtime Status</h3>
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Node</th>
+                <th>Running</th>
+                <th>Viewers</th>
+                <th>Last Seen</th>
+                <th>Last Error</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runtimeRows.length ? (
+                runtimeRows.map((row, idx) => (
+                  <tr key={`rt-${idx}`}>
+                    <td>{row.node_name}</td>
+                    <td>{row.is_running ? "YES" : "NO"}</td>
+                    <td>{row.viewer_count}</td>
+                    <td>{row.last_seen_at ? new Date(row.last_seen_at).toLocaleString() : "-"}</td>
+                    <td>{row.last_error || "-"}</td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={5} className="muted-row">
+                    No runtime status yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {dialogElement}
     </>
   );
 }

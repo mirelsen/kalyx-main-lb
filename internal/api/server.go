@@ -144,6 +144,8 @@ func (s *Server) routes() {
 	// Admin/reseller protected placeholders.
 	s.mux.Handle("/api/lines", s.authMiddleware(http.HandlerFunc(s.handleLines)))
 	s.mux.Handle("/api/lines/", s.authMiddleware(http.HandlerFunc(s.handleLineByID)))
+	s.mux.Handle("/api/streams", s.authMiddleware(http.HandlerFunc(s.handleStreams)))
+	s.mux.Handle("/api/streams/", s.authMiddleware(http.HandlerFunc(s.handleStreamByID)))
 	s.mux.Handle("/api/bouquets", s.authMiddleware(http.HandlerFunc(s.handleBouquets)))
 	s.mux.Handle("/api/bouquets/", s.authMiddleware(http.HandlerFunc(s.handleBouquetByID)))
 	s.mux.Handle("/api/admin/revocations", s.authMiddleware(http.HandlerFunc(s.handleAdminRevocations)))
@@ -5719,6 +5721,263 @@ func (s *Server) runMainLocalApply(ctx context.Context, cmdLine string, timeout 
 	return msg, nil
 }
 
+func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		includeDisabled := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_disabled")), "1")
+		items, err := s.repo.ListStreams(r.Context(), includeDisabled && isAdmin(user))
+		if err != nil {
+			http.Error(w, "failed to list streams", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodPost:
+		if !isAdmin(user) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Name       string                  `json:"name"`
+			StreamType string                  `json:"stream_type"`
+			BouquetID  int64                   `json:"bouquet_id"`
+			Status     string                  `json:"status"`
+			LogoURL    string                  `json:"logo_url"`
+			EPGID      string                  `json:"epg_id"`
+			Notes      string                  `json:"notes"`
+			Sources    []storage.StreamSource  `json:"sources"`
+			Settings   *storage.StreamSettings `json:"settings"`
+			Nodes      []storage.StreamNode    `json:"nodes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		streamItem, err := normalizeStreamPayload(req.Name, req.StreamType, req.BouquetID, req.Status, req.LogoURL, req.EPGID, req.Notes)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if _, err := s.repo.GetBouquetByID(r.Context(), streamItem.BouquetID); err != nil {
+			http.Error(w, "invalid bouquet_id", http.StatusBadRequest)
+			return
+		}
+		sources, err := normalizeStreamSourcesPayload(req.Sources)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if len(sources) == 0 {
+			http.Error(w, "at least one source is required", http.StatusBadRequest)
+			return
+		}
+		nodes, err := normalizeStreamNodesPayload(req.Nodes)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := validateStreamNodeIDs(r.Context(), s.repo, nodes); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		created, err := s.repo.CreateStream(r.Context(), streamItem)
+		if err != nil {
+			http.Error(w, "failed to create stream", http.StatusInternalServerError)
+			return
+		}
+		if len(sources) > 0 {
+			if err := s.repo.ReplaceStreamSources(r.Context(), created.ID, sources); err != nil {
+				http.Error(w, "failed to save stream sources", http.StatusInternalServerError)
+				return
+			}
+		}
+		if req.Settings != nil {
+			settings, err := normalizeStreamSettingsPayload(*req.Settings, created.ID)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := s.repo.UpsertStreamSettings(r.Context(), settings); err != nil {
+				http.Error(w, "failed to save stream settings", http.StatusInternalServerError)
+				return
+			}
+		} else {
+			if err := s.repo.EnsureDefaultStreamSettings(r.Context(), created.ID); err != nil {
+				http.Error(w, "failed to initialize stream settings", http.StatusInternalServerError)
+				return
+			}
+		}
+		if len(nodes) > 0 {
+			if err := s.repo.ReplaceStreamNodes(r.Context(), created.ID, nodes); err != nil {
+				http.Error(w, "failed to save stream nodes", http.StatusInternalServerError)
+				return
+			}
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"stream": created})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	streamID, err := extractID(strings.TrimSpace(r.URL.Path), "/api/streams/")
+	if err != nil {
+		http.Error(w, "invalid stream id", http.StatusBadRequest)
+		return
+	}
+	item, err := s.repo.GetStreamByID(r.Context(), streamID)
+	if err != nil {
+		http.Error(w, "stream not found", http.StatusNotFound)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		sources, _ := s.repo.ListStreamSources(r.Context(), streamID)
+		settings, settingsErr := s.repo.GetStreamSettings(r.Context(), streamID)
+		if settingsErr != nil {
+			_ = s.repo.EnsureDefaultStreamSettings(r.Context(), streamID)
+			settings, _ = s.repo.GetStreamSettings(r.Context(), streamID)
+		}
+		nodes, _ := s.repo.ListStreamNodes(r.Context(), streamID)
+		runtimeRows, _ := s.repo.ListStreamRuntime(r.Context(), streamID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"stream":   item,
+			"sources":  sources,
+			"settings": settings,
+			"nodes":    nodes,
+			"runtime":  runtimeRows,
+		})
+	case http.MethodPatch:
+		if !isAdmin(user) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Name       *string                 `json:"name"`
+			StreamType *string                 `json:"stream_type"`
+			BouquetID  *int64                  `json:"bouquet_id"`
+			Status     *string                 `json:"status"`
+			LogoURL    *string                 `json:"logo_url"`
+			EPGID      *string                 `json:"epg_id"`
+			Notes      *string                 `json:"notes"`
+			Sources    *[]storage.StreamSource `json:"sources"`
+			Settings   *storage.StreamSettings `json:"settings"`
+			Nodes      *[]storage.StreamNode   `json:"nodes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		name := item.Name
+		streamType := item.StreamType
+		bouquetID := item.BouquetID
+		status := item.Status
+		logoURL := item.LogoURL
+		epgID := item.EPGID
+		notes := item.Notes
+		if req.Name != nil {
+			name = *req.Name
+		}
+		if req.StreamType != nil {
+			streamType = *req.StreamType
+		}
+		if req.BouquetID != nil {
+			bouquetID = *req.BouquetID
+		}
+		if req.Status != nil {
+			status = *req.Status
+		}
+		if req.LogoURL != nil {
+			logoURL = *req.LogoURL
+		}
+		if req.EPGID != nil {
+			epgID = *req.EPGID
+		}
+		if req.Notes != nil {
+			notes = *req.Notes
+		}
+		normalized, normErr := normalizeStreamPayload(name, streamType, bouquetID, status, logoURL, epgID, notes)
+		if normErr != nil {
+			http.Error(w, normErr.Error(), http.StatusBadRequest)
+			return
+		}
+		if _, err := s.repo.GetBouquetByID(r.Context(), normalized.BouquetID); err != nil {
+			http.Error(w, "invalid bouquet_id", http.StatusBadRequest)
+			return
+		}
+		normalized.ID = streamID
+		if err := s.repo.UpdateStream(r.Context(), normalized); err != nil {
+			http.Error(w, "failed to update stream", http.StatusInternalServerError)
+			return
+		}
+		if req.Sources != nil {
+			sources, err := normalizeStreamSourcesPayload(*req.Sources)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if len(sources) == 0 {
+				http.Error(w, "at least one source is required", http.StatusBadRequest)
+				return
+			}
+			if err := s.repo.ReplaceStreamSources(r.Context(), streamID, sources); err != nil {
+				http.Error(w, "failed to update stream sources", http.StatusInternalServerError)
+				return
+			}
+		}
+		if req.Settings != nil {
+			settings, err := normalizeStreamSettingsPayload(*req.Settings, streamID)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := s.repo.UpsertStreamSettings(r.Context(), settings); err != nil {
+				http.Error(w, "failed to update stream settings", http.StatusInternalServerError)
+				return
+			}
+		}
+		if req.Nodes != nil {
+			nodes, err := normalizeStreamNodesPayload(*req.Nodes)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := validateStreamNodeIDs(r.Context(), s.repo, nodes); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := s.repo.ReplaceStreamNodes(r.Context(), streamID, nodes); err != nil {
+				http.Error(w, "failed to update stream nodes", http.StatusInternalServerError)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	case http.MethodDelete:
+		if !isAdmin(user) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if err := s.repo.DeleteStream(r.Context(), streamID); err != nil {
+			http.Error(w, "failed to delete stream", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
 func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok {
@@ -6559,6 +6818,181 @@ func normalizeBouquetPayload(name, urlName, contentType, description, status str
 		Description: strings.TrimSpace(description),
 		Status:      normalizedStatus,
 	}, nil
+}
+
+func normalizeStreamPayload(name, streamType string, bouquetID int64, status, logoURL, epgID, notes string) (storage.Stream, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return storage.Stream{}, fmt.Errorf("name is required")
+	}
+	normalizedType := normalizeStreamType(streamType)
+	if normalizedType == "" {
+		return storage.Stream{}, fmt.Errorf("invalid stream_type")
+	}
+	if bouquetID <= 0 {
+		return storage.Stream{}, fmt.Errorf("invalid bouquet_id")
+	}
+	normalizedStatus := normalizeEntityStatus(status)
+	if normalizedStatus == "" {
+		return storage.Stream{}, fmt.Errorf("invalid status")
+	}
+	return storage.Stream{
+		Name:       name,
+		StreamType: normalizedType,
+		BouquetID:  bouquetID,
+		Status:     normalizedStatus,
+		LogoURL:    strings.TrimSpace(logoURL),
+		EPGID:      strings.TrimSpace(epgID),
+		Notes:      strings.TrimSpace(notes),
+	}, nil
+}
+
+func normalizeStreamSourcesPayload(input []storage.StreamSource) ([]storage.StreamSource, error) {
+	if len(input) == 0 {
+		return []storage.StreamSource{}, nil
+	}
+	out := make([]storage.StreamSource, 0, len(input))
+	seenPriority := map[int]bool{}
+	for i, src := range input {
+		sourceURL := strings.TrimSpace(src.SourceURL)
+		if sourceURL == "" {
+			continue
+		}
+		sourceType := normalizeStreamSourceType(src.SourceType)
+		if sourceType == "" {
+			return nil, fmt.Errorf("invalid source_type at index %d", i)
+		}
+		priority := src.Priority
+		if priority <= 0 {
+			priority = i + 1
+		}
+		if seenPriority[priority] {
+			return nil, fmt.Errorf("duplicate source priority: %d", priority)
+		}
+		seenPriority[priority] = true
+		out = append(out, storage.StreamSource{
+			SourceURL:  sourceURL,
+			Priority:   priority,
+			IsActive:   src.IsActive,
+			SourceType: sourceType,
+		})
+	}
+	return out, nil
+}
+
+func normalizeStreamSettingsPayload(in storage.StreamSettings, streamID int64) (storage.StreamSettings, error) {
+	mode := normalizeDeliveryMode(in.DeliveryMode)
+	if mode == "" {
+		return storage.StreamSettings{}, fmt.Errorf("invalid delivery_mode")
+	}
+	probeTimeout := in.ProbeTimeoutSec
+	if probeTimeout <= 0 {
+		probeTimeout = 5
+	}
+	readTimeout := in.ReadTimeoutSec
+	if readTimeout <= 0 {
+		readTimeout = 10
+	}
+	scheduledTime := strings.TrimSpace(in.ScheduledRestartTime)
+	if in.ScheduledRestartEnabled && scheduledTime == "" {
+		return storage.StreamSettings{}, fmt.Errorf("scheduled_restart_time is required when scheduled_restart_enabled is true")
+	}
+	customHeaders := map[string]string{}
+	for key, value := range in.CustomHeaders {
+		k := strings.TrimSpace(key)
+		if k == "" {
+			continue
+		}
+		customHeaders[k] = strings.TrimSpace(value)
+	}
+	return storage.StreamSettings{
+		StreamID:                streamID,
+		DeliveryMode:            mode,
+		OnDemand:                in.OnDemand,
+		UseCache:                in.UseCache,
+		RestartOnFail:           in.RestartOnFail,
+		ScheduledRestartEnabled: in.ScheduledRestartEnabled,
+		ScheduledRestartTime:    scheduledTime,
+		ProbeTimeoutSec:         probeTimeout,
+		ReadTimeoutSec:          readTimeout,
+		UserAgent:               strings.TrimSpace(in.UserAgent),
+		HTTPReferrer:            strings.TrimSpace(in.HTTPReferrer),
+		CustomHeaders:           customHeaders,
+	}, nil
+}
+
+func normalizeStreamNodesPayload(input []storage.StreamNode) ([]storage.StreamNode, error) {
+	if len(input) == 0 {
+		return []storage.StreamNode{}, nil
+	}
+	out := make([]storage.StreamNode, 0, len(input))
+	seen := map[int64]bool{}
+	for i, node := range input {
+		if node.NodeID <= 0 {
+			return nil, fmt.Errorf("invalid node_id at index %d", i)
+		}
+		if seen[node.NodeID] {
+			return nil, fmt.Errorf("duplicate node_id: %d", node.NodeID)
+		}
+		seen[node.NodeID] = true
+		role := normalizeStreamNodeRole(node.Role)
+		if role == "" {
+			return nil, fmt.Errorf("invalid node role at index %d", i)
+		}
+		out = append(out, storage.StreamNode{
+			NodeID:    node.NodeID,
+			Role:      role,
+			IsEnabled: node.IsEnabled,
+		})
+	}
+	return out, nil
+}
+
+func validateStreamNodeIDs(ctx context.Context, repo *storage.Repository, nodes []storage.StreamNode) error {
+	if len(nodes) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(nodes))
+	for _, node := range nodes {
+		ids = append(ids, node.NodeID)
+	}
+	return repo.ValidateLBNodeIDs(ctx, ids)
+}
+
+func normalizeStreamType(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "live", "radio", "direct_source", "ts_source":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return ""
+	}
+}
+
+func normalizeStreamSourceType(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "http", "https", "udp", "rtmp", "rtp", "ts":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return ""
+	}
+}
+
+func normalizeDeliveryMode(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "direct", "hls", "pts", "ts":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return ""
+	}
+}
+
+func normalizeStreamNodeRole(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "primary", "backup":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return ""
+	}
 }
 
 func normalizeContentType(v string) string {

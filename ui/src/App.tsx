@@ -46,7 +46,14 @@ function ProtectedApp() {
       <Routes>
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/connections" element={<ConnectionsPage />} />
-        <Route path="/streams" element={<StreamsPage />} />
+        <Route
+          path="/streams"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <StreamsPage />
+            </RequireRole>
+          }
+        />
         <Route path="/vod" element={<VodPage />} />
         <Route
           path="/bouquets"
