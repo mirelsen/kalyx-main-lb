@@ -95,6 +95,20 @@ func (a *PlaybackAuthorizer) IsRevoked(ctx context.Context, claims jwt.MapClaims
 	return exists > 0, nil
 }
 
+func (a *PlaybackAuthorizer) HasActiveSession(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP string) (bool, error) {
+	lineID, err := readInt64Claim(claims, "line_id")
+	if err != nil {
+		return false, fmt.Errorf("invalid line_id: %w", err)
+	}
+	sessionID := buildSessionID(claims, tokenString, clientIP)
+	leaseKey := fmt.Sprintf("lease:%d:%s", lineID, sessionID)
+	exists, err := a.rdb.Exists(ctx, leaseKey).Result()
+	if err != nil {
+		return false, err
+	}
+	return exists > 0, nil
+}
+
 func (a *PlaybackAuthorizer) RevokeJTI(ctx context.Context, jti string, ttl time.Duration) error {
 	key := "revoked:jti:" + strings.TrimSpace(jti)
 	if ttl <= 0 {

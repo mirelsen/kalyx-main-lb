@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -70,8 +71,24 @@ func main() {
 
 		claims, err := validatePlaybackJWT(token, cfg.JWTSignKey)
 		if err != nil {
-			http.Error(w, "invalid token", http.StatusUnauthorized)
-			return
+			// Allow seamless long watching sessions: if JWT is expired but the same
+			// playback session is already active, continue and refresh its lease.
+			if errors.Is(err, jwt.ErrTokenExpired) {
+				expiredClaims, parseErr := parsePlaybackJWTAllowExpired(token, cfg.JWTSignKey)
+				if parseErr != nil {
+					http.Error(w, "invalid token", http.StatusUnauthorized)
+					return
+				}
+				active, activeErr := authz.HasActiveSession(r.Context(), expiredClaims, token, clientIP)
+				if activeErr != nil || !active {
+					http.Error(w, "token expired", http.StatusUnauthorized)
+					return
+				}
+				claims = expiredClaims
+			} else {
+				http.Error(w, "invalid token", http.StatusUnauthorized)
+				return
+			}
 		}
 		_, streamID := extractJWTAndStreamIDFromURI(originalURI)
 		if !hasRequiredClaims(claims, streamID) {
@@ -278,6 +295,26 @@ func validatePlaybackJWT(tokenString, signKey string) (jwt.MapClaims, error) {
 		}
 		return []byte(signKey), nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok || !token.Valid {
+		return nil, fmt.Errorf("invalid claims")
+	}
+	return claims, nil
+}
+
+func parsePlaybackJWTAllowExpired(tokenString, signKey string) (jwt.MapClaims, error) {
+	if strings.TrimSpace(signKey) == "" {
+		return nil, fmt.Errorf("missing jwt sign key")
+	}
+	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (any, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method")
+		}
+		return []byte(signKey), nil
+	}, jwt.WithoutClaimsValidation())
 	if err != nil {
 		return nil, err
 	}
