@@ -136,6 +136,7 @@ func (s *Server) routes() {
 
 	// Opaque playlist endpoint.
 	s.mux.HandleFunc("/p/", s.handleOpaquePlaylist)
+	s.mux.HandleFunc("/live/", s.handleLiveRedirect)
 	s.mux.HandleFunc("/api/internal/nodes/heartbeat", s.handleInternalNodeHeartbeat)
 	s.mux.HandleFunc("/api/internal/ip-pool/rotate", s.handleInternalIPPoolRotate)
 	s.mux.HandleFunc("/api/internal/dns-pool/rotate", s.handleInternalDNSPoolRotate)
@@ -351,6 +352,61 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-mpegURL")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(playlist))
+}
+
+func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
+	token, streamID := extractJWTAndStreamIDFromLivePath(r.URL.Path)
+	if token == "" {
+		token = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if token == "" {
+		token = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	}
+	if token == "" {
+		http.Error(w, "missing playback token", http.StatusUnauthorized)
+		return
+	}
+	claims, err := security.ValidatePlaybackJWT(token, s.cfg.JWTSignKey)
+	if err != nil {
+		http.Error(w, "invalid playback token", http.StatusUnauthorized)
+		return
+	}
+	claimStream, _ := claims["stream_id"].(string)
+	claimStream = strings.TrimSpace(claimStream)
+	if streamID == "" {
+		streamID = claimStream
+	}
+	if streamID == "" || claimStream == "" || claimStream != streamID {
+		http.Error(w, "invalid stream token claims", http.StatusForbidden)
+		return
+	}
+	lineID, ok := int64Claim(claims, "line_id")
+	if !ok || lineID <= 0 {
+		http.Error(w, "invalid stream token claims", http.StatusForbidden)
+		return
+	}
+	lbClaim, _ := claims["lb_id"].(string)
+
+	target, err := s.resolveLiveRedirectTarget(r.Context(), streamID, strings.TrimSpace(lbClaim))
+	if err != nil {
+		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	redirectURL := target + "/live/" + token + "/" + streamID + ".m3u8"
+	ip := clientIP(r)
+	geo := s.lookupGeoIPInfo(ip)
+	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
+		"line_id":        lineID,
+		"stream_id":      streamID,
+		"redirect_url":   redirectURL,
+		"redirect_lb_id": strings.TrimSpace(lbClaim),
+		"country":        geo.Country,
+		"city":           geo.City,
+		"isp":            geo.ISP,
+		"asn":            geo.ASN,
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, redirectURL, http.StatusFound)
 }
 
 func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (string, error) {
@@ -7756,8 +7812,129 @@ func (s *Server) buildPlaybackURL(ctx context.Context, line storage.Line, stream
 	if s.cfg.EnableSSL {
 		scheme = "https"
 	}
-	address := s.resolvePublicAddress(target.Address, s.cfg.EnableSSL)
+	// Playlist must keep portal DNS only; LB is selected at /live redirect time.
+	address := s.resolvePublicAddress("", s.cfg.EnableSSL)
 	return scheme + "://" + address + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
+}
+
+func extractJWTAndStreamIDFromLivePath(path string) (string, string) {
+	trimmed := strings.TrimSpace(path)
+	trimmed = strings.TrimPrefix(trimmed, "/")
+	parts := strings.Split(trimmed, "/")
+	// Expected: live/{jwt}/{stream_id}.m3u8
+	if len(parts) >= 3 && parts[0] == "live" {
+		token := strings.TrimSpace(parts[1])
+		streamID := strings.TrimSuffix(strings.TrimSpace(parts[2]), ".m3u8")
+		return token, streamID
+	}
+	return "", ""
+}
+
+func int64Claim(claims map[string]any, key string) (int64, bool) {
+	v, ok := claims[key]
+	if !ok {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case float64:
+		return int64(n), true
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case json.Number:
+		out, err := n.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return out, true
+	default:
+		return 0, false
+	}
+}
+
+func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw string, fallbackLBID string) (string, error) {
+	streamID, err := strconv.ParseInt(strings.TrimSpace(streamIDRaw), 10, 64)
+	if err != nil || streamID <= 0 {
+		return "", fmt.Errorf("invalid stream id")
+	}
+	useSSL := s.cfg.EnableSSL
+	scheme := "http"
+	defaultPort := "80"
+	if useSSL {
+		scheme = "https"
+		defaultPort = "443"
+	}
+
+	resolveFromNode := func(node storage.LBNode) (string, bool) {
+		if !strings.EqualFold(strings.TrimSpace(node.Status), "ONLINE") {
+			return "", false
+		}
+		host := ""
+		if dnsEntries, dnsErr := s.repo.ListDNSEntries(ctx); dnsErr == nil {
+			for _, entry := range dnsEntries {
+				if entry.LBNodeID == nil || *entry.LBNodeID != node.ID {
+					continue
+				}
+				if !strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+					continue
+				}
+				host = strings.TrimSpace(entry.Hostname)
+				if host != "" {
+					break
+				}
+			}
+		}
+		md := parseServerMetadata(node.Metadata)
+		if host == "" {
+			host = strings.TrimSpace(md.PublicDomain)
+		}
+		if host == "" {
+			host = strings.TrimSpace(node.PublicIP)
+		}
+		if host == "" {
+			return "", false
+		}
+		port := defaultPort
+		if useSSL && strings.TrimSpace(md.StreamHTTPSPort) != "" {
+			port = strings.TrimSpace(md.StreamHTTPSPort)
+		}
+		if !useSSL && strings.TrimSpace(md.StreamHTTPPort) != "" {
+			port = strings.TrimSpace(md.StreamHTTPPort)
+		}
+		addr := host
+		if port != "" && port != defaultPort {
+			addr = net.JoinHostPort(host, port)
+		}
+		return scheme + "://" + addr, true
+	}
+
+	if runtimeRows, rtErr := s.repo.ListStreamRuntime(ctx, streamID); rtErr == nil {
+		for _, row := range runtimeRows {
+			if !row.IsRunning || row.NodeID <= 0 {
+				continue
+			}
+			node, nodeErr := s.repo.GetLBNodeByID(ctx, row.NodeID)
+			if nodeErr != nil {
+				continue
+			}
+			if out, ok := resolveFromNode(node); ok {
+				return out, nil
+			}
+		}
+	}
+
+	if nodes, err := s.repo.ListLBNodes(ctx); err == nil && strings.TrimSpace(fallbackLBID) != "" {
+		for _, node := range nodes {
+			if strings.EqualFold(strings.TrimSpace(node.Name), strings.TrimSpace(fallbackLBID)) {
+				if out, ok := resolveFromNode(node); ok {
+					return out, nil
+				}
+				break
+			}
+		}
+	}
+	return "", fmt.Errorf("no active lb target")
 }
 
 func selectStickyWeightedTarget(lineID int64, streamID string, targets []storage.DeliveryTarget) storage.DeliveryTarget {
