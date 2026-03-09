@@ -183,14 +183,19 @@ wait_for_lb_upstreams() {
 cleanup_stale_recreated_main_containers() {
   # When kalyx-api triggers reconcile from inside its own container,
   # docker may rename the old container to "<id>_kalyx-api" during replace.
-  # Clean up only exited leftovers to keep container list tidy.
+  # Clean up stale leftovers to keep container list tidy.
   local suffixes=("kalyx-api" "kalyx-ui" "kalyx-nginx" "kalyx-postgres" "kalyx-redis")
   local suffix
   local stale
+  local stale_created
   for suffix in "${suffixes[@]}"; do
     stale="$(docker ps -aq --filter "name=_${suffix}" --filter "status=exited" || true)"
     if [[ -n "${stale}" ]]; then
       docker rm ${stale} >/dev/null 2>&1 || true
+    fi
+    stale_created="$(docker ps -aq --filter "name=_${suffix}" --filter "status=created" || true)"
+    if [[ -n "${stale_created}" ]]; then
+      docker rm ${stale_created} >/dev/null 2>&1 || true
     fi
   done
 }
