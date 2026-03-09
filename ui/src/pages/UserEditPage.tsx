@@ -14,6 +14,7 @@ type Line = {
   allowed_asn?: number[];
   first_asn?: number;
   last_login_at?: string;
+  playlist_lock_mode?: "off" | "soft" | "strict";
 };
 
 type PasswordDialog = {
@@ -35,6 +36,7 @@ export default function UserEditPage() {
   const userId = Number(params.id);
 
   const [line, setLine] = useState<Line | null>(null);
+  const [username, setUsername] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("ACTIVE");
@@ -43,6 +45,7 @@ export default function UserEditPage() {
   const [allowedASNText, setAllowedASNText] = useState("");
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [selectedBouquetIDs, setSelectedBouquetIDs] = useState<number[]>([]);
+  const [playlistLockMode, setPlaylistLockMode] = useState<"off" | "soft" | "strict">("off");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -67,10 +70,12 @@ export default function UserEditPage() {
           return;
         }
         setLine(found);
+        setUsername(found.username);
         setStatus(found.status);
         setMaxConnections(found.max_connections);
         setExpiresAt(found.expires_at ? found.expires_at.slice(0, 10) : "");
         setAllowedASNText(Array.isArray(found.allowed_asn) ? found.allowed_asn.join(",") : "");
+        setPlaylistLockMode(found.playlist_lock_mode ?? "off");
         setAvailableBouquets((bouquetResp.items ?? []).filter((x) => x.status === "active"));
         setSelectedBouquetIDs(lineBouquetResp.bouquet_ids ?? []);
       } catch (err) {
@@ -91,8 +96,10 @@ export default function UserEditPage() {
       setBusy(true);
       setError("");
       const payload: Record<string, unknown> = {
+        username,
         status,
-        max_connections: maxConnections
+        max_connections: maxConnections,
+        playlist_lock_mode: playlistLockMode
       };
       const allowedASN = allowedASNText
         .split(",")
@@ -159,6 +166,48 @@ export default function UserEditPage() {
     }
   };
 
+  const onCopyPlaylistURL = async () => {
+    if (!line) return;
+    try {
+      const resp = await apiGet<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key`);
+      await navigator.clipboard.writeText(resp.playlist_url ?? "");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to copy playlist URL");
+    }
+  };
+
+  const onRegeneratePlaylistKey = async () => {
+    if (!line) return;
+    const ok = await showConfirmDialog(`Regenerate playlist key for ${line.username}?`);
+    if (!ok) return;
+    try {
+      const resp = await apiPost<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key/regenerate`, {});
+      await navigator.clipboard.writeText(resp.playlist_url ?? "");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to regenerate playlist key");
+    }
+  };
+
+  const onDownloadM3U = async () => {
+    if (!line) return;
+    try {
+      const keyResp = await apiGet<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key`);
+      const response = await fetch(keyResp.playlist_url, { method: "GET" });
+      if (!response.ok) throw new Error(await response.text());
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${line.username}.m3u`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to download M3U");
+    }
+  };
+
   return (
     <>
       <PageHeader title={line ? `Edit User: ${line.username}` : "Edit User"} />
@@ -169,7 +218,7 @@ export default function UserEditPage() {
           <form className="inline-form" onSubmit={onSave}>
             <label className="field">
               <span>Username</span>
-              <input value={line.username} readOnly />
+              <input value={username} onChange={(e) => setUsername(e.target.value)} />
             </label>
             <label className="field">
               <span>Status</span>
@@ -177,6 +226,7 @@ export default function UserEditPage() {
                 <option value="ACTIVE">ACTIVE</option>
                 <option value="SUSPENDED">SUSPENDED</option>
                 <option value="EXPIRED">EXPIRED</option>
+                <option value="BANNED">BANNED</option>
               </select>
             </label>
             <label className="field">
@@ -227,10 +277,27 @@ export default function UserEditPage() {
               <span>Last Login</span>
               <input value={line.last_login_at ?? "-"} readOnly />
             </label>
+            <label className="field">
+              <span>Playlist Lock Mode</span>
+              <select value={playlistLockMode} onChange={(e) => setPlaylistLockMode(e.target.value as "off" | "soft" | "strict")}>
+                <option value="off">off</option>
+                <option value="soft">soft</option>
+                <option value="strict">strict</option>
+              </select>
+            </label>
 
             <div className="actions" style={{ alignSelf: "end" }}>
               <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword()} disabled={busy}>
                 Show Password
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => void onCopyPlaylistURL()} disabled={busy}>
+                Copy Playlist URL
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => void onDownloadM3U()} disabled={busy}>
+                Download M3U
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => void onRegeneratePlaylistKey()} disabled={busy}>
+                Regenerate Playlist Key
               </button>
               <button className="btn btn-primary" type="submit" disabled={busy}>
                 Save

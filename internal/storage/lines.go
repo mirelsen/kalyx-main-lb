@@ -16,47 +16,52 @@ import (
 )
 
 type Line struct {
-	ID              int64      `json:"id"`
-	OwnerResellerID int64      `json:"owner_reseller_id"`
-	OwnerUsername   string     `json:"owner_username,omitempty"`
-	ClientUserID    *int64     `json:"client_user_id,omitempty"`
-	Username        string     `json:"username"`
-	Status          string     `json:"status"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	MaxConnections  int        `json:"max_connections"`
-	FirstIP         string     `json:"first_ip,omitempty"`
-	FirstCountry    string     `json:"first_country,omitempty"`
-	FirstCity       string     `json:"first_city,omitempty"`
-	FirstISP        string     `json:"first_isp,omitempty"`
-	ISPLockEnabled  bool       `json:"isp_lock_enabled"`
-	FirstASN        *int64     `json:"first_asn,omitempty"`
-	AllowedASN      []int64    `json:"allowed_asn,omitempty"`
-	LastLoginAt     *time.Time `json:"last_login_at,omitempty"`
-	LastChannel     string     `json:"last_channel,omitempty"`
-	LastUserAgent   string     `json:"last_user_agent,omitempty"`
-	LastServedBy    string     `json:"last_served_by,omitempty"`
-	Notes           string     `json:"notes,omitempty"`
-	ActiveSessions  int        `json:"active_sessions,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ID               int64      `json:"id"`
+	OwnerResellerID  int64      `json:"owner_reseller_id"`
+	OwnerUsername    string     `json:"owner_username,omitempty"`
+	ClientUserID     *int64     `json:"client_user_id,omitempty"`
+	Username         string     `json:"username"`
+	Status           string     `json:"status"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
+	MaxConnections   int        `json:"max_connections"`
+	FirstIP          string     `json:"first_ip,omitempty"`
+	LastIP           string     `json:"last_ip,omitempty"`
+	FirstCountry     string     `json:"first_country,omitempty"`
+	FirstCity        string     `json:"first_city,omitempty"`
+	FirstISP         string     `json:"first_isp,omitempty"`
+	ISPLockEnabled   bool       `json:"isp_lock_enabled"`
+	FirstASN         *int64     `json:"first_asn,omitempty"`
+	AllowedASN       []int64    `json:"allowed_asn,omitempty"`
+	PlaylistLockMode string     `json:"playlist_lock_mode"`
+	LastLoginAt      *time.Time `json:"last_login_at,omitempty"`
+	LastChannel      string     `json:"last_channel,omitempty"`
+	LastUserAgent    string     `json:"last_user_agent,omitempty"`
+	LastServedBy     string     `json:"last_served_by,omitempty"`
+	Notes            string     `json:"notes,omitempty"`
+	ActiveSessions   int        `json:"active_sessions,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 type CreateLineInput struct {
-	OwnerResellerID int64
-	Username        string
-	Password        string
-	ExpiresAt       *time.Time
-	MaxConnections  int
-	Status          string
+	OwnerResellerID  int64
+	Username         string
+	Password         string
+	ExpiresAt        *time.Time
+	MaxConnections   int
+	Status           string
+	PlaylistLockMode string
 }
 
 type UpdateLineInput struct {
-	Status         *string
-	ExpiresAt      *time.Time
-	MaxConnections *int
-	AllowedASN     *[]int64
-	Notes          *string
-	ISPLockEnabled *bool
+	Username         *string
+	Status           *string
+	ExpiresAt        *time.Time
+	MaxConnections   *int
+	AllowedASN       *[]int64
+	Notes            *string
+	ISPLockEnabled   *bool
+	PlaylistLockMode *string
 }
 
 type Repository struct {
@@ -97,7 +102,7 @@ FROM lines
 func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64, limit int) ([]Line, error) {
 	query := `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
-       l.first_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.allowed_asn, l.last_login_at, l.last_channel,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
        l.last_user_agent, l.last_served_by, l.notes,
        l.created_at, l.updated_at
 FROM lines l
@@ -129,6 +134,7 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 		var expiresAt sql.NullTime
 		var clientUserID sql.NullInt64
 		var firstIP sql.NullString
+		var lastIP sql.NullString
 		var firstCountry sql.NullString
 		var firstCity sql.NullString
 		var firstISP sql.NullString
@@ -150,12 +156,14 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 			&expiresAt,
 			&ln.MaxConnections,
 			&firstIP,
+			&lastIP,
 			&firstCountry,
 			&firstCity,
 			&firstISP,
 			&ispLockEnabled,
 			&firstASN,
 			&allowedASNRaw,
+			&ln.PlaylistLockMode,
 			&lastLoginAt,
 			&lastChannel,
 			&lastUserAgent,
@@ -176,6 +184,9 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 		}
 		if firstIP.Valid {
 			ln.FirstIP = firstIP.String
+		}
+		if lastIP.Valid {
+			ln.LastIP = lastIP.String
 		}
 		if firstCountry.Valid {
 			ln.FirstCountry = firstCountry.String
@@ -241,6 +252,7 @@ func (r *Repository) CreateLine(ctx context.Context, in CreateLineInput, encKey 
 	if status != "ACTIVE" && status != "DEMO" {
 		status = "ACTIVE"
 	}
+	lockMode := normalizePlaylistLockMode(in.PlaylistLockMode)
 	pwHash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return Line{}, "", err
@@ -258,11 +270,11 @@ func (r *Repository) CreateLine(ctx context.Context, in CreateLineInput, encKey 
 	var line Line
 	var createdExpires sql.NullTime
 	err = r.db.QueryRowContext(ctx, `
-INSERT INTO lines (owner_reseller_id, username, password_hash, password_enc, enc_version, status, expires_at, max_connections)
-VALUES ($1, $2, $3, $4, 1, $5, $6, $7)
-RETURNING id, owner_reseller_id, username, status, expires_at, max_connections, created_at, updated_at
+INSERT INTO lines (owner_reseller_id, username, password_hash, password_enc, enc_version, status, expires_at, max_connections, playlist_lock_mode)
+VALUES ($1, $2, $3, $4, 1, $5, $6, $7, $8)
+RETURNING id, owner_reseller_id, username, status, expires_at, max_connections, playlist_lock_mode, created_at, updated_at
 `,
-		in.OwnerResellerID, in.Username, string(pwHash), pwEnc, status, expiresAt, in.MaxConnections,
+		in.OwnerResellerID, in.Username, string(pwHash), pwEnc, status, expiresAt, in.MaxConnections, lockMode,
 	).Scan(
 		&line.ID,
 		&line.OwnerResellerID,
@@ -270,6 +282,7 @@ RETURNING id, owner_reseller_id, username, status, expires_at, max_connections, 
 		&line.Status,
 		&createdExpires,
 		&line.MaxConnections,
+		&line.PlaylistLockMode,
 		&line.CreatedAt,
 		&line.UpdatedAt,
 	)
@@ -286,11 +299,15 @@ RETURNING id, owner_reseller_id, username, status, expires_at, max_connections, 
 		return Line{}, "", err
 	}
 	keyHash := security.SHA256Hex(playlistKey)
+	keyEnc, err := security.EncryptString(playlistKey, encKey)
+	if err != nil {
+		return Line{}, "", err
+	}
 
 	if _, err := r.db.ExecContext(ctx, `
-INSERT INTO playlist_keys (line_id, key_hash, status)
-VALUES ($1, $2, 'ACTIVE')
-`, line.ID, keyHash); err != nil {
+INSERT INTO playlist_keys (line_id, key_hash, key_enc, status)
+VALUES ($1, $2, $3, 'ACTIVE')
+`, line.ID, keyHash, keyEnc); err != nil {
 		return Line{}, "", err
 	}
 
@@ -298,7 +315,7 @@ VALUES ($1, $2, 'ACTIVE')
 }
 
 func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLineInput) error {
-	if in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil {
+	if in.Username == nil && in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.PlaylistLockMode == nil {
 		return nil
 	}
 
@@ -315,19 +332,32 @@ func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLine
 	if in.ISPLockEnabled != nil {
 		ispLockEnabled = *in.ISPLockEnabled
 	}
+	var playlistLockMode any = nil
+	if in.PlaylistLockMode != nil {
+		playlistLockMode = normalizePlaylistLockMode(*in.PlaylistLockMode)
+	}
+	var username any = nil
+	if in.Username != nil {
+		u := strings.TrimSpace(*in.Username)
+		if u != "" {
+			username = u
+		}
+	}
 
 	_, err := r.db.ExecContext(ctx, `
 UPDATE lines
 SET
-    status = COALESCE($2, status),
-    expires_at = COALESCE($3, expires_at),
-    max_connections = COALESCE($4, max_connections),
-    allowed_asn = CASE WHEN $5 = '' THEN allowed_asn ELSE $5::jsonb END,
-    notes = COALESCE($6, notes),
-    isp_lock_enabled = COALESCE($7, isp_lock_enabled),
+    username = COALESCE($2, username),
+    status = COALESCE($3, status),
+    expires_at = COALESCE($4, expires_at),
+    max_connections = COALESCE($5, max_connections),
+    allowed_asn = CASE WHEN $6 = '' THEN allowed_asn ELSE $6::jsonb END,
+    notes = COALESCE($7, notes),
+    isp_lock_enabled = COALESCE($8, isp_lock_enabled),
+    playlist_lock_mode = COALESCE($9, playlist_lock_mode),
     updated_at = NOW()
 WHERE id = $1
-`, lineID, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled)
+`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode)
 	return err
 }
 
@@ -450,6 +480,7 @@ func (r *Repository) ValidateLineCredentials(ctx context.Context, username, pass
 	var pwHash string
 	var expiresAt sql.NullTime
 	var firstIP sql.NullString
+	var lastIP sql.NullString
 	var firstCountry sql.NullString
 	var firstASN sql.NullInt64
 	var allowedASNRaw []byte
@@ -457,7 +488,7 @@ func (r *Repository) ValidateLineCredentials(ctx context.Context, username, pass
 	var lastSeenChannel sql.NullString
 	err := r.db.QueryRowContext(ctx, `
 SELECT id, owner_reseller_id, username, password_hash, status, expires_at, max_connections,
-       first_ip::text, first_country, first_city, first_isp, isp_lock_enabled, first_asn, allowed_asn, last_login_at, last_channel,
+       first_ip::text, last_ip::text, first_country, first_city, first_isp, isp_lock_enabled, first_asn, allowed_asn, playlist_lock_mode, last_login_at, last_channel,
        created_at, updated_at
 FROM lines
 WHERE username = $1
@@ -470,12 +501,14 @@ WHERE username = $1
 		&expiresAt,
 		&line.MaxConnections,
 		&firstIP,
+		&lastIP,
 		&firstCountry,
 		&line.FirstCity,
 		&line.FirstISP,
 		&line.ISPLockEnabled,
 		&firstASN,
 		&allowedASNRaw,
+		&line.PlaylistLockMode,
 		&lastLoginAt,
 		&lastSeenChannel,
 		&line.CreatedAt,
@@ -490,6 +523,9 @@ WHERE username = $1
 	}
 	if firstIP.Valid {
 		line.FirstIP = firstIP.String
+	}
+	if lastIP.Valid {
+		line.LastIP = lastIP.String
 	}
 	if firstCountry.Valid {
 		line.FirstCountry = firstCountry.String
@@ -530,6 +566,7 @@ func (r *Repository) ValidatePlaylistKey(ctx context.Context, plainKey, loginIP,
 	var line Line
 	var expiresAt sql.NullTime
 	var firstIP sql.NullString
+	var lastIP sql.NullString
 	var firstCountry sql.NullString
 	var firstASN sql.NullInt64
 	var allowedASNRaw []byte
@@ -537,7 +574,7 @@ func (r *Repository) ValidatePlaylistKey(ctx context.Context, plainKey, loginIP,
 	var lastSeenChannel sql.NullString
 	err := r.db.QueryRowContext(ctx, `
 SELECT l.id, l.owner_reseller_id, l.username, l.status, l.expires_at, l.max_connections,
-       l.first_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.allowed_asn, l.last_login_at, l.last_channel,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
        l.created_at, l.updated_at
 FROM playlist_keys pk
 JOIN lines l ON l.id = pk.line_id
@@ -550,12 +587,14 @@ WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
 		&expiresAt,
 		&line.MaxConnections,
 		&firstIP,
+		&lastIP,
 		&firstCountry,
 		&line.FirstCity,
 		&line.FirstISP,
 		&line.ISPLockEnabled,
 		&firstASN,
 		&allowedASNRaw,
+		&line.PlaylistLockMode,
 		&lastLoginAt,
 		&lastSeenChannel,
 		&line.CreatedAt,
@@ -570,6 +609,9 @@ WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
 	}
 	if firstIP.Valid {
 		line.FirstIP = firstIP.String
+	}
+	if lastIP.Valid {
+		line.LastIP = lastIP.String
 	}
 	if firstCountry.Valid {
 		line.FirstCountry = firstCountry.String
@@ -593,6 +635,21 @@ WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
 	}
 	if line.ExpiresAt != nil && time.Now().After(*line.ExpiresAt) {
 		return Line{}, fmt.Errorf("line expired")
+	}
+	lockMode := normalizePlaylistLockMode(line.PlaylistLockMode)
+	if lockMode == "strict" {
+		boundIP := strings.TrimSpace(line.FirstIP)
+		currentIP := strings.TrimSpace(loginIP)
+		if boundIP != "" && currentIP != "" && boundIP != currentIP {
+			return Line{}, fmt.Errorf("playlist ip locked")
+		}
+	}
+	if lockMode == "soft" {
+		boundCountry := strings.TrimSpace(strings.ToUpper(line.FirstCountry))
+		currentCountry := strings.TrimSpace(strings.ToUpper(loginCountry))
+		if boundCountry != "" && currentCountry != "" && boundCountry != currentCountry {
+			return Line{}, fmt.Errorf("playlist country soft-lock mismatch")
+		}
 	}
 
 	_, _ = r.db.ExecContext(ctx, `
@@ -676,6 +733,7 @@ FOR UPDATE
 UPDATE lines
 SET
     first_ip = COALESCE(first_ip, NULLIF($2, '')::inet),
+    last_ip = CASE WHEN NULLIF($2, '') IS NULL THEN last_ip ELSE NULLIF($2, '')::inet END,
     first_country = CASE WHEN NULLIF($3, '') IS NULL THEN first_country ELSE $3 END,
     first_city = CASE WHEN NULLIF($4, '') IS NULL THEN first_city ELSE $4 END,
     first_isp = CASE WHEN NULLIF($5, '') IS NULL THEN first_isp ELSE $5 END,
@@ -734,6 +792,94 @@ SET client_user_id = $2, updated_at = NOW()
 WHERE id = $1
 `, lineID, clientUserID)
 	return err
+}
+
+type PlayableStream struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	LogoURL string `json:"logo_url"`
+	EPGID   string `json:"epg_id"`
+	Type    string `json:"stream_type"`
+}
+
+func (r *Repository) ListLinePlayableStreams(ctx context.Context, lineID int64) ([]PlayableStream, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT DISTINCT s.id, s.name, s.logo_url, s.epg_id, s.stream_type
+FROM line_bouquets lb
+JOIN bouquets b ON b.id = lb.bouquet_id
+JOIN streams s ON s.bouquet_id = b.id
+WHERE lb.line_id = $1
+  AND b.status = 'active'
+  AND s.status = 'active'
+ORDER BY s.id ASC
+`, lineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PlayableStream{}
+	for rows.Next() {
+		var item PlayableStream
+		if err := rows.Scan(&item.ID, &item.Name, &item.LogoURL, &item.EPGID, &item.Type); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) GetLinePlaylistKeyPlain(ctx context.Context, lineID int64, encKey string) (string, error) {
+	var payload sql.NullString
+	if err := r.db.QueryRowContext(ctx, `
+SELECT key_enc
+FROM playlist_keys
+WHERE line_id = $1 AND status = 'ACTIVE'
+`, lineID).Scan(&payload); err != nil {
+		return "", err
+	}
+	if !payload.Valid || strings.TrimSpace(payload.String) == "" {
+		return "", fmt.Errorf("playlist key unavailable; regenerate required")
+	}
+	return security.DecryptString(payload.String, encKey)
+}
+
+func (r *Repository) RegenerateLinePlaylistKey(ctx context.Context, lineID int64, encKey string) (string, error) {
+	if lineID <= 0 {
+		return "", fmt.Errorf("invalid line id")
+	}
+	playlistKey, err := randomURLSafeToken(24)
+	if err != nil {
+		return "", err
+	}
+	keyHash := security.SHA256Hex(playlistKey)
+	keyEnc, err := security.EncryptString(playlistKey, encKey)
+	if err != nil {
+		return "", err
+	}
+	_, err = r.db.ExecContext(ctx, `
+INSERT INTO playlist_keys (line_id, key_hash, key_enc, status, created_at, revoked_at, last_seen_at, last_seen_ip)
+VALUES ($1, $2, $3, 'ACTIVE', NOW(), NULL, NULL, NULL)
+ON CONFLICT (line_id) DO UPDATE
+SET key_hash = EXCLUDED.key_hash,
+    key_enc = EXCLUDED.key_enc,
+    status = 'ACTIVE',
+    revoked_at = NULL,
+    last_seen_at = NULL,
+    last_seen_ip = NULL
+`, lineID, keyHash, keyEnc)
+	if err != nil {
+		return "", err
+	}
+	return playlistKey, nil
+}
+
+func normalizePlaylistLockMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "off", "soft", "strict":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return "off"
+	}
 }
 
 func randomURLSafeToken(size int) (string, error) {

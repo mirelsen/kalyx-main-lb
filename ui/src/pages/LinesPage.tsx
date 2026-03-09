@@ -27,6 +27,7 @@ type Line = {
   last_served_by?: string;
   notes?: string;
   active_sessions?: number;
+  playlist_lock_mode?: "off" | "soft" | "strict";
 };
 
 type ManagedUser = {
@@ -41,8 +42,6 @@ type ManagedUser = {
 type Bouquet = {
   id: number;
   name: string;
-  owner_type: "system" | "reseller";
-  owner_id?: number;
   status: "active" | "disabled";
 };
 
@@ -121,6 +120,7 @@ export default function LinesPage() {
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([]);
+  const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict">("off");
   const [openActionId, setOpenActionId] = useState<number | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
   const [extendPackageCode, setExtendPackageCode] = useState<CreatePackageCode>("full_1m");
@@ -159,6 +159,7 @@ export default function LinesPage() {
     setNewPackageCode("demo_24h");
     setNewOwnerResellerID(0);
     setNewBouquetIDs([]);
+    setNewPlaylistLockMode("off");
   };
   const onToggleCreate = () => {
     setShowCreate((old) => {
@@ -334,7 +335,8 @@ export default function LinesPage() {
       username,
       password,
       max_connections: selectedPackage.maxConnections,
-      bouquet_ids: newBouquetIDs
+      bouquet_ids: newBouquetIDs,
+      playlist_lock_mode: newPlaylistLockMode
     };
     if (selectedPackage.code === "demo_24h") {
       payload.demo = true;
@@ -528,6 +530,50 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
+  const onCopyPlaylistURL = async (lineId: number) => {
+    try {
+      const resp = await apiGet<{ playlist_url: string }>(`/api/lines/${lineId}/playlist-key`);
+      if (resp.playlist_url) {
+        await navigator.clipboard.writeText(resp.playlist_url);
+        await showInfoDialog("Playlist URL copied.");
+      }
+    } catch (err) {
+      await showInfoDialog(err instanceof Error ? err.message : "Failed to copy playlist URL");
+    }
+  };
+  const onRegeneratePlaylistKey = async (lineId: number) => {
+    const ok = await showConfirmDialog("Regenerate playlist key? The old key will stop working.");
+    if (!ok) return;
+    try {
+      const resp = await apiPost<{ playlist_url: string }>(`/api/lines/${lineId}/playlist-key/regenerate`, {});
+      if (resp.playlist_url) {
+        await navigator.clipboard.writeText(resp.playlist_url);
+      }
+      await showInfoDialog("Playlist key regenerated. New URL copied.");
+    } catch (err) {
+      await showInfoDialog(err instanceof Error ? err.message : "Failed to regenerate playlist key");
+    }
+  };
+  const onDownloadM3U = async (line: Line) => {
+    try {
+      const keyResp = await apiGet<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key`);
+      const response = await fetch(keyResp.playlist_url, { method: "GET" });
+      if (!response.ok) {
+        throw new Error(await response.text());
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${line.username}.m3u`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      await showInfoDialog(err instanceof Error ? err.message : "Failed to download M3U");
+    }
+  };
   const onToggleISPLock = async (line: Line) => {
     const hasISP = String(line.first_isp ?? "").trim() !== "";
     const next = !Boolean(line.isp_lock_enabled);
@@ -634,6 +680,14 @@ export default function LinesPage() {
                     ))}
                   </select>
                 </label>
+                <label className="field">
+                  <span>Playlist Lock Mode</span>
+                  <select value={newPlaylistLockMode} onChange={(e) => setNewPlaylistLockMode(e.target.value as "off" | "soft" | "strict")}>
+                    <option value="off">off</option>
+                    <option value="soft">soft</option>
+                    <option value="strict">strict</option>
+                  </select>
+                </label>
                 <button className="btn btn-primary" type="submit" disabled={busy}>Create</button>
               </form>
             </section>
@@ -642,7 +696,7 @@ export default function LinesPage() {
           <FilterBar>
             <input placeholder="Search username..." value={search} onChange={(e) => setSearch(e.target.value)} />
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="">All Statuses</option><option value="ACTIVE">ACTIVE</option><option value="DEMO">DEMO</option><option value="SUSPENDED">SUSPENDED</option><option value="EXPIRED">EXPIRED</option>
+              <option value="">All Statuses</option><option value="ACTIVE">ACTIVE</option><option value="DEMO">DEMO</option><option value="SUSPENDED">SUSPENDED</option><option value="EXPIRED">EXPIRED</option><option value="BANNED">BANNED</option>
             </select>
             <select value={sessionState} onChange={(e) => setSessionState(e.target.value as "" | "ONLINE" | "OFFLINE")}>
               <option value="">All sessions</option>
@@ -686,8 +740,8 @@ export default function LinesPage() {
                     <tr key={line.id}>
                       <td>{line.username}</td>
                       <td>
-                        <span className={`status ${line.status === "SUSPENDED" || line.status === "EXPIRED" ? "status-disabled" : line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
-                          {line.status === "SUSPENDED" ? "DISABLED" : line.status === "EXPIRED" ? "EXPIRED" : line.status === "DEMO" ? "DEMO" : "PAID"}
+                        <span className={`status ${line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? "status-disabled" : line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
+                          {line.status === "SUSPENDED" ? "DISABLED" : line.status === "EXPIRED" ? "EXPIRED" : line.status === "BANNED" ? "BANNED" : line.status === "DEMO" ? "DEMO" : "PAID"}
                         </span>
                       </td>
                       <td>{formatDateTimeUniversal(line.expires_at)}</td>
@@ -763,8 +817,11 @@ export default function LinesPage() {
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); }} disabled={busy}>Extend user</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>Kill connection</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyPlaylistURL(line.id); }} disabled={busy}>Copy Playlist URL</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3U(line); }} disabled={busy}>Download M3U</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>Regenerate Playlist Key</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>Notes</button>
-                            {line.status === "SUSPENDED" || line.status === "EXPIRED" ? (
+                            {line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? (
                               <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onEnable(line.id); }} disabled={busy}>Enable user</button>
                             ) : (
                               <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDisable(line.id); }} disabled={busy}>Disable user</button>

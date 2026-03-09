@@ -244,6 +244,18 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"asn":         geo.ASN,
 		"last_stream": line.LastChannel,
 	})
+	streams, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
+	bouquetIDs, _ := s.repo.ListLineBouquetIDs(r.Context(), line.ID)
+	availableChannels := make([]map[string]any, 0, len(streams))
+	for _, ch := range streams {
+		availableChannels = append(availableChannels, map[string]any{
+			"stream_id":   ch.ID,
+			"name":        ch.Name,
+			"stream_type": ch.Type,
+			"stream_icon": ch.LogoURL,
+			"epg_id":      ch.EPGID,
+		})
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_info": map[string]any{
@@ -262,7 +274,8 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			"server_protocol": "http",
 			"time_now":        time.Now().Format(time.RFC3339),
 		},
-		"available_channels": []any{},
+		"assigned_bouquets":  bouquetIDs,
+		"available_channels": availableChannels,
 	})
 }
 
@@ -280,15 +293,9 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	targets, err := s.repo.ListActiveDeliveryTargets(r.Context())
+	playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
 	if err != nil {
-		http.Error(w, "failed to resolve delivery targets", http.StatusInternalServerError)
-		return
-	}
-	streamID := "1001"
-	url, err := s.buildPlaybackURL(r.Context(), line, streamID, targets)
-	if err != nil {
-		http.Error(w, "failed to build playback url", http.StatusInternalServerError)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_LOGIN_M3U", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
@@ -303,11 +310,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/x-mpegURL")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(
-		"#EXTM3U\n" +
-			"#EXTINF:-1 tvg-id=\"demo.live\" tvg-name=\"Kalyx Demo Live\",Kalyx Demo Live\n" +
-			url + "\n",
-	))
+	_, _ = w.Write([]byte(playlist))
 }
 
 func (s *Server) handleXMLTV(w http.ResponseWriter, _ *http.Request) {
@@ -330,15 +333,9 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	targets, err := s.repo.ListActiveDeliveryTargets(r.Context())
+	playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
 	if err != nil {
-		http.Error(w, "failed to resolve delivery targets", http.StatusInternalServerError)
-		return
-	}
-	streamID := "1001"
-	url, err := s.buildPlaybackURL(r.Context(), line, streamID, targets)
-	if err != nil {
-		http.Error(w, "failed to build playback url", http.StatusInternalServerError)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_LOGIN_PLAYLIST_KEY", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
@@ -353,11 +350,36 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/x-mpegURL")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(
-		"#EXTM3U\n" +
-			"#EXTINF:-1 tvg-id=\"demo.live\" tvg-name=\"Kalyx Demo Live\",Kalyx Demo Live\n" +
-			url + "\n",
-	))
+	_, _ = w.Write([]byte(playlist))
+}
+
+func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (string, error) {
+	streams, err := s.repo.ListLinePlayableStreams(ctx, line.ID)
+	if err != nil {
+		return "", fmt.Errorf("failed to read line streams")
+	}
+	targets, err := s.repo.ListActiveDeliveryTargets(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve delivery targets")
+	}
+	builder := strings.Builder{}
+	builder.WriteString("#EXTM3U\n")
+	for _, stream := range streams {
+		streamID := strconv.FormatInt(stream.ID, 10)
+		url, err := s.buildPlaybackURL(ctx, line, streamID, targets)
+		if err != nil {
+			continue
+		}
+		epgID := strings.TrimSpace(stream.EPGID)
+		logo := strings.TrimSpace(stream.LogoURL)
+		name := strings.TrimSpace(stream.Name)
+		if name == "" {
+			name = "Channel " + streamID
+		}
+		builder.WriteString(fmt.Sprintf("#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\",%s\n", epgID, name, logo, name))
+		builder.WriteString(url + "\n")
+	}
+	return builder.String(), nil
 }
 
 func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
@@ -6076,15 +6098,16 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			OwnerResellerID int64      `json:"owner_reseller_id"`
-			Username        string     `json:"username"`
-			Password        string     `json:"password"`
-			ExpiresAt       *time.Time `json:"expires_at"`
-			MaxConnections  int        `json:"max_connections"`
-			Test24h         bool       `json:"test_24h"`
-			Demo            bool       `json:"demo"`
-			PackageCode     string     `json:"package_code"`
-			BouquetIDs      []int64    `json:"bouquet_ids"`
+			OwnerResellerID  int64      `json:"owner_reseller_id"`
+			Username         string     `json:"username"`
+			Password         string     `json:"password"`
+			ExpiresAt        *time.Time `json:"expires_at"`
+			MaxConnections   int        `json:"max_connections"`
+			Test24h          bool       `json:"test_24h"`
+			Demo             bool       `json:"demo"`
+			PackageCode      string     `json:"package_code"`
+			BouquetIDs       []int64    `json:"bouquet_ids"`
+			PlaylistLockMode string     `json:"playlist_lock_mode"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -6172,12 +6195,13 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		}
 
 		line, playlistKey, err := s.repo.CreateLine(r.Context(), storage.CreateLineInput{
-			OwnerResellerID: ownerID,
-			Username:        strings.TrimSpace(req.Username),
-			Password:        req.Password,
-			ExpiresAt:       req.ExpiresAt,
-			MaxConnections:  req.MaxConnections,
-			Status:          lineStatus,
+			OwnerResellerID:  ownerID,
+			Username:         strings.TrimSpace(req.Username),
+			Password:         req.Password,
+			ExpiresAt:        req.ExpiresAt,
+			MaxConnections:   req.MaxConnections,
+			Status:           lineStatus,
+			PlaylistLockMode: req.PlaylistLockMode,
 		}, s.cfg.EncKey)
 		if err != nil {
 			http.Error(w, "failed to create line", http.StatusInternalServerError)
@@ -6318,6 +6342,58 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+	}
+	if strings.HasSuffix(r.URL.Path, "/playlist/m3u") && r.Method == http.MethodGet {
+		keyPlain, err := s.repo.GetLinePlaylistKeyPlain(r.Context(), lineID, s.cfg.EncKey)
+		if err != nil {
+			http.Error(w, "playlist key unavailable; regenerate first", http.StatusBadRequest)
+			return
+		}
+		line, err := s.repo.ValidatePlaylistKey(r.Context(), keyPlain, clientIP(r), "", "", "", "playlist:download", r.UserAgent(), 0)
+		if err != nil {
+			http.Error(w, "line not available for playlist", http.StatusBadRequest)
+			return
+		}
+		playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-mpegURL")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.m3u\"", line.Username))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(playlist))
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/playlist-key") && r.Method == http.MethodGet {
+		keyPlain, err := s.repo.GetLinePlaylistKeyPlain(r.Context(), lineID, s.cfg.EncKey)
+		if err != nil {
+			http.Error(w, "playlist key unavailable; regenerate first", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"line_id":      lineID,
+			"playlist_key": keyPlain,
+			"playlist_url": buildPlaylistURLFromRequest(r, keyPlain),
+		})
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/playlist-key/regenerate") && r.Method == http.MethodPost {
+		if !canManageLines(user) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		keyPlain, err := s.repo.RegenerateLinePlaylistKey(r.Context(), lineID, s.cfg.EncKey)
+		if err != nil {
+			http.Error(w, "failed to regenerate playlist key", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"line_id":      lineID,
+			"playlist_key": keyPlain,
+			"playlist_url": buildPlaylistURLFromRequest(r, keyPlain),
+		})
+		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/extend") && r.Method == http.MethodPost {
 		if !canManageLines(user) {
@@ -6507,15 +6583,21 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			Status         *string    `json:"status"`
-			ExpiresAt      *time.Time `json:"expires_at"`
-			MaxConnections *int       `json:"max_connections"`
-			AllowedASN     []int64    `json:"allowed_asn"`
-			Notes          *string    `json:"notes"`
-			ISPLockEnabled *bool      `json:"isp_lock_enabled"`
+			Username         *string    `json:"username"`
+			Status           *string    `json:"status"`
+			ExpiresAt        *time.Time `json:"expires_at"`
+			MaxConnections   *int       `json:"max_connections"`
+			AllowedASN       []int64    `json:"allowed_asn"`
+			Notes            *string    `json:"notes"`
+			ISPLockEnabled   *bool      `json:"isp_lock_enabled"`
+			PlaylistLockMode *string    `json:"playlist_lock_mode"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if req.Username != nil && strings.TrimSpace(*req.Username) == "" {
+			http.Error(w, "username is required", http.StatusBadRequest)
 			return
 		}
 		if req.MaxConnections != nil && *req.MaxConnections <= 0 {
@@ -6528,7 +6610,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Status != nil {
 			normalized := strings.ToUpper(strings.TrimSpace(*req.Status))
-			if normalized != "ACTIVE" && normalized != "DEMO" && normalized != "SUSPENDED" && normalized != "EXPIRED" {
+			if normalized != "ACTIVE" && normalized != "DEMO" && normalized != "SUSPENDED" && normalized != "EXPIRED" && normalized != "BANNED" {
 				http.Error(w, "invalid status", http.StatusBadRequest)
 				return
 			}
@@ -6548,12 +6630,14 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			allowedASN = &clean
 		}
 		if err := s.repo.UpdateLine(r.Context(), lineID, storage.UpdateLineInput{
-			Status:         req.Status,
-			ExpiresAt:      req.ExpiresAt,
-			MaxConnections: req.MaxConnections,
-			AllowedASN:     allowedASN,
-			Notes:          req.Notes,
-			ISPLockEnabled: req.ISPLockEnabled,
+			Username:         req.Username,
+			Status:           req.Status,
+			ExpiresAt:        req.ExpiresAt,
+			MaxConnections:   req.MaxConnections,
+			AllowedASN:       allowedASN,
+			Notes:            req.Notes,
+			ISPLockEnabled:   req.ISPLockEnabled,
+			PlaylistLockMode: req.PlaylistLockMode,
 		}); err != nil {
 			http.Error(w, "failed to update line", http.StatusInternalServerError)
 			return
@@ -7167,6 +7251,16 @@ func uniquePositiveInt64(input []int64) []int64 {
 		out = append(out, id)
 	}
 	return out
+}
+
+func buildPlaylistURLFromRequest(r *http.Request, key string) string {
+	scheme := "https"
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "http") {
+		scheme = "http"
+	} else if r.TLS == nil && strings.Contains(r.Host, ":8080") {
+		scheme = "http"
+	}
+	return fmt.Sprintf("%s://%s/p/%s", scheme, strings.TrimSpace(r.Host), key)
 }
 
 func (s *Server) runDNSRotateScheduler() {
