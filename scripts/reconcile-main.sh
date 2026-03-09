@@ -180,6 +180,16 @@ wait_for_lb_upstreams() {
   exit 1
 }
 
+ensure_lb_ffmpeg_executable() {
+  # Some deployments may carry ffmpeg without executable bit in image layers.
+  # Force executable permission after container starts.
+  compose_run -f docker-compose.lb.yml exec -T -u root kalyx-lb-agent sh -lc '
+    if [ -f /opt/kalyx/bin/ffmpeg ]; then
+      chmod 755 /opt/kalyx/bin/ffmpeg || true
+    fi
+  ' >/dev/null 2>&1 || true
+}
+
 cleanup_stale_recreated_main_containers() {
   # When kalyx-api triggers reconcile from inside its own container,
   # docker may rename the old container to "<id>_kalyx-api" during replace.
@@ -743,6 +753,7 @@ main() {
       render_lb_conf_http "${lb_domain}"
     fi
     compose_run -f docker-compose.lb.yml up -d --build --force-recreate redis kalyx-lb-agent ffmpeg-placeholder nginx
+    ensure_lb_ffmpeg_executable
     wait_for_lb_upstreams
     echo "LB reconcile complete"
     return 0
