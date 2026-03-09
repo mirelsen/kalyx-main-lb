@@ -94,7 +94,10 @@ func main() {
 			return
 		}
 		if streamID != "" {
-			streams.Touch(streamID, claims)
+			if err := streams.Touch(streamID, claims); err != nil {
+				http.Error(w, "stream backend unavailable", http.StatusServiceUnavailable)
+				return
+			}
 		}
 		if cfg.LBID != "" {
 			if lbClaim, _ := claims["lb_id"].(string); lbClaim != "" && lbClaim != cfg.LBID {
@@ -136,6 +139,18 @@ func main() {
 		if strings.HasSuffix(asset, ".m3u8") {
 			target = filepath.Join(streamDir, "index.m3u8")
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			// First request may arrive before ffmpeg writes the playlist.
+			deadline := time.Now().Add(8 * time.Second)
+			for {
+				if _, err := os.Stat(target); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					http.Error(w, "stream not ready", http.StatusNotFound)
+					return
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
 		} else if strings.HasSuffix(asset, ".ts") {
 			w.Header().Set("Content-Type", "video/mp2t")
 		}
@@ -556,7 +571,7 @@ func newStreamManager(cfg config.Config) *streamManager {
 	}
 }
 
-func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) {
+func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	proc, exists := m.streams[streamID]
@@ -564,12 +579,13 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) {
 		started, err := m.startFFmpegProcess(streamID, claims)
 		if err != nil {
 			log.Printf("stream start failed stream_id=%s err=%v", streamID, err)
-			return
+			return err
 		}
 		proc = started
 		m.streams[streamID] = proc
 	}
 	proc.lastSeen = time.Now()
+	return nil
 }
 
 func (m *streamManager) Cleanup() {
@@ -593,9 +609,7 @@ func (m *streamManager) Count() int {
 func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims) (*streamProc, error) {
 	source := renderSource(m.cfg.StreamSourceTpl, streamID)
 	if strings.TrimSpace(source) == "" {
-		// Safe fallback for skeleton mode: track stream lifecycle even without ffmpeg source.
-		log.Printf("stream start skeleton mode stream_id=%s", streamID)
-		return &streamProc{lastSeen: time.Now()}, nil
+		return nil, fmt.Errorf("missing STREAM_SOURCE_TEMPLATE for stream_id=%s", streamID)
 	}
 
 	outDir := filepath.Join(m.cfg.FFMPEGOutputRoot, streamID)
