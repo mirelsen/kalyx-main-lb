@@ -1035,6 +1035,19 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			http.Error(w, "invalid lb server id", http.StatusBadRequest)
 			return
 		}
+		tlsDomain, useLetsEncrypt, err := s.selectLBTLSDomain(r.Context(), lbID)
+		if err != nil {
+			http.Error(w, "failed to resolve lb tls domain", http.StatusInternalServerError)
+			return
+		}
+		tlsMode := "selfsigned"
+		if useLetsEncrypt {
+			tlsMode = "letsencrypt"
+		}
+		tlsEmail := "admin@" + tlsDomain
+		tlsDomain = strings.ReplaceAll(strings.TrimSpace(tlsDomain), "'", "")
+		tlsMode = strings.ReplaceAll(strings.TrimSpace(tlsMode), "'", "")
+		tlsEmail = strings.ReplaceAll(strings.TrimSpace(tlsEmail), "'", "")
 		remoteCmd := "bash -lc 'set -e; " +
 			"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null || { echo KALYX_DIR_MISSING; exit 1; }; " +
 			"if command -v git >/dev/null 2>&1; then " +
@@ -1043,6 +1056,17 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			"git pull --ff-only origin main >/dev/null 2>&1 || true; " +
 			"fi; " +
 			"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
+			"tls_domain='" + tlsDomain + "'; tls_mode='" + tlsMode + "'; tls_email='" + tlsEmail + "'; " +
+			"upsert(){ k=\"$1\"; v=\"$2\"; f=.env; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+			"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN \"$tls_domain\"; " +
+			"mkdir -p deploy/letsencrypt deploy/acme; cert_dir=\"deploy/letsencrypt/live/${tls_domain}\"; cert_file=\"${cert_dir}/fullchain.pem\"; key_file=\"${cert_dir}/privkey.pem\"; " +
+			"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
+			"if [ \"$tls_mode\" = \"letsencrypt\" ]; then docker compose -f docker-compose.lb.yml stop nginx >/dev/null 2>&1 || true; docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d \"$tls_domain\" --email \"$tls_email\" --agree-tos --no-eff-email --non-interactive >/dev/null 2>&1 || true; fi; " +
+			"fi; " +
+			"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
+			"if ! command -v openssl >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y openssl >/dev/null 2>&1 || true; fi; " +
+			"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
+			"fi; " +
 			"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
 			"echo UPDATE_OK'"
 		out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 180*time.Second)
@@ -1072,6 +1096,64 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		"message": "Run the command on target server to apply ffmpeg binary update.",
 		"command": command,
 	})
+}
+
+func (s *Server) selectLBTLSDomain(ctx context.Context, lbID int64) (string, bool, error) {
+	node, err := s.repo.GetLBNodeByID(ctx, lbID)
+	if err != nil {
+		return "", false, err
+	}
+	entries, err := s.repo.ListDNSEntries(ctx)
+	if err == nil {
+		var activeHost string
+		var anyHost string
+		for _, e := range entries {
+			if e.LBNodeID == nil || *e.LBNodeID != lbID {
+				continue
+			}
+			host := strings.TrimSpace(e.Hostname)
+			if host == "" {
+				continue
+			}
+			if anyHost == "" {
+				anyHost = host
+			}
+			if strings.EqualFold(strings.TrimSpace(e.State), "ACTIVE") && activeHost == "" {
+				activeHost = host
+			}
+		}
+		candidate := activeHost
+		if candidate == "" {
+			candidate = anyHost
+		}
+		if isLetsEncryptCapableHost(candidate) {
+			return candidate, true, nil
+		}
+	}
+	fallback := strings.TrimSpace(node.PublicIP)
+	if fallback == "" {
+		fallback = strings.TrimSpace(node.Name)
+	}
+	if fallback == "" {
+		return "", false, fmt.Errorf("missing fallback host for lb:%d", lbID)
+	}
+	fallback = strings.ReplaceAll(fallback, " ", "")
+	return fallback, false, nil
+}
+
+func isLetsEncryptCapableHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return false
+	}
+	re := regexp.MustCompile(`^[a-z0-9.-]+$`)
+	if !re.MatchString(host) {
+		return false
+	}
+	return strings.Contains(host, ".")
 }
 
 func (s *Server) handleAdminServerByID(w http.ResponseWriter, r *http.Request) {
