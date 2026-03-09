@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
@@ -8,6 +9,7 @@ type EntityStatus = "active" | "disabled";
 type DeliveryMode = "direct" | "hls" | "pts" | "ts";
 type SourceType = "http" | "https" | "udp" | "rtmp" | "rtp" | "ts";
 type NodeRole = "primary" | "backup";
+type StreamTab = "overview" | "sources" | "delivery" | "nodes" | "runtime";
 
 type StreamListItem = {
   id: number;
@@ -92,6 +94,7 @@ export default function StreamsPage() {
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
   const [nodes, setNodes] = useState<LBNode[]>([]);
   const [selectedStreamID, setSelectedStreamID] = useState<number | null>(null);
+  const [activeTab, setActiveTab] = useState<StreamTab>("overview");
 
   const [name, setName] = useState("");
   const [streamType, setStreamType] = useState<StreamType>("live");
@@ -146,6 +149,7 @@ export default function StreamsPage() {
   }, []);
 
   const resetEditor = () => {
+    setActiveTab("overview");
     setSelectedStreamID(null);
     setName("");
     setStreamType("live");
@@ -180,6 +184,7 @@ export default function StreamsPage() {
         nodes: StreamNode[];
         runtime: Array<{ node_name: string; is_running: boolean; viewer_count: number; last_seen_at?: string; last_error?: string }>;
       }>(`/api/streams/${id}`);
+      setActiveTab("overview");
       setSelectedStreamID(resp.stream.id);
       setName(resp.stream.name);
       setStreamType(resp.stream.stream_type);
@@ -357,7 +362,29 @@ export default function StreamsPage() {
         </div>
       </section>
 
-      <section className="card">
+      <FilterBar>
+        <button className={`btn ${activeTab === "overview" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("overview")}>
+          Overview
+        </button>
+        <button className={`btn ${activeTab === "sources" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("sources")}>
+          Sources
+        </button>
+        <button className={`btn ${activeTab === "delivery" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("delivery")}>
+          Delivery
+        </button>
+        <button className={`btn ${activeTab === "nodes" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("nodes")}>
+          Nodes
+        </button>
+        <button className={`btn ${activeTab === "runtime" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("runtime")}>
+          Runtime
+        </button>
+        <button className="btn btn-primary" type="button" onClick={() => void saveStream()} disabled={loading}>
+          Save stream
+        </button>
+      </FilterBar>
+
+      {activeTab === "overview" ? (
+        <section className="card">
         <h3 style={{ marginTop: 0 }}>{selectedStreamID ? `Edit stream #${selectedStreamID}` : "Create stream"}</h3>
         <div className="inline-form">
           <label className="field">
@@ -406,9 +433,11 @@ export default function StreamsPage() {
           <span>Notes</span>
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
         </label>
-      </section>
+        </section>
+      ) : null}
 
-      <section className="card">
+      {activeTab === "sources" ? (
+        <section className="card">
         <h3 style={{ marginTop: 0 }}>Sources</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-secondary" type="button" onClick={addSource} disabled={loading}>
@@ -463,9 +492,11 @@ export default function StreamsPage() {
             </tbody>
           </table>
         </div>
-      </section>
+        </section>
+      ) : null}
 
-      <section className="card">
+      {activeTab === "delivery" ? (
+        <section className="card">
         <h3 style={{ marginTop: 0 }}>Delivery Settings</h3>
         <div className="inline-form">
           <label className="field">
@@ -558,9 +589,11 @@ export default function StreamsPage() {
             />
           </label>
         </div>
-      </section>
+        </section>
+      ) : null}
 
-      <section className="card">
+      {activeTab === "nodes" ? (
+        <section className="card">
         <h3 style={{ marginTop: 0 }}>Primary / Backup Nodes</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-secondary" type="button" onClick={addNode} disabled={loading}>
@@ -617,14 +650,11 @@ export default function StreamsPage() {
             </tbody>
           </table>
         </div>
-        <div className="actions" style={{ marginTop: 12 }}>
-          <button className="btn btn-primary" type="button" onClick={() => void saveStream()} disabled={loading}>
-            Save stream
-          </button>
-        </div>
-      </section>
+        </section>
+      ) : null}
 
-      <section className="card">
+      {activeTab === "runtime" ? (
+        <section className="card">
         <h3 style={{ marginTop: 0 }}>Runtime Status</h3>
         <div className="table-wrap">
           <table className="table">
@@ -658,7 +688,8 @@ export default function StreamsPage() {
             </tbody>
           </table>
         </div>
-      </section>
+        </section>
+      ) : null}
       {dialogElement}
     </>
   );
