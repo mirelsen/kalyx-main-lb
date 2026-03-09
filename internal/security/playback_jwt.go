@@ -16,7 +16,7 @@ func SignPlaybackJWT(signKey string, lineID int64, streamID string, maxConnectio
 		"line_id":         lineID,
 		"stream_id":       streamID,
 		"max_connections": maxConnections,
-		"exp":             time.Now().Add(3 * time.Minute).Unix(),
+		"exp":             time.Now().Add(30 * time.Minute).Unix(),
 		"iat":             time.Now().Unix(),
 	}
 	if lbID != "" {
