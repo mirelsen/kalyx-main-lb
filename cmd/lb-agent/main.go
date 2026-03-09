@@ -36,8 +36,11 @@ var (
 )
 
 type desiredAutoStartStream struct {
-	ID        string `json:"id"`
-	SourceURL string `json:"source_url"`
+	ID            string            `json:"id"`
+	SourceURL     string            `json:"source_url"`
+	UserAgent     string            `json:"user_agent"`
+	HTTPReferrer  string            `json:"http_referrer"`
+	CustomHeaders map[string]string `json:"custom_headers_json"`
 }
 
 func main() {
@@ -643,7 +646,7 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 	defer m.mu.Unlock()
 	proc, exists := m.streams[streamID]
 	if !exists {
-		started, err := m.startFFmpegProcess(streamID, claims, "")
+		started, err := m.startFFmpegProcess(streamID, claims, "", "", "", nil)
 		if err != nil {
 			log.Printf("stream start failed stream_id=%s err=%v", streamID, err)
 			return err
@@ -671,7 +674,14 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 			proc.auto = true
 			continue
 		}
-		started, err := m.startFFmpegProcess(key, jwt.MapClaims{}, strings.TrimSpace(item.SourceURL))
+		started, err := m.startFFmpegProcess(
+			key,
+			jwt.MapClaims{},
+			strings.TrimSpace(item.SourceURL),
+			strings.TrimSpace(item.UserAgent),
+			strings.TrimSpace(item.HTTPReferrer),
+			item.CustomHeaders,
+		)
 		if err != nil {
 			log.Printf("autostart failed stream_id=%s err=%v", key, err)
 			continue
@@ -712,7 +722,7 @@ func (m *streamManager) Count() int {
 	return len(m.streams)
 }
 
-func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string) (*streamProc, error) {
+func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string) (*streamProc, error) {
 	source := strings.TrimSpace(sourceOverride)
 	if source == "" {
 		source = renderSource(m.cfg.StreamSourceTpl, streamID)
@@ -737,8 +747,30 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		"-hide_banner",
 		"-loglevel", "error",
 	}
+	if strings.TrimSpace(userAgent) != "" {
+		args = append(args, "-user_agent", strings.TrimSpace(userAgent))
+	}
+	headerLines := []string{}
 	if hostHeader != "" {
-		args = append(args, "-headers", "Host: "+hostHeader+"\r\n")
+		headerLines = append(headerLines, "Host: "+hostHeader)
+	}
+	if strings.TrimSpace(httpReferrer) != "" {
+		headerLines = append(headerLines, "Referer: "+strings.TrimSpace(httpReferrer))
+	}
+	for k, v := range customHeaders {
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if key == "" || val == "" {
+			continue
+		}
+		lk := strings.ToLower(key)
+		if lk == "host" || lk == "user-agent" || lk == "referer" {
+			continue
+		}
+		headerLines = append(headerLines, key+": "+val)
+	}
+	if len(headerLines) > 0 {
+		args = append(args, "-headers", strings.Join(headerLines, "\r\n")+"\r\n")
 	}
 	args = append(args,
 		"-i", ffmpegSource,

@@ -487,11 +487,14 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		log.Printf("warning: failed to list autostart streams for lb=%s err=%v", strings.TrimSpace(req.Name), desiredErr)
 	}
 	desired := make([]string, 0, len(desiredIDs))
-	desiredStreams := make([]map[string]string, 0, len(desiredIDs))
+	desiredStreams := make([]map[string]any, 0, len(desiredIDs))
 	for _, id := range desiredIDs {
 		idStr := strconv.FormatInt(id, 10)
 		desired = append(desired, idStr)
 		sourceURL := ""
+		userAgent := ""
+		httpReferrer := ""
+		customHeaders := map[string]string{}
 		sources, srcErr := s.repo.ListStreamSources(r.Context(), id)
 		if srcErr != nil {
 			log.Printf("warning: failed to list stream sources for stream_id=%d err=%v", id, srcErr)
@@ -503,9 +506,27 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 				}
 			}
 		}
-		desiredStreams = append(desiredStreams, map[string]string{
-			"id":         idStr,
-			"source_url": sourceURL,
+		settings, settingsErr := s.repo.GetStreamSettings(r.Context(), id)
+		if settingsErr != nil {
+			log.Printf("warning: failed to read stream settings for stream_id=%d err=%v", id, settingsErr)
+		} else {
+			userAgent = strings.TrimSpace(settings.UserAgent)
+			httpReferrer = strings.TrimSpace(settings.HTTPReferrer)
+			for k, v := range settings.CustomHeaders {
+				key := strings.TrimSpace(k)
+				val := strings.TrimSpace(v)
+				if key == "" || val == "" {
+					continue
+				}
+				customHeaders[key] = val
+			}
+		}
+		desiredStreams = append(desiredStreams, map[string]any{
+			"id":                  idStr,
+			"source_url":          sourceURL,
+			"user_agent":          userAgent,
+			"http_referrer":       httpReferrer,
+			"custom_headers_json": customHeaders,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
