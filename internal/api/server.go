@@ -1071,6 +1071,7 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		repoURL := sanitizeForShellSingleQuoted(s.detectMainRepoOriginURL())
 		mainHeartbeatURL = strings.ReplaceAll(strings.TrimSpace(mainHeartbeatURL), "'", "")
 		internalAPIToken := strings.ReplaceAll(strings.TrimSpace(s.cfg.InternalAPIToken), "'", "")
+		jwtSignKey := strings.ReplaceAll(strings.TrimSpace(s.cfg.JWTSignKey), "'", "")
 		lbNodeName := strings.ReplaceAll(strings.TrimSpace(node.Name), "'", "")
 		lbPublicIP := strings.ReplaceAll(strings.TrimSpace(node.PublicIP), "'", "")
 		lbIDValue := strconv.FormatInt(lbID, 10)
@@ -1113,6 +1114,7 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			"upsert APP_ENV production; " +
 			"upsert MAIN_HEARTBEAT_URL \"" + mainHeartbeatURL + "\"; " +
 			"upsert INTERNAL_API_TOKEN \"" + internalAPIToken + "\"; " +
+			"upsert JWT_SIGN_KEY \"" + jwtSignKey + "\"; " +
 			"upsert LB_ID \"" + lbIDValue + "\"; " +
 			"upsert LB_NODE_NAME \"" + lbNodeName + "\"; " +
 			"upsert LB_PUBLIC_IP \"" + lbPublicIP + "\"; " +
