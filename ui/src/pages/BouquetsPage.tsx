@@ -1,25 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
-import { getRole } from "../lib/auth";
 
 type ContentType = "live" | "vod" | "series" | "radio";
 type EntityStatus = "active" | "disabled";
-
-type Category = {
-  id: number;
-  name: string;
-  type: ContentType;
-};
 
 type Bouquet = {
   id: number;
   name: string;
   url_name: string;
+  content_type: ContentType;
   description: string;
   status: EntityStatus;
-  owner_type: "system" | "reseller";
-  owner_id?: number | null;
 };
 
 type BouquetItem = {
@@ -30,22 +22,16 @@ type BouquetItem = {
 const emptyItem: BouquetItem = { content_type: "live", content_id: 0 };
 
 export default function BouquetsPage() {
-  const role = getRole();
-  const isAdmin = role === "ADMIN";
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
   const [selectedBouquetID, setSelectedBouquetID] = useState<number | null>(null);
 
   const [name, setName] = useState("");
   const [urlName, setURLName] = useState("");
+  const [contentType, setContentType] = useState<ContentType>("live");
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<EntityStatus>("active");
-  const [ownerType, setOwnerType] = useState<"system" | "reseller">("system");
-  const [ownerID, setOwnerID] = useState<number | "">("");
-
-  const [selectedCategoryIDs, setSelectedCategoryIDs] = useState<number[]>([]);
   const [items, setItems] = useState<BouquetItem[]>([]);
 
   const selectedBouquet = useMemo(
@@ -57,12 +43,8 @@ export default function BouquetsPage() {
     try {
       setLoading(true);
       setError("");
-      const [bouquetResp, categoryResp] = await Promise.all([
-        apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1"),
-        apiGet<{ items: Category[] }>("/api/categories?include_disabled=1")
-      ]);
+      const bouquetResp = await apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1");
       setBouquets(Array.isArray(bouquetResp.items) ? bouquetResp.items : []);
-      setCategories(Array.isArray(categoryResp.items) ? categoryResp.items : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load bouquets data");
     } finally {
@@ -78,16 +60,14 @@ export default function BouquetsPage() {
     try {
       setLoading(true);
       setError("");
-      const resp = await apiGet<{ bouquet: Bouquet; category_ids: number[]; items: BouquetItem[] }>(`/api/bouquets/${bouquetID}`);
+      const resp = await apiGet<{ bouquet: Bouquet; items: BouquetItem[] }>(`/api/bouquets/${bouquetID}`);
       const bq = resp.bouquet;
       setSelectedBouquetID(bq.id);
       setName(bq.name);
       setURLName(bq.url_name);
+      setContentType(bq.content_type);
       setDescription(bq.description || "");
       setStatus(bq.status);
-      setOwnerType(bq.owner_type);
-      setOwnerID(bq.owner_id ?? "");
-      setSelectedCategoryIDs(Array.isArray(resp.category_ids) ? resp.category_ids : []);
       setItems(Array.isArray(resp.items) ? resp.items : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load bouquet details");
@@ -100,11 +80,9 @@ export default function BouquetsPage() {
     setSelectedBouquetID(null);
     setName("");
     setURLName("");
+    setContentType("live");
     setDescription("");
     setStatus("active");
-    setOwnerType(isAdmin ? "system" : "reseller");
-    setOwnerID("");
-    setSelectedCategoryIDs([]);
     setItems([]);
   };
 
@@ -115,10 +93,9 @@ export default function BouquetsPage() {
       const payload = {
         name,
         url_name: urlName,
+        content_type: contentType,
         description,
-        status,
-        owner_type: isAdmin ? ownerType : "reseller",
-        owner_id: isAdmin ? (ownerID === "" ? null : ownerID) : null
+        status
       };
       let bouquetID = selectedBouquetID;
       if (bouquetID) {
@@ -128,7 +105,6 @@ export default function BouquetsPage() {
         bouquetID = created.bouquet.id;
       }
       if (bouquetID) {
-        await apiPost(`/api/bouquets/${bouquetID}/categories`, { category_ids: selectedCategoryIDs });
         await apiPost(`/api/bouquets/${bouquetID}/items`, { items });
       }
       await load();
@@ -153,9 +129,6 @@ export default function BouquetsPage() {
       setLoading(false);
     }
   };
-
-  const toggleCategory = (id: number) =>
-    setSelectedCategoryIDs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
   const updateItem = (idx: number, patch: Partial<BouquetItem>) =>
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -183,8 +156,8 @@ export default function BouquetsPage() {
               <tr>
                 <th>ID</th>
                 <th>Name</th>
+                <th>Type</th>
                 <th>Status</th>
-                <th>Owner</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -194,8 +167,8 @@ export default function BouquetsPage() {
                   <tr key={item.id}>
                     <td>{item.id}</td>
                     <td>{item.name}</td>
+                    <td>{item.content_type.toUpperCase()}</td>
                     <td>{item.status}</td>
-                    <td>{item.owner_type === "system" ? "SYSTEM" : `RESELLER #${item.owner_id ?? "-"}`}</td>
                     <td>
                       <div className="actions">
                         <button className="btn btn-secondary" type="button" onClick={() => void loadBouquetDetails(item.id)} disabled={loading}>
@@ -210,7 +183,7 @@ export default function BouquetsPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={5} className="muted-row">
+                  <td colSpan={4} className="muted-row">
                     No bouquets available.
                   </td>
                 </tr>
@@ -231,6 +204,15 @@ export default function BouquetsPage() {
             <span>URL Name</span>
             <input value={urlName} onChange={(e) => setURLName(e.target.value)} placeholder="romania-sports" />
           </label>
+          <label className="field">
+            <span>Category (fixed type)</span>
+            <select value={contentType} onChange={(e) => setContentType(e.target.value as ContentType)}>
+              <option value="live">LIVE</option>
+              <option value="vod">VOD</option>
+              <option value="series">SERIES</option>
+              <option value="radio">RADIO</option>
+            </select>
+          </label>
         </div>
         <div className="inline-form">
           <label className="field">
@@ -245,52 +227,10 @@ export default function BouquetsPage() {
             </select>
           </label>
         </div>
-        {isAdmin ? (
-          <div className="inline-form">
-            <label className="field">
-              <span>Owner type</span>
-              <select value={ownerType} onChange={(e) => setOwnerType(e.target.value as "system" | "reseller")}>
-                <option value="system">SYSTEM</option>
-                <option value="reseller">RESELLER</option>
-              </select>
-            </label>
-            <label className="field">
-              <span>Owner ID (for reseller owner type)</span>
-              <input
-                type="number"
-                value={ownerID}
-                onChange={(e) => setOwnerID(e.target.value ? Number(e.target.value) : "")}
-                disabled={ownerType !== "reseller"}
-              />
-            </label>
-          </div>
-        ) : null}
         <div className="actions">
           <button className="btn btn-primary" type="button" onClick={() => void saveBouquet()} disabled={loading}>
             Save bouquet
           </button>
-        </div>
-      </section>
-
-      <section className="card">
-        <h3 style={{ marginTop: 0 }}>Bouquet Categories</h3>
-        <div className="inline-form">
-          {categories.length ? (
-            categories.map((cat) => (
-              <label key={cat.id} className="field" style={{ minWidth: 260 }}>
-                <span>
-                  <input
-                    type="checkbox"
-                    checked={selectedCategoryIDs.includes(cat.id)}
-                    onChange={() => toggleCategory(cat.id)}
-                  />{" "}
-                  {`${cat.name} [${cat.type.toUpperCase()}]`}
-                </span>
-              </label>
-            ))
-          ) : (
-            <p className="page-note">No categories yet.</p>
-          )}
         </div>
       </section>
 
