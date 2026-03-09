@@ -5125,6 +5125,11 @@ func buildSettingsRemoteApplyCommand(upserts map[string]string) string {
 		v = strings.ReplaceAll(v, "'", "")
 		b.WriteString(fmt.Sprintf("upsert %s %s; ", k, v))
 	}
+	b.WriteString("if command -v git >/dev/null 2>&1; then ")
+	b.WriteString("git fetch origin main >/dev/null 2>&1 || true; ")
+	b.WriteString("git checkout main >/dev/null 2>&1 || true; ")
+	b.WriteString("git pull --ff-only origin main >/dev/null 2>&1 || true; ")
+	b.WriteString("fi; ")
 	b.WriteString("if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; ")
 	b.WriteString("chmod +x scripts/*.sh; bash scripts/reconcile.sh; echo SETTINGS_APPLIED'")
 	return b.String()
