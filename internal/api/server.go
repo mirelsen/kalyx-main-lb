@@ -487,12 +487,31 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		log.Printf("warning: failed to list autostart streams for lb=%s err=%v", strings.TrimSpace(req.Name), desiredErr)
 	}
 	desired := make([]string, 0, len(desiredIDs))
+	desiredStreams := make([]map[string]string, 0, len(desiredIDs))
 	for _, id := range desiredIDs {
-		desired = append(desired, strconv.FormatInt(id, 10))
+		idStr := strconv.FormatInt(id, 10)
+		desired = append(desired, idStr)
+		sourceURL := ""
+		sources, srcErr := s.repo.ListStreamSources(r.Context(), id)
+		if srcErr != nil {
+			log.Printf("warning: failed to list stream sources for stream_id=%d err=%v", id, srcErr)
+		} else {
+			for _, src := range sources {
+				if src.IsActive && strings.TrimSpace(src.SourceURL) != "" {
+					sourceURL = strings.TrimSpace(src.SourceURL)
+					break
+				}
+			}
+		}
+		desiredStreams = append(desiredStreams, map[string]string{
+			"id":         idStr,
+			"source_url": sourceURL,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":                       "ok",
 		"desired_autostart_stream_ids": desired,
+		"desired_autostart_streams":    desiredStreams,
 	})
 }
 

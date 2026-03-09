@@ -34,6 +34,11 @@ var (
 	networkPrevAt     time.Time
 )
 
+type desiredAutoStartStream struct {
+	ID        string `json:"id"`
+	SourceURL string `json:"source_url"`
+}
+
 func main() {
 	cfg := config.Load()
 	log.Printf("kalyx-lb-agent started env=%s", cfg.Env)
@@ -361,7 +366,7 @@ func extractJWTFromURI(uri string) string {
 	return token
 }
 
-func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer) ([]string, error) {
+func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer) ([]desiredAutoStartStream, error) {
 	if strings.TrimSpace(cfg.MainHeartbeatURL) == "" {
 		return nil, fmt.Errorf("missing MAIN_HEARTBEAT_URL")
 	}
@@ -427,7 +432,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			"stream_http_bind":     strings.TrimSpace(cfg.StreamHTTPBind),
 			"stream_https_bind":    strings.TrimSpace(cfg.StreamHTTPSBind),
 			"stream_http_enabled":  isPublicBind(cfg.StreamHTTPBind),
-			"stream_https_enabled": isPublicBind(cfg.StreamHTTPSBind),
+			"stream_https_enabled": isPublicBind(cfg.StreamHTTPSBind) && sslCertAvailable(cfg),
 			"public_domain":        strings.TrimSpace(cfg.PublicDomain),
 			"enable_ssl":           cfg.EnableSSL,
 			"last_error":           "",
@@ -455,12 +460,24 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 	var out struct {
-		DesiredAutoStartStreamIDs []string `json:"desired_autostart_stream_ids"`
+		DesiredAutoStartStreamIDs []string                 `json:"desired_autostart_stream_ids"`
+		DesiredAutoStartStreams   []desiredAutoStartStream `json:"desired_autostart_streams"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil && err != io.EOF {
 		return nil, err
 	}
-	return out.DesiredAutoStartStreamIDs, nil
+	if len(out.DesiredAutoStartStreams) > 0 {
+		return out.DesiredAutoStartStreams, nil
+	}
+	fallback := make([]desiredAutoStartStream, 0, len(out.DesiredAutoStartStreamIDs))
+	for _, id := range out.DesiredAutoStartStreamIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		fallback = append(fallback, desiredAutoStartStream{ID: id})
+	}
+	return fallback, nil
 }
 
 func readNetworkRatesMbps() (inMbps float64, outMbps float64) {
@@ -625,7 +642,7 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 	defer m.mu.Unlock()
 	proc, exists := m.streams[streamID]
 	if !exists {
-		started, err := m.startFFmpegProcess(streamID, claims)
+		started, err := m.startFFmpegProcess(streamID, claims, "")
 		if err != nil {
 			log.Printf("stream start failed stream_id=%s err=%v", streamID, err)
 			return err
@@ -638,12 +655,12 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 	return nil
 }
 
-func (m *streamManager) ReconcileDesired(desired []string) {
+func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	desiredSet := map[string]bool{}
-	for _, id := range desired {
-		key := strings.TrimSpace(id)
+	for _, item := range desired {
+		key := strings.TrimSpace(item.ID)
 		if key == "" {
 			continue
 		}
@@ -653,7 +670,7 @@ func (m *streamManager) ReconcileDesired(desired []string) {
 			proc.auto = true
 			continue
 		}
-		started, err := m.startFFmpegProcess(key, jwt.MapClaims{})
+		started, err := m.startFFmpegProcess(key, jwt.MapClaims{}, strings.TrimSpace(item.SourceURL))
 		if err != nil {
 			log.Printf("autostart failed stream_id=%s err=%v", key, err)
 			continue
@@ -694,8 +711,11 @@ func (m *streamManager) Count() int {
 	return len(m.streams)
 }
 
-func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims) (*streamProc, error) {
-	source := renderSource(m.cfg.StreamSourceTpl, streamID)
+func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string) (*streamProc, error) {
+	source := strings.TrimSpace(sourceOverride)
+	if source == "" {
+		source = renderSource(m.cfg.StreamSourceTpl, streamID)
+	}
 	if strings.TrimSpace(source) == "" {
 		return nil, fmt.Errorf("missing STREAM_SOURCE_TEMPLATE for stream_id=%s", streamID)
 	}
@@ -827,6 +847,25 @@ func isPublicBind(bind string) bool {
 	default:
 		return true
 	}
+}
+
+func sslCertAvailable(cfg config.Config) bool {
+	if !cfg.EnableSSL {
+		return false
+	}
+	domain := strings.TrimSpace(cfg.PublicDomain)
+	if domain == "" {
+		return false
+	}
+	fullchain := filepath.Join("/etc/letsencrypt/live", domain, "fullchain.pem")
+	privkey := filepath.Join("/etc/letsencrypt/live", domain, "privkey.pem")
+	if _, err := os.Stat(fullchain); err != nil {
+		return false
+	}
+	if _, err := os.Stat(privkey); err != nil {
+		return false
+	}
+	return true
 }
 
 type gatewayPolicyClient struct {
