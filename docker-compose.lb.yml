@@ -14,6 +14,9 @@ services:
       - .env
     depends_on:
       - redis
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
     volumes:
       - ./deploy/letsencrypt:/etc/letsencrypt:ro
 
