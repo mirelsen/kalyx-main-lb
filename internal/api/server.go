@@ -1174,10 +1174,25 @@ func (s *Server) detectMainRepoOriginURL() string {
 		}
 		v := strings.TrimSpace(string(out))
 		if v != "" {
-			return v
+			return normalizeRepoURLForRemote(v)
 		}
 	}
 	return "https://github.com/mirelsen/kalyx.git"
+}
+
+func normalizeRepoURLForRemote(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "https://github.com/mirelsen/kalyx.git"
+	}
+	// Convert GitHub SSH URLs to HTTPS so LB update works without SSH keys.
+	if strings.HasPrefix(v, "git@github.com:") {
+		return "https://github.com/" + strings.TrimPrefix(v, "git@github.com:")
+	}
+	if strings.HasPrefix(v, "ssh://git@github.com/") {
+		return "https://github.com/" + strings.TrimPrefix(v, "ssh://git@github.com/")
+	}
+	return v
 }
 
 func sanitizeForShellSingleQuoted(v string) string {
