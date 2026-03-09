@@ -12,6 +12,7 @@ UI_WHITELIST=""
 DB_PASSWORD=""
 DEPLOY_MODE=""
 COMPOSE_BIN=()
+COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-kalyx}"
 
 to_lower() {
   echo "${1:-}" | tr '[:upper:]' '[:lower:]'
@@ -93,7 +94,7 @@ detect_compose_bin() {
 }
 
 compose_run() {
-  "${COMPOSE_BIN[@]}" "$@"
+  "${COMPOSE_BIN[@]}" --project-name "${COMPOSE_PROJECT_NAME}" "$@"
 }
 
 detect_mode() {
