@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -719,6 +720,10 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	if strings.TrimSpace(source) == "" {
 		return nil, fmt.Errorf("missing STREAM_SOURCE_TEMPLATE for stream_id=%s", streamID)
 	}
+	ffmpegSource, hostHeader, err := prepareFFmpegSource(source)
+	if err != nil {
+		return nil, err
+	}
 
 	outDir := filepath.Join(m.cfg.FFMPEGOutputRoot, streamID)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
@@ -728,11 +733,15 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	segmentPattern := filepath.Join(outDir, "%05d.ts")
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx,
-		m.cfg.FFMPEGBin,
+	args := []string{
 		"-hide_banner",
 		"-loglevel", "error",
-		"-i", source,
+	}
+	if hostHeader != "" {
+		args = append(args, "-headers", "Host: "+hostHeader+"\r\n")
+	}
+	args = append(args,
+		"-i", ffmpegSource,
 		"-c", "copy",
 		"-f", "segment",
 		"-segment_time", "10",
@@ -742,6 +751,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		"-segment_list", listFile,
 		segmentPattern,
 	)
+	cmd := exec.CommandContext(ctx, m.cfg.FFMPEGBin, args...)
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return nil, err
@@ -779,6 +789,61 @@ func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, rea
 
 func renderSource(tpl, streamID string) string {
 	return strings.TrimSpace(strings.ReplaceAll(tpl, "{stream_id}", streamID))
+}
+
+func prepareFFmpegSource(raw string) (string, string, error) {
+	src := strings.TrimSpace(raw)
+	if src == "" {
+		return "", "", fmt.Errorf("empty source")
+	}
+	u, err := neturl.Parse(src)
+	if err != nil || strings.TrimSpace(u.Host) == "" {
+		return src, "", nil
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" || net.ParseIP(host) != nil {
+		return src, "", nil
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		if err == nil {
+			err = fmt.Errorf("no records")
+		}
+		return "", "", fmt.Errorf("resolve source host %s: %w", host, err)
+	}
+	var selected net.IP
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			selected = v4
+			break
+		}
+		if selected == nil {
+			selected = ip
+		}
+	}
+	if selected == nil {
+		return "", "", fmt.Errorf("resolve source host %s: empty result", host)
+	}
+	originalHost := strings.TrimSpace(u.Host)
+	port := strings.TrimSpace(u.Port())
+	ipText := selected.String()
+	if selected.To4() == nil {
+		if port != "" {
+			u.Host = "[" + ipText + "]:" + port
+		} else {
+			u.Host = "[" + ipText + "]"
+		}
+	} else if port != "" {
+		u.Host = ipText + ":" + port
+	} else {
+		u.Host = ipText
+	}
+	switch strings.ToLower(strings.TrimSpace(u.Scheme)) {
+	case "http", "https":
+		return u.String(), originalHost, nil
+	default:
+		return u.String(), "", nil
+	}
 }
 
 func hasRequiredClaims(claims jwt.MapClaims, streamID string) bool {
