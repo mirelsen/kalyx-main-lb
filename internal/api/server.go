@@ -1035,6 +1035,13 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			http.Error(w, "invalid lb server id", http.StatusBadRequest)
 			return
 		}
+		bundleSyncUsed := false
+		bundleSyncErr := s.syncLBSourceBundle(r.Context(), lbID)
+		if bundleSyncErr == nil {
+			bundleSyncUsed = true
+		} else {
+			log.Printf("lb update: source bundle sync skipped for lb:%d: %v", lbID, bundleSyncErr)
+		}
 		repoURL := sanitizeForShellSingleQuoted(s.detectMainRepoOriginURL())
 		tlsDomain, useLetsEncrypt, err := s.selectLBTLSDomain(r.Context(), lbID)
 		if err != nil {
@@ -1054,15 +1061,21 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			"repo_dir=\"$HOME/kalyx\"; " +
 			"if [ ! -d \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; " +
 			"mkdir -p \"$(dirname \"$repo_dir\")\"; " +
-			"if [ ! -d \"$repo_dir/.git\" ]; then " +
-			"rm -rf \"$repo_dir\"; " +
-			"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1; fi; " +
-			"git clone --depth 1 --branch main \"$repo_url\" \"$repo_dir\"; " +
+			"mkdir -p \"$repo_dir\"; " +
+			"if [ -d \"$repo_dir/.git\" ]; then " +
+			"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
+			"git fetch origin main >/dev/null 2>&1 || true; " +
+			"git checkout main >/dev/null 2>&1 || true; " +
+			"git pull --ff-only origin main >/dev/null 2>&1 || true; " +
+			"else " +
+			"echo INFO_NO_GIT_REPO=1; " +
+			"if [ ! -f \"$repo_dir/scripts/reconcile.sh\" ]; then " +
+			"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
+			"git clone --depth 1 --branch main \"$repo_url\" \"$repo_dir\" >/dev/null 2>&1 || true; " +
+			"fi; " +
 			"fi; " +
 			"cd \"$repo_dir\"; " +
-			"git fetch origin main >/dev/null 2>&1; " +
-			"git checkout main >/dev/null 2>&1; " +
-			"git pull --ff-only origin main >/dev/null 2>&1; " +
+			"if [ ! -f scripts/reconcile.sh ]; then echo ERROR_MISSING_RECONCILE_SCRIPT=1; exit 1; fi; " +
 			"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
 			"tls_domain='" + tlsDomain + "'; tls_mode='" + tlsMode + "'; tls_email='" + tlsEmail + "'; " +
 			"upsert(){ k=\"$1\"; v=\"$2\"; f=.env; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
@@ -1076,7 +1089,7 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
 			"fi; " +
 			"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
-			"echo LB_HEAD=$(git rev-parse --short HEAD); " +
+			"if [ -d .git ]; then echo LB_HEAD=$(git rev-parse --short HEAD); else echo LB_HEAD=source_bundle; fi; " +
 			"echo UPDATE_OK'"
 		out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 180*time.Second)
 		if err != nil {
@@ -1092,9 +1105,13 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":           "applied",
 			"mode":             "ssh",
-			"message":          "LB updated from origin/main and reconciled via SSH.",
+			"message":          "LB updated and reconciled via SSH (git optional, source bundle fallback).",
 			"executed_command": remoteCmd,
 			"output":           out,
+			"source_bundle_sync": map[string]any{
+				"used":  bundleSyncUsed,
+				"error": func() string { if bundleSyncErr != nil { return bundleSyncErr.Error() }; return "" }(),
+			},
 		})
 		return
 	}
