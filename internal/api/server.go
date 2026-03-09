@@ -7459,6 +7459,9 @@ func extractLineID(path string) (int64, error) {
 	trimmed = strings.TrimSuffix(trimmed, "/extend")
 	trimmed = strings.TrimSuffix(trimmed, "/kill")
 	trimmed = strings.TrimSuffix(trimmed, "/bouquets")
+	trimmed = strings.TrimSuffix(trimmed, "/playlist/m3u")
+	trimmed = strings.TrimSuffix(trimmed, "/playlist-key/regenerate")
+	trimmed = strings.TrimSuffix(trimmed, "/playlist-key")
 	trimmed = strings.Trim(trimmed, "/")
 	if trimmed == "" {
 		return 0, fmt.Errorf("missing line id")
