@@ -1035,6 +1035,7 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			http.Error(w, "invalid lb server id", http.StatusBadRequest)
 			return
 		}
+		repoURL := sanitizeForShellSingleQuoted(s.detectMainRepoOriginURL())
 		tlsDomain, useLetsEncrypt, err := s.selectLBTLSDomain(r.Context(), lbID)
 		if err != nil {
 			http.Error(w, "failed to resolve lb tls domain", http.StatusInternalServerError)
@@ -1049,12 +1050,19 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		tlsMode = strings.ReplaceAll(strings.TrimSpace(tlsMode), "'", "")
 		tlsEmail = strings.ReplaceAll(strings.TrimSpace(tlsEmail), "'", "")
 		remoteCmd := "bash -lc 'set -e; " +
-			"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null || { echo KALYX_DIR_MISSING; exit 1; }; " +
-			"if command -v git >/dev/null 2>&1; then " +
-			"git fetch origin main >/dev/null 2>&1 || true; " +
-			"git checkout main >/dev/null 2>&1 || true; " +
-			"git pull --ff-only origin main >/dev/null 2>&1 || true; " +
+			"repo_url='" + repoURL + "'; " +
+			"repo_dir=\"$HOME/kalyx\"; " +
+			"if [ ! -d \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; " +
+			"mkdir -p \"$(dirname \"$repo_dir\")\"; " +
+			"if [ ! -d \"$repo_dir/.git\" ]; then " +
+			"rm -rf \"$repo_dir\"; " +
+			"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1; fi; " +
+			"git clone --depth 1 --branch main \"$repo_url\" \"$repo_dir\"; " +
 			"fi; " +
+			"cd \"$repo_dir\"; " +
+			"git fetch origin main >/dev/null 2>&1; " +
+			"git checkout main >/dev/null 2>&1; " +
+			"git pull --ff-only origin main >/dev/null 2>&1; " +
 			"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
 			"tls_domain='" + tlsDomain + "'; tls_mode='" + tlsMode + "'; tls_email='" + tlsEmail + "'; " +
 			"upsert(){ k=\"$1\"; v=\"$2\"; f=.env; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
@@ -1068,6 +1076,7 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
 			"fi; " +
 			"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
+			"echo LB_HEAD=$(git rev-parse --short HEAD); " +
 			"echo UPDATE_OK'"
 		out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 180*time.Second)
 		if err != nil {
@@ -1154,6 +1163,30 @@ func isLetsEncryptCapableHost(host string) bool {
 		return false
 	}
 	return strings.Contains(host, ".")
+}
+
+func (s *Server) detectMainRepoOriginURL() string {
+	candidates := []string{"/app", "."}
+	for _, dir := range candidates {
+		out, err := exec.Command("git", "-C", dir, "config", "--get", "remote.origin.url").CombinedOutput()
+		if err != nil {
+			continue
+		}
+		v := strings.TrimSpace(string(out))
+		if v != "" {
+			return v
+		}
+	}
+	return "https://github.com/mirelsen/kalyx.git"
+}
+
+func sanitizeForShellSingleQuoted(v string) string {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return ""
+	}
+	// Keep command simple and avoid quote breakouts for inserted literals.
+	return strings.ReplaceAll(s, "'", "")
 }
 
 func (s *Server) handleAdminServerByID(w http.ResponseWriter, r *http.Request) {
