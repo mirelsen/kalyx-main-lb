@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
-import { apiGet, apiPatch } from "../lib/api";
+import { apiGet, apiPatch, apiPost } from "../lib/api";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type Line = {
@@ -23,6 +23,12 @@ type PasswordDialog = {
   editedPassword: string;
 };
 
+type Bouquet = {
+  id: number;
+  name: string;
+  status: "active" | "disabled";
+};
+
 export default function UserEditPage() {
   const params = useParams();
   const navigate = useNavigate();
@@ -35,6 +41,8 @@ export default function UserEditPage() {
   const [maxConnections, setMaxConnections] = useState(1);
   const [expiresAt, setExpiresAt] = useState("");
   const [allowedASNText, setAllowedASNText] = useState("");
+  const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
+  const [selectedBouquetIDs, setSelectedBouquetIDs] = useState<number[]>([]);
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -47,7 +55,11 @@ export default function UserEditPage() {
       }
       try {
         setError("");
-        const resp = await apiGet<{ items: Line[] }>("/api/lines");
+        const [resp, bouquetResp, lineBouquetResp] = await Promise.all([
+          apiGet<{ items: Line[] }>("/api/lines"),
+          apiGet<{ items: Bouquet[] }>("/api/bouquets"),
+          apiGet<{ bouquet_ids: number[] }>(`/api/lines/${userId}/bouquets`)
+        ]);
         if (!mounted) return;
         const found = (resp.items ?? []).find((x) => x.id === userId) ?? null;
         if (!found) {
@@ -59,6 +71,8 @@ export default function UserEditPage() {
         setMaxConnections(found.max_connections);
         setExpiresAt(found.expires_at ? found.expires_at.slice(0, 10) : "");
         setAllowedASNText(Array.isArray(found.allowed_asn) ? found.allowed_asn.join(",") : "");
+        setAvailableBouquets((bouquetResp.items ?? []).filter((x) => x.status === "active"));
+        setSelectedBouquetIDs(lineBouquetResp.bouquet_ids ?? []);
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : "Failed to load user");
@@ -89,6 +103,7 @@ export default function UserEditPage() {
         payload.expires_at = `${expiresAt}T00:00:00Z`;
       }
       await apiPatch(`/api/lines/${line.id}`, payload);
+      await apiPost(`/api/lines/${line.id}/bouquets`, { bouquet_ids: selectedBouquetIDs });
       navigate("/lines");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save user");
@@ -188,6 +203,25 @@ export default function UserEditPage() {
             <label className="field">
               <span>First ASN</span>
               <input value={line.first_asn ?? "-"} readOnly />
+            </label>
+            <label className="field">
+              <span>Bouquets / Packages</span>
+              <select
+                multiple
+                value={selectedBouquetIDs.map(String)}
+                onChange={(e) => {
+                  const ids = Array.from(e.target.selectedOptions)
+                    .map((opt) => Number(opt.value))
+                    .filter((v) => Number.isFinite(v) && v > 0);
+                  setSelectedBouquetIDs(ids);
+                }}
+              >
+                {availableBouquets.map((bq) => (
+                  <option key={`line-edit-bq-${bq.id}`} value={bq.id}>
+                    {`${bq.name} (#${bq.id})`}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="field">
               <span>Last Login</span>

@@ -15,7 +15,7 @@ type Category = {
 type Bouquet = {
   id: number;
   name: string;
-  slug: string;
+  url_name: string;
   description: string;
   status: EntityStatus;
   owner_type: "system" | "reseller";
@@ -27,12 +27,6 @@ type BouquetItem = {
   content_id: number;
 };
 
-type Line = {
-  id: number;
-  username: string;
-  owner_reseller_id: number;
-};
-
 const emptyItem: BouquetItem = { content_type: "live", content_id: 0 };
 
 export default function BouquetsPage() {
@@ -42,12 +36,10 @@ export default function BouquetsPage() {
   const [error, setError] = useState("");
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [lines, setLines] = useState<Line[]>([]);
   const [selectedBouquetID, setSelectedBouquetID] = useState<number | null>(null);
-  const [selectedLineID, setSelectedLineID] = useState<number | null>(null);
 
   const [name, setName] = useState("");
-  const [slug, setSlug] = useState("");
+  const [urlName, setURLName] = useState("");
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<EntityStatus>("active");
   const [ownerType, setOwnerType] = useState<"system" | "reseller">("system");
@@ -55,7 +47,6 @@ export default function BouquetsPage() {
 
   const [selectedCategoryIDs, setSelectedCategoryIDs] = useState<number[]>([]);
   const [items, setItems] = useState<BouquetItem[]>([]);
-  const [lineBouquetIDs, setLineBouquetIDs] = useState<number[]>([]);
 
   const selectedBouquet = useMemo(
     () => bouquets.find((x) => x.id === selectedBouquetID) ?? null,
@@ -66,14 +57,12 @@ export default function BouquetsPage() {
     try {
       setLoading(true);
       setError("");
-      const [bouquetResp, categoryResp, lineResp] = await Promise.all([
+      const [bouquetResp, categoryResp] = await Promise.all([
         apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1"),
-        apiGet<{ items: Category[] }>("/api/categories?include_disabled=1"),
-        apiGet<{ items: Line[] }>("/api/lines?limit=all")
+        apiGet<{ items: Category[] }>("/api/categories?include_disabled=1")
       ]);
       setBouquets(Array.isArray(bouquetResp.items) ? bouquetResp.items : []);
       setCategories(Array.isArray(categoryResp.items) ? categoryResp.items : []);
-      setLines(Array.isArray(lineResp.items) ? lineResp.items : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load bouquets data");
     } finally {
@@ -93,7 +82,7 @@ export default function BouquetsPage() {
       const bq = resp.bouquet;
       setSelectedBouquetID(bq.id);
       setName(bq.name);
-      setSlug(bq.slug);
+      setURLName(bq.url_name);
       setDescription(bq.description || "");
       setStatus(bq.status);
       setOwnerType(bq.owner_type);
@@ -107,24 +96,10 @@ export default function BouquetsPage() {
     }
   };
 
-  const loadLineAssignment = async (lineID: number) => {
-    try {
-      setLoading(true);
-      setError("");
-      const resp = await apiGet<{ bouquet_ids: number[] }>(`/api/lines/${lineID}/bouquets`);
-      setSelectedLineID(lineID);
-      setLineBouquetIDs(Array.isArray(resp.bouquet_ids) ? resp.bouquet_ids : []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load line bouquets");
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const resetEditor = () => {
     setSelectedBouquetID(null);
     setName("");
-    setSlug("");
+    setURLName("");
     setDescription("");
     setStatus("active");
     setOwnerType(isAdmin ? "system" : "reseller");
@@ -139,7 +114,7 @@ export default function BouquetsPage() {
       setError("");
       const payload = {
         name,
-        slug,
+        url_name: urlName,
         description,
         status,
         owner_type: isAdmin ? ownerType : "reseller",
@@ -187,22 +162,6 @@ export default function BouquetsPage() {
 
   const addItem = () => setItems((prev) => [...prev, emptyItem]);
   const removeItem = (idx: number) => setItems((prev) => prev.filter((_, i) => i !== idx));
-
-  const toggleLineBouquet = (id: number) =>
-    setLineBouquetIDs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-
-  const saveLineBouquets = async () => {
-    if (!selectedLineID) return;
-    try {
-      setLoading(true);
-      setError("");
-      await apiPost(`/api/lines/${selectedLineID}/bouquets`, { bouquet_ids: lineBouquetIDs });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to assign bouquets to line");
-    } finally {
-      setLoading(false);
-    }
-  };
 
   return (
     <>
@@ -269,8 +228,8 @@ export default function BouquetsPage() {
             <input value={name} onChange={(e) => setName(e.target.value)} />
           </label>
           <label className="field">
-            <span>Slug</span>
-            <input value={slug} onChange={(e) => setSlug(e.target.value)} />
+            <span>URL Name</span>
+            <input value={urlName} onChange={(e) => setURLName(e.target.value)} placeholder="romania-sports" />
           </label>
         </div>
         <div className="inline-form">
@@ -390,53 +349,6 @@ export default function BouquetsPage() {
         </div>
       </section>
 
-      <section className="card">
-        <h3 style={{ marginTop: 0 }}>Assign Bouquets to Line</h3>
-        <div className="inline-form">
-          <label className="field">
-            <span>Line</span>
-            <select
-              value={selectedLineID ?? ""}
-              onChange={(e) => {
-                const id = Number(e.target.value) || 0;
-                if (id > 0) void loadLineAssignment(id);
-              }}
-            >
-              <option value="">Select line</option>
-              {lines.map((line) => (
-                <option key={line.id} value={line.id}>
-                  {`${line.username} (#${line.id})`}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {selectedLineID ? (
-          <>
-            <div className="inline-form">
-              {bouquets.map((bq) => (
-                <label key={`line-bq-${bq.id}`} className="field" style={{ minWidth: 260 }}>
-                  <span>
-                    <input
-                      type="checkbox"
-                      checked={lineBouquetIDs.includes(bq.id)}
-                      onChange={() => toggleLineBouquet(bq.id)}
-                    />{" "}
-                    {`${bq.name} (#${bq.id})`}
-                  </span>
-                </label>
-              ))}
-            </div>
-            <div className="actions">
-              <button className="btn btn-primary" type="button" onClick={() => void saveLineBouquets()} disabled={loading}>
-                Save line bouquets
-              </button>
-            </div>
-          </>
-        ) : (
-          <p className="page-note">Select a line to manage assignments.</p>
-        )}
-      </section>
     </>
   );
 }

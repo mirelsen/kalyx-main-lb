@@ -1,7 +1,7 @@
 CREATE TABLE IF NOT EXISTS categories (
     id BIGSERIAL PRIMARY KEY,
     name TEXT NOT NULL,
-    slug TEXT NOT NULL,
+    url_name TEXT NOT NULL,
     type TEXT NOT NULL CHECK (type IN ('live', 'vod', 'series', 'radio')),
     parent_id BIGINT NULL REFERENCES categories(id) ON DELETE SET NULL,
     sort_order INTEGER NOT NULL DEFAULT 0,
@@ -10,8 +10,8 @@ CREATE TABLE IF NOT EXISTS categories (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_type_slug
-    ON categories(type, slug);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_type_url_name
+    ON categories(type, url_name);
 
 CREATE INDEX IF NOT EXISTS idx_categories_parent_sort
     ON categories(parent_id, sort_order, id);
@@ -19,7 +19,7 @@ CREATE INDEX IF NOT EXISTS idx_categories_parent_sort
 CREATE TABLE IF NOT EXISTS bouquets (
     id BIGSERIAL PRIMARY KEY,
     name TEXT NOT NULL,
-    slug TEXT NOT NULL,
+    url_name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
     owner_type TEXT NOT NULL DEFAULT 'system' CHECK (owner_type IN ('system', 'reseller')),
@@ -28,8 +28,8 @@ CREATE TABLE IF NOT EXISTS bouquets (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_bouquets_owner_slug
-    ON bouquets(owner_type, COALESCE(owner_id, 0), slug);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bouquets_owner_url_name
+    ON bouquets(owner_type, COALESCE(owner_id, 0), url_name);
 
 CREATE INDEX IF NOT EXISTS idx_bouquets_owner
     ON bouquets(owner_type, owner_id, status, id);

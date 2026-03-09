@@ -38,6 +38,14 @@ type ManagedUser = {
   status: string;
 };
 
+type Bouquet = {
+  id: number;
+  name: string;
+  owner_type: "system" | "reseller";
+  owner_id?: number;
+  status: "active" | "disabled";
+};
+
 type CreditLedgerItem = {
   id: number;
   action: string;
@@ -111,6 +119,8 @@ export default function LinesPage() {
   const [newPassword, setNewPassword] = useState("");
   const [newPackageCode, setNewPackageCode] = useState<CreatePackageCode>("demo_24h");
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
+  const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
+  const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([]);
   const [openActionId, setOpenActionId] = useState<number | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
   const [extendPackageCode, setExtendPackageCode] = useState<CreatePackageCode>("full_1m");
@@ -148,6 +158,7 @@ export default function LinesPage() {
     setNewPassword("");
     setNewPackageCode("demo_24h");
     setNewOwnerResellerID(0);
+    setNewBouquetIDs([]);
   };
   const onToggleCreate = () => {
     setShowCreate((old) => {
@@ -188,6 +199,12 @@ export default function LinesPage() {
     setCreditLedger(resp.ledger ?? []);
   };
 
+  const loadBouquets = async () => {
+    const resp = await apiGet<{ items: Bouquet[] }>("/api/bouquets");
+    const items = (resp.items ?? []).filter((x) => x.status === "active");
+    setAvailableBouquets(items);
+  };
+
   const loadLinePrice = async () => {
     const path = role === "ADMIN" && pricingUserID > 0 ? `/api/admin/line-pricing?user_id=${pricingUserID}` : "/api/admin/line-pricing";
     const resp = await apiGet<{ price: number }>(path);
@@ -202,6 +219,7 @@ export default function LinesPage() {
     } else if (role === "RESELLER") {
       void loadManagedUsers("SUBRESELLER");
     }
+    void loadBouquets();
   }, []);
 
   useEffect(() => {
@@ -315,7 +333,8 @@ export default function LinesPage() {
       owner_reseller_id: newOwnerResellerID,
       username,
       password,
-      max_connections: selectedPackage.maxConnections
+      max_connections: selectedPackage.maxConnections,
+      bouquet_ids: newBouquetIDs
     };
     if (selectedPackage.code === "demo_24h") {
       payload.demo = true;
@@ -596,6 +615,25 @@ export default function LinesPage() {
                     </select>
                   </label>
                 ) : null}
+                <label className="field" style={{ minWidth: 280 }}>
+                  <span>Bouquets / Packages</span>
+                  <select
+                    multiple
+                    value={newBouquetIDs.map(String)}
+                    onChange={(e) => {
+                      const ids = Array.from(e.target.selectedOptions)
+                        .map((opt) => Number(opt.value))
+                        .filter((v) => Number.isFinite(v) && v > 0);
+                      setNewBouquetIDs(ids);
+                    }}
+                  >
+                    {availableBouquets.map((bq) => (
+                      <option key={`line-create-bq-${bq.id}`} value={bq.id}>
+                        {`${bq.name} (#${bq.id})`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <button className="btn btn-primary" type="submit" disabled={busy}>Create</button>
               </form>
             </section>

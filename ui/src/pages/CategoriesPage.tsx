@@ -9,7 +9,7 @@ type CategoryStatus = "active" | "disabled";
 type Category = {
   id: number;
   name: string;
-  slug: string;
+  url_name: string;
   type: CategoryType;
   parent_id?: number | null;
   sort_order: number;
@@ -20,7 +20,7 @@ type Category = {
 
 type CategoryDraft = {
   name: string;
-  slug: string;
+  url_name: string;
   type: CategoryType;
   parent_id: number | "";
   sort_order: number;
@@ -29,7 +29,7 @@ type CategoryDraft = {
 
 const emptyDraft: CategoryDraft = {
   name: "",
-  slug: "",
+  url_name: "",
   type: "live",
   parent_id: "",
   sort_order: 0,
@@ -100,7 +100,7 @@ export default function CategoriesPage() {
     setEditingId(item.id);
     setDraft({
       name: item.name,
-      slug: item.slug,
+      url_name: item.url_name,
       type: item.type,
       parent_id: item.parent_id ?? "",
       sort_order: item.sort_order,
@@ -164,8 +164,8 @@ export default function CategoriesPage() {
               <input value={draft.name} onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))} />
             </label>
             <label className="field">
-              <span>Slug</span>
-              <input value={draft.slug} onChange={(e) => setDraft((d) => ({ ...d, slug: e.target.value }))} />
+              <span>URL Name</span>
+              <input value={draft.url_name} onChange={(e) => setDraft((d) => ({ ...d, url_name: e.target.value }))} placeholder="romania-sports" />
             </label>
           </div>
           <div className="inline-form">

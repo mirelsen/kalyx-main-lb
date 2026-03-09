@@ -5791,6 +5791,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			Test24h         bool       `json:"test_24h"`
 			Demo            bool       `json:"demo"`
 			PackageCode     string     `json:"package_code"`
+			BouquetIDs      []int64    `json:"bouquet_ids"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -5866,6 +5867,17 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		if req.Demo {
 			lineStatus = "DEMO"
 		}
+		cleanBouquetIDs := uniquePositiveInt64(req.BouquetIDs)
+		if len(cleanBouquetIDs) > 0 {
+			for _, bouquetID := range cleanBouquetIDs {
+				bouquet, err := s.repo.GetBouquetByID(r.Context(), bouquetID)
+				if err != nil || !canAccessBouquet(user, bouquet) {
+					http.Error(w, "invalid or forbidden bouquet in bouquet_ids", http.StatusBadRequest)
+					return
+				}
+			}
+		}
+
 		line, playlistKey, err := s.repo.CreateLine(r.Context(), storage.CreateLineInput{
 			OwnerResellerID: ownerID,
 			Username:        strings.TrimSpace(req.Username),
@@ -5876,6 +5888,10 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		}, s.cfg.EncKey)
 		if err != nil {
 			http.Error(w, "failed to create line", http.StatusInternalServerError)
+			return
+		}
+		if err := s.repo.ReplaceLineBouquets(r.Context(), line.ID, cleanBouquetIDs); err != nil {
+			http.Error(w, "failed to assign bouquets", http.StatusInternalServerError)
 			return
 		}
 		clientUserID, clientErr := s.repo.CreateClientUser(r.Context(), ownerID, strings.TrimSpace(req.Username), req.Password)
@@ -6324,7 +6340,7 @@ func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
 		}
 		var req struct {
 			Name      string `json:"name"`
-			Slug      string `json:"slug"`
+			URLName   string `json:"url_name"`
 			Type      string `json:"type"`
 			ParentID  *int64 `json:"parent_id"`
 			SortOrder int    `json:"sort_order"`
@@ -6334,7 +6350,7 @@ func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		item, err := normalizeCategoryPayload(req.Name, req.Slug, req.Type, req.ParentID, req.SortOrder, req.Status)
+		item, err := normalizeCategoryPayload(req.Name, req.URLName, req.Type, req.ParentID, req.SortOrder, req.Status)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -6374,7 +6390,7 @@ func (s *Server) handleCategoryByID(w http.ResponseWriter, r *http.Request) {
 		}
 		var req struct {
 			Name      *string `json:"name"`
-			Slug      *string `json:"slug"`
+			URLName   *string `json:"url_name"`
 			Type      *string `json:"type"`
 			ParentID  *int64  `json:"parent_id"`
 			SortOrder *int    `json:"sort_order"`
@@ -6385,7 +6401,7 @@ func (s *Server) handleCategoryByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name := existing.Name
-		slug := existing.Slug
+		urlName := existing.URLName
 		categoryType := existing.Type
 		parentID := existing.ParentID
 		sortOrder := existing.SortOrder
@@ -6393,8 +6409,8 @@ func (s *Server) handleCategoryByID(w http.ResponseWriter, r *http.Request) {
 		if req.Name != nil {
 			name = *req.Name
 		}
-		if req.Slug != nil {
-			slug = *req.Slug
+		if req.URLName != nil {
+			urlName = *req.URLName
 		}
 		if req.Type != nil {
 			categoryType = *req.Type
@@ -6413,7 +6429,7 @@ func (s *Server) handleCategoryByID(w http.ResponseWriter, r *http.Request) {
 		if req.Status != nil {
 			status = *req.Status
 		}
-		item, normErr := normalizeCategoryPayload(name, slug, categoryType, parentID, sortOrder, status)
+		item, normErr := normalizeCategoryPayload(name, urlName, categoryType, parentID, sortOrder, status)
 		if normErr != nil {
 			http.Error(w, normErr.Error(), http.StatusBadRequest)
 			return
@@ -6503,7 +6519,7 @@ func (s *Server) handleBouquets(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var req struct {
 			Name        string `json:"name"`
-			Slug        string `json:"slug"`
+			URLName     string `json:"url_name"`
 			Description string `json:"description"`
 			Status      string `json:"status"`
 			OwnerType   string `json:"owner_type"`
@@ -6513,7 +6529,7 @@ func (s *Server) handleBouquets(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		item, err := normalizeBouquetPayload(req.Name, req.Slug, req.Description, req.Status, req.OwnerType, req.OwnerID)
+		item, err := normalizeBouquetPayload(req.Name, req.URLName, req.Description, req.Status, req.OwnerType, req.OwnerID)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -6583,7 +6599,7 @@ func (s *Server) handleBouquetByID(w http.ResponseWriter, r *http.Request) {
 		}
 		var req struct {
 			Name        *string `json:"name"`
-			Slug        *string `json:"slug"`
+			URLName     *string `json:"url_name"`
 			Description *string `json:"description"`
 			Status      *string `json:"status"`
 			OwnerType   *string `json:"owner_type"`
@@ -6594,7 +6610,7 @@ func (s *Server) handleBouquetByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name := item.Name
-		slug := item.Slug
+		urlName := item.URLName
 		description := item.Description
 		status := item.Status
 		ownerType := item.OwnerType
@@ -6602,8 +6618,8 @@ func (s *Server) handleBouquetByID(w http.ResponseWriter, r *http.Request) {
 		if req.Name != nil {
 			name = *req.Name
 		}
-		if req.Slug != nil {
-			slug = *req.Slug
+		if req.URLName != nil {
+			urlName = *req.URLName
 		}
 		if req.Description != nil {
 			description = *req.Description
@@ -6622,7 +6638,7 @@ func (s *Server) handleBouquetByID(w http.ResponseWriter, r *http.Request) {
 				ownerID = &v
 			}
 		}
-		normalized, normErr := normalizeBouquetPayload(name, slug, description, status, ownerType, ownerID)
+		normalized, normErr := normalizeBouquetPayload(name, urlName, description, status, ownerType, ownerID)
 		if normErr != nil {
 			http.Error(w, normErr.Error(), http.StatusBadRequest)
 			return
@@ -6782,7 +6798,7 @@ func canModifyBouquet(user RequestUser, bouquet storage.Bouquet) bool {
 	return *bouquet.OwnerID == user.ID
 }
 
-func normalizeCategoryPayload(name, slug, categoryType string, parentID *int64, sortOrder int, status string) (storage.Category, error) {
+func normalizeCategoryPayload(name, urlName, categoryType string, parentID *int64, sortOrder int, status string) (storage.Category, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return storage.Category{}, fmt.Errorf("name is required")
@@ -6791,12 +6807,12 @@ func normalizeCategoryPayload(name, slug, categoryType string, parentID *int64, 
 	if normalizedType == "" {
 		return storage.Category{}, fmt.Errorf("invalid type")
 	}
-	normalizedSlug := normalizeSlug(slug)
-	if normalizedSlug == "" {
-		normalizedSlug = normalizeSlug(name)
+	normalizedURLName := normalizeSlug(urlName)
+	if normalizedURLName == "" {
+		normalizedURLName = normalizeSlug(name)
 	}
-	if normalizedSlug == "" {
-		return storage.Category{}, fmt.Errorf("invalid slug")
+	if normalizedURLName == "" {
+		return storage.Category{}, fmt.Errorf("invalid url_name")
 	}
 	normalizedStatus := normalizeEntityStatus(status)
 	if normalizedStatus == "" {
@@ -6807,7 +6823,7 @@ func normalizeCategoryPayload(name, slug, categoryType string, parentID *int64, 
 	}
 	return storage.Category{
 		Name:      name,
-		Slug:      normalizedSlug,
+		URLName:   normalizedURLName,
 		Type:      normalizedType,
 		ParentID:  parentID,
 		SortOrder: sortOrder,
@@ -6815,17 +6831,17 @@ func normalizeCategoryPayload(name, slug, categoryType string, parentID *int64, 
 	}, nil
 }
 
-func normalizeBouquetPayload(name, slug, description, status, ownerType string, ownerID *int64) (storage.Bouquet, error) {
+func normalizeBouquetPayload(name, urlName, description, status, ownerType string, ownerID *int64) (storage.Bouquet, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return storage.Bouquet{}, fmt.Errorf("name is required")
 	}
-	normalizedSlug := normalizeSlug(slug)
-	if normalizedSlug == "" {
-		normalizedSlug = normalizeSlug(name)
+	normalizedURLName := normalizeSlug(urlName)
+	if normalizedURLName == "" {
+		normalizedURLName = normalizeSlug(name)
 	}
-	if normalizedSlug == "" {
-		return storage.Bouquet{}, fmt.Errorf("invalid slug")
+	if normalizedURLName == "" {
+		return storage.Bouquet{}, fmt.Errorf("invalid url_name")
 	}
 	normalizedStatus := normalizeEntityStatus(status)
 	if normalizedStatus == "" {
@@ -6846,7 +6862,7 @@ func normalizeBouquetPayload(name, slug, description, status, ownerType string, 
 	}
 	return storage.Bouquet{
 		Name:        name,
-		Slug:        normalizedSlug,
+		URLName:     normalizedURLName,
 		Description: strings.TrimSpace(description),
 		Status:      normalizedStatus,
 		OwnerType:   normalizedOwnerType,

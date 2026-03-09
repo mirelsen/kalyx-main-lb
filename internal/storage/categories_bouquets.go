@@ -11,7 +11,7 @@ import (
 type Category struct {
 	ID        int64     `json:"id"`
 	Name      string    `json:"name"`
-	Slug      string    `json:"slug"`
+	URLName   string    `json:"url_name"`
 	Type      string    `json:"type"`
 	ParentID  *int64    `json:"parent_id,omitempty"`
 	SortOrder int       `json:"sort_order"`
@@ -23,7 +23,7 @@ type Category struct {
 type Bouquet struct {
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
-	Slug        string    `json:"slug"`
+	URLName     string    `json:"url_name"`
 	Description string    `json:"description"`
 	Status      string    `json:"status"`
 	OwnerType   string    `json:"owner_type"`
@@ -41,7 +41,7 @@ type BouquetItem struct {
 
 func (r *Repository) ListCategories(ctx context.Context, categoryType string, includeDisabled bool) ([]Category, error) {
 	query := `
-SELECT id, name, slug, type, parent_id, sort_order, status, created_at, updated_at
+SELECT id, name, url_name, type, parent_id, sort_order, status, created_at, updated_at
 FROM categories
 WHERE 1=1
 `
@@ -64,7 +64,7 @@ WHERE 1=1
 	for rows.Next() {
 		var item Category
 		var parentID sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.Name, &item.Slug, &item.Type, &parentID, &item.SortOrder, &item.Status, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.URLName, &item.Type, &parentID, &item.SortOrder, &item.Status, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if parentID.Valid {
@@ -83,11 +83,11 @@ func (r *Repository) CreateCategory(ctx context.Context, item Category) (Categor
 		parentID = sql.NullInt64{Int64: *item.ParentID, Valid: true}
 	}
 	if err := r.db.QueryRowContext(ctx, `
-INSERT INTO categories (name, slug, type, parent_id, sort_order, status, created_at, updated_at)
+INSERT INTO categories (name, url_name, type, parent_id, sort_order, status, created_at, updated_at)
 VALUES ($1,$2,$3,$4,$5,$6,NOW(),NOW())
-RETURNING id, name, slug, type, parent_id, sort_order, status, created_at, updated_at
-`, item.Name, item.Slug, item.Type, parentID, item.SortOrder, item.Status).Scan(
-		&out.ID, &out.Name, &out.Slug, &out.Type, &parentID, &out.SortOrder, &out.Status, &out.CreatedAt, &out.UpdatedAt,
+RETURNING id, name, url_name, type, parent_id, sort_order, status, created_at, updated_at
+`, item.Name, item.URLName, item.Type, parentID, item.SortOrder, item.Status).Scan(
+		&out.ID, &out.Name, &out.URLName, &out.Type, &parentID, &out.SortOrder, &out.Status, &out.CreatedAt, &out.UpdatedAt,
 	); err != nil {
 		return Category{}, err
 	}
@@ -102,10 +102,10 @@ func (r *Repository) GetCategoryByID(ctx context.Context, id int64) (Category, e
 	var out Category
 	var parentID sql.NullInt64
 	err := r.db.QueryRowContext(ctx, `
-SELECT id, name, slug, type, parent_id, sort_order, status, created_at, updated_at
+SELECT id, name, url_name, type, parent_id, sort_order, status, created_at, updated_at
 FROM categories
 WHERE id = $1
-`, id).Scan(&out.ID, &out.Name, &out.Slug, &out.Type, &parentID, &out.SortOrder, &out.Status, &out.CreatedAt, &out.UpdatedAt)
+`, id).Scan(&out.ID, &out.Name, &out.URLName, &out.Type, &parentID, &out.SortOrder, &out.Status, &out.CreatedAt, &out.UpdatedAt)
 	if err != nil {
 		return Category{}, err
 	}
@@ -124,14 +124,14 @@ func (r *Repository) UpdateCategory(ctx context.Context, item Category) error {
 	_, err := r.db.ExecContext(ctx, `
 UPDATE categories
 SET name = $2,
-    slug = $3,
+    url_name = $3,
     type = $4,
     parent_id = $5,
     sort_order = $6,
     status = $7,
     updated_at = NOW()
 WHERE id = $1
-`, item.ID, item.Name, item.Slug, item.Type, parentID, item.SortOrder, item.Status)
+`, item.ID, item.Name, item.URLName, item.Type, parentID, item.SortOrder, item.Status)
 	return err
 }
 
@@ -160,7 +160,7 @@ WHERE id = $1
 
 func (r *Repository) ListBouquets(ctx context.Context, includeDisabled bool, ownerUserID int64, includeOwned bool) ([]Bouquet, error) {
 	query := `
-SELECT id, name, slug, description, status, owner_type, owner_id, created_at, updated_at
+SELECT id, name, url_name, description, status, owner_type, owner_id, created_at, updated_at
 FROM bouquets
 WHERE 1=1
 `
@@ -185,7 +185,7 @@ WHERE 1=1
 	for rows.Next() {
 		var item Bouquet
 		var ownerID sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.Name, &item.Slug, &item.Description, &item.Status, &item.OwnerType, &ownerID, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.URLName, &item.Description, &item.Status, &item.OwnerType, &ownerID, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if ownerID.Valid {
@@ -204,11 +204,11 @@ func (r *Repository) CreateBouquet(ctx context.Context, item Bouquet) (Bouquet, 
 		ownerID = sql.NullInt64{Int64: *item.OwnerID, Valid: true}
 	}
 	err := r.db.QueryRowContext(ctx, `
-INSERT INTO bouquets (name, slug, description, status, owner_type, owner_id, created_at, updated_at)
+INSERT INTO bouquets (name, url_name, description, status, owner_type, owner_id, created_at, updated_at)
 VALUES ($1,$2,$3,$4,$5,$6,NOW(),NOW())
-RETURNING id, name, slug, description, status, owner_type, owner_id, created_at, updated_at
-`, item.Name, item.Slug, item.Description, item.Status, item.OwnerType, ownerID).Scan(
-		&out.ID, &out.Name, &out.Slug, &out.Description, &out.Status, &out.OwnerType, &ownerID, &out.CreatedAt, &out.UpdatedAt,
+RETURNING id, name, url_name, description, status, owner_type, owner_id, created_at, updated_at
+`, item.Name, item.URLName, item.Description, item.Status, item.OwnerType, ownerID).Scan(
+		&out.ID, &out.Name, &out.URLName, &out.Description, &out.Status, &out.OwnerType, &ownerID, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		return Bouquet{}, err
@@ -224,10 +224,10 @@ func (r *Repository) GetBouquetByID(ctx context.Context, id int64) (Bouquet, err
 	var out Bouquet
 	var ownerID sql.NullInt64
 	err := r.db.QueryRowContext(ctx, `
-SELECT id, name, slug, description, status, owner_type, owner_id, created_at, updated_at
+SELECT id, name, url_name, description, status, owner_type, owner_id, created_at, updated_at
 FROM bouquets
 WHERE id = $1
-`, id).Scan(&out.ID, &out.Name, &out.Slug, &out.Description, &out.Status, &out.OwnerType, &ownerID, &out.CreatedAt, &out.UpdatedAt)
+`, id).Scan(&out.ID, &out.Name, &out.URLName, &out.Description, &out.Status, &out.OwnerType, &ownerID, &out.CreatedAt, &out.UpdatedAt)
 	if err != nil {
 		return Bouquet{}, err
 	}
@@ -246,14 +246,14 @@ func (r *Repository) UpdateBouquet(ctx context.Context, item Bouquet) error {
 	_, err := r.db.ExecContext(ctx, `
 UPDATE bouquets
 SET name = $2,
-    slug = $3,
+    url_name = $3,
     description = $4,
     status = $5,
     owner_type = $6,
     owner_id = $7,
     updated_at = NOW()
 WHERE id = $1
-`, item.ID, item.Name, item.Slug, item.Description, item.Status, item.OwnerType, ownerID)
+`, item.ID, item.Name, item.URLName, item.Description, item.Status, item.OwnerType, ownerID)
 	return err
 }
 
