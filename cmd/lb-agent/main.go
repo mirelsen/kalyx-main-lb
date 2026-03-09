@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -244,17 +245,21 @@ func main() {
 	defer cleanupTicker.Stop()
 
 	// Send first heartbeat immediately for fast ONLINE detection.
-	if err := sendHeartbeat(httpClient, cfg, authz); err != nil {
+	if desired, err := sendHeartbeat(httpClient, cfg, authz); err != nil {
 		log.Printf("lb-agent initial heartbeat failed: %v", err)
+	} else {
+		streams.ReconcileDesired(desired)
 	}
 
 	for {
 		select {
 		case <-heartbeatTicker.C:
-			if err := sendHeartbeat(httpClient, cfg, authz); err != nil {
+			desired, err := sendHeartbeat(httpClient, cfg, authz)
+			if err != nil {
 				log.Printf("lb-agent heartbeat failed: %v", err)
 				continue
 			}
+			streams.ReconcileDesired(desired)
 			log.Printf("lb-agent heartbeat sent")
 		case <-cleanupTicker.C:
 			streams.Cleanup()
@@ -319,12 +324,12 @@ func extractJWTFromURI(uri string) string {
 	return token
 }
 
-func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer) error {
+func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer) ([]string, error) {
 	if strings.TrimSpace(cfg.MainHeartbeatURL) == "" {
-		return fmt.Errorf("missing MAIN_HEARTBEAT_URL")
+		return nil, fmt.Errorf("missing MAIN_HEARTBEAT_URL")
 	}
 	if strings.TrimSpace(cfg.InternalAPIToken) == "" {
-		return fmt.Errorf("missing INTERNAL_API_TOKEN")
+		return nil, fmt.Errorf("missing INTERNAL_API_TOKEN")
 	}
 
 	activeSessions := 0
@@ -393,12 +398,12 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	req, err := http.NewRequest(http.MethodPost, cfg.MainHeartbeatURL, bytes.NewBuffer(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.InternalAPIToken)
 	req.Header.Set("Content-Type", "application/json")
@@ -406,13 +411,19 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("unexpected status %d", resp.StatusCode)
+		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
-	return nil
+	var out struct {
+		DesiredAutoStartStreamIDs []string `json:"desired_autostart_stream_ids"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil && err != io.EOF {
+		return nil, err
+	}
+	return out.DesiredAutoStartStreamIDs, nil
 }
 
 func readNetworkRatesMbps() (inMbps float64, outMbps float64) {
@@ -557,6 +568,7 @@ type streamProc struct {
 	cancel   context.CancelFunc
 	cmd      *exec.Cmd
 	outDir   string
+	auto     bool
 }
 
 func newStreamManager(cfg config.Config) *streamManager {
@@ -584,8 +596,44 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 		proc = started
 		m.streams[streamID] = proc
 	}
+	proc.auto = false
 	proc.lastSeen = time.Now()
 	return nil
+}
+
+func (m *streamManager) ReconcileDesired(desired []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	desiredSet := map[string]bool{}
+	for _, id := range desired {
+		key := strings.TrimSpace(id)
+		if key == "" {
+			continue
+		}
+		desiredSet[key] = true
+		proc, exists := m.streams[key]
+		if exists {
+			proc.auto = true
+			continue
+		}
+		started, err := m.startFFmpegProcess(key, jwt.MapClaims{})
+		if err != nil {
+			log.Printf("autostart failed stream_id=%s err=%v", key, err)
+			continue
+		}
+		started.auto = true
+		m.streams[key] = started
+	}
+	for streamID, proc := range m.streams {
+		if !proc.auto {
+			continue
+		}
+		if desiredSet[streamID] {
+			continue
+		}
+		m.stopFFmpegProcess(streamID, proc, "autostart_removed")
+		delete(m.streams, streamID)
+	}
 }
 
 func (m *streamManager) Cleanup() {
@@ -593,6 +641,9 @@ func (m *streamManager) Cleanup() {
 	defer m.mu.Unlock()
 	now := time.Now()
 	for streamID, proc := range m.streams {
+		if proc.auto {
+			continue
+		}
 		if now.Sub(proc.lastSeen) > m.idleTimeout {
 			m.stopFFmpegProcess(streamID, proc, "idle_timeout")
 			delete(m.streams, streamID)

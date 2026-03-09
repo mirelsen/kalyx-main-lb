@@ -482,7 +482,18 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to save heartbeat", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	desiredIDs, desiredErr := s.repo.ListAutoStartStreamIDsByLBName(r.Context(), strings.TrimSpace(req.Name))
+	if desiredErr != nil {
+		log.Printf("warning: failed to list autostart streams for lb=%s err=%v", strings.TrimSpace(req.Name), desiredErr)
+	}
+	desired := make([]string, 0, len(desiredIDs))
+	for _, id := range desiredIDs {
+		desired = append(desired, strconv.FormatInt(id, 10))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":                       "ok",
+		"desired_autostart_stream_ids": desired,
+	})
 }
 
 func (s *Server) handleInternalIPPoolRotate(w http.ResponseWriter, r *http.Request) {
