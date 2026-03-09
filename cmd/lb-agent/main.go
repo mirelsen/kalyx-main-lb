@@ -751,9 +751,6 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		"-loglevel", "error",
 		"-reconnect", "1",
 		"-reconnect_streamed", "1",
-		"-reconnect_at_eof", "1",
-		"-reconnect_on_network_error", "1",
-		"-reconnect_on_http_error", "4xx,5xx",
 		"-reconnect_delay_max", "5",
 		"-rw_timeout", "15000000",
 		"-probesize", "5000000",
@@ -802,7 +799,8 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		"-segment_list", listFile,
 		segmentPattern,
 	)
-	cmd := exec.CommandContext(ctx, m.cfg.FFMPEGBin, args...)
+	ffmpegBin := resolveFFMPEGBin(m.cfg.FFMPEGBin)
+	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		cancel()
@@ -855,6 +853,31 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		cmd:      cmd,
 		outDir:   outDir,
 	}, nil
+}
+
+func resolveFFMPEGBin(configured string) string {
+	candidates := []string{
+		strings.TrimSpace(configured),
+		"/opt/kalyx/bin/ffmpeg",
+		"/kalyx/bin/ffmpeg",
+		"ffmpeg",
+	}
+	for _, candidate := range candidates {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		if !strings.Contains(candidate, "/") {
+			return candidate
+		}
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if info.Mode()&0o111 != 0 {
+			return candidate
+		}
+	}
+	return "ffmpeg"
 }
 
 func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, reason string) {
