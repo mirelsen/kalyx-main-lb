@@ -78,6 +78,14 @@ type StreamRuntime struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
+type StreamRuntimeInput struct {
+	NodeID          int64
+	CurrentSourceID *int64
+	IsRunning       bool
+	LastError       string
+	LastSeenAt      *time.Time
+}
+
 type StreamListItem struct {
 	Stream
 	SourceCount     int        `json:"source_count"`
@@ -413,6 +421,49 @@ ORDER BY sr.updated_at DESC, sr.id DESC
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (r *Repository) ReplaceStreamRuntime(ctx context.Context, streamID int64, rows []StreamRuntimeInput) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM stream_runtime WHERE stream_id = $1`, streamID); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.NodeID <= 0 {
+			continue
+		}
+		var (
+			lastStart any
+			lastStop  any
+			lastSeen  any
+		)
+		if row.IsRunning {
+			lastStart = time.Now().UTC()
+			if row.LastSeenAt != nil {
+				lastSeen = row.LastSeenAt.UTC()
+			} else {
+				lastSeen = time.Now().UTC()
+			}
+		} else {
+			lastStop = time.Now().UTC()
+			if row.LastSeenAt != nil {
+				lastSeen = row.LastSeenAt.UTC()
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO stream_runtime (
+    stream_id, node_id, current_source_id, is_running, last_start_at, last_stop_at, last_error, last_seen_at, viewer_count, updated_at
+)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,NOW())
+`, streamID, row.NodeID, row.CurrentSourceID, row.IsRunning, lastStart, lastStop, strings.TrimSpace(row.LastError), lastSeen); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) EnsureDefaultStreamSettings(ctx context.Context, streamID int64) error {

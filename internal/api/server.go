@@ -5818,6 +5818,10 @@ func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if _, err := s.reconcileStreamRuntime(r.Context(), created.ID, false); err != nil {
+			http.Error(w, "failed to initialize stream runtime", http.StatusInternalServerError)
+			return
+		}
 		writeJSON(w, http.StatusCreated, map[string]any{"stream": created})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -5830,7 +5834,36 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	streamID, err := extractID(strings.TrimSpace(r.URL.Path), "/api/streams/")
+	path := strings.TrimSpace(r.URL.Path)
+	if strings.HasSuffix(path, "/restart") {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !isAdmin(user) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		idRaw := strings.TrimSuffix(path, "/restart")
+		streamID, err := extractID(idRaw, "/api/streams/")
+		if err != nil {
+			http.Error(w, "invalid stream id", http.StatusBadRequest)
+			return
+		}
+		decision, err := s.reconcileStreamRuntime(r.Context(), streamID, true)
+		if err != nil {
+			http.Error(w, "failed to restart stream", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":    "ok",
+			"stream_id": streamID,
+			"running":   decision.Running,
+			"reason":    decision.Reason,
+		})
+		return
+	}
+	streamID, err := extractID(path, "/api/streams/")
 	if err != nil {
 		http.Error(w, "invalid stream id", http.StatusBadRequest)
 		return
@@ -5961,6 +5994,10 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "failed to update stream nodes", http.StatusInternalServerError)
 				return
 			}
+		}
+		if _, err := s.reconcileStreamRuntime(r.Context(), streamID, false); err != nil {
+			http.Error(w, "failed to refresh stream runtime", http.StatusInternalServerError)
+			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	case http.MethodDelete:
@@ -6818,6 +6855,100 @@ func normalizeBouquetPayload(name, urlName, contentType, description, status str
 		Description: strings.TrimSpace(description),
 		Status:      normalizedStatus,
 	}, nil
+}
+
+type streamRuntimeDecision struct {
+	Running bool
+	Reason  string
+}
+
+func (s *Server) reconcileStreamRuntime(ctx context.Context, streamID int64, forceRestart bool) (streamRuntimeDecision, error) {
+	item, err := s.repo.GetStreamByID(ctx, streamID)
+	if err != nil {
+		return streamRuntimeDecision{}, err
+	}
+	settings, err := s.repo.GetStreamSettings(ctx, streamID)
+	if err != nil {
+		if err := s.repo.EnsureDefaultStreamSettings(ctx, streamID); err != nil {
+			return streamRuntimeDecision{}, err
+		}
+		settings, err = s.repo.GetStreamSettings(ctx, streamID)
+		if err != nil {
+			return streamRuntimeDecision{}, err
+		}
+	}
+	sources, err := s.repo.ListStreamSources(ctx, streamID)
+	if err != nil {
+		return streamRuntimeDecision{}, err
+	}
+	nodes, err := s.repo.ListStreamNodes(ctx, streamID)
+	if err != nil {
+		return streamRuntimeDecision{}, err
+	}
+
+	var activeSourceID *int64
+	for _, src := range sources {
+		if !src.IsActive || strings.TrimSpace(src.SourceURL) == "" {
+			continue
+		}
+		v := src.ID
+		activeSourceID = &v
+		break
+	}
+	hasEnabledNode := false
+	for _, node := range nodes {
+		if node.IsEnabled {
+			hasEnabledNode = true
+			break
+		}
+	}
+
+	running := false
+	reason := ""
+	if strings.EqualFold(strings.TrimSpace(item.Status), "disabled") {
+		reason = "stream disabled"
+	} else if settings.OnDemand {
+		reason = "on_demand enabled"
+	} else if activeSourceID == nil {
+		reason = "no active sources"
+	} else if !hasEnabledNode {
+		reason = "no enabled nodes"
+	} else {
+		running = true
+		if forceRestart {
+			reason = "restarted"
+		}
+	}
+
+	now := time.Now().UTC()
+	runtimeRows := make([]storage.StreamRuntimeInput, 0, len(nodes))
+	for _, node := range nodes {
+		nodeRunning := running && node.IsEnabled
+		lastError := ""
+		if !nodeRunning {
+			if !node.IsEnabled {
+				lastError = "node disabled"
+			} else {
+				lastError = reason
+			}
+		}
+		var seenAt *time.Time
+		if nodeRunning {
+			t := now
+			seenAt = &t
+		}
+		runtimeRows = append(runtimeRows, storage.StreamRuntimeInput{
+			NodeID:          node.NodeID,
+			CurrentSourceID: activeSourceID,
+			IsRunning:       nodeRunning,
+			LastError:       lastError,
+			LastSeenAt:      seenAt,
+		})
+	}
+	if err := s.repo.ReplaceStreamRuntime(ctx, streamID, runtimeRows); err != nil {
+		return streamRuntimeDecision{}, err
+	}
+	return streamRuntimeDecision{Running: running, Reason: reason}, nil
 }
 
 func normalizeStreamPayload(name, streamType string, bouquetID int64, status, logoURL, epgID, notes string) (storage.Stream, error) {

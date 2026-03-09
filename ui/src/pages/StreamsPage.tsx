@@ -204,13 +204,13 @@ export default function StreamsPage() {
     }
   };
 
-  const saveStream = async () => {
+  const saveStream = async (): Promise<number | null> => {
     try {
       setLoading(true);
       setError("");
       if (!bouquetID) {
         await showInfoDialog("Select a bouquet before saving.", "Validation");
-        return;
+        return null;
       }
       const payload = {
         name,
@@ -224,19 +224,50 @@ export default function StreamsPage() {
         settings,
         nodes: streamNodes
       };
+      let streamID = selectedStreamID;
       if (selectedStreamID) {
         await apiPatch(`/api/streams/${selectedStreamID}`, payload);
       } else {
-        await apiPost("/api/streams", payload);
+        const created = await apiPost<{ stream: { id: number } }>("/api/streams", payload);
+        streamID = created?.stream?.id ?? null;
       }
       await load();
-      if (selectedStreamID) {
-        await openStream(selectedStreamID);
+      if (streamID) {
+        await openStream(streamID);
       } else {
         resetEditor();
       }
+      return streamID ?? null;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save stream");
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const restartStream = async () => {
+    let streamID = selectedStreamID;
+    if (!streamID) {
+      streamID = await saveStream();
+      if (!streamID) return;
+    } else {
+      streamID = await saveStream();
+      if (!streamID) return;
+    }
+    try {
+      setLoading(true);
+      setError("");
+      const resp = await apiPost<{ running: boolean; reason?: string }>(`/api/streams/${streamID}/restart`, {});
+      await load();
+      await openStream(streamID);
+      if (resp.running) {
+        await showInfoDialog("Stream restarted and is ONLINE.", "Restart Stream");
+      } else {
+        await showInfoDialog(`Stream is OFFLINE: ${resp.reason || "check sources/nodes/settings"}.`, "Restart Stream");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to restart stream");
     } finally {
       setLoading(false);
     }
@@ -338,7 +369,11 @@ export default function StreamsPage() {
                     <td>{row.bouquet_name}</td>
                     <td>{row.status}</td>
                     <td>{row.source_count}</td>
-                    <td>{row.running ? "ONLINE" : "OFFLINE"}</td>
+                    <td>
+                      <span style={{ color: row.running ? "#22c55e" : "#ef4444", fontWeight: 700 }}>
+                        {row.running ? "ONLINE" : "OFFLINE"}
+                      </span>
+                    </td>
                     <td>{row.runtime_viewer_count}</td>
                     <td>
                       <div className="actions">
@@ -380,6 +415,9 @@ export default function StreamsPage() {
         </button>
         <button className="btn btn-primary" type="button" onClick={() => void saveStream()} disabled={loading}>
           Save stream
+        </button>
+        <button className="btn btn-secondary" type="button" onClick={() => void restartStream()} disabled={loading}>
+          Restart stream
         </button>
       </FilterBar>
 
