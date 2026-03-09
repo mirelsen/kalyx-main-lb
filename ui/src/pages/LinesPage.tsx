@@ -557,19 +557,17 @@ export default function LinesPage() {
   const onDownloadM3U = async (line: Line) => {
     try {
       const keyResp = await apiGet<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key`);
-      const response = await fetch(keyResp.playlist_url, { method: "GET" });
-      if (!response.ok) {
-        throw new Error(await response.text());
+      if (!keyResp.playlist_url) {
+        throw new Error("Playlist URL is missing");
       }
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
-      a.href = url;
+      a.href = keyResp.playlist_url;
       a.download = `${line.username}.m3u`;
+      a.target = "_blank";
+      a.rel = "noopener";
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
     } catch (err) {
       await showInfoDialog(err instanceof Error ? err.message : "Failed to download M3U");
     }
