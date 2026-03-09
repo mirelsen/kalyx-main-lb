@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -802,14 +803,46 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		segmentPattern,
 	)
 	cmd := exec.CommandContext(ctx, m.cfg.FFMPEGBin, args...)
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return nil, err
 	}
+	var stderrTailMu sync.Mutex
+	stderrTail := make([]string, 0, 24)
+	go func(stream string, r io.Reader) {
+		scanner := bufio.NewScanner(r)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			stderrTailMu.Lock()
+			if len(stderrTail) >= 24 {
+				stderrTail = stderrTail[1:]
+			}
+			stderrTail = append(stderrTail, line)
+			stderrTailMu.Unlock()
+		}
+		if scanErr := scanner.Err(); scanErr != nil {
+			log.Printf("ffmpeg stderr scan failed stream_id=%s err=%v", stream, scanErr)
+		}
+	}(streamID, stderrPipe)
 	log.Printf("stream start stream_id=%s pid=%d", streamID, cmd.Process.Pid)
 	go func(localCmd *exec.Cmd, localStreamID string) {
 		if err := localCmd.Wait(); err != nil {
-			log.Printf("stream process exited stream_id=%s err=%v", localStreamID, err)
+			stderrTailMu.Lock()
+			tail := strings.Join(stderrTail, " | ")
+			stderrTailMu.Unlock()
+			if strings.TrimSpace(tail) != "" {
+				log.Printf("stream process exited stream_id=%s err=%v ffmpeg_stderr=%s", localStreamID, err, tail)
+			} else {
+				log.Printf("stream process exited stream_id=%s err=%v", localStreamID, err)
+			}
 			return
 		}
 		log.Printf("stream process exited stream_id=%s", localStreamID)
