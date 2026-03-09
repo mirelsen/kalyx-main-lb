@@ -7924,6 +7924,22 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 		}
 	}
 
+	// Fallback for on-demand or fresh streams: use assigned stream nodes.
+	if streamNodes, nodesErr := s.repo.ListStreamNodes(ctx, streamID); nodesErr == nil {
+		for _, sn := range streamNodes {
+			if !sn.IsEnabled || sn.NodeID <= 0 {
+				continue
+			}
+			node, nodeErr := s.repo.GetLBNodeByID(ctx, sn.NodeID)
+			if nodeErr != nil {
+				continue
+			}
+			if out, ok := resolveFromNode(node); ok {
+				return out, nil
+			}
+		}
+	}
+
 	if nodes, err := s.repo.ListLBNodes(ctx); err == nil && strings.TrimSpace(fallbackLBID) != "" {
 		for _, node := range nodes {
 			if strings.EqualFold(strings.TrimSpace(node.Name), strings.TrimSpace(fallbackLBID)) {
