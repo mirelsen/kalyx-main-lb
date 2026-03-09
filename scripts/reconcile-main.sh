@@ -226,6 +226,37 @@ server {
     server_name ${domain};
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
+
+    client_max_body_size 10m;
+
+    # Keep HTTP live path available even when SSL mode is enabled.
+    # MAIN may temporarily route http:// when LB reports https unavailable.
+    location /live/ {
+        auth_request /_auth;
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location = /_auth {
+        internal;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_pass http://kalyx-lb-agent:8080/auth;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /metrics {
+        proxy_pass http://kalyx-lb-agent:8080/metrics;
+    }
 }
 
 server {
