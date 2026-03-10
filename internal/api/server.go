@@ -6432,6 +6432,30 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				lines[i].ActiveSessions = 1
 			}
 		}
+		streamNameCache := map[int64]string{}
+		for i := range lines {
+			raw := strings.TrimSpace(lines[i].LastChannel)
+			if raw == "" {
+				continue
+			}
+			streamID, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || streamID <= 0 {
+				continue
+			}
+			name, ok := streamNameCache[streamID]
+			if !ok {
+				stream, streamErr := s.repo.GetStreamByID(r.Context(), streamID)
+				if streamErr != nil {
+					streamNameCache[streamID] = ""
+					continue
+				}
+				name = strings.TrimSpace(stream.Name)
+				streamNameCache[streamID] = name
+			}
+			if name != "" {
+				lines[i].LastChannel = name
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"items": lines,
 			"scope": map[string]any{
