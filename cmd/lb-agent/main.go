@@ -51,6 +51,7 @@ func main() {
 	streams := newStreamManager(cfg)
 	authz := edge.NewPlaybackAuthorizer(cfg.RedisAddr)
 	gatewayPolicy := newGatewayPolicyClient(cfg)
+	lineActivity := newLineActivityClient(cfg)
 	defer authz.Close()
 	var rejectedSessions atomic.Int64
 
@@ -125,6 +126,11 @@ func main() {
 			if err := streams.Touch(streamID, claims); err != nil {
 				http.Error(w, "stream backend unavailable", http.StatusServiceUnavailable)
 				return
+			}
+		}
+		if lineActivity != nil {
+			if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
+				lineActivity.Touch(lineID, streamIDFromClaims(claims), clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
 			}
 		}
 		if cfg.LBID != "" {
@@ -985,6 +991,27 @@ func streamIDFromClaims(claims jwt.MapClaims) string {
 	return strings.TrimSpace(claimStream)
 }
 
+func lineIDFromClaims(claims jwt.MapClaims) (int64, bool) {
+	v, ok := claims["line_id"]
+	if !ok {
+		return 0, false
+	}
+	switch t := v.(type) {
+	case float64:
+		return int64(t), int64(t) > 0
+	case int64:
+		return t, t > 0
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
+		if err != nil || parsed <= 0 {
+			return 0, false
+		}
+		return parsed, true
+	default:
+		return 0, false
+	}
+}
+
 func requestClientIP(r *http.Request) string {
 	if v := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); v != "" {
 		return v
@@ -1049,6 +1076,15 @@ type gatewayPolicyClient struct {
 	denyTTL  time.Duration
 }
 
+type lineActivityClient struct {
+	url       string
+	token     string
+	lbName    string
+	http      *http.Client
+	mu        sync.Mutex
+	lastTouch map[int64]time.Time
+}
+
 type gatewayPolicyCacheEntry struct {
 	Allowed   bool
 	Reason    string
@@ -1080,6 +1116,79 @@ func deriveGatewayPolicyURL(heartbeatURL string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+func deriveLineActivityURL(heartbeatURL string) string {
+	raw := strings.TrimSpace(heartbeatURL)
+	if raw == "" {
+		return ""
+	}
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.Path = "/api/internal/lines/activity"
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func newLineActivityClient(cfg config.Config) *lineActivityClient {
+	url := deriveLineActivityURL(cfg.MainHeartbeatURL)
+	token := strings.TrimSpace(cfg.InternalAPIToken)
+	if url == "" || token == "" {
+		return nil
+	}
+	return &lineActivityClient{
+		url:       url,
+		token:     token,
+		lbName:    strings.TrimSpace(cfg.LBNodeName),
+		http:      &http.Client{Timeout: 900 * time.Millisecond},
+		lastTouch: map[int64]time.Time{},
+	}
+}
+
+func (c *lineActivityClient) Touch(lineID int64, streamID, clientIP, userAgent, servedBy string) {
+	if c == nil || lineID <= 0 {
+		return
+	}
+	if strings.TrimSpace(servedBy) == "" {
+		servedBy = c.lbName
+	}
+	now := time.Now()
+	c.mu.Lock()
+	last := c.lastTouch[lineID]
+	if now.Sub(last) < 8*time.Second {
+		c.mu.Unlock()
+		return
+	}
+	c.lastTouch[lineID] = now
+	c.mu.Unlock()
+
+	go func() {
+		payload := map[string]any{
+			"line_id":    lineID,
+			"stream_id":  strings.TrimSpace(streamID),
+			"client_ip":  strings.TrimSpace(clientIP),
+			"user_agent": strings.TrimSpace(userAgent),
+			"served_by":  strings.TrimSpace(servedBy),
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return
+		}
+		req, err := http.NewRequest(http.MethodPost, c.url, bytes.NewBuffer(body))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return
+		}
+		_ = resp.Body.Close()
+	}()
 }
 
 func (c *gatewayPolicyClient) cacheKey(ip, method, path, userAgent string) string {

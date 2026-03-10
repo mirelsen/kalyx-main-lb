@@ -782,6 +782,28 @@ WHERE id = $1
 	return err
 }
 
+func (r *Repository) MarkLinePlaybackActivity(ctx context.Context, lineID int64, streamID string, clientIP string, userAgent string, servedBy string) error {
+	if lineID <= 0 {
+		return nil
+	}
+	streamID = strings.TrimSpace(streamID)
+	clientIP = strings.TrimSpace(clientIP)
+	userAgent = strings.TrimSpace(userAgent)
+	servedBy = strings.TrimSpace(servedBy)
+	_, err := r.db.ExecContext(ctx, `
+UPDATE lines
+SET
+    last_login_at = NOW(),
+    last_channel = CASE WHEN NULLIF($2, '') IS NULL THEN last_channel ELSE $2 END,
+    last_ip = CASE WHEN NULLIF($3, '') IS NULL THEN last_ip ELSE NULLIF($3, '')::inet END,
+    last_user_agent = CASE WHEN NULLIF($4, '') IS NULL THEN last_user_agent ELSE $4 END,
+    last_served_by = CASE WHEN NULLIF($5, '') IS NULL THEN last_served_by ELSE $5 END,
+    updated_at = NOW()
+WHERE id = $1
+`, lineID, streamID, clientIP, userAgent, servedBy)
+	return err
+}
+
 func (r *Repository) LinkLineClientUser(ctx context.Context, lineID, clientUserID int64) error {
 	if lineID <= 0 || clientUserID <= 0 {
 		return fmt.Errorf("invalid line/client user id")

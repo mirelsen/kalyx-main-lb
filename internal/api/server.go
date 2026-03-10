@@ -138,6 +138,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/p/", s.handleOpaquePlaylist)
 	s.mux.HandleFunc("/live/", s.handleLiveRedirect)
 	s.mux.HandleFunc("/api/internal/nodes/heartbeat", s.handleInternalNodeHeartbeat)
+	s.mux.HandleFunc("/api/internal/lines/activity", s.handleInternalLineActivity)
 	s.mux.HandleFunc("/api/internal/ip-pool/rotate", s.handleInternalIPPoolRotate)
 	s.mux.HandleFunc("/api/internal/dns-pool/rotate", s.handleInternalDNSPoolRotate)
 	s.mux.Handle("/api/auth/me", s.authMiddleware(http.HandlerFunc(s.handleAuthMe)))
@@ -534,6 +535,44 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		"desired_autostart_stream_ids": desired,
 		"desired_autostart_streams":    desiredStreams,
 	})
+}
+
+func (s *Server) handleInternalLineActivity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.validateInternalToken(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		LineID    int64  `json:"line_id"`
+		StreamID  string `json:"stream_id"`
+		ClientIP  string `json:"client_ip"`
+		UserAgent string `json:"user_agent"`
+		ServedBy  string `json:"served_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if req.LineID <= 0 {
+		http.Error(w, "invalid line_id", http.StatusBadRequest)
+		return
+	}
+	if err := s.repo.MarkLinePlaybackActivity(
+		r.Context(),
+		req.LineID,
+		strings.TrimSpace(req.StreamID),
+		strings.TrimSpace(req.ClientIP),
+		strings.TrimSpace(req.UserAgent),
+		strings.TrimSpace(req.ServedBy),
+	); err != nil {
+		http.Error(w, "failed to save line activity", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 func (s *Server) handleInternalIPPoolRotate(w http.ResponseWriter, r *http.Request) {
@@ -6381,6 +6420,16 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				for i := range lines {
 					lines[i].ActiveSessions = perLine[lines[i].ID]
 				}
+			}
+		}
+		now := time.Now().UTC()
+		for i := range lines {
+			if lines[i].ActiveSessions > 0 || lines[i].LastLoginAt == nil {
+				continue
+			}
+			// Fallback for LB-local sessions not visible in MAIN Redis.
+			if now.Sub(lines[i].LastLoginAt.UTC()) <= 45*time.Second {
+				lines[i].ActiveSessions = 1
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
