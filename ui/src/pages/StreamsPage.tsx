@@ -95,6 +95,7 @@ export default function StreamsPage() {
   const [nodes, setNodes] = useState<LBNode[]>([]);
   const [selectedStreamID, setSelectedStreamID] = useState<number | null>(null);
   const [activeTab, setActiveTab] = useState<StreamTab>("overview");
+  const [searchTerm, setSearchTerm] = useState("");
 
   const [name, setName] = useState("");
   const [streamType, setStreamType] = useState<StreamType>("live");
@@ -122,6 +123,23 @@ export default function StreamsPage() {
     }
     return bouquets.filter((b) => b.content_type === "live");
   }, [bouquets, streamType]);
+
+  const filteredStreams = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return streams;
+    return streams.filter((row) => {
+      const hay = [
+        String(row.id),
+        row.name,
+        row.stream_type,
+        row.bouquet_name,
+        row.status
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [streams, searchTerm]);
 
   const load = async () => {
     try {
@@ -335,69 +353,13 @@ export default function StreamsPage() {
           </article>
         </div>
       </section>
-      <section className="card">
-        <div className="actions" style={{ marginBottom: 10 }}>
-          <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>
-            Refresh
-          </button>
-          <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
-            New stream
-          </button>
-        </div>
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Name</th>
-                <th>Type</th>
-                <th>Bouquet</th>
-                <th>Status</th>
-                <th>Sources</th>
-                <th>Runtime</th>
-                <th>Viewers</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {streams.length ? (
-                streams.map((row) => (
-                  <tr key={row.id}>
-                    <td>{row.id}</td>
-                    <td>{row.name}</td>
-                    <td>{row.stream_type.toUpperCase()}</td>
-                    <td>{row.bouquet_name}</td>
-                    <td>{row.status}</td>
-                    <td>{row.source_count}</td>
-                    <td>
-                      <span style={{ color: row.running ? "#22c55e" : "#ef4444", fontWeight: 700 }}>
-                        {row.running ? "ONLINE" : "OFFLINE"}
-                      </span>
-                    </td>
-                    <td>{row.runtime_viewer_count}</td>
-                    <td>
-                      <div className="actions">
-                        <button className="btn btn-secondary" type="button" onClick={() => void openStream(row.id)} disabled={loading}>
-                          Open
-                        </button>
-                        <button className="btn btn-danger" type="button" onClick={() => void deleteStream(row.id)} disabled={loading}>
-                          Delete
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={9}>No streams configured yet.</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
       <FilterBar>
+        <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>
+          Refresh
+        </button>
+        <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
+          New stream
+        </button>
         <button className={`btn ${activeTab === "overview" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("overview")}>
           Overview
         </button>
@@ -419,6 +381,14 @@ export default function StreamsPage() {
         <button className="btn btn-secondary" type="button" onClick={() => void restartStream()} disabled={loading}>
           Restart stream
         </button>
+        <label className="field" style={{ minWidth: 190, maxWidth: 260, marginLeft: "auto" }}>
+          <span>Search</span>
+          <input
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="id, name, type..."
+          />
+        </label>
       </FilterBar>
 
       {activeTab === "overview" ? (
@@ -728,6 +698,59 @@ export default function StreamsPage() {
         </div>
         </section>
       ) : null}
+      <section className="card">
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Bouquet</th>
+                <th>Status</th>
+                <th>Sources</th>
+                <th>Runtime</th>
+                <th>Viewers</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredStreams.length ? (
+                filteredStreams.map((row) => (
+                  <tr key={row.id}>
+                    <td>{row.id}</td>
+                    <td>{row.name}</td>
+                    <td>{row.stream_type.toUpperCase()}</td>
+                    <td>{row.bouquet_name}</td>
+                    <td>{row.status}</td>
+                    <td>{row.source_count}</td>
+                    <td>
+                      <span style={{ color: row.running ? "#22c55e" : "#ef4444", fontWeight: 700 }}>
+                        {row.running ? "ONLINE" : "OFFLINE"}
+                      </span>
+                    </td>
+                    <td>{row.runtime_viewer_count}</td>
+                    <td>
+                      <div className="actions">
+                        <button className="btn btn-secondary" type="button" onClick={() => void openStream(row.id)} disabled={loading}>
+                          Open
+                        </button>
+                        <button className="btn btn-danger" type="button" onClick={() => void deleteStream(row.id)} disabled={loading}>
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={9}>{streams.length ? "No streams match search." : "No streams configured yet."}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
       {dialogElement}
     </>
   );
