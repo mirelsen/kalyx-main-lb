@@ -901,9 +901,19 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 			} else {
 				log.Printf("stream process exited stream_id=%s err=%v", localStreamID, err)
 			}
+			m.mu.Lock()
+			if current, ok := m.streams[localStreamID]; ok && current != nil && current.cmd == localCmd {
+				delete(m.streams, localStreamID)
+			}
+			m.mu.Unlock()
 			return
 		}
 		log.Printf("stream process exited stream_id=%s", localStreamID)
+		m.mu.Lock()
+		if current, ok := m.streams[localStreamID]; ok && current != nil && current.cmd == localCmd {
+			delete(m.streams, localStreamID)
+		}
+		m.mu.Unlock()
 	}(cmd, streamID)
 
 	_ = claims
