@@ -135,6 +135,7 @@ export default function ToolsPage() {
   const [ffmpegLBID, setFFmpegLBID] = useState("");
   const [ffmpegLogs, setFFmpegLogs] = useState("");
   const [lbNodes, setLBNodes] = useState<Array<{ id: string; name: string }>>([]);
+  const [dragOptionID, setDragOptionID] = useState<string>("");
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
@@ -586,6 +587,27 @@ export default function ToolsPage() {
     });
   };
 
+  const onReorderFFmpegOption = (sourceID: string, targetID: string) => {
+    if (!sourceID || !targetID || sourceID === targetID) return;
+    setFFmpegState((prev) => {
+      if (!prev) return prev;
+      const targetProfileID = selectedFFmpegProfileID || prev.active_profile_id;
+      return {
+        ...prev,
+        profiles: prev.profiles.map((p) => {
+          if (p.id !== targetProfileID) return p;
+          const from = p.options.findIndex((opt) => opt.id === sourceID);
+          const to = p.options.findIndex((opt) => opt.id === targetID);
+          if (from < 0 || to < 0 || from === to) return p;
+          const next = [...p.options];
+          const [moved] = next.splice(from, 1);
+          next.splice(to, 0, moved);
+          return { ...p, options: next };
+        })
+      };
+    });
+  };
+
   const onRestartAllStreamsByProfile = async () => {
     try {
       setBusy(true);
@@ -955,6 +977,7 @@ export default function ToolsPage() {
             <table className="table">
               <thead>
                 <tr>
+                  <th>Drag</th>
                   <th>Active</th>
                   <th>Param</th>
                   <th>Arg</th>
@@ -965,7 +988,27 @@ export default function ToolsPage() {
               </thead>
               <tbody>
                 {(activeFFmpegProfile?.options ?? []).map((opt) => (
-                  <tr key={opt.id}>
+                  <tr
+                    key={opt.id}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      onReorderFFmpegOption(dragOptionID, opt.id);
+                      setDragOptionID("");
+                    }}
+                  >
+                    <td>
+                      <button
+                        className="btn btn-secondary"
+                        type="button"
+                        draggable
+                        onDragStart={() => setDragOptionID(opt.id)}
+                        onDragEnd={() => setDragOptionID("")}
+                        title="Drag to reorder"
+                      >
+                        ::
+                      </button>
+                    </td>
                     <td>
                       <input
                         type="checkbox"
@@ -1019,7 +1062,7 @@ export default function ToolsPage() {
                 ))}
                 {!activeFFmpegProfile?.options?.length ? (
                   <tr>
-                    <td colSpan={6} className="muted-row">No FFmpeg profile options available.</td>
+                    <td colSpan={7} className="muted-row">No FFmpeg profile options available.</td>
                   </tr>
                 ) : null}
               </tbody>
