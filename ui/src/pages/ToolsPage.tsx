@@ -564,6 +564,28 @@ export default function ToolsPage() {
     });
   };
 
+  const onMoveFFmpegOption = (optionID: string, direction: "up" | "down") => {
+    setFFmpegState((prev) => {
+      if (!prev) return prev;
+      const targetID = selectedFFmpegProfileID || prev.active_profile_id;
+      return {
+        ...prev,
+        profiles: prev.profiles.map((p) => {
+          if (p.id !== targetID) return p;
+          const idx = p.options.findIndex((opt) => opt.id === optionID);
+          if (idx < 0) return p;
+          const nextIdx = direction === "up" ? idx - 1 : idx + 1;
+          if (nextIdx < 0 || nextIdx >= p.options.length) return p;
+          const next = [...p.options];
+          const tmp = next[idx];
+          next[idx] = next[nextIdx];
+          next[nextIdx] = tmp;
+          return { ...p, options: next };
+        })
+      };
+    });
+  };
+
   const onRestartAllStreamsByProfile = async () => {
     try {
       setBusy(true);
@@ -981,9 +1003,17 @@ export default function ToolsPage() {
                       </select>
                     </td>
                     <td>
-                      <button className="btn btn-danger" onClick={() => onRemoveFFmpegOption(opt.id)} disabled={busy}>
-                        Remove
-                      </button>
+                      <div className="actions">
+                        <button className="btn btn-secondary" onClick={() => onMoveFFmpegOption(opt.id, "up")} disabled={busy}>
+                          Up
+                        </button>
+                        <button className="btn btn-secondary" onClick={() => onMoveFFmpegOption(opt.id, "down")} disabled={busy}>
+                          Down
+                        </button>
+                        <button className="btn btn-danger" onClick={() => onRemoveFFmpegOption(opt.id)} disabled={busy}>
+                          Remove
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
