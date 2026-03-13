@@ -499,7 +499,7 @@ INSERT INTO stream_settings (
     ffmpeg_profile_id, scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
     read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
 )
-VALUES ($1, 'direct', FALSE, FALSE, TRUE, NULL, FALSE, NULL, 5, 10, NULL, NULL, NULL, NOW(), NOW())
+VALUES ($1, 'direct', FALSE, FALSE, TRUE, '', FALSE, NULL, 5, 10, NULL, NULL, NULL, NOW(), NOW())
 ON CONFLICT (stream_id) DO NOTHING
 `, streamID)
 	return err
