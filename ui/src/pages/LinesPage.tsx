@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
@@ -123,6 +123,8 @@ export default function LinesPage() {
   const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([]);
   const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict">("off");
   const [openActionId, setOpenActionId] = useState<number | null>(null);
+  const openActionButtonRef = useRef<HTMLButtonElement | null>(null);
+  const openActionMenuRef = useRef<HTMLDivElement | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
   const [extendPackageCode, setExtendPackageCode] = useState<CreatePackageCode>("full_1m");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
@@ -248,6 +250,32 @@ export default function LinesPage() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, isDialogOpen, showCreate, rowsPerPage]);
+
+  useEffect(() => {
+    if (openActionId === null) {
+      openActionButtonRef.current = null;
+      openActionMenuRef.current = null;
+      return;
+    }
+    const onPointerDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      const inMenu = openActionMenuRef.current?.contains(target) ?? false;
+      const inButton = openActionButtonRef.current?.contains(target) ?? false;
+      if (!inMenu && !inButton) setOpenActionId(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenActionId(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("touchstart", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("touchstart", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openActionId]);
 
   const filtered = useMemo(
     () =>
@@ -817,9 +845,22 @@ export default function LinesPage() {
                         </span>
                       </td>
                       <td className="action-menu-wrap">
-                        <button className="btn btn-secondary" onClick={() => setOpenActionId((old) => (old === line.id ? null : line.id))}>Action</button>
+                        <button
+                          className="btn btn-secondary"
+                          ref={(node) => {
+                            if (openActionId === line.id) openActionButtonRef.current = node;
+                          }}
+                          onClick={() => setOpenActionId((old) => (old === line.id ? null : line.id))}
+                        >
+                          Action
+                        </button>
                         {openActionId === line.id ? (
-                          <div className="action-menu">
+                          <div
+                            className="action-menu"
+                            ref={(node) => {
+                              openActionMenuRef.current = node;
+                            }}
+                          >
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>Edit User</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); }} disabled={busy}>Extend user</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
