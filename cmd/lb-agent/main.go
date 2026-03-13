@@ -12,7 +12,6 @@ import (
 	"io"
 	"log"
 	"math"
-	"net"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -1104,54 +1103,10 @@ func prepareFFmpegSource(raw string) (string, string, error) {
 	if src == "" {
 		return "", "", fmt.Errorf("empty source")
 	}
-	u, err := neturl.Parse(src)
-	if err != nil || strings.TrimSpace(u.Host) == "" {
-		return src, "", nil
-	}
-	host := strings.TrimSpace(u.Hostname())
-	if host == "" || net.ParseIP(host) != nil {
-		return src, "", nil
-	}
-	ips, err := net.LookupIP(host)
-	if err != nil || len(ips) == 0 {
-		if err == nil {
-			err = fmt.Errorf("no records")
-		}
-		return "", "", fmt.Errorf("resolve source host %s: %w", host, err)
-	}
-	var selected net.IP
-	for _, ip := range ips {
-		if v4 := ip.To4(); v4 != nil {
-			selected = v4
-			break
-		}
-		if selected == nil {
-			selected = ip
-		}
-	}
-	if selected == nil {
-		return "", "", fmt.Errorf("resolve source host %s: empty result", host)
-	}
-	originalHost := strings.TrimSpace(u.Host)
-	port := strings.TrimSpace(u.Port())
-	ipText := selected.String()
-	if selected.To4() == nil {
-		if port != "" {
-			u.Host = "[" + ipText + "]:" + port
-		} else {
-			u.Host = "[" + ipText + "]"
-		}
-	} else if port != "" {
-		u.Host = ipText + ":" + port
-	} else {
-		u.Host = ipText
-	}
-	switch strings.ToLower(strings.TrimSpace(u.Scheme)) {
-	case "http", "https":
-		return u.String(), originalHost, nil
-	default:
-		return u.String(), "", nil
-	}
+	// Keep original source hostname for all streams. Some providers (e.g. Cloudflare-protected)
+	// reject direct IP access and require DNS-based host routing.
+	_, _ = neturl.Parse(src)
+	return src, "", nil
 }
 
 func hasRequiredClaims(claims jwt.MapClaims, streamID string) bool {
