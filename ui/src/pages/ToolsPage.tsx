@@ -491,7 +491,8 @@ export default function ToolsPage() {
     const cloneID = `profile-${Date.now()}`;
     setFFmpegState((prev) => {
       if (!prev || prev.profiles.length === 0) return prev;
-      const src = activeFFmpegProfile ?? prev.profiles[0];
+      const targetID = selectedFFmpegProfileID || prev.active_profile_id;
+      const src = prev.profiles.find((p) => p.id === targetID) ?? prev.profiles[0];
       const clone: FFmpegProfile = {
         ...src,
         id: cloneID,
@@ -506,9 +507,30 @@ export default function ToolsPage() {
     setSelectedFFmpegProfileID(cloneID);
   };
 
+  const onAddFFmpegProfile = () => {
+    const newID = `profile-${Date.now()}`;
+    setFFmpegState((prev) => {
+      if (!prev || prev.profiles.length === 0) return prev;
+      const targetID = selectedFFmpegProfileID || prev.active_profile_id;
+      const src = prev.profiles.find((p) => p.id === targetID) ?? prev.profiles[0];
+      const next: FFmpegProfile = {
+        ...src,
+        id: newID,
+        name: "New profile",
+        options: src.options.map((x) => ({ ...x }))
+      };
+      return {
+        ...prev,
+        profiles: [...prev.profiles, next]
+      };
+    });
+    setSelectedFFmpegProfileID(newID);
+  };
+
   const onAddFFmpegOption = () => {
     setFFmpegState((prev) => {
-      if (!prev || !activeFFmpegProfile) return prev;
+      if (!prev) return prev;
+      const targetID = selectedFFmpegProfileID || prev.active_profile_id;
       const nextID = `custom-${Date.now()}`;
       const nextOption: FFmpegProfileOption = {
         id: nextID,
@@ -521,7 +543,7 @@ export default function ToolsPage() {
       return {
         ...prev,
         profiles: prev.profiles.map((p) =>
-          p.id === activeFFmpegProfile.id ? { ...p, options: [...p.options, nextOption] } : p
+          p.id === targetID ? { ...p, options: [...p.options, nextOption] } : p
         )
       };
     });
@@ -529,11 +551,12 @@ export default function ToolsPage() {
 
   const onRemoveFFmpegOption = (optionID: string) => {
     setFFmpegState((prev) => {
-      if (!prev || !activeFFmpegProfile) return prev;
+      if (!prev) return prev;
+      const targetID = selectedFFmpegProfileID || prev.active_profile_id;
       return {
         ...prev,
         profiles: prev.profiles.map((p) =>
-          p.id === activeFFmpegProfile.id
+          p.id === targetID
             ? { ...p, options: p.options.filter((opt) => opt.id !== optionID) }
             : p
         )
@@ -857,6 +880,9 @@ export default function ToolsPage() {
             <button className="btn btn-secondary" onClick={() => void onActivateFFmpegProfile()} disabled={busy || !selectedFFmpegProfileID}>
               Activate Profile
             </button>
+            <button className="btn btn-secondary" onClick={onAddFFmpegProfile} disabled={busy || !ffmpegState}>
+              Add profile
+            </button>
             <button className="btn btn-secondary" onClick={onDuplicateFFmpegProfile} disabled={busy || !ffmpegState}>
               Duplicate profile
             </button>
@@ -886,11 +912,12 @@ export default function ToolsPage() {
                 value={activeFFmpegProfile?.name ?? ""}
                 onChange={(e) =>
                   setFFmpegState((prev) => {
-                    if (!prev || !activeFFmpegProfile) return prev;
+                    if (!prev) return prev;
+                    const targetID = selectedFFmpegProfileID || prev.active_profile_id;
                     return {
                       ...prev,
                       profiles: prev.profiles.map((p) =>
-                        p.id === activeFFmpegProfile.id ? { ...p, name: e.target.value } : p
+                        p.id === targetID ? { ...p, name: e.target.value } : p
                       )
                     };
                   })
