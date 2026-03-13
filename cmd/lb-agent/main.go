@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +44,26 @@ type desiredAutoStartStream struct {
 	UserAgent     string            `json:"user_agent"`
 	HTTPReferrer  string            `json:"http_referrer"`
 	CustomHeaders map[string]string `json:"custom_headers_json"`
+}
+
+type ffmpegProfileOption struct {
+	ID      string `json:"id"`
+	Arg     string `json:"arg"`
+	Value   string `json:"value"`
+	Enabled bool   `json:"enabled"`
+	Phase   string `json:"phase"` // pre_input | post_input
+}
+
+type desiredFFmpegConfig struct {
+	ProfileID    string               `json:"profile_id"`
+	RestartNonce int64                `json:"restart_nonce"`
+	DebugLogs    bool                 `json:"debug_logs"`
+	Options      []ffmpegProfileOption `json:"options"`
+}
+
+type heartbeatDesired struct {
+	Streams []desiredAutoStartStream
+	FFmpeg  desiredFFmpegConfig
 }
 
 func main() {
@@ -281,7 +303,8 @@ func main() {
 	if desired, err := sendHeartbeat(httpClient, cfg, authz); err != nil {
 		log.Printf("lb-agent initial heartbeat failed: %v", err)
 	} else {
-		streams.ReconcileDesired(desired)
+		streams.SetFFmpegConfig(desired.FFmpeg)
+		streams.ReconcileDesired(desired.Streams)
 	}
 
 	for {
@@ -292,7 +315,8 @@ func main() {
 				log.Printf("lb-agent heartbeat failed: %v", err)
 				continue
 			}
-			streams.ReconcileDesired(desired)
+			streams.SetFFmpegConfig(desired.FFmpeg)
+			streams.ReconcileDesired(desired.Streams)
 			log.Printf("lb-agent heartbeat sent")
 		case <-cleanupTicker.C:
 			streams.Cleanup()
@@ -377,12 +401,12 @@ func extractJWTFromURI(uri string) string {
 	return token
 }
 
-func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer) ([]desiredAutoStartStream, error) {
+func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer) (heartbeatDesired, error) {
 	if strings.TrimSpace(cfg.MainHeartbeatURL) == "" {
-		return nil, fmt.Errorf("missing MAIN_HEARTBEAT_URL")
+		return heartbeatDesired{}, fmt.Errorf("missing MAIN_HEARTBEAT_URL")
 	}
 	if strings.TrimSpace(cfg.InternalAPIToken) == "" {
-		return nil, fmt.Errorf("missing INTERNAL_API_TOKEN")
+		return heartbeatDesired{}, fmt.Errorf("missing INTERNAL_API_TOKEN")
 	}
 
 	activeSessions := 0
@@ -451,12 +475,12 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, err
+		return heartbeatDesired{}, err
 	}
 
 	req, err := http.NewRequest(http.MethodPost, cfg.MainHeartbeatURL, bytes.NewBuffer(body))
 	if err != nil {
-		return nil, err
+		return heartbeatDesired{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.InternalAPIToken)
 	req.Header.Set("Content-Type", "application/json")
@@ -464,21 +488,25 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return heartbeatDesired{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
+		return heartbeatDesired{}, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 	var out struct {
 		DesiredAutoStartStreamIDs []string                 `json:"desired_autostart_stream_ids"`
 		DesiredAutoStartStreams   []desiredAutoStartStream `json:"desired_autostart_streams"`
+		DesiredFFmpeg             desiredFFmpegConfig      `json:"desired_ffmpeg"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil && err != io.EOF {
-		return nil, err
+		return heartbeatDesired{}, err
 	}
 	if len(out.DesiredAutoStartStreams) > 0 {
-		return out.DesiredAutoStartStreams, nil
+		return heartbeatDesired{
+			Streams: out.DesiredAutoStartStreams,
+			FFmpeg:  out.DesiredFFmpeg,
+		}, nil
 	}
 	fallback := make([]desiredAutoStartStream, 0, len(out.DesiredAutoStartStreamIDs))
 	for _, id := range out.DesiredAutoStartStreamIDs {
@@ -488,7 +516,10 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		}
 		fallback = append(fallback, desiredAutoStartStream{ID: id})
 	}
-	return fallback, nil
+	return heartbeatDesired{
+		Streams: fallback,
+		FFmpeg:  out.DesiredFFmpeg,
+	}, nil
 }
 
 func readNetworkRatesMbps() (inMbps float64, outMbps float64) {
@@ -626,6 +657,8 @@ type streamManager struct {
 	cfg         config.Config
 	idleTimeout time.Duration
 	streams     map[string]*streamProc
+	ffmpegCfg   desiredFFmpegConfig
+	cfgHash     string
 }
 
 type streamProc struct {
@@ -634,6 +667,11 @@ type streamProc struct {
 	cmd      *exec.Cmd
 	outDir   string
 	auto     bool
+	streamID string
+	source   string
+	userAgent string
+	httpReferrer string
+	customHeaders map[string]string
 }
 
 func newStreamManager(cfg config.Config) *streamManager {
@@ -729,6 +767,38 @@ func (m *streamManager) Count() int {
 	return len(m.streams)
 }
 
+func (m *streamManager) SetFFmpegConfig(cfg desiredFFmpegConfig) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	prev := m.ffmpegCfg
+	hash := buildFFmpegConfigHash(cfg)
+	restartNeeded := hash != m.cfgHash || (cfg.RestartNonce > 0 && cfg.RestartNonce != prev.RestartNonce)
+	m.ffmpegCfg = cfg
+	m.cfgHash = hash
+	if !restartNeeded || len(m.streams) == 0 {
+		return
+	}
+	for streamID, proc := range m.streams {
+		auto := proc.auto
+		source := proc.source
+		userAgent := proc.userAgent
+		httpRef := proc.httpReferrer
+		custom := map[string]string{}
+		for k, v := range proc.customHeaders {
+			custom[k] = v
+		}
+		m.stopFFmpegProcess(streamID, proc, "ffmpeg_profile_updated")
+		started, err := m.startFFmpegProcess(streamID, jwt.MapClaims{}, source, userAgent, httpRef, custom)
+		if err != nil {
+			log.Printf("stream restart failed after ffmpeg profile change stream_id=%s err=%v", streamID, err)
+			delete(m.streams, streamID)
+			continue
+		}
+		started.auto = auto
+		m.streams[streamID] = started
+	}
+}
+
 func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string) (*streamProc, error) {
 	source := strings.TrimSpace(sourceOverride)
 	if source == "" {
@@ -750,21 +820,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	segmentPattern := filepath.Join(outDir, "%05d.ts")
 
 	ctx, cancel := context.WithCancel(context.Background())
-	args := []string{
-		"-y",
-		"-nostdin",
-		"-hide_banner",
-		"-loglevel", "error",
-		"-reconnect", "1",
-		"-reconnect_streamed", "1",
-		"-reconnect_delay_max", "5",
-		"-rw_timeout", "15000000",
-		"-probesize", "5000000",
-		"-analyzeduration", "5000000",
-	}
-	if strings.TrimSpace(userAgent) != "" {
-		args = append(args, "-user_agent", strings.TrimSpace(userAgent))
-	}
+	args := buildFFmpegPreInputArgs(m.ffmpegCfg, strings.TrimSpace(userAgent))
 	headerLines := []string{}
 	if hostHeader != "" {
 		headerLines = append(headerLines, "Host: "+hostHeader)
@@ -787,24 +843,8 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	if len(headerLines) > 0 {
 		args = append(args, "-headers", strings.Join(headerLines, "\r\n")+"\r\n")
 	}
-	args = append(args,
-		"-i", ffmpegSource,
-		"-map", "0:v?",
-		"-map", "0:a?",
-		"-map", "0:s?",
-		"-c:v", "copy",
-		"-c:a", "copy",
-		"-c:s", "copy",
-		"-f", "segment",
-		"-segment_format", "mpegts",
-		"-segment_time", "10",
-		"-segment_list_size", "6",
-		"-segment_list_type", "m3u8",
-		"-segment_list_flags", "+live+delete",
-		"-segment_format_options", "mpegts_flags=+initial_discontinuity:mpegts_copyts=1",
-		"-segment_list", listFile,
-		segmentPattern,
-	)
+	args = append(args, "-i", ffmpegSource)
+	args = append(args, buildFFmpegPostInputArgs(m.ffmpegCfg, listFile, segmentPattern)...)
 	ffmpegBin := resolveFFMPEGBin(m.cfg.FFMPEGBin)
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 	stderrPipe, err := cmd.StderrPipe()
@@ -824,6 +864,9 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" {
 				continue
+			}
+			if m.ffmpegCfg.DebugLogs {
+				log.Printf("ffmpeg stderr stream_id=%s line=%s", stream, line)
 			}
 			stderrTailMu.Lock()
 			if len(stderrTail) >= 24 {
@@ -858,7 +901,105 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		cancel:   cancel,
 		cmd:      cmd,
 		outDir:   outDir,
+		streamID: streamID,
+		source: source,
+		userAgent: strings.TrimSpace(userAgent),
+		httpReferrer: strings.TrimSpace(httpReferrer),
+		customHeaders: customHeaders,
 	}, nil
+}
+
+func buildFFmpegConfigHash(cfg desiredFFmpegConfig) string {
+	raw, _ := json.Marshal(cfg)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func buildFFmpegPreInputArgs(cfg desiredFFmpegConfig, streamUserAgent string) []string {
+	options := cfg.Options
+	if len(options) == 0 {
+		options = defaultFFmpegProfileOptions()
+	}
+	out := []string{}
+	for _, opt := range options {
+		if !opt.Enabled || strings.TrimSpace(opt.Phase) != "pre_input" {
+			continue
+		}
+		arg := strings.TrimSpace(opt.Arg)
+		if arg == "" {
+			continue
+		}
+		val := strings.TrimSpace(opt.Value)
+		if opt.ID == "user_agent" && strings.TrimSpace(streamUserAgent) != "" {
+			val = strings.TrimSpace(streamUserAgent)
+		}
+		out = append(out, arg)
+		if val != "" {
+			out = append(out, val)
+		}
+	}
+	return out
+}
+
+func buildFFmpegPostInputArgs(cfg desiredFFmpegConfig, listFile string, segmentPattern string) []string {
+	options := cfg.Options
+	if len(options) == 0 {
+		options = defaultFFmpegProfileOptions()
+	}
+	out := []string{}
+	for _, opt := range options {
+		if !opt.Enabled || strings.TrimSpace(opt.Phase) != "post_input" {
+			continue
+		}
+		arg := strings.TrimSpace(opt.Arg)
+		val := strings.TrimSpace(opt.Value)
+		val = strings.ReplaceAll(val, "{segment_list}", listFile)
+		val = strings.ReplaceAll(val, "{segment_pattern}", segmentPattern)
+		if arg != "" {
+			out = append(out, arg)
+		}
+		if val != "" || arg == "" {
+			out = append(out, val)
+		}
+	}
+	return out
+}
+
+func defaultFFmpegProfileOptions() []ffmpegProfileOption {
+	return []ffmpegProfileOption{
+		{ID: "y", Arg: "-y", Enabled: true, Phase: "pre_input"},
+		{ID: "nostdin", Arg: "-nostdin", Enabled: true, Phase: "pre_input"},
+		{ID: "hide_banner", Arg: "-hide_banner", Enabled: true, Phase: "pre_input"},
+		{ID: "loglevel", Arg: "-loglevel", Value: "warning", Enabled: true, Phase: "pre_input"},
+		{ID: "err_detect", Arg: "-err_detect", Value: "ignore_err", Enabled: false, Phase: "pre_input"},
+		{ID: "user_agent", Arg: "-user_agent", Value: "Kalyx", Enabled: true, Phase: "pre_input"},
+		{ID: "fflags", Arg: "-fflags", Value: "+genpts", Enabled: false, Phase: "pre_input"},
+		{ID: "async", Arg: "-async", Value: "1", Enabled: false, Phase: "pre_input"},
+		{ID: "re", Arg: "-re", Enabled: false, Phase: "pre_input"},
+		{ID: "reconnect", Arg: "-reconnect", Value: "1", Enabled: true, Phase: "pre_input"},
+		{ID: "reconnect_streamed", Arg: "-reconnect_streamed", Value: "1", Enabled: true, Phase: "pre_input"},
+		{ID: "reconnect_delay_max", Arg: "-reconnect_delay_max", Value: "5", Enabled: true, Phase: "pre_input"},
+		{ID: "rw_timeout", Arg: "-rw_timeout", Value: "15000000", Enabled: true, Phase: "pre_input"},
+		{ID: "probesize", Arg: "-probesize", Value: "5000000", Enabled: true, Phase: "pre_input"},
+		{ID: "analyzeduration", Arg: "-analyzeduration", Value: "5000000", Enabled: true, Phase: "pre_input"},
+
+		{ID: "map_v", Arg: "-map", Value: "0:v?", Enabled: true, Phase: "post_input"},
+		{ID: "map_a", Arg: "-map", Value: "0:a?", Enabled: true, Phase: "post_input"},
+		{ID: "map_s", Arg: "-map", Value: "0:s?", Enabled: true, Phase: "post_input"},
+		{ID: "vcodec", Arg: "-c:v", Value: "copy", Enabled: true, Phase: "post_input"},
+		{ID: "acodec", Arg: "-c:a", Value: "copy", Enabled: true, Phase: "post_input"},
+		{ID: "scodec", Arg: "-c:s", Value: "copy", Enabled: true, Phase: "post_input"},
+		{ID: "individual_header_trailer", Arg: "-individual_header_trailer", Value: "0", Enabled: false, Phase: "post_input"},
+		{ID: "format", Arg: "-f", Value: "segment", Enabled: true, Phase: "post_input"},
+		{ID: "segment_format", Arg: "-segment_format", Value: "mpegts", Enabled: true, Phase: "post_input"},
+		{ID: "segment_time", Arg: "-segment_time", Value: "10", Enabled: true, Phase: "post_input"},
+		{ID: "segment_list_size", Arg: "-segment_list_size", Value: "6", Enabled: true, Phase: "post_input"},
+		{ID: "segment_format_options", Arg: "-segment_format_options", Value: "mpegts_flags=+initial_discontinuity:mpegts_copyts=1", Enabled: true, Phase: "post_input"},
+		{ID: "segment_list_type", Arg: "-segment_list_type", Value: "m3u8", Enabled: true, Phase: "post_input"},
+		{ID: "segment_list_flags", Arg: "-segment_list_flags", Value: "+live+delete", Enabled: true, Phase: "post_input"},
+		{ID: "segment_list", Arg: "-segment_list", Value: "{segment_list}", Enabled: true, Phase: "post_input"},
+		{ID: "segment_pattern", Arg: "", Value: "{segment_pattern}", Enabled: true, Phase: "post_input"},
+	}
 }
 
 func resolveFFMPEGBin(configured string) string {

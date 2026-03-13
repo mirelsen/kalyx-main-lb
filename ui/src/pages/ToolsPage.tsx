@@ -75,6 +75,29 @@ type TMDBTestResponse = {
   };
 };
 
+type FFmpegProfileOption = {
+  id: string;
+  label: string;
+  arg: string;
+  value: string;
+  enabled: boolean;
+  phase: "pre_input" | "post_input" | string;
+};
+
+type FFmpegProfile = {
+  id: string;
+  name: string;
+  options: FFmpegProfileOption[];
+  updated_at?: string;
+};
+
+type FFmpegProfilesState = {
+  profiles: FFmpegProfile[];
+  active_profile_id: string;
+  restart_nonce: number;
+  debug_logs: boolean;
+};
+
 const manualMMDBEditionOptions: { id: string; filename: string }[] = [
   { id: "GeoLite2-Country", filename: "GeoLite2-Country.mmdb" },
   { id: "GeoLite2-City", filename: "GeoLite2-City.mmdb" },
@@ -88,7 +111,7 @@ const manualMMDBEditionOptions: { id: string; filename: string }[] = [
 ];
 
 export default function ToolsPage() {
-  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -107,6 +130,11 @@ export default function ToolsPage() {
   const [tmdbHasKey, setTmdbHasKey] = useState(false);
   const [tmdbKeyHint, setTmdbKeyHint] = useState("");
   const [tmdbTestResult, setTmdbTestResult] = useState<TMDBTestResponse | null>(null);
+  const [ffmpegState, setFFmpegState] = useState<FFmpegProfilesState | null>(null);
+  const [selectedFFmpegProfileID, setSelectedFFmpegProfileID] = useState("");
+  const [ffmpegLBID, setFFmpegLBID] = useState("");
+  const [ffmpegLogs, setFFmpegLogs] = useState("");
+  const [lbNodes, setLBNodes] = useState<Array<{ id: string; name: string }>>([]);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
@@ -141,10 +169,29 @@ export default function ToolsPage() {
     setTmdbKeyHint(String(resp.api_key_hint ?? ""));
   };
 
+  const loadFFmpegProfiles = async () => {
+    const resp = await apiGet<FFmpegProfilesState>("/api/admin/tools/ffmpeg/profiles");
+    setFFmpegState(resp);
+    const active = String(resp.active_profile_id ?? "").trim();
+    setSelectedFFmpegProfileID(active);
+  };
+
+  const loadLBNodes = async () => {
+    const resp = await apiGet<{ items: Array<{ id: string; name: string; role: string }> }>("/api/admin/servers");
+    const items = Array.isArray(resp.items)
+      ? resp.items.filter((x) => String(x.id).startsWith("lb:")).map((x) => ({ id: String(x.id), name: String(x.name || x.id) }))
+      : [];
+    setLBNodes(items);
+    if (!ffmpegLBID && items.length > 0) {
+      const firstID = String(items[0].id).replace("lb:", "");
+      setFFmpegLBID(firstID);
+    }
+  };
+
   useEffect(() => {
     void (async () => {
       try {
-        await Promise.all([loadAutoConfig(), loadCredentials(), loadInstalledFiles(), loadTMDBCredentials()]);
+        await Promise.all([loadAutoConfig(), loadCredentials(), loadInstalledFiles(), loadTMDBCredentials(), loadFFmpegProfiles(), loadLBNodes()]);
       } catch {
         // Keep defaults.
       }
@@ -383,6 +430,110 @@ export default function ToolsPage() {
     return `${(value / (1024 * 1024)).toFixed(2)} MB`;
   };
 
+  const activeFFmpegProfile = useMemo(() => {
+    if (!ffmpegState?.profiles?.length) return null;
+    const id = selectedFFmpegProfileID || ffmpegState.active_profile_id;
+    return ffmpegState.profiles.find((p) => p.id === id) ?? ffmpegState.profiles[0];
+  }, [ffmpegState, selectedFFmpegProfileID]);
+
+  const setFFmpegOptionPatch = (optionID: string, patch: Partial<FFmpegProfileOption>) => {
+    setFFmpegState((prev) => {
+      if (!prev) return prev;
+      const targetID = selectedFFmpegProfileID || prev.active_profile_id;
+      return {
+        ...prev,
+        profiles: prev.profiles.map((profile) =>
+          profile.id !== targetID
+            ? profile
+            : {
+                ...profile,
+                options: profile.options.map((opt) => (opt.id === optionID ? { ...opt, ...patch } : opt))
+              }
+        )
+      };
+    });
+  };
+
+  const onSaveFFmpegProfiles = async () => {
+    if (!ffmpegState) return;
+    try {
+      setBusy(true);
+      setError("");
+      const payload: FFmpegProfilesState = {
+        ...ffmpegState,
+        active_profile_id: selectedFFmpegProfileID || ffmpegState.active_profile_id
+      };
+      await apiPost("/api/admin/tools/ffmpeg/profiles", payload);
+      await loadFFmpegProfiles();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save FFmpeg profiles");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onActivateFFmpegProfile = async () => {
+    const profileID = String(selectedFFmpegProfileID || "").trim();
+    if (!profileID) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/ffmpeg/profiles/activate", { profile_id: profileID });
+      await loadFFmpegProfiles();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to activate FFmpeg profile");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDuplicateFFmpegProfile = () => {
+    const cloneID = `profile-${Date.now()}`;
+    setFFmpegState((prev) => {
+      if (!prev || prev.profiles.length === 0) return prev;
+      const src = activeFFmpegProfile ?? prev.profiles[0];
+      const clone: FFmpegProfile = {
+        ...src,
+        id: cloneID,
+        name: `${src.name} copy`,
+        options: src.options.map((x) => ({ ...x }))
+      };
+      return {
+        ...prev,
+        profiles: [...prev.profiles, clone]
+      };
+    });
+    setSelectedFFmpegProfileID(cloneID);
+  };
+
+  const onRestartAllStreamsByProfile = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/ffmpeg/restart-all", {});
+      await loadFFmpegProfiles();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to trigger restart all streams");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onLoadLBFFmpegLogs = async () => {
+    const lb = String(ffmpegLBID || "").trim();
+    if (!lb) return;
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiGet<{ output: string }>(`/api/admin/tools/ffmpeg/lb-logs?lb_id=${encodeURIComponent(lb)}&tail=250`);
+      setFFmpegLogs(String(resp.output ?? ""));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load LB FFmpeg logs");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title="Tools" />
@@ -392,6 +543,9 @@ export default function ToolsPage() {
         </button>
         <button className={`btn ${activeTab === "tmdb" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("tmdb")}>
           TMDB
+        </button>
+        <button className={`btn ${activeTab === "ffmpeg" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("ffmpeg")}>
+          FFmpeg
         </button>
       </FilterBar>
 
@@ -648,6 +802,134 @@ export default function ToolsPage() {
               </p>
             </>
           ) : null}
+        </section>
+      ) : null}
+      {activeTab === "ffmpeg" ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>FFmpeg Profiles</h3>
+          {error ? <p className="error-text">{error}</p> : null}
+          <div className="inline-form">
+            <label className="field" style={{ minWidth: 260 }}>
+              <span>Profile</span>
+              <select value={selectedFFmpegProfileID} onChange={(e) => setSelectedFFmpegProfileID(e.target.value)}>
+                {(ffmpegState?.profiles ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="btn btn-secondary" onClick={() => void onActivateFFmpegProfile()} disabled={busy || !selectedFFmpegProfileID}>
+              Activate Profile
+            </button>
+            <button className="btn btn-secondary" onClick={onDuplicateFFmpegProfile} disabled={busy || !ffmpegState}>
+              Duplicate profile
+            </button>
+            <button className="btn btn-primary" onClick={() => void onSaveFFmpegProfiles()} disabled={busy || !ffmpegState}>
+              Save + Apply (Restart all)
+            </button>
+            <button className="btn btn-secondary" onClick={() => void onRestartAllStreamsByProfile()} disabled={busy}>
+              Restart all streams
+            </button>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(ffmpegState?.debug_logs)}
+                  onChange={(e) =>
+                    setFFmpegState((prev) => (prev ? { ...prev, debug_logs: e.target.checked } : prev))
+                  }
+                />
+                Enable FFmpeg debug logs (LB)
+              </span>
+            </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 320 }}>
+              <span>Profile name</span>
+              <input
+                value={activeFFmpegProfile?.name ?? ""}
+                onChange={(e) =>
+                  setFFmpegState((prev) => {
+                    if (!prev || !activeFFmpegProfile) return prev;
+                    return {
+                      ...prev,
+                      profiles: prev.profiles.map((p) =>
+                        p.id === activeFFmpegProfile.id ? { ...p, name: e.target.value } : p
+                      )
+                    };
+                  })
+                }
+              />
+            </label>
+          </div>
+
+          <div className="table-wrap" style={{ marginTop: 10 }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Active</th>
+                  <th>Param</th>
+                  <th>Arg</th>
+                  <th>Value</th>
+                  <th>Phase</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(activeFFmpegProfile?.options ?? []).map((opt) => (
+                  <tr key={opt.id}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(opt.enabled)}
+                        onChange={(e) => setFFmpegOptionPatch(opt.id, { enabled: e.target.checked })}
+                      />
+                    </td>
+                    <td>{opt.label || opt.id}</td>
+                    <td><code>{opt.arg || "(output)"}</code></td>
+                    <td>
+                      <input
+                        value={String(opt.value ?? "")}
+                        onChange={(e) => setFFmpegOptionPatch(opt.id, { value: e.target.value })}
+                        disabled={!opt.arg}
+                      />
+                    </td>
+                    <td>{opt.phase}</td>
+                  </tr>
+                ))}
+                {!activeFFmpegProfile?.options?.length ? (
+                  <tr>
+                    <td colSpan={5} className="muted-row">No FFmpeg profile options available.</td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+
+          <h4 style={{ marginTop: 16 }}>LB FFmpeg Logs (debug)</h4>
+          <div className="inline-form">
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>LB Node</span>
+              <select value={ffmpegLBID} onChange={(e) => setFFmpegLBID(e.target.value)}>
+                <option value="">Select LB</option>
+                {lbNodes.map((n) => (
+                  <option key={n.id} value={String(n.id).replace("lb:", "")}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="btn btn-secondary" onClick={() => void onLoadLBFFmpegLogs()} disabled={busy || !ffmpegLBID}>
+              Load logs
+            </button>
+          </div>
+          <textarea
+            value={ffmpegLogs}
+            onChange={(e) => setFFmpegLogs(e.target.value)}
+            rows={14}
+            style={{ width: "100%", marginTop: 8 }}
+            placeholder="LB ffmpeg logs..."
+          />
         </section>
       ) : null}
       {activeTab === "tmdb" ? (

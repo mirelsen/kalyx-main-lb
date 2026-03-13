@@ -167,6 +167,10 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/geoip/auto-update", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPAutoUpdate)))
 	s.mux.Handle("/api/admin/tools/geoip/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCredentials)))
 	s.mux.Handle("/api/admin/tools/geoip/files", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPFiles)))
+	s.mux.Handle("/api/admin/tools/ffmpeg/profiles", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsFFmpegProfiles)))
+	s.mux.Handle("/api/admin/tools/ffmpeg/profiles/activate", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsFFmpegProfilesActivate)))
+	s.mux.Handle("/api/admin/tools/ffmpeg/restart-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsFFmpegRestartAll)))
+	s.mux.Handle("/api/admin/tools/ffmpeg/lb-logs", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsFFmpegLBLogs)))
 	s.mux.Handle("/api/admin/tools/tmdb/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBCredentials)))
 	s.mux.Handle("/api/admin/tools/tmdb/test", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBTest)))
 	s.mux.Handle("/api/admin/tools/tmdb/search", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBSearch)))
@@ -534,6 +538,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		"status":                       "ok",
 		"desired_autostart_stream_ids": desired,
 		"desired_autostart_streams":    desiredStreams,
+		"desired_ffmpeg":               s.currentDesiredFFmpegConfig(r.Context()),
 	})
 }
 
