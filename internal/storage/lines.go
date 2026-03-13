@@ -31,6 +31,7 @@ type Line struct {
 	FirstISP         string     `json:"first_isp,omitempty"`
 	ISPLockEnabled   bool       `json:"isp_lock_enabled"`
 	FirstASN         *int64     `json:"first_asn,omitempty"`
+	ASNLockEnabled   bool       `json:"asn_lock_enabled"`
 	AllowedASN       []int64    `json:"allowed_asn,omitempty"`
 	PlaylistLockMode string     `json:"playlist_lock_mode"`
 	LastLoginAt      *time.Time `json:"last_login_at,omitempty"`
@@ -61,6 +62,7 @@ type UpdateLineInput struct {
 	AllowedASN       *[]int64
 	Notes            *string
 	ISPLockEnabled   *bool
+	ASNLockEnabled   *bool
 	PlaylistLockMode *string
 }
 
@@ -102,7 +104,7 @@ FROM lines
 func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64, limit int) ([]Line, error) {
 	query := `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
-       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
        l.last_user_agent, l.last_served_by, l.notes,
        l.created_at, l.updated_at
 FROM lines l
@@ -140,6 +142,7 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 		var firstISP sql.NullString
 		var firstASN sql.NullInt64
 		var ispLockEnabled bool
+		var asnLockEnabled bool
 		var allowedASNRaw []byte
 		var lastLoginAt sql.NullTime
 		var lastChannel sql.NullString
@@ -162,6 +165,7 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 			&firstISP,
 			&ispLockEnabled,
 			&firstASN,
+			&asnLockEnabled,
 			&allowedASNRaw,
 			&ln.PlaylistLockMode,
 			&lastLoginAt,
@@ -198,6 +202,7 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 			ln.FirstISP = firstISP.String
 		}
 		ln.ISPLockEnabled = ispLockEnabled
+		ln.ASNLockEnabled = asnLockEnabled
 		if firstASN.Valid {
 			v := firstASN.Int64
 			ln.FirstASN = &v
@@ -315,7 +320,7 @@ VALUES ($1, $2, $3, 'ACTIVE')
 }
 
 func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLineInput) error {
-	if in.Username == nil && in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.PlaylistLockMode == nil {
+	if in.Username == nil && in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.ASNLockEnabled == nil && in.PlaylistLockMode == nil {
 		return nil
 	}
 
@@ -331,6 +336,10 @@ func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLine
 	var ispLockEnabled any = nil
 	if in.ISPLockEnabled != nil {
 		ispLockEnabled = *in.ISPLockEnabled
+	}
+	var asnLockEnabled any = nil
+	if in.ASNLockEnabled != nil {
+		asnLockEnabled = *in.ASNLockEnabled
 	}
 	var playlistLockMode any = nil
 	if in.PlaylistLockMode != nil {
@@ -355,9 +364,10 @@ SET
     notes = COALESCE($7, notes),
     isp_lock_enabled = COALESCE($8, isp_lock_enabled),
     playlist_lock_mode = COALESCE($9, playlist_lock_mode),
+    asn_lock_enabled = COALESCE($10, asn_lock_enabled),
     updated_at = NOW()
 WHERE id = $1
-`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode)
+`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode, asnLockEnabled)
 	return err
 }
 
@@ -488,7 +498,7 @@ func (r *Repository) ValidateLineCredentials(ctx context.Context, username, pass
 	var lastSeenChannel sql.NullString
 	err := r.db.QueryRowContext(ctx, `
 SELECT id, owner_reseller_id, username, password_hash, status, expires_at, max_connections,
-       first_ip::text, last_ip::text, first_country, first_city, first_isp, isp_lock_enabled, first_asn, allowed_asn, playlist_lock_mode, last_login_at, last_channel,
+       first_ip::text, last_ip::text, first_country, first_city, first_isp, isp_lock_enabled, first_asn, asn_lock_enabled, allowed_asn, playlist_lock_mode, last_login_at, last_channel,
        created_at, updated_at
 FROM lines
 WHERE username = $1
@@ -507,6 +517,7 @@ WHERE username = $1
 		&line.FirstISP,
 		&line.ISPLockEnabled,
 		&firstASN,
+		&line.ASNLockEnabled,
 		&allowedASNRaw,
 		&line.PlaylistLockMode,
 		&lastLoginAt,
@@ -574,7 +585,7 @@ func (r *Repository) ValidatePlaylistKey(ctx context.Context, plainKey, loginIP,
 	var lastSeenChannel sql.NullString
 	err := r.db.QueryRowContext(ctx, `
 SELECT l.id, l.owner_reseller_id, l.username, l.status, l.expires_at, l.max_connections,
-       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
        l.created_at, l.updated_at
 FROM playlist_keys pk
 JOIN lines l ON l.id = pk.line_id
@@ -593,6 +604,7 @@ WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
 		&line.FirstISP,
 		&line.ISPLockEnabled,
 		&firstASN,
+		&line.ASNLockEnabled,
 		&allowedASNRaw,
 		&line.PlaylistLockMode,
 		&lastLoginAt,
@@ -681,37 +693,26 @@ func (r *Repository) ApplyLineLoginMetadata(ctx context.Context, lineID int64, l
 	defer func() { _ = tx.Rollback() }()
 
 	var (
-		firstASN      sql.NullInt64
-		allowedASNRaw []byte
-		firstISP      sql.NullString
-		ispLock       bool
+		firstASN sql.NullInt64
+		firstISP sql.NullString
+		ispLock  bool
+		asnLock  bool
 	)
 	if err := tx.QueryRowContext(ctx, `
-SELECT first_asn, allowed_asn, first_isp, isp_lock_enabled
+SELECT first_asn, first_isp, isp_lock_enabled, asn_lock_enabled
 FROM lines
 WHERE id = $1
 FOR UPDATE
-`, lineID).Scan(&firstASN, &allowedASNRaw, &firstISP, &ispLock); err != nil {
+`, lineID).Scan(&firstASN, &firstISP, &ispLock, &asnLock); err != nil {
 		return err
 	}
-	allowed := []int64{}
-	if len(allowedASNRaw) > 0 {
-		_ = json.Unmarshal(allowedASNRaw, &allowed)
-	}
-	if firstASN.Valid && loginASN > 0 && firstASN.Int64 != loginASN {
-		allowedMap := map[int64]bool{}
-		for _, asn := range allowed {
-			allowedMap[asn] = true
-		}
-		if !allowedMap[loginASN] {
-			_ = r.InsertAuditEvent(ctx, nil, "LINE_ASN_BLOCK", "line", fmt.Sprintf("%d", lineID), loginIP, "", map[string]any{
-				"line_id":     lineID,
-				"first_asn":   firstASN.Int64,
-				"login_asn":   loginASN,
-				"allowed_asn": allowed,
-			})
-			return fmt.Errorf("asn locked")
-		}
+	if asnLock && firstASN.Valid && loginASN > 0 && firstASN.Int64 != loginASN {
+		_ = r.InsertAuditEvent(ctx, nil, "LINE_ASN_BLOCK", "line", fmt.Sprintf("%d", lineID), loginIP, "", map[string]any{
+			"line_id":   lineID,
+			"first_asn": firstASN.Int64,
+			"login_asn": loginASN,
+		})
+		return fmt.Errorf("asn locked")
 	}
 	if ispLock {
 		first := strings.TrimSpace(firstISP.String)

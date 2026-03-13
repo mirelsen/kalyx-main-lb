@@ -11,8 +11,10 @@ type Line = {
   status: string;
   expires_at?: string;
   max_connections: number;
-  allowed_asn?: number[];
   first_asn?: number;
+  first_isp?: string;
+  asn_lock_enabled?: boolean;
+  isp_lock_enabled?: boolean;
   last_login_at?: string;
   playlist_lock_mode?: "off" | "soft" | "strict";
 };
@@ -42,7 +44,8 @@ export default function UserEditPage() {
   const [status, setStatus] = useState("ACTIVE");
   const [maxConnections, setMaxConnections] = useState(1);
   const [expiresAt, setExpiresAt] = useState("");
-  const [allowedASNText, setAllowedASNText] = useState("");
+  const [asnLockEnabled, setASNLockEnabled] = useState(false);
+  const [ispLockEnabled, setISPLockEnabled] = useState(false);
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [selectedBouquetIDs, setSelectedBouquetIDs] = useState<number[]>([]);
   const [playlistLockMode, setPlaylistLockMode] = useState<"off" | "soft" | "strict">("off");
@@ -74,7 +77,8 @@ export default function UserEditPage() {
         setStatus(found.status);
         setMaxConnections(found.max_connections);
         setExpiresAt(found.expires_at ? found.expires_at.slice(0, 10) : "");
-        setAllowedASNText(Array.isArray(found.allowed_asn) ? found.allowed_asn.join(",") : "");
+        setASNLockEnabled(Boolean(found.asn_lock_enabled));
+        setISPLockEnabled(Boolean(found.isp_lock_enabled));
         setPlaylistLockMode(found.playlist_lock_mode ?? "off");
         setAvailableBouquets((bouquetResp.items ?? []).filter((x) => x.status === "active"));
         setSelectedBouquetIDs(lineBouquetResp.bouquet_ids ?? []);
@@ -99,13 +103,10 @@ export default function UserEditPage() {
         username,
         status,
         max_connections: maxConnections,
-        playlist_lock_mode: playlistLockMode
+        playlist_lock_mode: playlistLockMode,
+        asn_lock_enabled: asnLockEnabled,
+        isp_lock_enabled: ispLockEnabled
       };
-      const allowedASN = allowedASNText
-        .split(",")
-        .map((x) => Number(x.trim()))
-        .filter((x) => Number.isFinite(x) && x > 0);
-      payload.allowed_asn = allowedASN;
       if (expiresAt) {
         payload.expires_at = `${expiresAt}T00:00:00Z`;
       }
@@ -241,16 +242,32 @@ export default function UserEditPage() {
               <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
             </label>
             <label className="field">
-              <span>Allowed ASN (comma separated)</span>
-              <input
-                value={allowedASNText}
-                onChange={(e) => setAllowedASNText(e.target.value)}
-                placeholder="ex: 1234,5678"
-              />
-            </label>
-            <label className="field">
               <span>First ASN</span>
               <input value={line.first_asn ?? "-"} readOnly />
+            </label>
+            <label className="field">
+              <span>
+                <input
+                  type="checkbox"
+                  checked={asnLockEnabled}
+                  onChange={(e) => setASNLockEnabled(e.target.checked)}
+                />{" "}
+                Lock ASN (bind to First ASN)
+              </span>
+            </label>
+            <label className="field">
+              <span>First ISP</span>
+              <input value={line.first_isp ?? "-"} readOnly />
+            </label>
+            <label className="field">
+              <span>
+                <input
+                  type="checkbox"
+                  checked={ispLockEnabled}
+                  onChange={(e) => setISPLockEnabled(e.target.checked)}
+                />{" "}
+                Lock ISP (bind to First ISP)
+              </span>
             </label>
             <label className="field">
               <span>Bouquets / Packages</span>
@@ -278,9 +295,9 @@ export default function UserEditPage() {
             <label className="field">
               <span>Playlist Lock Mode</span>
               <select value={playlistLockMode} onChange={(e) => setPlaylistLockMode(e.target.value as "off" | "soft" | "strict")}>
-                <option value="off">off</option>
-                <option value="soft">soft</option>
-                <option value="strict">strict</option>
+                <option value="off">off - no playlist lock</option>
+                <option value="soft">soft - lock first country</option>
+                <option value="strict">strict - lock first IP</option>
               </select>
             </label>
 

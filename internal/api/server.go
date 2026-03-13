@@ -6966,6 +6966,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			AllowedASN       []int64    `json:"allowed_asn"`
 			Notes            *string    `json:"notes"`
 			ISPLockEnabled   *bool      `json:"isp_lock_enabled"`
+			ASNLockEnabled   *bool      `json:"asn_lock_enabled"`
 			PlaylistLockMode *string    `json:"playlist_lock_mode"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -7013,6 +7014,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			AllowedASN:       allowedASN,
 			Notes:            req.Notes,
 			ISPLockEnabled:   req.ISPLockEnabled,
+			ASNLockEnabled:   req.ASNLockEnabled,
 			PlaylistLockMode: req.PlaylistLockMode,
 		}); err != nil {
 			http.Error(w, "failed to update line", http.StatusInternalServerError)
