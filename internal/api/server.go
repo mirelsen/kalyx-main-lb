@@ -6508,7 +6508,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			req.ExpiresAt = &t
 		}
 		if req.ExpiresAt != nil && !isAllowedExpiry(*req.ExpiresAt) {
-			http.Error(w, "expires_at exceeds max 1 year", http.StatusBadRequest)
+			http.Error(w, "expires_at must be in the future", http.StatusBadRequest)
 			return
 		}
 		ownerID := resolveOwnerResellerID(user, req.OwnerResellerID)
@@ -6990,7 +6990,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.ExpiresAt != nil && !isAllowedExpiry(*req.ExpiresAt) {
-			http.Error(w, "expires_at exceeds max 1 year", http.StatusBadRequest)
+			http.Error(w, "expires_at must be in the future", http.StatusBadRequest)
 			return
 		}
 		if req.Status != nil {
@@ -7781,8 +7781,7 @@ func isAllowedExpiry(expiresAt time.Time) bool {
 	if expiresAt.Before(now) {
 		return false
 	}
-	max := now.Add(365 * 24 * time.Hour)
-	return expiresAt.Before(max) || expiresAt.Equal(max)
+	return true
 }
 
 func isAllowedMonths(v int) bool {
