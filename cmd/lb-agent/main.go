@@ -94,19 +94,6 @@ func main() {
 			return
 		}
 		clientIP := requestClientIP(r)
-		allowed, reason, policyErr := gatewayPolicy.Allow(r.Context(), clientIP, r.Method, originalURI, r.UserAgent())
-		if policyErr != nil {
-			log.Printf("gateway policy check unavailable (fail-open): %v", policyErr)
-		}
-		if policyErr == nil && !allowed {
-			rejectedSessions.Add(1)
-			if strings.TrimSpace(reason) == "" {
-				reason = "forbidden"
-			}
-			http.Error(w, reason, http.StatusForbidden)
-			return
-		}
-
 		claims, err := validatePlaybackJWT(token, cfg.JWTSignKey)
 		if err != nil {
 			// Allow seamless long watching sessions: if JWT is expired but the same
@@ -132,6 +119,22 @@ func main() {
 		if !hasRequiredClaims(claims, streamID) {
 			rejectedSessions.Add(1)
 			http.Error(w, "invalid claims", http.StatusForbidden)
+			return
+		}
+		sessionKey := ""
+		if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
+			sessionKey = fmt.Sprintf("%d|%s", lineID, strings.TrimSpace(clientIP))
+		}
+		allowed, reason, policyErr := gatewayPolicy.Allow(r.Context(), clientIP, r.Method, originalURI, r.UserAgent(), sessionKey)
+		if policyErr != nil {
+			log.Printf("gateway policy check unavailable (fail-open): %v", policyErr)
+		}
+		if policyErr == nil && !allowed {
+			rejectedSessions.Add(1)
+			if strings.TrimSpace(reason) == "" {
+				reason = "forbidden"
+			}
+			http.Error(w, reason, http.StatusForbidden)
 			return
 		}
 		revoked, err := authz.IsRevoked(r.Context(), claims, token)
@@ -1250,13 +1253,15 @@ func sslCertAvailable(cfg config.Config) bool {
 }
 
 type gatewayPolicyClient struct {
-	url      string
-	token    string
-	http     *http.Client
-	mu       sync.Mutex
-	cache    map[string]gatewayPolicyCacheEntry
-	cacheTTL time.Duration
-	denyTTL  time.Duration
+	url             string
+	token           string
+	http            *http.Client
+	mu              sync.Mutex
+	cache           map[string]gatewayPolicyCacheEntry
+	cacheTTL        time.Duration
+	denyTTL         time.Duration
+	sessionCache    map[string]time.Time
+	sessionCacheTTL time.Duration
 }
 
 type lineActivityClient struct {
@@ -1277,12 +1282,14 @@ type gatewayPolicyCacheEntry struct {
 func newGatewayPolicyClient(cfg config.Config) *gatewayPolicyClient {
 	u := deriveGatewayPolicyURL(cfg.MainHeartbeatURL)
 	return &gatewayPolicyClient{
-		url:      u,
-		token:    strings.TrimSpace(cfg.InternalAPIToken),
-		http:     &http.Client{Timeout: 1200 * time.Millisecond},
-		cache:    map[string]gatewayPolicyCacheEntry{},
-		cacheTTL: 2 * time.Second,
-		denyTTL:  2 * time.Second,
+		url:             u,
+		token:           strings.TrimSpace(cfg.InternalAPIToken),
+		http:            &http.Client{Timeout: 1200 * time.Millisecond},
+		cache:           map[string]gatewayPolicyCacheEntry{},
+		cacheTTL:        2 * time.Second,
+		denyTTL:         2 * time.Second,
+		sessionCache:    map[string]time.Time{},
+		sessionCacheTTL: 30 * time.Minute,
 	}
 }
 
@@ -1406,12 +1413,48 @@ func (c *gatewayPolicyClient) setCache(key string, allowed bool, reason string) 
 	}
 }
 
-func (c *gatewayPolicyClient) Allow(ctx context.Context, ip, method, path, userAgent string) (bool, string, error) {
+func (c *gatewayPolicyClient) getSessionAllow(sessionKey string) bool {
+	if strings.TrimSpace(sessionKey) == "" {
+		return false
+	}
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	expiresAt, ok := c.sessionCache[sessionKey]
+	if !ok {
+		return false
+	}
+	if now.After(expiresAt) {
+		delete(c.sessionCache, sessionKey)
+		return false
+	}
+	// Sliding session cache: keep active sessions hot.
+	c.sessionCache[sessionKey] = now.Add(c.sessionCacheTTL)
+	return true
+}
+
+func (c *gatewayPolicyClient) setSessionAllow(sessionKey string) {
+	if strings.TrimSpace(sessionKey) == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sessionCache[sessionKey] = time.Now().Add(c.sessionCacheTTL)
+}
+
+func (c *gatewayPolicyClient) Allow(ctx context.Context, ip, method, path, userAgent, sessionKey string) (bool, string, error) {
 	if strings.TrimSpace(c.url) == "" || strings.TrimSpace(c.token) == "" {
+		return true, "", nil
+	}
+	// If this client/IP session was already authorized recently, skip re-auth call to MAIN.
+	if c.getSessionAllow(sessionKey) {
 		return true, "", nil
 	}
 	key := c.cacheKey(ip, method, path, userAgent)
 	if cached, ok := c.getFromCache(key); ok {
+		if cached.Allowed {
+			c.setSessionAllow(sessionKey)
+		}
 		return cached.Allowed, cached.Reason, nil
 	}
 
@@ -1446,5 +1489,8 @@ func (c *gatewayPolicyClient) Allow(ctx context.Context, ip, method, path, userA
 		return true, "", err
 	}
 	c.setCache(key, out.Allow, out.Reason)
+	if out.Allow {
+		c.setSessionAllow(sessionKey)
+	}
 	return out.Allow, out.Reason, nil
 }
