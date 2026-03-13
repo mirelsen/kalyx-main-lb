@@ -540,6 +540,43 @@ export default function ToolsPage() {
     }
   };
 
+  const onDeleteFFmpegProfile = async () => {
+    if (!ffmpegState || !ffmpegState.profiles.length) return;
+    if (ffmpegState.profiles.length <= 1) {
+      setError("You must keep at least one FFmpeg profile.");
+      return;
+    }
+    const targetID = String(selectedFFmpegProfileID || ffmpegState.active_profile_id || "").trim();
+    if (!targetID) return;
+    const target = ffmpegState.profiles.find((p) => p.id === targetID);
+    const ok = await showConfirmDialog(`Delete FFmpeg profile "${target?.name || targetID}"?`);
+    if (!ok) return;
+    const nextProfiles = ffmpegState.profiles.filter((p) => p.id !== targetID);
+    if (!nextProfiles.length) {
+      setError("You must keep at least one FFmpeg profile.");
+      return;
+    }
+    const fallbackID = nextProfiles[0].id;
+    const nextState: FFmpegProfilesState = {
+      ...ffmpegState,
+      profiles: nextProfiles,
+      active_profile_id: ffmpegState.active_profile_id === targetID ? fallbackID : ffmpegState.active_profile_id
+    };
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/ffmpeg/profiles", nextState);
+      await loadFFmpegProfiles();
+      setSelectedFFmpegProfileID(
+        nextState.active_profile_id === targetID ? fallbackID : nextState.active_profile_id || fallbackID
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete FFmpeg profile");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onDuplicateFFmpegProfile = () => {
     const cloneID = `profile-${Date.now()}`;
     setFFmpegState((prev) => {
@@ -1169,13 +1206,20 @@ export default function ToolsPage() {
               </select>
             </label>
             <button className="btn btn-secondary" onClick={() => void onActivateFFmpegProfile()} disabled={busy || !selectedFFmpegProfileID}>
-              Activate Profile
+              Set global
             </button>
             <button className="btn btn-secondary" onClick={onAddFFmpegProfile} disabled={busy || !ffmpegState}>
               Add profile
             </button>
             <button className="btn btn-secondary" onClick={onDuplicateFFmpegProfile} disabled={busy || !ffmpegState}>
               Duplicate profile
+            </button>
+            <button
+              className="btn btn-danger"
+              onClick={() => void onDeleteFFmpegProfile()}
+              disabled={busy || !ffmpegState || ffmpegState.profiles.length <= 1 || !selectedFFmpegProfileID}
+            >
+              Delete profile
             </button>
             <button className="btn btn-primary" onClick={() => void onSaveFFmpegProfiles()} disabled={busy || !ffmpegState}>
               Save + Apply (Restart all)
