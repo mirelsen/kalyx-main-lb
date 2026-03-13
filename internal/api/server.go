@@ -6433,12 +6433,23 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		now := time.Now().UTC()
+		const lineActivityOnlineWindow = 12 * time.Second
 		for i := range lines {
-			if lines[i].ActiveSessions > 0 || lines[i].LastLoginAt == nil {
+			if lines[i].LastLoginAt == nil {
+				continue
+			}
+
+			age := now.Sub(lines[i].LastLoginAt.UTC())
+			// If playback activity is stale, don't keep showing ONLINE just because
+			// a Redis lease hasn't expired yet.
+			if lines[i].ActiveSessions > 0 && age > lineActivityOnlineWindow {
+				lines[i].ActiveSessions = 0
+			}
+			if lines[i].ActiveSessions > 0 {
 				continue
 			}
 			// Fallback for LB-local sessions not visible in MAIN Redis.
-			if now.Sub(lines[i].LastLoginAt.UTC()) <= 45*time.Second {
+			if age <= lineActivityOnlineWindow {
 				lines[i].ActiveSessions = 1
 			}
 		}
