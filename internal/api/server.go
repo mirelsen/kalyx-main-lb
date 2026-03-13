@@ -6239,6 +6239,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		StreamIDs         []int64 `json:"stream_ids"`
 		FFmpegProfileMode string  `json:"ffmpeg_profile_mode"` // nochange | global | specific
 		FFmpegProfileID   string  `json:"ffmpeg_profile_id"`
+		DeliveryMode      string  `json:"delivery_mode"` // nochange | direct | hls | pts | ts
 		SourceReplaceFind string  `json:"source_replace_find"`
 		SourceReplaceWith string  `json:"source_replace_with"`
 	}
@@ -6276,6 +6277,14 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid ffmpeg_profile_mode", http.StatusBadRequest)
 		return
 	}
+	deliveryModeRaw := strings.ToLower(strings.TrimSpace(req.DeliveryMode))
+	if deliveryModeRaw == "" {
+		deliveryModeRaw = "nochange"
+	}
+	if deliveryModeRaw != "nochange" && normalizeDeliveryMode(deliveryModeRaw) == "" {
+		http.Error(w, "invalid delivery_mode", http.StatusBadRequest)
+		return
+	}
 	ffProfileID := strings.TrimSpace(req.FFmpegProfileID)
 	if action == "update" && ffMode == "specific" {
 		if ffProfileID == "" {
@@ -6302,7 +6311,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 
 	findText := req.SourceReplaceFind
 	hasReplace := findText != ""
-	if action == "update" && ffMode == "nochange" && !hasReplace {
+	if action == "update" && ffMode == "nochange" && deliveryModeRaw == "nochange" && !hasReplace {
 		http.Error(w, "nothing to update", http.StatusBadRequest)
 		return
 	}
@@ -6335,7 +6344,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		}
 
 		settingsTouched := false
-		if ffMode != "nochange" {
+		if ffMode != "nochange" || deliveryModeRaw != "nochange" {
 			settings, err := s.repo.GetStreamSettings(r.Context(), streamID)
 			if err != nil {
 				_ = s.repo.EnsureDefaultStreamSettings(r.Context(), streamID)
@@ -6350,6 +6359,9 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 				settings.FFmpegProfileID = ""
 			case "specific":
 				settings.FFmpegProfileID = ffProfileID
+			}
+			if deliveryModeRaw != "nochange" {
+				settings.DeliveryMode = normalizeDeliveryMode(deliveryModeRaw)
 			}
 			if err := s.repo.UpsertStreamSettings(r.Context(), settings); err != nil {
 				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to update stream settings"})

@@ -180,6 +180,7 @@ export default function ToolsPage() {
   const [bulkSelectedIDs, setBulkSelectedIDs] = useState<number[]>([]);
   const [bulkFFmpegMode, setBulkFFmpegMode] = useState<"nochange" | "global" | "specific">("global");
   const [bulkFFmpegProfileID, setBulkFFmpegProfileID] = useState("");
+  const [bulkDeliveryMode, setBulkDeliveryMode] = useState<"nochange" | "direct" | "hls" | "pts" | "ts">("nochange");
   const [bulkReplaceFind, setBulkReplaceFind] = useState("");
   const [bulkReplaceWith, setBulkReplaceWith] = useState("");
   const [bulkResult, setBulkResult] = useState<{
@@ -878,8 +879,8 @@ export default function ToolsPage() {
       setError("Select an FFmpeg profile when mode is specific.");
       return;
     }
-    if (bulkFFmpegMode === "nochange" && !bulkReplaceFind) {
-      setError("Set FFmpeg mode or source replace text.");
+    if (bulkFFmpegMode === "nochange" && bulkDeliveryMode === "nochange" && !bulkReplaceFind) {
+      setError("Set FFmpeg mode, delivery mode, or source replace text.");
       return;
     }
     if (!(await showConfirmDialog(`Apply bulk update to ${bulkSelectedIDs.length} stream(s)?`))) return;
@@ -897,6 +898,7 @@ export default function ToolsPage() {
         stream_ids: bulkSelectedIDs,
         ffmpeg_profile_mode: bulkFFmpegMode,
         ffmpeg_profile_id: bulkFFmpegMode === "specific" ? bulkFFmpegProfileID : "",
+        delivery_mode: bulkDeliveryMode,
         source_replace_find: bulkReplaceFind,
         source_replace_with: bulkReplaceWith
       });
@@ -1381,6 +1383,16 @@ export default function ToolsPage() {
                     {p.name}
                   </option>
                 ))}
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Delivery mode</span>
+              <select value={bulkDeliveryMode} onChange={(e) => setBulkDeliveryMode(e.target.value as "nochange" | "direct" | "hls" | "pts" | "ts")}>
+                <option value="nochange">No change</option>
+                <option value="direct">direct</option>
+                <option value="hls">hls</option>
+                <option value="pts">pts</option>
+                <option value="ts">ts</option>
               </select>
             </label>
           </div>
