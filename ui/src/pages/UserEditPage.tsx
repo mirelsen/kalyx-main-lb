@@ -246,32 +246,32 @@ export default function UserEditPage() {
               <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
             </label>
             <label className="field lock-compact-field">
-              <span>First ASN</span>
-              <div className="lock-compact-row">
-                <input value={line.first_asn ?? "-"} readOnly />
-                <label className="checkbox-row lock-inline-check">
+              <span className="lock-header-inline">
+                <span>First ASN</span>
+                <span className="lock-inline-check-mini">
                   <input
                     type="checkbox"
                     checked={asnLockEnabled}
                     onChange={(e) => setASNLockEnabled(e.target.checked)}
-                  />
-                  <span>Lock</span>
-                </label>
-              </div>
+                  />{" "}
+                  Lock
+                </span>
+              </span>
+              <input value={line.first_asn ?? "-"} readOnly />
             </label>
             <label className="field lock-compact-field">
-              <span>First ISP</span>
-              <div className="lock-compact-row">
-                <input value={line.first_isp ?? "-"} readOnly />
-                <label className="checkbox-row lock-inline-check">
+              <span className="lock-header-inline">
+                <span>First ISP</span>
+                <span className="lock-inline-check-mini">
                   <input
                     type="checkbox"
                     checked={ispLockEnabled}
                     onChange={(e) => setISPLockEnabled(e.target.checked)}
-                  />
-                  <span>Lock</span>
-                </label>
-              </div>
+                  />{" "}
+                  Lock
+                </span>
+              </span>
+              <input value={line.first_isp ?? "-"} readOnly />
             </label>
             <label className="field">
               <span>Last Login</span>

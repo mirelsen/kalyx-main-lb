@@ -773,19 +773,23 @@ select {
   min-width: 280px;
 }
 
-.lock-compact-row {
+.lock-header-inline {
   display: inline-flex;
   align-items: center;
   gap: 10px;
 }
 
-.lock-inline-check {
-  margin: 0;
+.lock-inline-check-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   white-space: nowrap;
+  font-size: 12px;
+  color: #9bb0d4;
 }
 
-.lock-inline-check input {
-  margin-right: 4px;
+.lock-inline-check-mini input {
+  margin: 0;
 }
 
 .useredit-bouquets-field {
