@@ -15,6 +15,7 @@ type Line = {
   first_isp?: string;
   asn_lock_enabled?: boolean;
   isp_lock_enabled?: boolean;
+  notes?: string;
   last_login_at?: string;
   playlist_lock_mode?: "off" | "soft" | "strict";
 };
@@ -46,6 +47,7 @@ export default function UserEditPage() {
   const [expiresAt, setExpiresAt] = useState("");
   const [asnLockEnabled, setASNLockEnabled] = useState(false);
   const [ispLockEnabled, setISPLockEnabled] = useState(false);
+  const [notes, setNotes] = useState("");
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [selectedBouquetIDs, setSelectedBouquetIDs] = useState<number[]>([]);
   const [playlistLockMode, setPlaylistLockMode] = useState<"off" | "soft" | "strict">("off");
@@ -79,6 +81,7 @@ export default function UserEditPage() {
         setExpiresAt(found.expires_at ? found.expires_at.slice(0, 10) : "");
         setASNLockEnabled(Boolean(found.asn_lock_enabled));
         setISPLockEnabled(Boolean(found.isp_lock_enabled));
+        setNotes(String(found.notes ?? ""));
         setPlaylistLockMode(found.playlist_lock_mode ?? "off");
         setAvailableBouquets((bouquetResp.items ?? []).filter((x) => x.status === "active"));
         setSelectedBouquetIDs(lineBouquetResp.bouquet_ids ?? []);
@@ -105,7 +108,8 @@ export default function UserEditPage() {
         max_connections: maxConnections,
         playlist_lock_mode: playlistLockMode,
         asn_lock_enabled: asnLockEnabled,
-        isp_lock_enabled: ispLockEnabled
+        isp_lock_enabled: ispLockEnabled,
+        notes
       };
       if (expiresAt) {
         payload.expires_at = `${expiresAt}T00:00:00Z`;
@@ -241,38 +245,57 @@ export default function UserEditPage() {
               <span>Expiration Date</span>
               <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
             </label>
-            <label className="field">
+            <label className="field lock-compact-field">
               <span>First ASN</span>
-              <input value={line.first_asn ?? "-"} readOnly />
+              <div className="lock-compact-row">
+                <input value={line.first_asn ?? "-"} readOnly />
+                <label className="checkbox-row lock-inline-check">
+                  <input
+                    type="checkbox"
+                    checked={asnLockEnabled}
+                    onChange={(e) => setASNLockEnabled(e.target.checked)}
+                  />
+                  <span>Lock</span>
+                </label>
+              </div>
             </label>
-            <label className="field">
-              <span>
-                <input
-                  type="checkbox"
-                  checked={asnLockEnabled}
-                  onChange={(e) => setASNLockEnabled(e.target.checked)}
-                />{" "}
-                Lock ASN (bind to First ASN)
-              </span>
-            </label>
-            <label className="field">
+            <label className="field lock-compact-field">
               <span>First ISP</span>
-              <input value={line.first_isp ?? "-"} readOnly />
+              <div className="lock-compact-row">
+                <input value={line.first_isp ?? "-"} readOnly />
+                <label className="checkbox-row lock-inline-check">
+                  <input
+                    type="checkbox"
+                    checked={ispLockEnabled}
+                    onChange={(e) => setISPLockEnabled(e.target.checked)}
+                  />
+                  <span>Lock</span>
+                </label>
+              </div>
             </label>
             <label className="field">
-              <span>
-                <input
-                  type="checkbox"
-                  checked={ispLockEnabled}
-                  onChange={(e) => setISPLockEnabled(e.target.checked)}
-                />{" "}
-                Lock ISP (bind to First ISP)
-              </span>
+              <span>Last Login</span>
+              <input value={line.last_login_at ?? "-"} readOnly />
             </label>
             <label className="field">
+              <span>Playlist Lock Mode</span>
+              <select value={playlistLockMode} onChange={(e) => setPlaylistLockMode(e.target.value as "off" | "soft" | "strict")}>
+                <option value="off">off - no playlist lock</option>
+                <option value="soft">soft - lock first country</option>
+                <option value="strict">strict - lock first IP</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>Notes</span>
+              <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </label>
+
+            <label className="field useredit-bouquets-field">
               <span>Bouquets / Packages</span>
               <select
+                className="useredit-bouquets-select"
                 multiple
+                size={8}
                 value={selectedBouquetIDs.map(String)}
                 onChange={(e) => {
                   const ids = Array.from(e.target.selectedOptions)
@@ -286,18 +309,6 @@ export default function UserEditPage() {
                     {`${bq.name} (#${bq.id})`}
                   </option>
                 ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>Last Login</span>
-              <input value={line.last_login_at ?? "-"} readOnly />
-            </label>
-            <label className="field">
-              <span>Playlist Lock Mode</span>
-              <select value={playlistLockMode} onChange={(e) => setPlaylistLockMode(e.target.value as "off" | "soft" | "strict")}>
-                <option value="off">off - no playlist lock</option>
-                <option value="soft">soft - lock first country</option>
-                <option value="strict">strict - lock first IP</option>
               </select>
             </label>
 

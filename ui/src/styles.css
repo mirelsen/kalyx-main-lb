@@ -769,6 +769,40 @@ select {
   background: #0c1423;
 }
 
+.lock-compact-field {
+  min-width: 280px;
+}
+
+.lock-compact-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lock-inline-check {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.lock-inline-check input {
+  margin-right: 4px;
+}
+
+.useredit-bouquets-field {
+  width: 100%;
+  min-width: 100%;
+}
+
+.useredit-bouquets-select {
+  width: 100%;
+  min-height: 170px;
+  background: #0c1423;
+  color: #d7def3;
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  padding: 8px;
+}
+
 .error-text {
   margin: 0;
   color: #ff9f9f;

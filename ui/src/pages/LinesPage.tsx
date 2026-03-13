@@ -20,6 +20,7 @@ type Line = {
   first_isp?: string;
   isp_lock_enabled?: boolean;
   first_asn?: number;
+  asn_lock_enabled?: boolean;
   allowed_asn?: number[];
   last_login_at?: string;
   last_channel?: string;
@@ -790,6 +791,9 @@ export default function LinesPage() {
                               {line.isp_lock_enabled ? "locked" : "not locked"}
                             </small>
                           </div>
+                          <small className="muted-row">
+                            ASN lock: {line.asn_lock_enabled ? "locked" : "open"}
+                          </small>
                         </div>
                       </td>
                       <td className="line-user-agent-cell">
