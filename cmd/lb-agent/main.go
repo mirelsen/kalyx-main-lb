@@ -947,6 +947,7 @@ func buildFFmpegPostInputArgs(cfg desiredFFmpegConfig, listFile string, segmentP
 		options = defaultFFmpegProfileOptions()
 	}
 	out := []string{}
+	outputPattern := segmentPattern
 	for _, opt := range options {
 		if !opt.Enabled || strings.TrimSpace(opt.Phase) != "post_input" {
 			continue
@@ -955,13 +956,25 @@ func buildFFmpegPostInputArgs(cfg desiredFFmpegConfig, listFile string, segmentP
 		val := strings.TrimSpace(opt.Value)
 		val = strings.ReplaceAll(val, "{segment_list}", listFile)
 		val = strings.ReplaceAll(val, "{segment_pattern}", segmentPattern)
+		// Keep output file argument LAST, otherwise ffmpeg reports:
+		// "Trailing options were found on the commandline."
+		if strings.TrimSpace(opt.ID) == "segment_pattern" || (arg == "" && val != "") {
+			if val != "" {
+				outputPattern = val
+			}
+			continue
+		}
 		if arg != "" {
 			out = append(out, arg)
 		}
-		if val != "" || arg == "" {
+		if val != "" {
 			out = append(out, val)
 		}
 	}
+	if strings.TrimSpace(outputPattern) == "" {
+		outputPattern = segmentPattern
+	}
+	out = append(out, outputPattern)
 	return out
 }
 
