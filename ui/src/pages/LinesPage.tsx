@@ -46,6 +46,13 @@ type Bouquet = {
   status: "active" | "disabled";
 };
 
+type PackageCredit = {
+  package_code: string;
+  package_name: string;
+  default_credits: number;
+  override_credits?: number;
+};
+
 type CreditLedgerItem = {
   id: number;
   action: string;
@@ -97,7 +104,7 @@ const createPackageOptions: { code: CreatePackageCode; billingCode: string; labe
   { code: "full_6m_3conn", billingCode: "full_6m_3conn", label: "6luni+3conex", months: 6, maxConnections: 3 },
   { code: "full_1y_2conn", billingCode: "full_1y_2conn", label: "1an+2conex", months: 12, maxConnections: 2 },
   { code: "add_1conn", billingCode: "add_1conn", label: "+ 1 conex", months: 0, maxConnections: 2 },
-  { code: "add_2conn", billingCode: "add_2conn", label: "+2Conex(1 CREDIT)", months: 0, maxConnections: 3 },
+  { code: "add_2conn", billingCode: "add_2conn", label: "+2Conex", months: 0, maxConnections: 3 },
   { code: "full_1y_3conn", billingCode: "full_1y_3conn", label: "1 an -3conex/luni", months: 12, maxConnections: 3 }
 ];
 
@@ -127,6 +134,7 @@ export default function LinesPage() {
   const openActionMenuRef = useRef<HTMLDivElement | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
   const [extendPackageCode, setExtendPackageCode] = useState<CreatePackageCode>("full_1m");
+  const [packagePricesByOwner, setPackagePricesByOwner] = useState<Record<number, Record<string, number>>>({});
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const [notesDialog, setNotesDialog] = useState<NotesDialog | null>(null);
   const { showConfirmDialog, showInfoDialog, dialogElement, isDialogOpen } = usePanelDialogs();
@@ -495,6 +503,37 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
+  const ensureOwnerPackagePrices = async (ownerUserID: number) => {
+    if (ownerUserID <= 0) return;
+    if (packagePricesByOwner[ownerUserID]) return;
+    try {
+      const resp = await apiGet<{ packages: PackageCredit[] }>(`/api/admin/users/${ownerUserID}/settings`);
+      const rows = resp.packages ?? [];
+      const priceMap: Record<string, number> = {};
+      rows.forEach((pkg) => {
+        const value = Number(pkg.override_credits ?? pkg.default_credits);
+        if (!Number.isFinite(value) || value <= 0) return;
+        priceMap[String(pkg.package_code)] = value;
+      });
+      setPackagePricesByOwner((old) => ({ ...old, [ownerUserID]: priceMap }));
+    } catch {
+      // Silent fallback: extend still works even if prices cannot be shown.
+    }
+  };
+  const formatCredits = (value: number) => {
+    if (!Number.isFinite(value)) return "";
+    if (Math.abs(value - Math.round(value)) < 0.000001) return String(Math.round(value));
+    return value.toFixed(2);
+  };
+  const extendOptionLabel = (pkg: { code: CreatePackageCode; billingCode: string; label: string }) => {
+    const ownerUserID = Number(extendLine?.owner_reseller_id ?? 0);
+    if (ownerUserID <= 0) return pkg.label;
+    const code = pkg.billingCode || pkg.code;
+    const credits = packagePricesByOwner[ownerUserID]?.[code];
+    if (!Number.isFinite(credits) || (credits ?? 0) <= 0) return pkg.label;
+    const amount = formatCredits(Number(credits));
+    return `${pkg.label} (${amount} CREDIT${Number(credits) === 1 ? "" : "E"})`;
+  };
   const onConfirmExtend = async () => {
     if (!extendLine) return;
     const lineId = extendLine.id;
@@ -862,7 +901,7 @@ export default function LinesPage() {
                             }}
                           >
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>Edit User</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); }} disabled={busy}>Extend user</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); void ensureOwnerPackagePrices(line.owner_reseller_id); }} disabled={busy}>Extend user</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>Kill connection</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyPlaylistURL(line.id); }} disabled={busy}>Copy Playlist URL</button>
@@ -1023,7 +1062,7 @@ export default function LinesPage() {
                     .filter((pkg) => pkg.code !== "demo_24h")
                     .map((pkg) => (
                       <option key={`extend-pkg-${pkg.code}`} value={pkg.code}>
-                        {pkg.label}
+                        {extendOptionLabel(pkg)}
                       </option>
                     ))}
                 </select>

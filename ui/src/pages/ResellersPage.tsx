@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
-import { getRole } from "../lib/auth";
+import { getRole, getSession } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
@@ -43,6 +43,13 @@ type PackageCredit = {
   override_credits?: number;
 };
 
+type SettingsResponse = {
+  user: ManagedUser;
+  settings: ResellerSettings;
+  packages: PackageCredit[];
+  credits: number;
+};
+
 type ManagedPasswordDialog = {
   userID: number;
   username: string;
@@ -52,7 +59,9 @@ type ManagedPasswordDialog = {
 
 export default function ResellersPage() {
   const role = getRole();
-  const [activeTab, setActiveTab] = useState<"resellers" | "subresellers" | "credits">(role === "ADMIN" ? "resellers" : "subresellers");
+  const session = getSession();
+  const currentUserID = Number(session?.userId ?? 0);
+  const [activeTab, setActiveTab] = useState<"resellers" | "subresellers" | "credits" | "packages">(role === "ADMIN" ? "resellers" : "subresellers");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [resellers, setResellers] = useState<ManagedUser[]>([]);
@@ -70,6 +79,10 @@ export default function ResellersPage() {
   const [packageCredits, setPackageCredits] = useState<PackageCredit[]>([]);
   const [overrideDraft, setOverrideDraft] = useState<Record<string, string>>({});
   const [settingsSnapshot, setSettingsSnapshot] = useState("");
+  const [packageTargetUserID, setPackageTargetUserID] = useState(0);
+  const [packageTarget, setPackageTarget] = useState<ManagedUser | null>(null);
+  const [packageCreditsList, setPackageCreditsList] = useState<PackageCredit[]>([]);
+  const [packageDraft, setPackageDraft] = useState<Record<string, string>>({});
   const [passwordDialog, setPasswordDialog] = useState<ManagedPasswordDialog | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const defaultMemberGroupForRole = (rawRole?: string) => {
@@ -125,10 +138,27 @@ export default function ResellersPage() {
     if (role === "ADMIN") {
       out.push(...resellers.filter((item) => item.role === "RESELLER"), ...subresellers);
     } else if (role === "RESELLER") {
+      if (currentUserID > 0) {
+        out.push({
+          id: currentUserID,
+          username: "My account",
+          role: "RESELLER",
+          status: "ACTIVE"
+        });
+      }
       out.push(...subresellers);
+    } else if (role === "SUBRESELLER" && currentUserID > 0) {
+      out.push({
+        id: currentUserID,
+        username: "My account",
+        role: "SUBRESELLER",
+        status: "ACTIVE"
+      });
     }
-    return out.sort((a, b) => a.username.localeCompare(b.username));
-  }, [role, resellers, subresellers]);
+    return out
+      .filter((item, idx, arr) => arr.findIndex((x) => x.id === item.id) === idx)
+      .sort((a, b) => a.username.localeCompare(b.username));
+  }, [role, resellers, subresellers, currentUserID]);
 
   useEffect(() => {
     if (role !== "ADMIN") return;
@@ -136,6 +166,12 @@ export default function ResellersPage() {
     if (settingsTargets.length <= 0) return;
     setCreditUserID(settingsTargets[0].id);
   }, [role, creditUserID, settingsTargets]);
+
+  useEffect(() => {
+    if (settingsTargets.length <= 0) return;
+    if (packageTargetUserID > 0) return;
+    setPackageTargetUserID(settingsTargets[0].id);
+  }, [settingsTargets, packageTargetUserID]);
 
   const buildSettingsSnapshot = (nextSettings: ResellerSettings | null, nextOverrides: Record<string, string>) => JSON.stringify({
     settings: nextSettings ? {
@@ -286,12 +322,7 @@ export default function ResellersPage() {
     try {
       setBusy(true);
       setError("");
-      const resp = await apiGet<{
-        user: ManagedUser;
-        settings: ResellerSettings;
-        packages: PackageCredit[];
-        credits: number;
-      }>(`/api/admin/users/${item.id}/settings`);
+      const resp = await apiGet<SettingsResponse>(`/api/admin/users/${item.id}/settings`);
       const resolvedUser = resp.user ?? item;
       setEditingUser(resolvedUser);
       const nextSettings: ResellerSettings = {
@@ -310,6 +341,55 @@ export default function ResellersPage() {
       setSettingsSnapshot(buildSettingsSnapshot(nextSettings, nextDraft));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load reseller settings");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadPackageSettings = async (userID: number) => {
+    if (userID <= 0) return;
+    const target = settingsTargets.find((item) => item.id === userID);
+    if (!target) {
+      setError("Select a valid reseller/subreseller account.");
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiGet<SettingsResponse>(`/api/admin/users/${target.id}/settings`);
+      const resolvedTarget = resp.user ?? target;
+      const items = resp.packages ?? [];
+      const nextDraft: Record<string, string> = {};
+      items.forEach((pkg) => {
+        nextDraft[pkg.package_code] = pkg.override_credits != null ? String(pkg.override_credits) : "";
+      });
+      setPackageTarget(resolvedTarget);
+      setPackageCreditsList(items);
+      setPackageDraft(nextDraft);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load package settings");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSavePackageSettings = async () => {
+    if (!packageTarget) return;
+    try {
+      setBusy(true);
+      setError("");
+      const package_overrides = packageCreditsList.map((pkg) => {
+        const raw = (packageDraft[pkg.package_code] ?? "").trim();
+        return {
+          package_code: pkg.package_code,
+          override_credits: raw === "" ? null : Number(raw.replace(",", "."))
+        };
+      });
+      await apiPatch(`/api/admin/users/${packageTarget.id}/settings`, { package_overrides });
+      await loadPackageSettings(packageTarget.id);
+      await Promise.all([loadManagedUsers("RESELLER"), loadManagedUsers("SUBRESELLER")]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save package settings");
     } finally {
       setBusy(false);
     }
@@ -374,7 +454,7 @@ export default function ResellersPage() {
     }
   };
 
-  const onSwitchTab = async (tab: "resellers" | "subresellers" | "credits") => {
+  const onSwitchTab = async (tab: "resellers" | "subresellers" | "credits" | "packages") => {
     if (editingUser) {
       const ok = await requestCloseSettings();
       if (!ok) return;
@@ -420,6 +500,9 @@ export default function ResellersPage() {
         ) : null}
         <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("credits")}>
           Credits
+        </button>
+        <button className={`btn ${activeTab === "packages" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("packages")}>
+          Packages
         </button>
       </FilterBar>
 
@@ -562,6 +645,65 @@ export default function ResellersPage() {
                 )) : (
                   <tr><td colSpan={5} className="muted-row">No credit logs.</td></tr>
                 )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {activeTab === "packages" ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>Packages</h3>
+          <div className="inline-form">
+            <label className="field">
+              <span>Account</span>
+              <select value={packageTargetUserID} onChange={(e) => setPackageTargetUserID(Number(e.target.value))}>
+                <option value={0}>Select account</option>
+                {settingsTargets.map((item) => (
+                  <option key={`package-account-${item.id}`} value={item.id}>
+                    {`${item.username} (${item.role})`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="btn btn-secondary" onClick={() => void loadPackageSettings(packageTargetUserID)} disabled={busy || packageTargetUserID <= 0}>
+              Load Packages
+            </button>
+            <button className="btn btn-primary" onClick={() => void onSavePackageSettings()} disabled={busy || !packageTarget || packageCreditsList.length <= 0}>
+              Save Package Credits
+            </button>
+          </div>
+          {packageTarget ? (
+            <p className="page-note" style={{ marginTop: 10 }}>{`Editing package costs for: ${packageTarget.username} (${packageTarget.role})`}</p>
+          ) : null}
+          <div className="table-wrap" style={{ marginTop: 12 }}>
+            <table className="table">
+              <thead><tr><th>#</th><th>Package</th><th>Code</th><th>Default Credits</th><th>Override Credits</th><th>Effective</th></tr></thead>
+              <tbody>
+                {packageCreditsList.map((pkg, idx) => {
+                  const raw = (packageDraft[pkg.package_code] ?? "").trim();
+                  const parsed = Number.parseFloat(raw.replace(",", "."));
+                  const effective = raw === "" || !Number.isFinite(parsed) || parsed <= 0 ? pkg.default_credits : parsed;
+                  return (
+                    <tr key={`pkg-row-${pkg.package_code}`}>
+                      <td>{idx + 1}</td>
+                      <td>{pkg.package_name}</td>
+                      <td>{pkg.package_code}</td>
+                      <td>{Number(pkg.default_credits ?? 0).toFixed(2)}</td>
+                      <td>
+                        <input
+                          value={packageDraft[pkg.package_code] ?? ""}
+                          onChange={(e) => setPackageDraft((old) => ({ ...old, [pkg.package_code]: e.target.value }))}
+                          placeholder="blank = default"
+                        />
+                      </td>
+                      <td>{Number(effective).toFixed(2)}</td>
+                    </tr>
+                  );
+                })}
+                {packageCreditsList.length <= 0 ? (
+                  <tr><td colSpan={6} className="muted-row">Load an account to edit package credits.</td></tr>
+                ) : null}
               </tbody>
             </table>
           </div>
