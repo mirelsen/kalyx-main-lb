@@ -302,8 +302,12 @@ func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInp
 		existing.StreamType = streamType
 		existing.BouquetID = in.BouquetID
 		existing.Status = in.Status
-		existing.LogoURL = strings.TrimSpace(in.LogoURL)
-		existing.EPGID = strings.TrimSpace(in.EPGID)
+		if logo := strings.TrimSpace(in.LogoURL); logo != "" {
+			existing.LogoURL = logo
+		}
+		if epg := strings.TrimSpace(in.EPGID); epg != "" {
+			existing.EPGID = epg
+		}
 		if err := s.repo.UpdateStream(ctx, existing); err != nil {
 			return err
 		}
@@ -440,17 +444,31 @@ func parseEXTINFMeta(line string) (name string, logoURL string, epgID string, gr
 	if trimmed == "" {
 		return "", "", "", ""
 	}
-	epgID = attrQuotedValue(trimmed, "tvg-id")
-	logoURL = attrQuotedValue(trimmed, "tvg-logo")
-	groupTitle = attrQuotedValue(trimmed, "group-title")
+	epgID = attrValue(trimmed, "tvg-id")
+	logoURL = attrValue(trimmed, "tvg-logo")
+	groupTitle = attrValue(trimmed, "group-title")
 	if idx := strings.LastIndex(trimmed, ","); idx >= 0 && idx+1 < len(trimmed) {
 		name = strings.TrimSpace(trimmed[idx+1:])
 	}
 	return strings.TrimSpace(name), strings.TrimSpace(logoURL), strings.TrimSpace(epgID), strings.TrimSpace(groupTitle)
 }
 
-func attrQuotedValue(line string, attr string) string {
-	needle := strings.TrimSpace(attr) + `="`
+func attrValue(line string, attr string) string {
+	attr = strings.TrimSpace(attr)
+	if attr == "" {
+		return ""
+	}
+	if value := attrQuotedValueByQuote(line, attr, '"'); value != "" {
+		return value
+	}
+	if value := attrQuotedValueByQuote(line, attr, '\''); value != "" {
+		return value
+	}
+	return ""
+}
+
+func attrQuotedValueByQuote(line string, attr string, quote rune) string {
+	needle := attr + "=" + string(quote)
 	idx := strings.Index(strings.ToLower(line), strings.ToLower(needle))
 	if idx < 0 {
 		return ""
@@ -459,7 +477,7 @@ func attrQuotedValue(line string, attr string) string {
 	if start >= len(line) {
 		return ""
 	}
-	endRel := strings.Index(line[start:], `"`)
+	endRel := strings.IndexRune(line[start:], quote)
 	if endRel < 0 {
 		return ""
 	}

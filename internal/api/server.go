@@ -440,10 +440,28 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 		if name == "" {
 			name = "Channel " + streamID
 		}
-		builder.WriteString(fmt.Sprintf("#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\",%s\n", epgID, name, logo, name))
+		builder.WriteString(fmt.Sprintf(
+			"#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\",%s\n",
+			sanitizeM3UAttr(epgID),
+			sanitizeM3UAttr(name),
+			sanitizeM3UAttr(logo),
+			sanitizeM3UTitle(name),
+		))
 		builder.WriteString(url + "\n")
 	}
 	return builder.String(), nil
+}
+
+func sanitizeM3UAttr(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.ReplaceAll(v, `"`, `'`)
+	return strings.ReplaceAll(v, "\n", " ")
+}
+
+func sanitizeM3UTitle(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.ReplaceAll(v, "\n", " ")
+	return strings.ReplaceAll(v, "\r", " ")
 }
 
 func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
