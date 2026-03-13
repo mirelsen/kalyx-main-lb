@@ -906,6 +906,44 @@ select {
   overflow: visible;
 }
 
+.line-user-agent-cell {
+  max-width: 260px;
+}
+
+.line-user-agent-text {
+  display: inline-block;
+  max-width: 260px;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.line-note-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid #2a3858;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.line-note-icon-on {
+  background: #173827;
+  color: #31d86b;
+  border-color: #3d8c62;
+}
+
+.line-note-icon-off {
+  background: #4a1f1f;
+  color: #ff4a4a;
+  border-color: #c95c5c;
+}
+
 .action-menu-item {
   text-align: left;
   border: 1px solid transparent;

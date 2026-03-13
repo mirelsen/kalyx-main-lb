@@ -792,7 +792,11 @@ export default function LinesPage() {
                           </div>
                         </div>
                       </td>
-                      <td>{line.last_user_agent || "-"}</td>
+                      <td className="line-user-agent-cell">
+                        <span className="line-user-agent-text" title={line.last_user_agent || "-"}>
+                          {line.last_user_agent || "-"}
+                        </span>
+                      </td>
                       <td>{line.last_served_by || "-"}</td>
                       <td>
                         <span className={`status ${Number(line.active_sessions ?? 0) > 0 ? "status-online" : "status-offline"}`}>
@@ -801,10 +805,11 @@ export default function LinesPage() {
                       </td>
                       <td>
                         <span
-                          className={`status ${line.notes?.trim() ? "status-online" : "status-offline"}`}
+                          className={`line-note-icon ${line.notes?.trim() ? "line-note-icon-on" : "line-note-icon-off"}`}
                           title={line.notes?.trim() || "No notes"}
+                          aria-label={line.notes?.trim() ? "notes set" : "no notes"}
                         >
-                          {line.notes?.trim() ? "NOTE ON" : "NOTE OFF"}
+                          ✉
                         </span>
                       </td>
                       <td className="action-menu-wrap">
