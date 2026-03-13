@@ -96,8 +96,8 @@ const createPackageOptions: { code: CreatePackageCode; billingCode: string; labe
   { code: "full_6m_2conn", billingCode: "full_6m_2conn", label: "6luni+2conex", months: 6, maxConnections: 2 },
   { code: "full_6m_3conn", billingCode: "full_6m_3conn", label: "6luni+3conex", months: 6, maxConnections: 3 },
   { code: "full_1y_2conn", billingCode: "full_1y_2conn", label: "1an+2conex", months: 12, maxConnections: 2 },
-  { code: "add_1conn", billingCode: "add_1conn", label: "+ 1 conex", months: 1, maxConnections: 2 },
-  { code: "add_2conn", billingCode: "add_2conn", label: "+2Conex(1 CREDIT)", months: 1, maxConnections: 3 },
+  { code: "add_1conn", billingCode: "add_1conn", label: "+ 1 conex", months: 0, maxConnections: 2 },
+  { code: "add_2conn", billingCode: "add_2conn", label: "+2Conex(1 CREDIT)", months: 0, maxConnections: 3 },
   { code: "full_1y_3conn", billingCode: "full_1y_3conn", label: "1 an -3conex/luni", months: 12, maxConnections: 3 }
 ];
 

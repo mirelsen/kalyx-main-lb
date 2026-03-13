@@ -6806,7 +6806,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "choose either test_24h or months", http.StatusBadRequest)
 			return
 		}
-		if !req.Test24h && !isAllowedMonths(req.Months) {
+		if !req.Test24h && !isAllowedMonths(req.Months) && !(req.Months == 0 && connectionIncrement > 0) {
 			http.Error(w, "months must be one of: 1,2,3,6,12", http.StatusBadRequest)
 			return
 		}
@@ -7794,10 +7794,12 @@ func resolveLineExtendPackage(code string) (months int, test24h bool, connection
 		return 0, true, 0, true
 	case "full_1m":
 		return 1, false, 0, true
-	case "full_1m_2conn", "add_1conn":
+	case "full_1m_2conn":
 		return 1, false, 1, true
+	case "add_1conn":
+		return 0, false, 1, true
 	case "add_2conn":
-		return 1, false, 2, true
+		return 0, false, 2, true
 	case "full_2m":
 		return 2, false, 0, true
 	case "full_3m":
