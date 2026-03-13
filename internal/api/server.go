@@ -1213,8 +1213,13 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 			"executed_command": remoteCmd,
 			"output":           out,
 			"source_bundle_sync": map[string]any{
-				"used":  bundleSyncUsed,
-				"error": func() string { if bundleSyncErr != nil { return bundleSyncErr.Error() }; return "" }(),
+				"used": bundleSyncUsed,
+				"error": func() string {
+					if bundleSyncErr != nil {
+						return bundleSyncErr.Error()
+					}
+					return ""
+				}(),
 			},
 		})
 		return
@@ -6786,14 +6791,16 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		packageCode := strings.TrimSpace(req.PackageCode)
+		connectionIncrement := 0
 		if packageCode != "" {
-			months, test24h, ok := resolveLineExtendPackage(packageCode)
+			months, test24h, connInc, ok := resolveLineExtendPackage(packageCode)
 			if !ok {
 				http.Error(w, "invalid package_code", http.StatusBadRequest)
 				return
 			}
 			req.Months = months
 			req.Test24h = test24h
+			connectionIncrement = connInc
 		}
 		if req.Test24h && req.Months > 0 {
 			http.Error(w, "choose either test_24h or months", http.StatusBadRequest)
@@ -6831,7 +6838,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 				debitedAmount = price
 			}
 		}
-		if err := s.repo.ExtendLine(r.Context(), lineID, req.Months, req.Test24h); err != nil {
+		if err := s.repo.ExtendLine(r.Context(), lineID, req.Months, req.Test24h, connectionIncrement); err != nil {
 			http.Error(w, "failed to extend line", http.StatusInternalServerError)
 			return
 		}
@@ -6865,6 +6872,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			"extended_by_role": user.Role,
 			"months":           req.Months,
 			"test_24h":         req.Test24h,
+			"connections_add":  connectionIncrement,
 		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"line_id":      lineID,
@@ -7781,22 +7789,34 @@ func isAllowedMonths(v int) bool {
 	return v == 1 || v == 2 || v == 3 || v == 6 || v == 12
 }
 
-func resolveLineExtendPackage(code string) (months int, test24h bool, ok bool) {
+func resolveLineExtendPackage(code string) (months int, test24h bool, connectionIncrement int, ok bool) {
 	switch strings.ToLower(strings.TrimSpace(code)) {
 	case "demo_24h", "full_24h":
-		return 0, true, true
-	case "full_1m", "full_1m_2conn", "add_1conn", "add_2conn":
-		return 1, false, true
+		return 0, true, 0, true
+	case "full_1m":
+		return 1, false, 0, true
+	case "full_1m_2conn", "add_1conn":
+		return 1, false, 1, true
+	case "add_2conn":
+		return 1, false, 2, true
 	case "full_2m":
-		return 2, false, true
+		return 2, false, 0, true
 	case "full_3m":
-		return 3, false, true
-	case "full_6m", "full_6m_2conn", "full_6m_3conn":
-		return 6, false, true
-	case "full_1y", "full_1y_2conn", "full_1y_3conn":
-		return 12, false, true
+		return 3, false, 0, true
+	case "full_6m":
+		return 6, false, 0, true
+	case "full_6m_2conn":
+		return 6, false, 1, true
+	case "full_6m_3conn":
+		return 6, false, 2, true
+	case "full_1y":
+		return 12, false, 0, true
+	case "full_1y_2conn":
+		return 12, false, 1, true
+	case "full_1y_3conn":
+		return 12, false, 2, true
 	default:
-		return 0, false, false
+		return 0, false, 0, false
 	}
 }
 

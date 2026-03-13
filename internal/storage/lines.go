@@ -416,27 +416,28 @@ func (r *Repository) GetLineUsername(ctx context.Context, lineID int64) (string,
 	return username, err
 }
 
-func (r *Repository) ExtendLine(ctx context.Context, lineID int64, months int, test24h bool) error {
+func (r *Repository) ExtendLine(ctx context.Context, lineID int64, months int, test24h bool, connectionIncrement int) error {
+	if connectionIncrement < 0 {
+		connectionIncrement = 0
+	}
 	if test24h {
 		_, err := r.db.ExecContext(ctx, `
 UPDATE lines
-SET expires_at = LEAST(
-	COALESCE(GREATEST(expires_at, NOW()), NOW()) + INTERVAL '24 hours',
-	NOW() + INTERVAL '365 days'
-), updated_at = NOW()
+SET expires_at = COALESCE(GREATEST(expires_at, NOW()), NOW()) + INTERVAL '24 hours',
+    max_connections = GREATEST(1, COALESCE(max_connections, 1) + $2),
+    updated_at = NOW()
 WHERE id = $1
-`, lineID)
+`, lineID, connectionIncrement)
 		return err
 	}
 
 	_, err := r.db.ExecContext(ctx, `
 UPDATE lines
-SET expires_at = LEAST(
-	COALESCE(GREATEST(expires_at, NOW()), NOW()) + make_interval(months => $2),
-	NOW() + INTERVAL '365 days'
-), updated_at = NOW()
+SET expires_at = COALESCE(GREATEST(expires_at, NOW()), NOW()) + make_interval(months => $2),
+    max_connections = GREATEST(1, COALESCE(max_connections, 1) + $3),
+    updated_at = NOW()
 WHERE id = $1
-`, lineID, months)
+`, lineID, months, connectionIncrement)
 	return err
 }
 
