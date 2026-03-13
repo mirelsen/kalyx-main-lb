@@ -148,6 +148,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/lines/", s.authMiddleware(http.HandlerFunc(s.handleLineByID)))
 	s.mux.Handle("/api/streams", s.authMiddleware(http.HandlerFunc(s.handleStreams)))
 	s.mux.Handle("/api/streams/", s.authMiddleware(http.HandlerFunc(s.handleStreamByID)))
+	s.mux.Handle("/api/admin/streams/bulk", s.authMiddleware(http.HandlerFunc(s.handleAdminStreamsBulk)))
 	s.mux.Handle("/api/bouquets", s.authMiddleware(http.HandlerFunc(s.handleBouquets)))
 	s.mux.Handle("/api/bouquets/", s.authMiddleware(http.HandlerFunc(s.handleBouquetByID)))
 	s.mux.Handle("/api/admin/revocations", s.authMiddleware(http.HandlerFunc(s.handleAdminRevocations)))
@@ -6217,6 +6218,187 @@ func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Action            string  `json:"action"` // update | delete
+		StreamIDs         []int64 `json:"stream_ids"`
+		FFmpegProfileMode string  `json:"ffmpeg_profile_mode"` // nochange | global | specific
+		FFmpegProfileID   string  `json:"ffmpeg_profile_id"`
+		SourceReplaceFind string  `json:"source_replace_find"`
+		SourceReplaceWith string  `json:"source_replace_with"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		action = "update"
+	}
+	if action != "update" && action != "delete" {
+		http.Error(w, "invalid action", http.StatusBadRequest)
+		return
+	}
+	targetIDs := make([]int64, 0, len(req.StreamIDs))
+	seen := map[int64]bool{}
+	for _, id := range req.StreamIDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		targetIDs = append(targetIDs, id)
+	}
+	if len(targetIDs) == 0 {
+		http.Error(w, "stream_ids is required", http.StatusBadRequest)
+		return
+	}
+
+	ffMode := strings.ToLower(strings.TrimSpace(req.FFmpegProfileMode))
+	if ffMode == "" {
+		ffMode = "nochange"
+	}
+	if ffMode != "nochange" && ffMode != "global" && ffMode != "specific" {
+		http.Error(w, "invalid ffmpeg_profile_mode", http.StatusBadRequest)
+		return
+	}
+	ffProfileID := strings.TrimSpace(req.FFmpegProfileID)
+	if action == "update" && ffMode == "specific" {
+		if ffProfileID == "" {
+			http.Error(w, "ffmpeg_profile_id is required when ffmpeg_profile_mode is specific", http.StatusBadRequest)
+			return
+		}
+		state, err := s.loadFFmpegProfilesState(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load ffmpeg profiles", http.StatusInternalServerError)
+			return
+		}
+		found := false
+		for _, p := range state.Profiles {
+			if strings.TrimSpace(p.ID) == ffProfileID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			http.Error(w, "ffmpeg profile not found", http.StatusBadRequest)
+			return
+		}
+	}
+
+	findText := req.SourceReplaceFind
+	hasReplace := findText != ""
+	if action == "update" && ffMode == "nochange" && !hasReplace {
+		http.Error(w, "nothing to update", http.StatusBadRequest)
+		return
+	}
+
+	type bulkErr struct {
+		StreamID int64  `json:"stream_id"`
+		Error    string `json:"error"`
+	}
+	resp := struct {
+		Status          string    `json:"status"`
+		Matched         int       `json:"matched"`
+		Deleted         int       `json:"deleted"`
+		UpdatedSettings int       `json:"updated_settings"`
+		UpdatedSources  int       `json:"updated_sources"`
+		Errors          []bulkErr `json:"errors"`
+	}{
+		Status:  "ok",
+		Matched: len(targetIDs),
+		Errors:  []bulkErr{},
+	}
+
+	for _, streamID := range targetIDs {
+		if action == "delete" {
+			if err := s.repo.DeleteStream(r.Context(), streamID); err != nil {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: err.Error()})
+				continue
+			}
+			resp.Deleted++
+			continue
+		}
+
+		settingsTouched := false
+		if ffMode != "nochange" {
+			settings, err := s.repo.GetStreamSettings(r.Context(), streamID)
+			if err != nil {
+				_ = s.repo.EnsureDefaultStreamSettings(r.Context(), streamID)
+				settings, err = s.repo.GetStreamSettings(r.Context(), streamID)
+			}
+			if err != nil {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to load stream settings"})
+				continue
+			}
+			switch ffMode {
+			case "global":
+				settings.FFmpegProfileID = ""
+			case "specific":
+				settings.FFmpegProfileID = ffProfileID
+			}
+			if err := s.repo.UpsertStreamSettings(r.Context(), settings); err != nil {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to update stream settings"})
+				continue
+			}
+			resp.UpdatedSettings++
+			settingsTouched = true
+		}
+
+		sourcesTouched := false
+		if hasReplace {
+			sources, err := s.repo.ListStreamSources(r.Context(), streamID)
+			if err != nil {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to load stream sources"})
+				continue
+			}
+			changed := false
+			for i := range sources {
+				next := strings.ReplaceAll(sources[i].SourceURL, req.SourceReplaceFind, req.SourceReplaceWith)
+				if next != sources[i].SourceURL {
+					sources[i].SourceURL = next
+					changed = true
+				}
+			}
+			if changed {
+				normalized, normErr := normalizeStreamSourcesPayload(sources)
+				if normErr != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: normErr.Error()})
+					continue
+				}
+				if len(normalized) == 0 {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "at least one source is required"})
+					continue
+				}
+				if err := s.repo.ReplaceStreamSources(r.Context(), streamID, normalized); err != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to update stream sources"})
+					continue
+				}
+				resp.UpdatedSources++
+				sourcesTouched = true
+			}
+		}
+
+		if settingsTouched || sourcesTouched {
+			_, _ = s.reconcileStreamRuntime(r.Context(), streamID, false)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {

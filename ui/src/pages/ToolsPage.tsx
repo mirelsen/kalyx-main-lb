@@ -113,6 +113,16 @@ type StreamToolsBootstrap = {
   ffmpeg_state: FFmpegProfilesState;
 };
 
+type BulkStreamItem = {
+  id: number;
+  name: string;
+  stream_type: string;
+  bouquet_id: number;
+  bouquet_name: string;
+  status: string;
+  source_count: number;
+};
+
 const manualMMDBEditionOptions: { id: string; filename: string }[] = [
   { id: "GeoLite2-Country", filename: "GeoLite2-Country.mmdb" },
   { id: "GeoLite2-City", filename: "GeoLite2-City.mmdb" },
@@ -126,7 +136,7 @@ const manualMMDBEditionOptions: { id: string; filename: string }[] = [
 ];
 
 export default function ToolsPage() {
-  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -164,6 +174,21 @@ export default function ToolsPage() {
   const [streamToolsFFmpegProfileID, setStreamToolsFFmpegProfileID] = useState("");
   const [streamToolsActivateGlobal, setStreamToolsActivateGlobal] = useState(false);
   const [streamToolsImportSummary, setStreamToolsImportSummary] = useState<{ created: number; updated: number; skipped: number; errors: Array<{ name?: string; error?: string }> } | null>(null);
+  const [bulkStreams, setBulkStreams] = useState<BulkStreamItem[]>([]);
+  const [bulkBouquetFilter, setBulkBouquetFilter] = useState<number | "all">("all");
+  const [bulkSearch, setBulkSearch] = useState("");
+  const [bulkSelectedIDs, setBulkSelectedIDs] = useState<number[]>([]);
+  const [bulkFFmpegMode, setBulkFFmpegMode] = useState<"nochange" | "global" | "specific">("global");
+  const [bulkFFmpegProfileID, setBulkFFmpegProfileID] = useState("");
+  const [bulkReplaceFind, setBulkReplaceFind] = useState("");
+  const [bulkReplaceWith, setBulkReplaceWith] = useState("");
+  const [bulkResult, setBulkResult] = useState<{
+    matched: number;
+    deleted: number;
+    updated_settings: number;
+    updated_sources: number;
+    errors: Array<{ stream_id: number; error: string }>;
+  } | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
@@ -206,6 +231,16 @@ export default function ToolsPage() {
     if (!streamToolsFFmpegProfileID && active) {
       setStreamToolsFFmpegProfileID(active);
     }
+    if (!bulkFFmpegProfileID && active) {
+      setBulkFFmpegProfileID(active);
+    }
+  };
+
+  const loadBulkStreams = async () => {
+    const resp = await apiGet<{ items: BulkStreamItem[] }>("/api/streams?include_disabled=1");
+    const rows = Array.isArray(resp.items) ? resp.items : [];
+    setBulkStreams(rows);
+    setBulkSelectedIDs((prev) => prev.filter((id) => rows.some((row) => row.id === id)));
   };
 
   const loadStreamToolsBootstrap = async () => {
@@ -237,7 +272,16 @@ export default function ToolsPage() {
   useEffect(() => {
     void (async () => {
       try {
-        await Promise.all([loadAutoConfig(), loadCredentials(), loadInstalledFiles(), loadTMDBCredentials(), loadFFmpegProfiles(), loadLBNodes(), loadStreamToolsBootstrap()]);
+        await Promise.all([
+          loadAutoConfig(),
+          loadCredentials(),
+          loadInstalledFiles(),
+          loadTMDBCredentials(),
+          loadFFmpegProfiles(),
+          loadLBNodes(),
+          loadStreamToolsBootstrap(),
+          loadBulkStreams()
+        ]);
       } catch {
         // Keep defaults.
       }
@@ -285,6 +329,14 @@ export default function ToolsPage() {
       [row.name, row.source_url, row.group_title, row.epg_id].join(" ").toLowerCase().includes(q)
     );
   }, [streamToolsItems, streamToolsSearch]);
+  const filteredBulkStreams = useMemo(() => {
+    const q = bulkSearch.trim().toLowerCase();
+    return bulkStreams.filter((row) => {
+      if (bulkBouquetFilter !== "all" && row.bouquet_id !== bulkBouquetFilter) return false;
+      if (!q) return true;
+      return [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status].join(" ").toLowerCase().includes(q);
+    });
+  }, [bulkStreams, bulkBouquetFilter, bulkSearch]);
 
   const canReuseStoredCredentials = (currentUser: string, currentPass: string) =>
     hasStoredCredentials && currentPass === "" && (currentUser === "" || currentUser === storedAccountID);
@@ -798,6 +850,94 @@ export default function ToolsPage() {
     }
   };
 
+  const onBulkToggleOne = (id: number, selected: boolean) => {
+    setBulkSelectedIDs((prev) => {
+      if (selected) return prev.includes(id) ? prev : [...prev, id];
+      return prev.filter((x) => x !== id);
+    });
+  };
+
+  const onBulkSelectVisible = (selected: boolean) => {
+    const visibleIDs = filteredBulkStreams.map((x) => x.id);
+    setBulkSelectedIDs((prev) => {
+      if (selected) {
+        const next = new Set<number>([...prev, ...visibleIDs]);
+        return Array.from(next);
+      }
+      const removeSet = new Set<number>(visibleIDs);
+      return prev.filter((id) => !removeSet.has(id));
+    });
+  };
+
+  const onBulkApply = async () => {
+    if (bulkSelectedIDs.length <= 0) {
+      setError("Select at least one stream.");
+      return;
+    }
+    if (bulkFFmpegMode === "specific" && !bulkFFmpegProfileID.trim()) {
+      setError("Select an FFmpeg profile when mode is specific.");
+      return;
+    }
+    if (bulkFFmpegMode === "nochange" && !bulkReplaceFind) {
+      setError("Set FFmpeg mode or source replace text.");
+      return;
+    }
+    if (!(await showConfirmDialog(`Apply bulk update to ${bulkSelectedIDs.length} stream(s)?`))) return;
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{
+        matched: number;
+        deleted: number;
+        updated_settings: number;
+        updated_sources: number;
+        errors: Array<{ stream_id: number; error: string }>;
+      }>("/api/admin/streams/bulk", {
+        action: "update",
+        stream_ids: bulkSelectedIDs,
+        ffmpeg_profile_mode: bulkFFmpegMode,
+        ffmpeg_profile_id: bulkFFmpegMode === "specific" ? bulkFFmpegProfileID : "",
+        source_replace_find: bulkReplaceFind,
+        source_replace_with: bulkReplaceWith
+      });
+      setBulkResult(resp);
+      await loadBulkStreams();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply bulk stream update");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onBulkDelete = async () => {
+    if (bulkSelectedIDs.length <= 0) {
+      setError("Select at least one stream.");
+      return;
+    }
+    if (!(await showConfirmDialog(`Delete ${bulkSelectedIDs.length} selected stream(s)? This cannot be undone.`))) return;
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{
+        matched: number;
+        deleted: number;
+        updated_settings: number;
+        updated_sources: number;
+        errors: Array<{ stream_id: number; error: string }>;
+      }>("/api/admin/streams/bulk", {
+        action: "delete",
+        stream_ids: bulkSelectedIDs
+      });
+      setBulkResult(resp);
+      setBulkSelectedIDs([]);
+      await loadBulkStreams();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete selected streams");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title="Tools" />
@@ -813,6 +953,9 @@ export default function ToolsPage() {
         </button>
         <button className={`btn ${activeTab === "stream_tools" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("stream_tools")}>
           Stream Tools
+        </button>
+        <button className={`btn ${activeTab === "bulk_streams" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("bulk_streams")}>
+          Bulk Streams Edit
         </button>
       </FilterBar>
 
@@ -1185,6 +1328,123 @@ export default function ToolsPage() {
             <div className="card" style={{ marginTop: 10 }}>
               <p className="page-note" style={{ margin: 0 }}>
                 {`Created: ${streamToolsImportSummary.created} | Updated: ${streamToolsImportSummary.updated} | Skipped: ${streamToolsImportSummary.skipped} | Errors: ${streamToolsImportSummary.errors.length}`}
+              </p>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+      {activeTab === "bulk_streams" ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>Bulk Streams Edit</h3>
+          {error ? <p className="error-text">{error}</p> : null}
+          <div className="inline-form">
+            <label className="field" style={{ minWidth: 260 }}>
+              <span>Bouquet</span>
+              <select
+                value={bulkBouquetFilter}
+                onChange={(e) => setBulkBouquetFilter(e.target.value === "all" ? "all" : Number(e.target.value) || "all")}
+              >
+                <option value="all">All bouquets</option>
+                {streamToolsBouquets.map((bq) => (
+                  <option key={`bulk-bq-${bq.id}`} value={bq.id}>
+                    {bq.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 280 }}>
+              <span>Search</span>
+              <input value={bulkSearch} onChange={(e) => setBulkSearch(e.target.value)} placeholder="id, name, bouquet..." />
+            </label>
+            <button className="btn btn-secondary" onClick={() => onBulkSelectVisible(true)} disabled={busy || filteredBulkStreams.length <= 0}>
+              Select visible
+            </button>
+            <button className="btn btn-secondary" onClick={() => onBulkSelectVisible(false)} disabled={busy || filteredBulkStreams.length <= 0}>
+              Unselect visible
+            </button>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 260 }}>
+              <span>FFmpeg profile mode</span>
+              <select value={bulkFFmpegMode} onChange={(e) => setBulkFFmpegMode(e.target.value as "nochange" | "global" | "specific")}>
+                <option value="nochange">No change</option>
+                <option value="global">Use global profile</option>
+                <option value="specific">Set specific profile</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 260 }}>
+              <span>Specific profile</span>
+              <select value={bulkFFmpegProfileID} onChange={(e) => setBulkFFmpegProfileID(e.target.value)} disabled={bulkFFmpegMode !== "specific"}>
+                <option value="">Select profile</option>
+                {(ffmpegState?.profiles ?? []).map((p) => (
+                  <option key={`bulk-ff-${p.id}`} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 320 }}>
+              <span>Find in source URL</span>
+              <input value={bulkReplaceFind} onChange={(e) => setBulkReplaceFind(e.target.value)} placeholder="e.g. old-domain.com" />
+            </label>
+            <label className="field" style={{ minWidth: 320 }}>
+              <span>Replace with</span>
+              <input value={bulkReplaceWith} onChange={(e) => setBulkReplaceWith(e.target.value)} placeholder="e.g. new-domain.com" />
+            </label>
+            <button className="btn btn-primary" onClick={() => void onBulkApply()} disabled={busy || bulkSelectedIDs.length <= 0}>
+              Apply to selected ({bulkSelectedIDs.length})
+            </button>
+            <button className="btn btn-danger" onClick={() => void onBulkDelete()} disabled={busy || bulkSelectedIDs.length <= 0}>
+              Delete selected
+            </button>
+          </div>
+          <div className="table-wrap" style={{ marginTop: 10 }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Select</th>
+                  <th>ID</th>
+                  <th>Name</th>
+                  <th>Bouquet</th>
+                  <th>Type</th>
+                  <th>Status</th>
+                  <th>Sources</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredBulkStreams.map((row) => (
+                  <tr key={`bulk-stream-${row.id}`}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={bulkSelectedIDs.includes(row.id)}
+                        onChange={(e) => onBulkToggleOne(row.id, e.target.checked)}
+                      />
+                    </td>
+                    <td>{row.id}</td>
+                    <td>{row.name}</td>
+                    <td>{row.bouquet_name}</td>
+                    <td>{row.stream_type}</td>
+                    <td>{row.status}</td>
+                    <td>{row.source_count}</td>
+                  </tr>
+                ))}
+                {filteredBulkStreams.length <= 0 ? (
+                  <tr>
+                    <td colSpan={7} className="muted-row">
+                      No streams found for current filters.
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+          {bulkResult ? (
+            <div className="card" style={{ marginTop: 10 }}>
+              <p className="page-note" style={{ margin: 0 }}>
+                {`Matched: ${bulkResult.matched} | Deleted: ${bulkResult.deleted} | FFmpeg updated: ${bulkResult.updated_settings} | Sources updated: ${bulkResult.updated_sources} | Errors: ${bulkResult.errors.length}`}
               </p>
             </div>
           ) : null}
