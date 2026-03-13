@@ -120,6 +120,8 @@ type BulkStreamItem = {
   bouquet_id: number;
   bouquet_name: string;
   status: string;
+  delivery_mode?: string;
+  ffmpeg_profile_id?: string;
   source_count: number;
 };
 
@@ -338,6 +340,13 @@ export default function ToolsPage() {
       return [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status].join(" ").toLowerCase().includes(q);
     });
   }, [bulkStreams, bulkBouquetFilter, bulkSearch]);
+  const ffmpegProfileNameByID = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of ffmpegState?.profiles ?? []) {
+      map.set(String(p.id), String(p.name || p.id));
+    }
+    return map;
+  }, [ffmpegState]);
 
   const canReuseStoredCredentials = (currentUser: string, currentPass: string) =>
     hasStoredCredentials && currentPass === "" && (currentUser === "" || currentUser === storedAccountID);
@@ -1421,6 +1430,8 @@ export default function ToolsPage() {
                   <th>Name</th>
                   <th>Bouquet</th>
                   <th>Type</th>
+                  <th>Delivery</th>
+                  <th>FFmpeg profile</th>
                   <th>Status</th>
                   <th>Sources</th>
                 </tr>
@@ -1439,13 +1450,19 @@ export default function ToolsPage() {
                     <td>{row.name}</td>
                     <td>{row.bouquet_name}</td>
                     <td>{row.stream_type}</td>
+                    <td>{row.delivery_mode || "direct"}</td>
+                    <td>
+                      {row.ffmpeg_profile_id
+                        ? ffmpegProfileNameByID.get(row.ffmpeg_profile_id) || row.ffmpeg_profile_id
+                        : `global (${ffmpegProfileNameByID.get(String(ffmpegState?.active_profile_id ?? "")) || String(ffmpegState?.active_profile_id ?? "-")})`}
+                    </td>
                     <td>{row.status}</td>
                     <td>{row.source_count}</td>
                   </tr>
                 ))}
                 {filteredBulkStreams.length <= 0 ? (
                   <tr>
-                    <td colSpan={7} className="muted-row">
+                    <td colSpan={9} className="muted-row">
                       No streams found for current filters.
                     </td>
                   </tr>

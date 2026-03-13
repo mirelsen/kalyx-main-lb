@@ -89,6 +89,8 @@ type StreamRuntimeInput struct {
 
 type StreamListItem struct {
 	Stream
+	DeliveryMode    string     `json:"delivery_mode"`
+	FFmpegProfileID string     `json:"ffmpeg_profile_id,omitempty"`
 	SourceCount     int        `json:"source_count"`
 	Running         bool       `json:"running"`
 	RuntimeViewers  int        `json:"runtime_viewer_count"`
@@ -99,6 +101,8 @@ type StreamListItem struct {
 func (r *Repository) ListStreams(ctx context.Context, includeDisabled bool) ([]StreamListItem, error) {
 	query := `
 SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at,
+       COALESCE(st.delivery_mode, 'direct') AS delivery_mode,
+       COALESCE(st.ffmpeg_profile_id, '') AS ffmpeg_profile_id,
        (SELECT COUNT(*)::int FROM stream_sources ss WHERE ss.stream_id = s.id) AS source_count,
        COALESCE(rt.running, FALSE),
        COALESCE(rt.viewers, 0),
@@ -106,6 +110,7 @@ SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), s.status
        COALESCE(rt.last_error, '')
 FROM streams s
 JOIN bouquets b ON b.id = s.bouquet_id
+LEFT JOIN stream_settings st ON st.stream_id = s.id
 LEFT JOIN LATERAL (
     SELECT
         bool_or(sr.is_running) AS running,
@@ -148,6 +153,8 @@ LEFT JOIN LATERAL (
 			&item.Notes,
 			&item.CreatedAt,
 			&item.UpdatedAt,
+			&item.DeliveryMode,
+			&item.FFmpegProfileID,
 			&item.SourceCount,
 			&item.Running,
 			&item.RuntimeViewers,
