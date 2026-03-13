@@ -506,6 +506,41 @@ export default function ToolsPage() {
     setSelectedFFmpegProfileID(cloneID);
   };
 
+  const onAddFFmpegOption = () => {
+    setFFmpegState((prev) => {
+      if (!prev || !activeFFmpegProfile) return prev;
+      const nextID = `custom-${Date.now()}`;
+      const nextOption: FFmpegProfileOption = {
+        id: nextID,
+        label: "custom",
+        arg: "",
+        value: "",
+        enabled: true,
+        phase: "pre_input"
+      };
+      return {
+        ...prev,
+        profiles: prev.profiles.map((p) =>
+          p.id === activeFFmpegProfile.id ? { ...p, options: [...p.options, nextOption] } : p
+        )
+      };
+    });
+  };
+
+  const onRemoveFFmpegOption = (optionID: string) => {
+    setFFmpegState((prev) => {
+      if (!prev || !activeFFmpegProfile) return prev;
+      return {
+        ...prev,
+        profiles: prev.profiles.map((p) =>
+          p.id === activeFFmpegProfile.id
+            ? { ...p, options: p.options.filter((opt) => opt.id !== optionID) }
+            : p
+        )
+      };
+    });
+  };
+
   const onRestartAllStreamsByProfile = async () => {
     try {
       setBusy(true);
@@ -862,6 +897,9 @@ export default function ToolsPage() {
                 }
               />
             </label>
+            <button className="btn btn-secondary" onClick={onAddFFmpegOption} disabled={busy || !activeFFmpegProfile}>
+              Add param
+            </button>
           </div>
 
           <div className="table-wrap" style={{ marginTop: 10 }}>
@@ -873,6 +911,7 @@ export default function ToolsPage() {
                   <th>Arg</th>
                   <th>Value</th>
                   <th>Phase</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -885,21 +924,45 @@ export default function ToolsPage() {
                         onChange={(e) => setFFmpegOptionPatch(opt.id, { enabled: e.target.checked })}
                       />
                     </td>
-                    <td>{opt.label || opt.id}</td>
-                    <td><code>{opt.arg || "(output)"}</code></td>
+                    <td>
+                      <input
+                        value={String(opt.label ?? "")}
+                        onChange={(e) => setFFmpegOptionPatch(opt.id, { label: e.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        value={String(opt.arg ?? "")}
+                        onChange={(e) => setFFmpegOptionPatch(opt.id, { arg: e.target.value })}
+                        placeholder="-vcodec / -acodec / -scodec"
+                      />
+                    </td>
                     <td>
                       <input
                         value={String(opt.value ?? "")}
                         onChange={(e) => setFFmpegOptionPatch(opt.id, { value: e.target.value })}
-                        disabled={!opt.arg}
+                        placeholder="copy"
                       />
                     </td>
-                    <td>{opt.phase}</td>
+                    <td>
+                      <select
+                        value={opt.phase}
+                        onChange={(e) => setFFmpegOptionPatch(opt.id, { phase: e.target.value as "pre_input" | "post_input" })}
+                      >
+                        <option value="pre_input">pre_input</option>
+                        <option value="post_input">post_input</option>
+                      </select>
+                    </td>
+                    <td>
+                      <button className="btn btn-danger" onClick={() => onRemoveFFmpegOption(opt.id)} disabled={busy}>
+                        Remove
+                      </button>
+                    </td>
                   </tr>
                 ))}
                 {!activeFFmpegProfile?.options?.length ? (
                   <tr>
-                    <td colSpan={5} className="muted-row">No FFmpeg profile options available.</td>
+                    <td colSpan={6} className="muted-row">No FFmpeg profile options available.</td>
                   </tr>
                 ) : null}
               </tbody>
