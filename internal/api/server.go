@@ -7795,7 +7795,7 @@ func resolveLineExtendPackage(code string) (months int, test24h bool, connection
 	case "full_1m":
 		return 1, false, 0, true
 	case "full_1m_2conn":
-		return 1, false, 1, true
+		return 1, false, 2, true
 	case "add_1conn":
 		return 0, false, 1, true
 	case "add_2conn":
@@ -7807,15 +7807,15 @@ func resolveLineExtendPackage(code string) (months int, test24h bool, connection
 	case "full_6m":
 		return 6, false, 0, true
 	case "full_6m_2conn":
-		return 6, false, 1, true
-	case "full_6m_3conn":
 		return 6, false, 2, true
+	case "full_6m_3conn":
+		return 6, false, 3, true
 	case "full_1y":
 		return 12, false, 0, true
 	case "full_1y_2conn":
-		return 12, false, 1, true
-	case "full_1y_3conn":
 		return 12, false, 2, true
+	case "full_1y_3conn":
+		return 12, false, 3, true
 	default:
 		return 0, false, 0, false
 	}
