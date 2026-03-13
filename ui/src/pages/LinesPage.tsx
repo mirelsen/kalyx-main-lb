@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
-import { getRole } from "../lib/auth";
+import { getRole, getSession } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
@@ -111,6 +111,8 @@ const createPackageOptions: { code: CreatePackageCode; billingCode: string; labe
 export default function LinesPage() {
   const navigate = useNavigate();
   const role = getRole();
+  const session = getSession();
+  const currentUserID = Number(session?.userId ?? 0);
   const [activeTab, setActiveTab] = useState<"lines" | "resellers" | "subresellers" | "credits">("lines");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
@@ -503,6 +505,12 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
+  const createOwnerUserID = () => {
+    if (role === "ADMIN") {
+      return newOwnerResellerID > 0 ? newOwnerResellerID : 0;
+    }
+    return newOwnerResellerID > 0 ? newOwnerResellerID : currentUserID;
+  };
   const ensureOwnerPackagePrices = async (ownerUserID: number) => {
     if (ownerUserID <= 0) return;
     if (packagePricesByOwner[ownerUserID]) return;
@@ -534,6 +542,15 @@ export default function LinesPage() {
     const amount = formatCredits(Number(credits));
     return `${pkg.label} (${amount} CREDIT${Number(credits) === 1 ? "" : "E"})`;
   };
+  const createOptionLabel = (pkg: { code: CreatePackageCode; billingCode: string; label: string }) => {
+    const ownerUserID = createOwnerUserID();
+    if (ownerUserID <= 0) return pkg.label;
+    const code = pkg.billingCode || pkg.code;
+    const credits = packagePricesByOwner[ownerUserID]?.[code];
+    if (!Number.isFinite(credits) || (credits ?? 0) <= 0) return pkg.label;
+    const amount = formatCredits(Number(credits));
+    return `${pkg.label} (${amount} CREDIT${Number(credits) === 1 ? "" : "E"})`;
+  };
   const onConfirmExtend = async () => {
     if (!extendLine) return;
     const lineId = extendLine.id;
@@ -541,6 +558,12 @@ export default function LinesPage() {
     setExtendLine(null);
     await onExtendLine(lineId, packageCode);
   };
+  useEffect(() => {
+    if (!showCreate) return;
+    const ownerUserID = createOwnerUserID();
+    if (ownerUserID <= 0) return;
+    void ensureOwnerPackagePrices(ownerUserID);
+  }, [showCreate, role, newOwnerResellerID, currentUserID]);
   const onDisable = async (lineId: number) => {
     if (!(await showConfirmDialog("Disable this user?"))) return;
     try {
@@ -710,7 +733,7 @@ export default function LinesPage() {
                   <select value={newPackageCode} onChange={(e) => setNewPackageCode(e.target.value as CreatePackageCode)}>
                     {createPackageOptions.map((pkg) => (
                       <option key={pkg.code} value={pkg.code}>
-                        {pkg.label}
+                        {createOptionLabel(pkg)}
                       </option>
                     ))}
                   </select>
