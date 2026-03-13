@@ -962,6 +962,11 @@ func buildFFmpegPreInputArgs(cfg desiredFFmpegConfig, streamUserAgent string) []
 		options = defaultFFmpegProfileOptions()
 	}
 	out := []string{}
+	hasUserAgent := false
+	effectiveUserAgent := strings.TrimSpace(streamUserAgent)
+	if effectiveUserAgent == "" {
+		effectiveUserAgent = "Kalyx"
+	}
 	for _, opt := range options {
 		if !opt.Enabled || strings.TrimSpace(opt.Phase) != "pre_input" {
 			continue
@@ -974,10 +979,18 @@ func buildFFmpegPreInputArgs(cfg desiredFFmpegConfig, streamUserAgent string) []
 		if opt.ID == "user_agent" && strings.TrimSpace(streamUserAgent) != "" {
 			val = strings.TrimSpace(streamUserAgent)
 		}
+		if opt.ID == "user_agent" || strings.EqualFold(arg, "-user_agent") {
+			hasUserAgent = true
+		}
 		out = append(out, arg)
 		if val != "" {
 			out = append(out, val)
 		}
+	}
+	// Safety net: some origins (e.g. Cloudflare-protected) reject empty/default UA.
+	// Always send a sane UA even if profile accidentally removed/disabled user_agent.
+	if !hasUserAgent {
+		out = append(out, "-user_agent", effectiveUserAgent)
 	}
 	return out
 }
