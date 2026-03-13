@@ -1,0 +1,485 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	neturl "net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"kalyx/internal/storage"
+)
+
+type streamToolsPreviewItem struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	SourceURL  string `json:"source_url"`
+	LogoURL    string `json:"logo_url,omitempty"`
+	EPGID      string `json:"epg_id,omitempty"`
+	GroupTitle string `json:"group_title,omitempty"`
+}
+
+func (s *Server) handleAdminToolsStreamToolsBootstrap(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	bouquets, err := s.repo.ListBouquets(r.Context(), true, "")
+	if err != nil {
+		http.Error(w, "failed to list bouquets", http.StatusInternalServerError)
+		return
+	}
+	ffmpegState, err := s.loadFFmpegProfilesState(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load ffmpeg profiles", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bouquets":       bouquets,
+		"ffmpeg_state":   ffmpegState,
+		"default_status": "active",
+		"default_mode":   "on_demand",
+	})
+}
+
+func (s *Server) handleAdminToolsStreamToolsM3UPreview(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		M3UText string `json:"m3u_text"`
+		M3UURL  string `json:"m3u_url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	raw := strings.TrimSpace(req.M3UText)
+	if raw == "" {
+		if strings.TrimSpace(req.M3UURL) == "" {
+			http.Error(w, "m3u_text or m3u_url is required", http.StatusBadRequest)
+			return
+		}
+		content, err := fetchRemoteM3U(r.Context(), strings.TrimSpace(req.M3UURL))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		raw = content
+	}
+	items := parseM3UItems(raw)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+		"count": len(items),
+	})
+}
+
+func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Items []struct {
+			ID         string `json:"id"`
+			Name       string `json:"name"`
+			SourceURL  string `json:"source_url"`
+			LogoURL    string `json:"logo_url"`
+			EPGID      string `json:"epg_id"`
+			GroupTitle string `json:"group_title"`
+			Selected   bool   `json:"selected"`
+		} `json:"items"`
+		BouquetID             int64  `json:"bouquet_id"`
+		CreateBouquetName     string `json:"create_bouquet_name"`
+		Status                string `json:"status"`
+		StreamType            string `json:"stream_type"`
+		Mode                  string `json:"mode"` // online | on_demand | direct_source
+		FFmpegProfileID       string `json:"ffmpeg_profile_id"`
+		ActivateProfileGlobal bool   `json:"activate_profile_globally"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if len(req.Items) == 0 {
+		http.Error(w, "items are required", http.StatusBadRequest)
+		return
+	}
+	streamType := normalizeStreamType(req.StreamType)
+	if streamType == "" {
+		streamType = "live"
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "online" && mode != "on_demand" && mode != "direct_source" {
+		mode = "on_demand"
+	}
+	status := normalizeEntityStatus(req.Status)
+	if status == "" {
+		status = "active"
+	}
+	bouquetID := req.BouquetID
+	if strings.TrimSpace(req.CreateBouquetName) != "" {
+		contentType := "live"
+		if streamType == "radio" {
+			contentType = "radio"
+		}
+		bq, err := normalizeBouquetPayload(strings.TrimSpace(req.CreateBouquetName), "", contentType, "Imported from Stream Tools", "active")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		created, err := s.repo.CreateBouquet(r.Context(), bq)
+		if err != nil {
+			http.Error(w, "failed to create bouquet", http.StatusInternalServerError)
+			return
+		}
+		bouquetID = created.ID
+	}
+	if bouquetID <= 0 {
+		http.Error(w, "bouquet_id is required", http.StatusBadRequest)
+		return
+	}
+	if _, err := s.repo.GetBouquetByID(r.Context(), bouquetID); err != nil {
+		http.Error(w, "invalid bouquet_id", http.StatusBadRequest)
+		return
+	}
+
+	primaryNodeID := int64(0)
+	if mode != "direct_source" {
+		if id, err := s.pickPrimaryLBNodeID(r.Context()); err == nil {
+			primaryNodeID = id
+		}
+	}
+
+	createdCount := 0
+	updatedCount := 0
+	skippedCount := 0
+	errorRows := make([]map[string]any, 0)
+
+	ffmpegProfileID := strings.TrimSpace(req.FFmpegProfileID)
+	for _, row := range req.Items {
+		if !row.Selected {
+			continue
+		}
+		sourceURL := strings.TrimSpace(row.SourceURL)
+		if sourceURL == "" {
+			skippedCount++
+			continue
+		}
+		name := strings.TrimSpace(row.Name)
+		if name == "" {
+			name = sourceURL
+		}
+
+		err := s.importOrUpdateOneStream(r.Context(), importStreamInput{
+			Name:            name,
+			SourceURL:       sourceURL,
+			LogoURL:         strings.TrimSpace(row.LogoURL),
+			EPGID:           strings.TrimSpace(row.EPGID),
+			BouquetID:       bouquetID,
+			Status:          status,
+			StreamType:      streamType,
+			Mode:            mode,
+			FFmpegProfileID: ffmpegProfileID,
+			PrimaryNodeID:   primaryNodeID,
+		}, &createdCount, &updatedCount)
+		if err != nil {
+			errorRows = append(errorRows, map[string]any{
+				"name":       name,
+				"source_url": sourceURL,
+				"error":      err.Error(),
+			})
+		}
+	}
+
+	if req.ActivateProfileGlobal && ffmpegProfileID != "" {
+		state, err := s.loadFFmpegProfilesState(r.Context())
+		if err == nil {
+			for _, p := range state.Profiles {
+				if strings.TrimSpace(p.ID) == ffmpegProfileID {
+					state.ActiveProfileID = ffmpegProfileID
+					state.RestartNonce = time.Now().UTC().UnixNano()
+					_ = s.saveFFmpegProfilesState(r.Context(), state)
+					break
+				}
+			}
+		}
+	}
+
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "STREAM_TOOLS_M3U_IMPORT", "stream", "", clientIP(r), r.UserAgent(), map[string]any{
+		"created":                 createdCount,
+		"updated":                 updatedCount,
+		"skipped":                 skippedCount,
+		"errors":                  len(errorRows),
+		"activate_profile_global": req.ActivateProfileGlobal,
+		"ffmpeg_profile_id":       ffmpegProfileID,
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"created": createdCount,
+		"updated": updatedCount,
+		"skipped": skippedCount,
+		"errors":  errorRows,
+	})
+}
+
+type importStreamInput struct {
+	Name            string
+	SourceURL       string
+	LogoURL         string
+	EPGID           string
+	BouquetID       int64
+	Status          string
+	StreamType      string
+	Mode            string
+	FFmpegProfileID string
+	PrimaryNodeID   int64
+}
+
+func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInput, createdCount *int, updatedCount *int) error {
+	existing, err := s.repo.GetStreamByExactSourceURL(ctx, in.SourceURL)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	creating := err == sql.ErrNoRows
+
+	streamType := in.StreamType
+	deliveryMode := "direct"
+	onDemand := in.Mode == "on_demand"
+	if in.Mode == "direct_source" {
+		streamType = "direct_source"
+		deliveryMode = "direct"
+		onDemand = true
+	}
+
+	settings := storage.StreamSettings{
+		DeliveryMode:    deliveryMode,
+		OnDemand:        onDemand,
+		UseCache:        false,
+		RestartOnFail:   true,
+		ProbeTimeoutSec: 5,
+		ReadTimeoutSec:  10,
+	}
+	if streamType == "live" {
+		settings.FFmpegProfileID = strings.TrimSpace(in.FFmpegProfileID)
+	}
+
+	var streamID int64
+	if creating {
+		item, err := normalizeStreamPayload(in.Name, streamType, in.BouquetID, in.Status, in.LogoURL, in.EPGID, "Imported from Stream Tools")
+		if err != nil {
+			return err
+		}
+		created, err := s.repo.CreateStream(ctx, item)
+		if err != nil {
+			return err
+		}
+		streamID = created.ID
+		*createdCount = *createdCount + 1
+	} else {
+		existing.Name = strings.TrimSpace(in.Name)
+		existing.StreamType = streamType
+		existing.BouquetID = in.BouquetID
+		existing.Status = in.Status
+		existing.LogoURL = strings.TrimSpace(in.LogoURL)
+		existing.EPGID = strings.TrimSpace(in.EPGID)
+		if err := s.repo.UpdateStream(ctx, existing); err != nil {
+			return err
+		}
+		streamID = existing.ID
+		currentSettings, settingsErr := s.repo.GetStreamSettings(ctx, streamID)
+		if settingsErr == nil {
+			settings = currentSettings
+			settings.DeliveryMode = deliveryMode
+			settings.OnDemand = onDemand
+			if streamType == "live" && strings.TrimSpace(in.FFmpegProfileID) != "" {
+				settings.FFmpegProfileID = strings.TrimSpace(in.FFmpegProfileID)
+			}
+		}
+		*updatedCount = *updatedCount + 1
+	}
+
+	sources, err := normalizeStreamSourcesPayload([]storage.StreamSource{
+		{
+			SourceURL:  in.SourceURL,
+			Priority:   1,
+			IsActive:   true,
+			SourceType: inferSourceType(in.SourceURL),
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.repo.ReplaceStreamSources(ctx, streamID, sources); err != nil {
+		return err
+	}
+	settings.StreamID = streamID
+	if err := s.repo.UpsertStreamSettings(ctx, settings); err != nil {
+		return err
+	}
+	if in.PrimaryNodeID > 0 && in.Mode != "direct_source" {
+		nodes, err := normalizeStreamNodesPayload([]storage.StreamNode{
+			{
+				NodeID:    in.PrimaryNodeID,
+				Role:      "primary",
+				IsEnabled: true,
+			},
+		})
+		if err == nil {
+			_ = s.repo.ReplaceStreamNodes(ctx, streamID, nodes)
+		}
+	}
+	_, _ = s.reconcileStreamRuntime(ctx, streamID, false)
+	return nil
+}
+
+func (s *Server) pickPrimaryLBNodeID(ctx context.Context) (int64, error) {
+	nodes, err := s.repo.ListLBNodes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, n := range nodes {
+		if strings.EqualFold(strings.TrimSpace(n.Status), "ONLINE") {
+			return n.ID, nil
+		}
+	}
+	if len(nodes) == 0 {
+		return 0, fmt.Errorf("no lb nodes available")
+	}
+	return nodes[0].ID, nil
+}
+
+func fetchRemoteM3U(ctx context.Context, rawURL string) (string, error) {
+	parsed, err := neturl.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "", fmt.Errorf("invalid m3u_url")
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", fmt.Errorf("m3u_url must use http or https")
+	}
+	client := &http.Client{Timeout: 12 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "kalyx-stream-tools/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch m3u_url")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return "", fmt.Errorf("m3u_url returned status %d", resp.StatusCode)
+	}
+	limited := io.LimitReader(resp.Body, 10*1024*1024)
+	raw, err := io.ReadAll(limited)
+	if err != nil {
+		return "", fmt.Errorf("failed to read m3u_url response")
+	}
+	return string(raw), nil
+}
+
+func parseM3UItems(raw string) []streamToolsPreviewItem {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	out := make([]streamToolsPreviewItem, 0)
+	lastMeta := ""
+	index := 0
+	for _, line := range lines {
+		item := strings.TrimSpace(line)
+		if item == "" {
+			continue
+		}
+		if strings.HasPrefix(item, "#EXTINF") {
+			lastMeta = item
+			continue
+		}
+		if strings.HasPrefix(item, "#") {
+			continue
+		}
+		name, logoURL, epgID, groupTitle := parseEXTINFMeta(lastMeta)
+		if name == "" {
+			name = item
+		}
+		index++
+		out = append(out, streamToolsPreviewItem{
+			ID:         strconv.Itoa(index),
+			Name:       name,
+			SourceURL:  item,
+			LogoURL:    logoURL,
+			EPGID:      epgID,
+			GroupTitle: groupTitle,
+		})
+		lastMeta = ""
+	}
+	return out
+}
+
+func parseEXTINFMeta(line string) (name string, logoURL string, epgID string, groupTitle string) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return "", "", "", ""
+	}
+	epgID = attrQuotedValue(trimmed, "tvg-id")
+	logoURL = attrQuotedValue(trimmed, "tvg-logo")
+	groupTitle = attrQuotedValue(trimmed, "group-title")
+	if idx := strings.LastIndex(trimmed, ","); idx >= 0 && idx+1 < len(trimmed) {
+		name = strings.TrimSpace(trimmed[idx+1:])
+	}
+	return strings.TrimSpace(name), strings.TrimSpace(logoURL), strings.TrimSpace(epgID), strings.TrimSpace(groupTitle)
+}
+
+func attrQuotedValue(line string, attr string) string {
+	needle := strings.TrimSpace(attr) + `="`
+	idx := strings.Index(strings.ToLower(line), strings.ToLower(needle))
+	if idx < 0 {
+		return ""
+	}
+	start := idx + len(needle)
+	if start >= len(line) {
+		return ""
+	}
+	endRel := strings.Index(line[start:], `"`)
+	if endRel < 0 {
+		return ""
+	}
+	return strings.TrimSpace(line[start : start+endRel])
+}
+
+func inferSourceType(sourceURL string) string {
+	u := strings.ToLower(strings.TrimSpace(sourceURL))
+	switch {
+	case strings.HasPrefix(u, "https://"):
+		return "https"
+	case strings.HasPrefix(u, "http://"):
+		return "http"
+	case strings.HasPrefix(u, "udp://"):
+		return "udp"
+	case strings.HasPrefix(u, "rtmp://"):
+		return "rtmp"
+	case strings.HasPrefix(u, "rtp://"):
+		return "rtp"
+	default:
+		return "http"
+	}
+}

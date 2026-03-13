@@ -171,6 +171,9 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/ffmpeg/profiles/activate", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsFFmpegProfilesActivate)))
 	s.mux.Handle("/api/admin/tools/ffmpeg/restart-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsFFmpegRestartAll)))
 	s.mux.Handle("/api/admin/tools/ffmpeg/lb-logs", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsFFmpegLBLogs)))
+	s.mux.Handle("/api/admin/tools/stream-tools/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsBootstrap)))
+	s.mux.Handle("/api/admin/tools/stream-tools/m3u/preview", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsM3UPreview)))
+	s.mux.Handle("/api/admin/tools/stream-tools/m3u/import", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsM3UImport)))
 	s.mux.Handle("/api/admin/tools/tmdb/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBCredentials)))
 	s.mux.Handle("/api/admin/tools/tmdb/test", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBTest)))
 	s.mux.Handle("/api/admin/tools/tmdb/search", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBSearch)))
@@ -532,6 +535,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			"user_agent":          userAgent,
 			"http_referrer":       httpReferrer,
 			"custom_headers_json": customHeaders,
+			"ffmpeg_profile_id":   strings.TrimSpace(settings.FFmpegProfileID),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -7520,6 +7524,7 @@ func normalizeStreamSettingsPayload(in storage.StreamSettings, streamID int64) (
 	return storage.StreamSettings{
 		StreamID:                streamID,
 		DeliveryMode:            mode,
+		FFmpegProfileID:         strings.TrimSpace(in.FFmpegProfileID),
 		OnDemand:                in.OnDemand,
 		UseCache:                in.UseCache,
 		RestartOnFail:           in.RestartOnFail,

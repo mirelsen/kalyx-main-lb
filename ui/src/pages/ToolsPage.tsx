@@ -98,6 +98,21 @@ type FFmpegProfilesState = {
   debug_logs: boolean;
 };
 
+type StreamToolsPreviewItem = {
+  id: string;
+  name: string;
+  source_url: string;
+  logo_url?: string;
+  epg_id?: string;
+  group_title?: string;
+  selected?: boolean;
+};
+
+type StreamToolsBootstrap = {
+  bouquets: Array<{ id: number; name: string; content_type: string; status: string }>;
+  ffmpeg_state: FFmpegProfilesState;
+};
+
 const manualMMDBEditionOptions: { id: string; filename: string }[] = [
   { id: "GeoLite2-Country", filename: "GeoLite2-Country.mmdb" },
   { id: "GeoLite2-City", filename: "GeoLite2-City.mmdb" },
@@ -111,7 +126,7 @@ const manualMMDBEditionOptions: { id: string; filename: string }[] = [
 ];
 
 export default function ToolsPage() {
-  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -136,6 +151,19 @@ export default function ToolsPage() {
   const [ffmpegLogs, setFFmpegLogs] = useState("");
   const [lbNodes, setLBNodes] = useState<Array<{ id: string; name: string }>>([]);
   const [dragOptionID, setDragOptionID] = useState<string>("");
+  const [streamToolsM3UURL, setStreamToolsM3UURL] = useState("");
+  const [streamToolsM3UText, setStreamToolsM3UText] = useState("");
+  const [streamToolsItems, setStreamToolsItems] = useState<StreamToolsPreviewItem[]>([]);
+  const [streamToolsSearch, setStreamToolsSearch] = useState("");
+  const [streamToolsBouquets, setStreamToolsBouquets] = useState<Array<{ id: number; name: string; content_type: string; status: string }>>([]);
+  const [streamToolsBouquetID, setStreamToolsBouquetID] = useState<number | "">("");
+  const [streamToolsNewBouquet, setStreamToolsNewBouquet] = useState("");
+  const [streamToolsStatus, setStreamToolsStatus] = useState("active");
+  const [streamToolsType, setStreamToolsType] = useState<"live" | "radio" | "direct_source" | "ts_source">("live");
+  const [streamToolsMode, setStreamToolsMode] = useState<"online" | "on_demand" | "direct_source">("on_demand");
+  const [streamToolsFFmpegProfileID, setStreamToolsFFmpegProfileID] = useState("");
+  const [streamToolsActivateGlobal, setStreamToolsActivateGlobal] = useState(false);
+  const [streamToolsImportSummary, setStreamToolsImportSummary] = useState<{ created: number; updated: number; skipped: number; errors: Array<{ name?: string; error?: string }> } | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
@@ -175,6 +203,23 @@ export default function ToolsPage() {
     setFFmpegState(resp);
     const active = String(resp.active_profile_id ?? "").trim();
     setSelectedFFmpegProfileID(active);
+    if (!streamToolsFFmpegProfileID && active) {
+      setStreamToolsFFmpegProfileID(active);
+    }
+  };
+
+  const loadStreamToolsBootstrap = async () => {
+    const resp = await apiGet<StreamToolsBootstrap>("/api/admin/tools/stream-tools/bootstrap");
+    setStreamToolsBouquets(Array.isArray(resp.bouquets) ? resp.bouquets : []);
+    const ff = resp.ffmpeg_state;
+    if (ff && Array.isArray(ff.profiles)) {
+      setFFmpegState(ff);
+      const active = String(ff.active_profile_id ?? "").trim();
+      if (active) {
+        setSelectedFFmpegProfileID(active);
+        setStreamToolsFFmpegProfileID(active);
+      }
+    }
   };
 
   const loadLBNodes = async () => {
@@ -192,7 +237,7 @@ export default function ToolsPage() {
   useEffect(() => {
     void (async () => {
       try {
-        await Promise.all([loadAutoConfig(), loadCredentials(), loadInstalledFiles(), loadTMDBCredentials(), loadFFmpegProfiles(), loadLBNodes()]);
+        await Promise.all([loadAutoConfig(), loadCredentials(), loadInstalledFiles(), loadTMDBCredentials(), loadFFmpegProfiles(), loadLBNodes(), loadStreamToolsBootstrap()]);
       } catch {
         // Keep defaults.
       }
@@ -233,6 +278,13 @@ export default function ToolsPage() {
         })),
     [mmdbRows]
   );
+  const filteredStreamToolsItems = useMemo(() => {
+    const q = streamToolsSearch.trim().toLowerCase();
+    if (!q) return streamToolsItems;
+    return streamToolsItems.filter((row) =>
+      [row.name, row.source_url, row.group_title, row.epg_id].join(" ").toLowerCase().includes(q)
+    );
+  }, [streamToolsItems, streamToolsSearch]);
 
   const canReuseStoredCredentials = (currentUser: string, currentPass: string) =>
     hasStoredCredentials && currentPass === "" && (currentUser === "" || currentUser === storedAccountID);
@@ -636,6 +688,79 @@ export default function ToolsPage() {
     }
   };
 
+  const onStreamToolsPickFile = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setStreamToolsM3UText(text);
+      setStreamToolsM3UURL("");
+    } catch {
+      setError("Failed to read M3U file.");
+    }
+  };
+
+  const onStreamToolsPreview = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      setStreamToolsImportSummary(null);
+      const payload = {
+        m3u_url: streamToolsM3UURL.trim(),
+        m3u_text: streamToolsM3UText.trim()
+      };
+      const resp = await apiPost<{ items: StreamToolsPreviewItem[]; count: number }>("/api/admin/tools/stream-tools/m3u/preview", payload);
+      const rows = Array.isArray(resp.items) ? resp.items : [];
+      setStreamToolsItems(rows.map((row) => ({ ...row, selected: true })));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to parse M3U");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onStreamToolsToggleAll = (selected: boolean) => {
+    setStreamToolsItems((old) => old.map((row) => ({ ...row, selected })));
+  };
+
+  const onStreamToolsToggleOne = (id: string, selected: boolean) => {
+    setStreamToolsItems((old) => old.map((row) => (row.id === id ? { ...row, selected } : row)));
+  };
+
+  const onStreamToolsImport = async () => {
+    if (!streamToolsItems.length) {
+      setError("Preview list is empty.");
+      return;
+    }
+    if (!streamToolsBouquetID && !streamToolsNewBouquet.trim()) {
+      setError("Select bouquet or enter new bouquet name.");
+      return;
+    }
+    if (!(await showConfirmDialog("Import selected streams now?"))) return;
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{ created: number; updated: number; skipped: number; errors: Array<{ name?: string; error?: string }> }>(
+        "/api/admin/tools/stream-tools/m3u/import",
+        {
+          items: streamToolsItems,
+          bouquet_id: streamToolsBouquetID || 0,
+          create_bouquet_name: streamToolsNewBouquet.trim(),
+          status: streamToolsStatus,
+          stream_type: streamToolsType,
+          mode: streamToolsMode,
+          ffmpeg_profile_id: streamToolsFFmpegProfileID,
+          activate_profile_globally: streamToolsActivateGlobal
+        }
+      );
+      setStreamToolsImportSummary(resp);
+      await loadStreamToolsBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to import streams");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title="Tools" />
@@ -648,6 +773,9 @@ export default function ToolsPage() {
         </button>
         <button className={`btn ${activeTab === "ffmpeg" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("ffmpeg")}>
           FFmpeg
+        </button>
+        <button className={`btn ${activeTab === "stream_tools" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("stream_tools")}>
+          Stream Tools
         </button>
       </FilterBar>
 
@@ -903,6 +1031,125 @@ export default function ToolsPage() {
                 </a>
               </p>
             </>
+          ) : null}
+        </section>
+      ) : null}
+      {activeTab === "stream_tools" ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>Stream Tools (M3U Import)</h3>
+          {error ? <p className="error-text">{error}</p> : null}
+          <div className="inline-form">
+            <label className="field" style={{ minWidth: 360 }}>
+              <span>M3U URL</span>
+              <input value={streamToolsM3UURL} onChange={(e) => { setStreamToolsM3UURL(e.target.value); if (e.target.value.trim()) setStreamToolsM3UText(""); }} placeholder="https://.../playlist.m3u" />
+            </label>
+            <label className="field" style={{ minWidth: 300 }}>
+              <span>Upload .m3u</span>
+              <input type="file" accept=".m3u,.m3u8,text/plain" onChange={(e) => void onStreamToolsPickFile(e.target.files?.[0] ?? null)} />
+            </label>
+            <button className="btn btn-primary" onClick={() => void onStreamToolsPreview()} disabled={busy || (!streamToolsM3UURL.trim() && !streamToolsM3UText.trim())}>
+              Preview
+            </button>
+          </div>
+
+          <div className="inline-form" style={{ marginTop: 10 }}>
+            <input placeholder="Search in preview..." value={streamToolsSearch} onChange={(e) => setStreamToolsSearch(e.target.value)} />
+            <button className="btn btn-secondary" onClick={() => onStreamToolsToggleAll(true)} disabled={busy || streamToolsItems.length <= 0}>Select all</button>
+            <button className="btn btn-secondary" onClick={() => onStreamToolsToggleAll(false)} disabled={busy || streamToolsItems.length <= 0}>Unselect all</button>
+          </div>
+
+          <div className="table-wrap" style={{ marginTop: 10 }}>
+            <table className="table">
+              <thead>
+                <tr><th>Select</th><th>Name</th><th>Source URL</th><th>Group</th><th>EPG</th></tr>
+              </thead>
+              <tbody>
+                {filteredStreamToolsItems.map((row) => (
+                  <tr key={`preview-${row.id}`}>
+                    <td>
+                      <input type="checkbox" checked={Boolean(row.selected)} onChange={(e) => onStreamToolsToggleOne(row.id, e.target.checked)} />
+                    </td>
+                    <td>{row.name || "-"}</td>
+                    <td><code>{row.source_url}</code></td>
+                    <td>{row.group_title || "-"}</td>
+                    <td>{row.epg_id || "-"}</td>
+                  </tr>
+                ))}
+                {filteredStreamToolsItems.length <= 0 ? (
+                  <tr><td colSpan={5} className="muted-row">No preview rows.</td></tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+
+          <h4 style={{ marginTop: 14 }}>Import options</h4>
+          <div className="inline-form">
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Bouquet existing</span>
+              <select value={streamToolsBouquetID} onChange={(e) => setStreamToolsBouquetID(Number(e.target.value) || "")}>
+                <option value="">Select bouquet</option>
+                {streamToolsBouquets.map((bq) => (
+                  <option key={`st-bq-${bq.id}`} value={bq.id}>
+                    {bq.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Or new bouquet</span>
+              <input value={streamToolsNewBouquet} onChange={(e) => setStreamToolsNewBouquet(e.target.value)} placeholder="Create bouquet name" />
+            </label>
+            <label className="field">
+              <span>Stream type</span>
+              <select value={streamToolsType} onChange={(e) => setStreamToolsType(e.target.value as "live" | "radio" | "direct_source" | "ts_source")}>
+                <option value="live">live</option>
+                <option value="radio">radio</option>
+                <option value="direct_source">direct_source</option>
+                <option value="ts_source">ts_source</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>Mode</span>
+              <select value={streamToolsMode} onChange={(e) => setStreamToolsMode(e.target.value as "online" | "on_demand" | "direct_source")}>
+                <option value="online">online</option>
+                <option value="on_demand">on_demand</option>
+                <option value="direct_source">direct_source</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>Status</span>
+              <select value={streamToolsStatus} onChange={(e) => setStreamToolsStatus(e.target.value)}>
+                <option value="active">active</option>
+                <option value="disabled">disabled</option>
+              </select>
+            </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 260 }}>
+              <span>FFmpeg Profile (live)</span>
+              <select value={streamToolsFFmpegProfileID} onChange={(e) => setStreamToolsFFmpegProfileID(e.target.value)}>
+                <option value="">Use active profile</option>
+                {(ffmpegState?.profiles ?? []).map((p) => (
+                  <option key={`st-ff-${p.id}`} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span className="checkbox-row">
+                <input type="checkbox" checked={streamToolsActivateGlobal} onChange={(e) => setStreamToolsActivateGlobal(e.target.checked)} />
+                Activate selected FFmpeg profile globally
+              </span>
+            </label>
+            <button className="btn btn-primary" onClick={() => void onStreamToolsImport()} disabled={busy || streamToolsItems.filter((x) => x.selected).length <= 0}>
+              Import selected
+            </button>
+          </div>
+          {streamToolsImportSummary ? (
+            <div className="card" style={{ marginTop: 10 }}>
+              <p className="page-note" style={{ margin: 0 }}>
+                {`Created: ${streamToolsImportSummary.created} | Updated: ${streamToolsImportSummary.updated} | Skipped: ${streamToolsImportSummary.skipped} | Errors: ${streamToolsImportSummary.errors.length}`}
+              </p>
+            </div>
           ) : null}
         </section>
       ) : null}

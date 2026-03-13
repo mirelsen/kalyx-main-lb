@@ -23,10 +23,10 @@ type ffmpegProfileOption struct {
 }
 
 type ffmpegProfile struct {
-	ID        string               `json:"id"`
-	Name      string               `json:"name"`
+	ID        string                `json:"id"`
+	Name      string                `json:"name"`
 	Options   []ffmpegProfileOption `json:"options"`
-	UpdatedAt string               `json:"updated_at,omitempty"`
+	UpdatedAt string                `json:"updated_at,omitempty"`
 }
 
 type ffmpegProfilesState struct {
@@ -139,6 +139,7 @@ func (s *Server) currentDesiredFFmpegConfig(ctx context.Context) map[string]any 
 		"restart_nonce": state.RestartNonce,
 		"debug_logs":    state.DebugLogs,
 		"options":       active.Options,
+		"profiles":      state.Profiles,
 	}
 }
 

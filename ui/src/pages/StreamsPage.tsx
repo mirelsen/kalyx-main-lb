@@ -34,6 +34,7 @@ type StreamSource = {
 
 type StreamSettings = {
   delivery_mode: DeliveryMode;
+  ffmpeg_profile_id?: string;
   on_demand: boolean;
   use_cache: boolean;
   restart_on_fail: boolean;
@@ -65,6 +66,11 @@ type LBNode = {
   role: "MAIN" | "LB";
 };
 
+type FFmpegProfileRef = {
+  id: string;
+  name: string;
+};
+
 const emptySource: StreamSource = {
   source_url: "",
   priority: 1,
@@ -74,6 +80,7 @@ const emptySource: StreamSource = {
 
 const defaultSettings: StreamSettings = {
   delivery_mode: "direct",
+  ffmpeg_profile_id: "",
   on_demand: false,
   use_cache: false,
   restart_on_fail: true,
@@ -110,6 +117,7 @@ export default function StreamsPage() {
   const [runtimeRows, setRuntimeRows] = useState<
     Array<{ node_name: string; is_running: boolean; viewer_count: number; last_seen_at?: string; last_error?: string }>
   >([]);
+  const [ffmpegProfiles, setFFmpegProfiles] = useState<FFmpegProfileRef[]>([]);
 
   const streamKpis = useMemo(() => {
     const online = streams.filter((s) => s.running).length;
@@ -145,15 +153,21 @@ export default function StreamsPage() {
     try {
       setLoading(true);
       setError("");
-      const [streamResp, bouquetResp, serverResp] = await Promise.all([
+      const [streamResp, bouquetResp, serverResp, ffmpegResp] = await Promise.all([
         apiGet<{ items: StreamListItem[] }>("/api/streams?include_disabled=1"),
         apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1"),
-        apiGet<{ items: LBNode[] }>("/api/admin/servers")
+        apiGet<{ items: LBNode[] }>("/api/admin/servers"),
+        apiGet<{ profiles: FFmpegProfileRef[]; active_profile_id?: string }>("/api/admin/tools/ffmpeg/profiles")
       ]);
       setStreams(Array.isArray(streamResp.items) ? streamResp.items : []);
       setBouquets(Array.isArray(bouquetResp.items) ? bouquetResp.items : []);
       setNodes(
         (Array.isArray(serverResp.items) ? serverResp.items : []).filter((item) => String(item.id).startsWith("lb:"))
+      );
+      setFFmpegProfiles(
+        Array.isArray(ffmpegResp.profiles)
+          ? ffmpegResp.profiles.map((p) => ({ id: String(p.id), name: String(p.name || p.id) }))
+          : []
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load streams");
@@ -514,6 +528,20 @@ export default function StreamsPage() {
               <option value="hls">hls</option>
               <option value="pts">pts</option>
               <option value="ts">ts</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>FFmpeg Profile (live)</span>
+            <select
+              value={settings.ffmpeg_profile_id ?? ""}
+              onChange={(e) => setSettings((p) => ({ ...p, ffmpeg_profile_id: e.target.value }))}
+            >
+              <option value="">Use global active profile</option>
+              {ffmpegProfiles.map((p) => (
+                <option key={`stream-ff-${p.id}`} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
             </select>
           </label>
           <label className="field">

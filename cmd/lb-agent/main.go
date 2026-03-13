@@ -39,11 +39,12 @@ var (
 )
 
 type desiredAutoStartStream struct {
-	ID            string            `json:"id"`
-	SourceURL     string            `json:"source_url"`
-	UserAgent     string            `json:"user_agent"`
-	HTTPReferrer  string            `json:"http_referrer"`
-	CustomHeaders map[string]string `json:"custom_headers_json"`
+	ID              string            `json:"id"`
+	SourceURL       string            `json:"source_url"`
+	UserAgent       string            `json:"user_agent"`
+	HTTPReferrer    string            `json:"http_referrer"`
+	CustomHeaders   map[string]string `json:"custom_headers_json"`
+	FFmpegProfileID string            `json:"ffmpeg_profile_id"`
 }
 
 type ffmpegProfileOption struct {
@@ -55,10 +56,14 @@ type ffmpegProfileOption struct {
 }
 
 type desiredFFmpegConfig struct {
-	ProfileID    string               `json:"profile_id"`
-	RestartNonce int64                `json:"restart_nonce"`
-	DebugLogs    bool                 `json:"debug_logs"`
+	ProfileID    string                `json:"profile_id"`
+	RestartNonce int64                 `json:"restart_nonce"`
+	DebugLogs    bool                  `json:"debug_logs"`
 	Options      []ffmpegProfileOption `json:"options"`
+	Profiles     []struct {
+		ID      string                `json:"id"`
+		Options []ffmpegProfileOption `json:"options"`
+	} `json:"profiles"`
 }
 
 type heartbeatDesired struct {
@@ -662,16 +667,17 @@ type streamManager struct {
 }
 
 type streamProc struct {
-	lastSeen time.Time
-	cancel   context.CancelFunc
-	cmd      *exec.Cmd
-	outDir   string
-	auto     bool
-	streamID string
-	source   string
-	userAgent string
-	httpReferrer string
-	customHeaders map[string]string
+	lastSeen        time.Time
+	cancel          context.CancelFunc
+	cmd             *exec.Cmd
+	outDir          string
+	auto            bool
+	streamID        string
+	source          string
+	userAgent       string
+	httpReferrer    string
+	customHeaders   map[string]string
+	ffmpegProfileID string
 }
 
 func newStreamManager(cfg config.Config) *streamManager {
@@ -691,7 +697,7 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 	defer m.mu.Unlock()
 	proc, exists := m.streams[streamID]
 	if !exists {
-		started, err := m.startFFmpegProcess(streamID, claims, "", "", "", nil)
+		started, err := m.startFFmpegProcess(streamID, claims, "", "", "", nil, "")
 		if err != nil {
 			log.Printf("stream start failed stream_id=%s err=%v", streamID, err)
 			return err
@@ -726,6 +732,7 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 			strings.TrimSpace(item.UserAgent),
 			strings.TrimSpace(item.HTTPReferrer),
 			item.CustomHeaders,
+			strings.TrimSpace(item.FFmpegProfileID),
 		)
 		if err != nil {
 			log.Printf("autostart failed stream_id=%s err=%v", key, err)
@@ -788,7 +795,7 @@ func (m *streamManager) SetFFmpegConfig(cfg desiredFFmpegConfig) {
 			custom[k] = v
 		}
 		m.stopFFmpegProcess(streamID, proc, "ffmpeg_profile_updated")
-		started, err := m.startFFmpegProcess(streamID, jwt.MapClaims{}, source, userAgent, httpRef, custom)
+		started, err := m.startFFmpegProcess(streamID, jwt.MapClaims{}, source, userAgent, httpRef, custom, strings.TrimSpace(proc.ffmpegProfileID))
 		if err != nil {
 			log.Printf("stream restart failed after ffmpeg profile change stream_id=%s err=%v", streamID, err)
 			delete(m.streams, streamID)
@@ -799,7 +806,7 @@ func (m *streamManager) SetFFmpegConfig(cfg desiredFFmpegConfig) {
 	}
 }
 
-func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string) (*streamProc, error) {
+func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string, ffmpegProfileID string) (*streamProc, error) {
 	source := strings.TrimSpace(sourceOverride)
 	if source == "" {
 		source = renderSource(m.cfg.StreamSourceTpl, streamID)
@@ -820,7 +827,8 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	segmentPattern := filepath.Join(outDir, "%05d.ts")
 
 	ctx, cancel := context.WithCancel(context.Background())
-	args := buildFFmpegPreInputArgs(m.ffmpegCfg, strings.TrimSpace(userAgent))
+	activeCfg := resolveEffectiveFFmpegConfig(m.ffmpegCfg, strings.TrimSpace(ffmpegProfileID))
+	args := buildFFmpegPreInputArgs(activeCfg, strings.TrimSpace(userAgent))
 	headerLines := []string{}
 	if hostHeader != "" {
 		headerLines = append(headerLines, "Host: "+hostHeader)
@@ -844,7 +852,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		args = append(args, "-headers", strings.Join(headerLines, "\r\n")+"\r\n")
 	}
 	args = append(args, "-i", ffmpegSource)
-	args = append(args, buildFFmpegPostInputArgs(m.ffmpegCfg, listFile, segmentPattern)...)
+	args = append(args, buildFFmpegPostInputArgs(activeCfg, listFile, segmentPattern)...)
 	ffmpegBin := resolveFFMPEGBin(m.cfg.FFMPEGBin)
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 	stderrPipe, err := cmd.StderrPipe()
@@ -897,16 +905,37 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 
 	_ = claims
 	return &streamProc{
-		lastSeen: time.Now(),
-		cancel:   cancel,
-		cmd:      cmd,
-		outDir:   outDir,
-		streamID: streamID,
-		source: source,
-		userAgent: strings.TrimSpace(userAgent),
-		httpReferrer: strings.TrimSpace(httpReferrer),
-		customHeaders: customHeaders,
+		lastSeen:        time.Now(),
+		cancel:          cancel,
+		cmd:             cmd,
+		outDir:          outDir,
+		streamID:        streamID,
+		source:          source,
+		userAgent:       strings.TrimSpace(userAgent),
+		httpReferrer:    strings.TrimSpace(httpReferrer),
+		customHeaders:   customHeaders,
+		ffmpegProfileID: strings.TrimSpace(ffmpegProfileID),
 	}, nil
+}
+
+func resolveEffectiveFFmpegConfig(cfg desiredFFmpegConfig, profileID string) desiredFFmpegConfig {
+	target := strings.TrimSpace(profileID)
+	if target == "" {
+		target = strings.TrimSpace(cfg.ProfileID)
+	}
+	if target == "" {
+		return cfg
+	}
+	for _, p := range cfg.Profiles {
+		if strings.TrimSpace(p.ID) != target {
+			continue
+		}
+		next := cfg
+		next.Options = p.Options
+		next.ProfileID = target
+		return next
+	}
+	return cfg
 }
 
 func buildFFmpegConfigHash(cfg desiredFFmpegConfig) string {

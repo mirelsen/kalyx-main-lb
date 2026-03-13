@@ -39,6 +39,7 @@ type StreamSettings struct {
 	ID                      int64             `json:"id"`
 	StreamID                int64             `json:"stream_id"`
 	DeliveryMode            string            `json:"delivery_mode"`
+	FFmpegProfileID         string            `json:"ffmpeg_profile_id,omitempty"`
 	OnDemand                bool              `json:"on_demand"`
 	UseCache                bool              `json:"use_cache"`
 	RestartOnFail           bool              `json:"restart_on_fail"`
@@ -195,6 +196,29 @@ WHERE s.id = $1
 	return out, nil
 }
 
+func (r *Repository) GetStreamByExactSourceURL(ctx context.Context, sourceURL string) (Stream, error) {
+	sourceURL = strings.TrimSpace(sourceURL)
+	if sourceURL == "" {
+		return Stream{}, sql.ErrNoRows
+	}
+	var out Stream
+	err := r.db.QueryRowContext(ctx, `
+SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at
+FROM stream_sources ss
+JOIN streams s ON s.id = ss.stream_id
+JOIN bouquets b ON b.id = s.bouquet_id
+WHERE TRIM(ss.source_url) = $1
+ORDER BY s.updated_at DESC, s.id DESC
+LIMIT 1
+`, sourceURL).Scan(
+		&out.ID, &out.Name, &out.StreamType, &out.BouquetID, &out.Bouquet, &out.Status, &out.LogoURL, &out.EPGID, &out.Notes, &out.CreatedAt, &out.UpdatedAt,
+	)
+	if err != nil {
+		return Stream{}, err
+	}
+	return out, nil
+}
+
 func (r *Repository) UpdateStream(ctx context.Context, in Stream) error {
 	_, err := r.db.ExecContext(ctx, `
 UPDATE streams
@@ -269,19 +293,21 @@ func (r *Repository) UpsertStreamSettings(ctx context.Context, in StreamSettings
 	}
 	userAgent := strings.TrimSpace(in.UserAgent)
 	httpReferrer := strings.TrimSpace(in.HTTPReferrer)
+	ffmpegProfileID := strings.TrimSpace(in.FFmpegProfileID)
 	scheduled := strings.TrimSpace(in.ScheduledRestartTime)
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO stream_settings (
     stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
-    scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
+    ffmpeg_profile_id, scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
     read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
 )
-VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,NULLIF($10,''),NULLIF($11,''),$12::jsonb,NOW(),NOW())
+VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7,NULLIF($8,''),$9,$10,NULLIF($11,''),NULLIF($12,''),$13::jsonb,NOW(),NOW())
 ON CONFLICT (stream_id) DO UPDATE
 SET delivery_mode = EXCLUDED.delivery_mode,
     on_demand = EXCLUDED.on_demand,
     use_cache = EXCLUDED.use_cache,
     restart_on_fail = EXCLUDED.restart_on_fail,
+    ffmpeg_profile_id = EXCLUDED.ffmpeg_profile_id,
     scheduled_restart_enabled = EXCLUDED.scheduled_restart_enabled,
     scheduled_restart_time = EXCLUDED.scheduled_restart_time,
     probe_timeout_sec = EXCLUDED.probe_timeout_sec,
@@ -290,7 +316,7 @@ SET delivery_mode = EXCLUDED.delivery_mode,
     http_referrer = EXCLUDED.http_referrer,
     custom_headers_json = EXCLUDED.custom_headers_json,
     updated_at = NOW()
-`, in.StreamID, in.DeliveryMode, in.OnDemand, in.UseCache, in.RestartOnFail, in.ScheduledRestartEnabled, scheduled, in.ProbeTimeoutSec, in.ReadTimeoutSec, userAgent, httpReferrer, customHeaders)
+`, in.StreamID, in.DeliveryMode, in.OnDemand, in.UseCache, in.RestartOnFail, ffmpegProfileID, in.ScheduledRestartEnabled, scheduled, in.ProbeTimeoutSec, in.ReadTimeoutSec, userAgent, httpReferrer, customHeaders)
 	return err
 }
 
@@ -301,13 +327,13 @@ func (r *Repository) GetStreamSettings(ctx context.Context, streamID int64) (Str
 	var httpRef sql.NullString
 	var rawHeaders []byte
 	err := r.db.QueryRowContext(ctx, `
-SELECT id, stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
+SELECT id, stream_id, delivery_mode, on_demand, use_cache, restart_on_fail, COALESCE(ffmpeg_profile_id, ''),
        scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec, read_timeout_sec,
        user_agent, http_referrer, custom_headers_json, created_at, updated_at
 FROM stream_settings
 WHERE stream_id = $1
 `, streamID).Scan(
-		&out.ID, &out.StreamID, &out.DeliveryMode, &out.OnDemand, &out.UseCache, &out.RestartOnFail,
+		&out.ID, &out.StreamID, &out.DeliveryMode, &out.OnDemand, &out.UseCache, &out.RestartOnFail, &out.FFmpegProfileID,
 		&out.ScheduledRestartEnabled, &scheduled, &out.ProbeTimeoutSec, &out.ReadTimeoutSec, &userAgent, &httpRef, &rawHeaders, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
@@ -470,10 +496,10 @@ func (r *Repository) EnsureDefaultStreamSettings(ctx context.Context, streamID i
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO stream_settings (
     stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
-    scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
+    ffmpeg_profile_id, scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
     read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
 )
-VALUES ($1, 'direct', FALSE, FALSE, TRUE, FALSE, NULL, 5, 10, NULL, NULL, NULL, NOW(), NOW())
+VALUES ($1, 'direct', FALSE, FALSE, TRUE, NULL, FALSE, NULL, 5, 10, NULL, NULL, NULL, NOW(), NOW())
 ON CONFLICT (stream_id) DO NOTHING
 `, streamID)
 	return err
