@@ -868,43 +868,42 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
-	token, streamID := extractJWTAndStreamIDFromLivePath(r.URL.Path)
-	if token == "" {
-		// Xtream-compatible fallback: /live/{username}/{password}/{stream_id}.{ext}
-		xtreamUser, xtreamPass, xtreamStreamID := extractXtreamCredentialsAndStreamIDFromLivePath(r.URL.Path)
-		if xtreamUser != "" && xtreamPass != "" && xtreamStreamID != "" {
-			ip := clientIP(r)
-			geo := s.lookupGeoIPInfo(ip)
-			line, err := s.repo.ValidateLineCredentials(r.Context(), xtreamUser, xtreamPass, ip, geo.Country, geo.City, geo.ISP, "playback:xtream-live-path", r.UserAgent(), geo.ASN)
-			if err != nil {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			targets, err := s.repo.ListActiveDeliveryTargets(r.Context())
-			if err != nil || len(targets) == 0 {
-				http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			playURL, err := s.buildPlaybackURL(r.Context(), line, xtreamStreamID, targets)
-			if err != nil {
-				http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
-				"line_id":      line.ID,
-				"stream_id":    xtreamStreamID,
-				"redirect_url": playURL,
-				"source":       "xtream_live_path",
-				"country":      geo.Country,
-				"city":         geo.City,
-				"isp":          geo.ISP,
-				"asn":          geo.ASN,
-			})
-			w.Header().Set("Cache-Control", "no-store")
-			http.Redirect(w, r, playURL, http.StatusFound)
+	// Xtream-compatible path has priority: /live/{username}/{password}/{stream_id}.{ext}
+	xtreamUser, xtreamPass, xtreamStreamID := extractXtreamCredentialsAndStreamIDFromLivePath(r.URL.Path)
+	if xtreamUser != "" && xtreamPass != "" && xtreamStreamID != "" {
+		ip := clientIP(r)
+		geo := s.lookupGeoIPInfo(ip)
+		line, err := s.repo.ValidateLineCredentials(r.Context(), xtreamUser, xtreamPass, ip, geo.Country, geo.City, geo.ISP, "playback:xtream-live-path", r.UserAgent(), geo.ASN)
+		if err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		targets, err := s.repo.ListActiveDeliveryTargets(r.Context())
+		if err != nil || len(targets) == 0 {
+			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		playURL, err := s.buildPlaybackURL(r.Context(), line, xtreamStreamID, targets)
+		if err != nil {
+			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+			"line_id":      line.ID,
+			"stream_id":    xtreamStreamID,
+			"redirect_url": playURL,
+			"source":       "xtream_live_path",
+			"country":      geo.Country,
+			"city":         geo.City,
+			"isp":          geo.ISP,
+			"asn":          geo.ASN,
+		})
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, playURL, http.StatusFound)
+		return
 	}
+
+	token, streamID := extractJWTAndStreamIDFromLivePath(r.URL.Path)
 	if token == "" {
 		token = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
