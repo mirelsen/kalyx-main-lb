@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
@@ -132,6 +132,7 @@ export default function StreamsPage() {
     }>
   >([]);
   const [ffmpegProfiles, setFFmpegProfiles] = useState<FFmpegProfileRef[]>([]);
+  const autoRefreshBusyRef = useRef(false);
 
   const streamKpis = useMemo(() => {
     const online = streams.filter((s) => String(s.runtime_status || "").toLowerCase() === "running").length;
@@ -193,6 +194,51 @@ export default function StreamsPage() {
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const refreshRuntimeOnly = async () => {
+      if (autoRefreshBusyRef.current || cancelled) return;
+      autoRefreshBusyRef.current = true;
+      try {
+        const streamResp = await apiGet<{ items: StreamListItem[] }>("/api/streams?include_disabled=1");
+        if (!cancelled) {
+          setStreams(Array.isArray(streamResp.items) ? streamResp.items : []);
+        }
+        if (!selectedStreamID || cancelled) return;
+        const detail = await apiGet<{
+          runtime: Array<{
+            node_name: string;
+            current_source_id?: number;
+            is_running: boolean;
+            runtime_status?: string;
+            viewer_count: number;
+            last_seen_at?: string;
+            last_ok_at?: string;
+            last_output_at?: string;
+            restart_count?: number;
+            source_fail_count?: number;
+            last_switch_at?: string;
+            last_error?: string;
+          }>;
+        }>(`/api/streams/${selectedStreamID}`);
+        if (!cancelled) {
+          setRuntimeRows(Array.isArray(detail.runtime) ? detail.runtime : []);
+        }
+      } catch {
+        // Silent background refresh: keep UI responsive without noisy errors.
+      } finally {
+        autoRefreshBusyRef.current = false;
+      }
+    };
+    const timerID = window.setInterval(() => {
+      void refreshRuntimeOnly();
+    }, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timerID);
+    };
+  }, [selectedStreamID]);
 
   const resetEditor = () => {
     setActiveTab("overview");
