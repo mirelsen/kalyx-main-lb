@@ -428,7 +428,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /live/ {
-        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -437,7 +436,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location ~ ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ {
-        auth_request /_gateway_auth;
         rewrite ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
@@ -447,7 +445,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /movie/ {
-        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -456,7 +453,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /series/ {
-        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -531,7 +527,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /live/ {
-        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -540,7 +535,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location ~ ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ {
-        auth_request /_gateway_auth;
         rewrite ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
@@ -550,7 +544,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /movie/ {
-        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -559,7 +552,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /series/ {
-        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -727,7 +719,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /live/ {
-        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -736,7 +727,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location ~ ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ {
-        auth_request /_gateway_auth;
         rewrite ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
@@ -746,7 +736,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /movie/ {
-        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -755,7 +744,6 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /series/ {
-        auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
