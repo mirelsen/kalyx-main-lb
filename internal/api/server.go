@@ -250,6 +250,35 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		DirectSource      string `json:"direct_source"`
 		TVArchiveDuration int    `json:"tv_archive_duration"`
 	}
+	type xtreamVodStream struct {
+		Num                int     `json:"num"`
+		Name               string  `json:"name"`
+		StreamType         string  `json:"stream_type"`
+		StreamID           int64   `json:"stream_id"`
+		StreamIcon         string  `json:"stream_icon"`
+		Rating             string  `json:"rating"`
+		Rating5Based       float64 `json:"rating_5based"`
+		Added              string  `json:"added"`
+		CategoryID         string  `json:"category_id"`
+		ContainerExtension string  `json:"container_extension"`
+		CustomSID          string  `json:"custom_sid"`
+		DirectSource       string  `json:"direct_source"`
+	}
+	type xtreamSeriesItem struct {
+		Num         int    `json:"num"`
+		Name        string `json:"name"`
+		SeriesID    int64  `json:"series_id"`
+		Cover       string `json:"cover"`
+		CategoryID  string `json:"category_id"`
+		Plot        string `json:"plot"`
+		Cast        string `json:"cast"`
+		Director    string `json:"director"`
+		Genre       string `json:"genre"`
+		ReleaseDate string `json:"releaseDate"`
+		LastMod     string `json:"last_modified"`
+		Rating      string `json:"rating"`
+		Rating5     string `json:"rating_5based"`
+	}
 	type xtreamUserInfo struct {
 		Username             string   `json:"username"`
 		Password             string   `json:"password"`
@@ -521,8 +550,69 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, out)
 			return
-		case "get_vod_streams", "get_series":
-			out := []any{}
+		case "get_vod_streams":
+			raw := buildCategories("vod")
+			var categoryFilter string
+			if v := strings.TrimSpace(r.URL.Query().Get("category_id")); v != "" {
+				categoryFilter = v
+			}
+			out := make([]xtreamVodStream, 0)
+			now := strconv.FormatInt(time.Now().Unix(), 10)
+			for i, c := range raw {
+				cid := fmt.Sprintf("%v", c["category_id"])
+				if categoryFilter != "" && categoryFilter != cid {
+					continue
+				}
+				name := fmt.Sprintf("TEMP VOD - %v", c["category_name"])
+				streamID, _ := strconv.ParseInt(cid, 10, 64)
+				out = append(out, xtreamVodStream{
+					Num:                i + 1,
+					Name:               name,
+					StreamType:         "movie",
+					StreamID:           9000000 + streamID,
+					StreamIcon:         "",
+					Rating:             "0",
+					Rating5Based:       0,
+					Added:              now,
+					CategoryID:         cid,
+					ContainerExtension: "mp4",
+					CustomSID:          "",
+					DirectSource:       "",
+				})
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		case "get_series":
+			raw := buildCategories("series")
+			var categoryFilter string
+			if v := strings.TrimSpace(r.URL.Query().Get("category_id")); v != "" {
+				categoryFilter = v
+			}
+			out := make([]xtreamSeriesItem, 0)
+			now := strconv.FormatInt(time.Now().Unix(), 10)
+			for i, c := range raw {
+				cid := fmt.Sprintf("%v", c["category_id"])
+				if categoryFilter != "" && categoryFilter != cid {
+					continue
+				}
+				name := fmt.Sprintf("TEMP SERIES - %v", c["category_name"])
+				seriesID, _ := strconv.ParseInt(cid, 10, 64)
+				out = append(out, xtreamSeriesItem{
+					Num:         i + 1,
+					Name:        name,
+					SeriesID:    9100000 + seriesID,
+					Cover:       "",
+					CategoryID:  cid,
+					Plot:        "",
+					Cast:        "",
+					Director:    "",
+					Genre:       "",
+					ReleaseDate: "",
+					LastMod:     now,
+					Rating:      "0",
+					Rating5:     "0",
+				})
+			}
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_short_epg", "get_simple_data_table":
