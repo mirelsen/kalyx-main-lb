@@ -259,33 +259,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"last_stream": line.LastChannel,
 	})
 	streams, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
-	bouquetIDs, _ := s.repo.ListLineBouquetIDs(r.Context(), line.ID)
 	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
-	if action != "" {
-		log.Printf("xtream player_api action=%s user=%s ua=%s", action, line.Username, strings.TrimSpace(r.UserAgent()))
-	}
-	logXtreamResponse := func(actionName string, payload any) {
-		typeName := "unknown"
-		count := 0
-		switch v := payload.(type) {
-		case []map[string]any:
-			typeName = "list_map"
-			count = len(v)
-		case []any:
-			typeName = "list_any"
-			count = len(v)
-		case map[string]any:
-			typeName = "map"
-			count = len(v)
-		default:
-			typeName = fmt.Sprintf("%T", payload)
-		}
-		size := 0
-		if b, err := json.Marshal(payload); err == nil {
-			size = len(b)
-		}
-		log.Printf("xtream player_api action=%s user=%s response_type=%s count=%d bytes=%d", actionName, line.Username, typeName, count, size)
-	}
 	availableChannels := make([]map[string]any, 0, len(streams))
 	for _, ch := range streams {
 		epgVal := any(nil)
@@ -384,34 +358,31 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"time_now": time.Now().Format("2006-01-02 15:04:05"),
 	}
 	if action != "" {
-		bouquetSet := map[int64]bool{}
-		for _, id := range bouquetIDs {
-			bouquetSet[id] = true
+		buildCategories := func(contentTypes ...string) []map[string]any {
+			out := make([]map[string]any, 0)
+			for _, ct := range contentTypes {
+				bouquets, _ := s.repo.ListBouquets(r.Context(), false, ct)
+				for _, b := range bouquets {
+					out = append(out, map[string]any{
+						"category_id":   strconv.FormatInt(b.ID, 10),
+						"category_name": b.Name,
+						"parent_id":     0,
+					})
+				}
+			}
+			return out
 		}
 		switch action {
 		case "get_live_categories":
-			bouquets, _ := s.repo.ListBouquets(r.Context(), false, "")
-			out := make([]map[string]any, 0, len(bouquets))
-			for _, b := range bouquets {
-				if !bouquetSet[b.ID] {
-					continue
-				}
-				ct := strings.ToLower(strings.TrimSpace(b.ContentType))
-				if ct != "live" && ct != "radio" {
-					continue
-				}
-				out = append(out, map[string]any{
-					"category_id":   strconv.FormatInt(b.ID, 10),
-					"category_name": b.Name,
-					"parent_id":     0,
-				})
-			}
-			logXtreamResponse(action, out)
+			out := buildCategories("live", "radio")
 			writeJSON(w, http.StatusOK, out)
 			return
-		case "get_vod_categories", "get_series_categories":
-			out := []any{}
-			logXtreamResponse(action, out)
+		case "get_vod_categories":
+			out := buildCategories("vod")
+			writeJSON(w, http.StatusOK, out)
+			return
+		case "get_series_categories":
+			out := buildCategories("series")
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_live_streams":
@@ -450,19 +421,16 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					"tv_archive_duration": 0,
 				})
 			}
-			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_vod_streams", "get_series":
 			out := []any{}
-			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_short_epg", "get_simple_data_table":
 			out := map[string]any{
 				"epg_listings": []any{},
 			}
-			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		}
@@ -472,7 +440,6 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"user_info":   userInfo,
 		"server_info": serverInfo,
 	}
-	logXtreamResponse("base_login", baseResp)
 	writeJSON(w, http.StatusOK, baseResp)
 }
 
