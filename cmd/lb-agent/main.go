@@ -664,6 +664,7 @@ type streamManager struct {
 	cfg         config.Config
 	idleTimeout time.Duration
 	streams     map[string]*streamProc
+	desiredMeta map[string]desiredAutoStartStream
 	ffmpegCfg   desiredFFmpegConfig
 	cfgHash     string
 }
@@ -691,6 +692,7 @@ func newStreamManager(cfg config.Config) *streamManager {
 		cfg:         cfg,
 		idleTimeout: idle,
 		streams:     map[string]*streamProc{},
+		desiredMeta: map[string]desiredAutoStartStream{},
 	}
 }
 
@@ -699,7 +701,16 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 	defer m.mu.Unlock()
 	proc, exists := m.streams[streamID]
 	if !exists {
-		started, err := m.startFFmpegProcess(streamID, claims, "", "", "", nil, "")
+		item := m.desiredMeta[streamID]
+		started, err := m.startFFmpegProcess(
+			streamID,
+			claims,
+			strings.TrimSpace(item.SourceURL),
+			strings.TrimSpace(item.UserAgent),
+			strings.TrimSpace(item.HTTPReferrer),
+			item.CustomHeaders,
+			strings.TrimSpace(item.FFmpegProfileID),
+		)
 		if err != nil {
 			log.Printf("stream start failed stream_id=%s err=%v", streamID, err)
 			return err
@@ -716,12 +727,14 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	desiredSet := map[string]bool{}
+	nextDesiredMeta := map[string]desiredAutoStartStream{}
 	for _, item := range desired {
 		key := strings.TrimSpace(item.ID)
 		if key == "" {
 			continue
 		}
 		desiredSet[key] = true
+		nextDesiredMeta[key] = item
 		proc, exists := m.streams[key]
 		if exists {
 			proc.auto = true
@@ -753,6 +766,8 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		m.stopFFmpegProcess(streamID, proc, "autostart_removed")
 		delete(m.streams, streamID)
 	}
+	// Keep desired stream metadata available for on-demand Touch starts too.
+	m.desiredMeta = nextDesiredMeta
 }
 
 func (m *streamManager) Cleanup() {
