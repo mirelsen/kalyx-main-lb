@@ -117,6 +117,36 @@ WHERE id = $1
 	return item, nil
 }
 
+func (r *Repository) GetLBNodeByName(ctx context.Context, name string) (LBNode, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return LBNode{}, fmt.Errorf("name is required")
+	}
+	var item LBNode
+	var lastHeartbeat sql.NullTime
+	err := r.db.QueryRowContext(ctx, `
+SELECT id, name, host(public_ip), status, last_heartbeat_at, capacity_score, ssh_port, metadata::text
+FROM lb_nodes
+WHERE name = $1
+`, name).Scan(
+		&item.ID,
+		&item.Name,
+		&item.PublicIP,
+		&item.Status,
+		&lastHeartbeat,
+		&item.CapacityScore,
+		&item.SSHPort,
+		&item.Metadata,
+	)
+	if err != nil {
+		return LBNode{}, err
+	}
+	if lastHeartbeat.Valid {
+		item.LastHeartbeatAt = lastHeartbeat.Time.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	return item, nil
+}
+
 func (r *Repository) SetLBNodeSSHPortByName(ctx context.Context, name string, sshPort int) error {
 	name = strings.TrimSpace(name)
 	if name == "" {

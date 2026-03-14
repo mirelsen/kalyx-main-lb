@@ -52,6 +52,10 @@ type ServerItem = {
 type MetricCard = { label: string; value: string; hint?: string; to: string };
 type OverviewTab = "expiring" | "expired" | "trial" | "restreaming";
 type SortDirection = "asc" | "desc";
+type StreamItem = {
+  id: number;
+  runtime_status?: string;
+};
 
 function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -105,6 +109,7 @@ export default function DashboardPage() {
   const [lines, setLines] = useState<Line[]>([]);
   const [pool, setPool] = useState<IPPoolEntry[]>([]);
   const [servers, setServers] = useState<ServerItem[]>([]);
+  const [streams, setStreams] = useState<StreamItem[]>([]);
   const [error, setError] = useState("");
   const [overviewTab, setOverviewTab] = useState<OverviewTab>("expiring");
   const [expirationSort, setExpirationSort] = useState<SortDirection>("asc");
@@ -114,9 +119,13 @@ export default function DashboardPage() {
     let mounted = true;
     async function load() {
       try {
-        const linesResp = await apiGet<{ items: Line[] }>("/api/lines");
+        const [linesResp, streamsResp] = await Promise.all([
+          apiGet<{ items: Line[] }>("/api/lines"),
+          apiGet<{ items: StreamItem[] }>("/api/streams?include_disabled=1")
+        ]);
         if (!mounted) return;
         setLines(linesResp.items ?? []);
+        setStreams(streamsResp.items ?? []);
 
         if (role === "ADMIN") {
           const [poolResp, serversResp] = await Promise.all([
@@ -140,18 +149,20 @@ export default function DashboardPage() {
 
   const metricCards = useMemo<MetricCard[]>(() => {
     const activeLines = lines.filter((line) => line.status === "ACTIVE").length;
+    const onlineStreams = streams.filter((item) => String(item.runtime_status || "").toLowerCase() === "running").length;
+    const offlineStreams = Math.max(streams.length - onlineStreams, 0);
     const onlineServers = servers.filter((server) => server.status === "ONLINE" || server.status === "ACTIVE").length;
     const offlineServers = Math.max(servers.length - onlineServers, 0);
     const activePool = pool.filter((entry) => entry.state === "ACTIVE").length;
     return [
       { label: "Open Connections", value: String(activeLines), to: "/connections?view=open" },
       { label: "Online Users", value: String(activeLines), to: "/connections?view=users" },
-      { label: "Online Streams", value: "0", to: "/streams?state=online" },
-      { label: "Offline Streams", value: "0", to: "/streams?state=offline" },
+      { label: "Online Streams", value: String(onlineStreams), to: "/streams?state=online" },
+      { label: "Offline Streams", value: String(offlineStreams), to: "/streams?state=offline" },
       { label: "Bandwidth Input", value: "0 Mbps", to: "/streams" },
       { label: "Bandwidth Output", value: "0 Mbps", to: "/streams" },
       { label: "Lines", value: String(lines.length), hint: `${activeLines} active`, to: "/lines" },
-      { label: "Channels", value: "0", to: "/catalog/channels" },
+      { label: "Channels", value: String(streams.length), to: "/catalog/channels" },
       { label: "Movies", value: "0", to: "/catalog/movies" },
       { label: "Series", value: "0", to: "/catalog/series" },
       { label: "Episodes", value: "0", to: "/catalog/episodes" },
@@ -161,7 +172,7 @@ export default function DashboardPage() {
       { label: "Restream URLs", value: "0", to: "/catalog/restreams" },
       { label: "IP Pool Active", value: String(activePool), to: "/infrastructure/ip-pool" }
     ];
-  }, [lines, servers, pool]);
+  }, [lines, streams, servers, pool]);
 
   const serverOverviewItems = useMemo(() => servers, [servers]);
   const overviewRows = useMemo(() => {

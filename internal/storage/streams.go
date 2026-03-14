@@ -71,6 +71,12 @@ type StreamRuntime struct {
 	NodeName        string     `json:"node_name,omitempty"`
 	CurrentSourceID *int64     `json:"current_source_id,omitempty"`
 	IsRunning       bool       `json:"is_running"`
+	RuntimeStatus   string     `json:"runtime_status,omitempty"`
+	LastOKAt        *time.Time `json:"last_ok_at,omitempty"`
+	LastOutputAt    *time.Time `json:"last_output_at,omitempty"`
+	RestartCount    int        `json:"restart_count"`
+	SourceFailCount int        `json:"source_fail_count"`
+	LastSwitchAt    *time.Time `json:"last_switch_at,omitempty"`
 	LastStartAt     *time.Time `json:"last_start_at,omitempty"`
 	LastStopAt      *time.Time `json:"last_stop_at,omitempty"`
 	LastError       string     `json:"last_error,omitempty"`
@@ -83,6 +89,12 @@ type StreamRuntimeInput struct {
 	NodeID          int64
 	CurrentSourceID *int64
 	IsRunning       bool
+	RuntimeStatus   string
+	LastOKAt        *time.Time
+	LastOutputAt    *time.Time
+	RestartCount    int
+	SourceFailCount int
+	LastSwitchAt    *time.Time
 	LastError       string
 	LastSeenAt      *time.Time
 }
@@ -93,6 +105,7 @@ type StreamListItem struct {
 	FFmpegProfileID string     `json:"ffmpeg_profile_id,omitempty"`
 	SourceCount     int        `json:"source_count"`
 	Running         bool       `json:"running"`
+	RuntimeStatus   string     `json:"runtime_status,omitempty"`
 	RuntimeViewers  int        `json:"runtime_viewer_count"`
 	RuntimeLastSeen *time.Time `json:"runtime_last_seen_at,omitempty"`
 	RuntimeError    string     `json:"runtime_last_error,omitempty"`
@@ -105,6 +118,7 @@ SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), s.status
        COALESCE(st.ffmpeg_profile_id, '') AS ffmpeg_profile_id,
        (SELECT COUNT(*)::int FROM stream_sources ss WHERE ss.stream_id = s.id) AS source_count,
        COALESCE(rt.running, FALSE),
+       COALESCE(rt.runtime_status, 'offline') AS runtime_status,
        COALESCE(rt.viewers, 0),
        rt.last_seen_at,
        COALESCE(rt.last_error, '')
@@ -113,7 +127,13 @@ JOIN bouquets b ON b.id = s.bouquet_id
 LEFT JOIN stream_settings st ON st.stream_id = s.id
 LEFT JOIN LATERAL (
     SELECT
-        bool_or(sr.is_running) AS running,
+        bool_or(sr.is_running OR LOWER(COALESCE(sr.runtime_status, '')) = 'running') AS running,
+        CASE
+            WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'running') THEN 'running'
+            WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'restarting') THEN 'restarting'
+            WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'switching_source') THEN 'switching_source'
+            ELSE 'offline'
+        END AS runtime_status,
         COALESCE(SUM(sr.viewer_count), 0)::int AS viewers,
         MAX(sr.last_seen_at) AS last_seen_at,
         (
@@ -157,6 +177,7 @@ LEFT JOIN LATERAL (
 			&item.FFmpegProfileID,
 			&item.SourceCount,
 			&item.Running,
+			&item.RuntimeStatus,
 			&item.RuntimeViewers,
 			&lastSeen,
 			&item.RuntimeError,
@@ -410,7 +431,8 @@ ORDER BY CASE WHEN sn.role = 'primary' THEN 0 ELSE 1 END, sn.id ASC
 func (r *Repository) ListStreamRuntime(ctx context.Context, streamID int64) ([]StreamRuntime, error) {
 	rows, err := r.db.QueryContext(ctx, `
 SELECT sr.id, sr.stream_id, sr.node_id, COALESCE(n.name, ''), sr.current_source_id,
-       sr.is_running, sr.last_start_at, sr.last_stop_at, sr.last_error, sr.last_seen_at,
+       sr.is_running, sr.runtime_status, sr.last_ok_at, sr.last_output_at, sr.restart_count, sr.source_fail_count, sr.last_switch_at,
+       sr.last_start_at, sr.last_stop_at, sr.last_error, sr.last_seen_at,
        sr.viewer_count, sr.updated_at
 FROM stream_runtime sr
 JOIN lb_nodes n ON n.id = sr.node_id
@@ -428,9 +450,13 @@ ORDER BY sr.updated_at DESC, sr.id DESC
 		var lastStart sql.NullTime
 		var lastStop sql.NullTime
 		var lastSeen sql.NullTime
+		var lastOK sql.NullTime
+		var lastOutput sql.NullTime
+		var lastSwitch sql.NullTime
 		if err := rows.Scan(
 			&item.ID, &item.StreamID, &item.NodeID, &item.NodeName, &currentSource,
-			&item.IsRunning, &lastStart, &lastStop, &item.LastError, &lastSeen,
+			&item.IsRunning, &item.RuntimeStatus, &lastOK, &lastOutput, &item.RestartCount, &item.SourceFailCount, &lastSwitch,
+			&lastStart, &lastStop, &item.LastError, &lastSeen,
 			&item.ViewerCount, &item.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -451,6 +477,18 @@ ORDER BY sr.updated_at DESC, sr.id DESC
 			t := lastSeen.Time
 			item.LastSeenAt = &t
 		}
+		if lastOK.Valid {
+			t := lastOK.Time
+			item.LastOKAt = &t
+		}
+		if lastOutput.Valid {
+			t := lastOutput.Time
+			item.LastOutputAt = &t
+		}
+		if lastSwitch.Valid {
+			t := lastSwitch.Time
+			item.LastSwitchAt = &t
+		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -469,12 +507,20 @@ func (r *Repository) ReplaceStreamRuntime(ctx context.Context, streamID int64, r
 		if row.NodeID <= 0 {
 			continue
 		}
+		runtimeStatus := strings.ToLower(strings.TrimSpace(row.RuntimeStatus))
+		if runtimeStatus == "" {
+			if row.IsRunning {
+				runtimeStatus = "running"
+			} else {
+				runtimeStatus = "offline"
+			}
+		}
 		var (
 			lastStart any
 			lastStop  any
 			lastSeen  any
 		)
-		if row.IsRunning {
+		if row.IsRunning || runtimeStatus == "running" {
 			lastStart = time.Now().UTC()
 			if row.LastSeenAt != nil {
 				lastSeen = row.LastSeenAt.UTC()
@@ -489,10 +535,11 @@ func (r *Repository) ReplaceStreamRuntime(ctx context.Context, streamID int64, r
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO stream_runtime (
-    stream_id, node_id, current_source_id, is_running, last_start_at, last_stop_at, last_error, last_seen_at, viewer_count, updated_at
+    stream_id, node_id, current_source_id, is_running, runtime_status, last_ok_at, last_output_at, restart_count, source_fail_count, last_switch_at,
+    last_start_at, last_stop_at, last_error, last_seen_at, viewer_count, updated_at
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,NOW())
-`, streamID, row.NodeID, row.CurrentSourceID, row.IsRunning, lastStart, lastStop, strings.TrimSpace(row.LastError), lastSeen); err != nil {
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,NOW())
+`, streamID, row.NodeID, row.CurrentSourceID, row.IsRunning || runtimeStatus == "running", runtimeStatus, row.LastOKAt, row.LastOutputAt, row.RestartCount, row.SourceFailCount, row.LastSwitchAt, lastStart, lastStop, strings.TrimSpace(row.LastError), lastSeen); err != nil {
 			return err
 		}
 	}
@@ -509,6 +556,79 @@ INSERT INTO stream_settings (
 VALUES ($1, 'direct', FALSE, FALSE, TRUE, '', FALSE, NULL, 5, 10, NULL, NULL, NULL, NOW(), NOW())
 ON CONFLICT (stream_id) DO NOTHING
 `, streamID)
+	return err
+}
+
+func (r *Repository) UpsertNodeStreamRuntime(ctx context.Context, nodeID int64, in StreamRuntimeInput, streamID int64) error {
+	if nodeID <= 0 || streamID <= 0 {
+		return fmt.Errorf("invalid node or stream id")
+	}
+	runtimeStatus := strings.ToLower(strings.TrimSpace(in.RuntimeStatus))
+	if runtimeStatus == "" {
+		if in.IsRunning {
+			runtimeStatus = "running"
+		} else {
+			runtimeStatus = "offline"
+		}
+	}
+	isRunning := in.IsRunning || runtimeStatus == "running"
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO stream_runtime (
+    stream_id, node_id, current_source_id, is_running, runtime_status, last_ok_at, last_output_at, restart_count, source_fail_count, last_switch_at,
+    last_start_at, last_stop_at, last_error, last_seen_at, viewer_count, updated_at
+)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
+        CASE WHEN $4 THEN NOW() ELSE NULL END,
+        CASE WHEN $4 THEN NULL ELSE NOW() END,
+        $11,$12,0,NOW())
+ON CONFLICT (stream_id, node_id) DO UPDATE SET
+    current_source_id = EXCLUDED.current_source_id,
+    is_running = EXCLUDED.is_running,
+    runtime_status = EXCLUDED.runtime_status,
+    last_ok_at = EXCLUDED.last_ok_at,
+    last_output_at = EXCLUDED.last_output_at,
+    restart_count = EXCLUDED.restart_count,
+    source_fail_count = EXCLUDED.source_fail_count,
+    last_switch_at = EXCLUDED.last_switch_at,
+    last_start_at = CASE WHEN EXCLUDED.is_running THEN NOW() ELSE stream_runtime.last_start_at END,
+    last_stop_at = CASE WHEN EXCLUDED.is_running THEN stream_runtime.last_stop_at ELSE NOW() END,
+    last_error = EXCLUDED.last_error,
+    last_seen_at = EXCLUDED.last_seen_at,
+    updated_at = NOW()
+`, streamID, nodeID, in.CurrentSourceID, isRunning, runtimeStatus, in.LastOKAt, in.LastOutputAt, in.RestartCount, in.SourceFailCount, in.LastSwitchAt, strings.TrimSpace(in.LastError), in.LastSeenAt)
+	return err
+}
+
+func (r *Repository) MarkNodeRuntimeOfflineExcept(ctx context.Context, nodeID int64, keepStreamIDs []int64, reason string) error {
+	if nodeID <= 0 {
+		return fmt.Errorf("invalid node id")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "no runtime heartbeat"
+	}
+	if len(keepStreamIDs) == 0 {
+		_, err := r.db.ExecContext(ctx, `
+UPDATE stream_runtime
+SET is_running = FALSE,
+    runtime_status = 'offline',
+    last_error = $2,
+    last_stop_at = NOW(),
+    updated_at = NOW()
+WHERE node_id = $1
+`, nodeID, reason)
+		return err
+	}
+	_, err := r.db.ExecContext(ctx, `
+UPDATE stream_runtime
+SET is_running = FALSE,
+    runtime_status = 'offline',
+    last_error = $3,
+    last_stop_at = NOW(),
+    updated_at = NOW()
+WHERE node_id = $1
+  AND stream_id <> ALL($2::bigint[])
+`, nodeID, pqInt64Array(keepStreamIDs), reason)
 	return err
 }
 

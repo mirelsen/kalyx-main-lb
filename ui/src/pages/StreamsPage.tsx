@@ -20,6 +20,7 @@ type StreamListItem = {
   status: EntityStatus;
   source_count: number;
   running: boolean;
+  runtime_status?: string;
   runtime_viewer_count: number;
   runtime_last_seen_at?: string;
   runtime_last_error?: string;
@@ -115,12 +116,25 @@ export default function StreamsPage() {
   const [settings, setSettings] = useState<StreamSettings>({ ...defaultSettings });
   const [streamNodes, setStreamNodes] = useState<StreamNode[]>([]);
   const [runtimeRows, setRuntimeRows] = useState<
-    Array<{ node_name: string; is_running: boolean; viewer_count: number; last_seen_at?: string; last_error?: string }>
+    Array<{
+      node_name: string;
+      current_source_id?: number;
+      is_running: boolean;
+      runtime_status?: string;
+      viewer_count: number;
+      last_seen_at?: string;
+      last_ok_at?: string;
+      last_output_at?: string;
+      restart_count?: number;
+      source_fail_count?: number;
+      last_switch_at?: string;
+      last_error?: string;
+    }>
   >([]);
   const [ffmpegProfiles, setFFmpegProfiles] = useState<FFmpegProfileRef[]>([]);
 
   const streamKpis = useMemo(() => {
-    const online = streams.filter((s) => s.running).length;
+    const online = streams.filter((s) => String(s.runtime_status || "").toLowerCase() === "running").length;
     const offline = streams.length - online;
     return { total: streams.length, online, offline };
   }, [streams]);
@@ -214,7 +228,20 @@ export default function StreamsPage() {
         sources: StreamSource[];
         settings: StreamSettings;
         nodes: StreamNode[];
-        runtime: Array<{ node_name: string; is_running: boolean; viewer_count: number; last_seen_at?: string; last_error?: string }>;
+        runtime: Array<{
+          node_name: string;
+          current_source_id?: number;
+          is_running: boolean;
+          runtime_status?: string;
+          viewer_count: number;
+          last_seen_at?: string;
+          last_ok_at?: string;
+          last_output_at?: string;
+          restart_count?: number;
+          source_fail_count?: number;
+          last_switch_at?: string;
+          last_error?: string;
+        }>;
       }>(`/api/streams/${id}`);
       setActiveTab("overview");
       setSelectedStreamID(resp.stream.id);
@@ -697,9 +724,13 @@ export default function StreamsPage() {
             <thead>
               <tr>
                 <th>Node</th>
-                <th>Running</th>
+                <th>Status</th>
+                <th>Current Source</th>
                 <th>Viewers</th>
-                <th>Last Seen</th>
+                <th>Last Output</th>
+                <th>Restart Count</th>
+                <th>Source Fail Count</th>
+                <th>Last Switch</th>
                 <th>Last Error</th>
               </tr>
             </thead>
@@ -708,15 +739,19 @@ export default function StreamsPage() {
                 runtimeRows.map((row, idx) => (
                   <tr key={`rt-${idx}`}>
                     <td>{row.node_name}</td>
-                    <td>{row.is_running ? "YES" : "NO"}</td>
+                    <td>{String(row.runtime_status || (row.is_running ? "running" : "offline")).toUpperCase()}</td>
+                    <td>{row.current_source_id || "-"}</td>
                     <td>{row.viewer_count}</td>
-                    <td>{row.last_seen_at ? new Date(row.last_seen_at).toLocaleString() : "-"}</td>
+                    <td>{row.last_output_at ? new Date(row.last_output_at).toLocaleString() : "-"}</td>
+                    <td>{row.restart_count ?? 0}</td>
+                    <td>{row.source_fail_count ?? 0}</td>
+                    <td>{row.last_switch_at ? new Date(row.last_switch_at).toLocaleString() : "-"}</td>
                     <td>{row.last_error || "-"}</td>
                   </tr>
                 ))
               ) : (
                 <tr>
-                  <td colSpan={5} className="muted-row">
+                  <td colSpan={8} className="muted-row">
                     No runtime status yet.
                   </td>
                 </tr>
@@ -753,8 +788,8 @@ export default function StreamsPage() {
                     <td>{row.status}</td>
                     <td>{row.source_count}</td>
                     <td>
-                      <span style={{ color: row.running ? "#22c55e" : "#ef4444", fontWeight: 700 }}>
-                        {row.running ? "ONLINE" : "OFFLINE"}
+                      <span style={{ color: String(row.runtime_status || "").toLowerCase() === "running" ? "#22c55e" : "#ef4444", fontWeight: 700 }}>
+                        {String(row.runtime_status || "").toLowerCase() === "running" ? "ONLINE" : "OFFLINE"}
                       </span>
                     </td>
                     <td>{row.runtime_viewer_count}</td>

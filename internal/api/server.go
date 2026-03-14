@@ -492,9 +492,11 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 	}
 
 	metadataJSON := `{"source":"lb-agent"}`
+	metadataMap := map[string]any{}
 	if req.Metadata != nil {
 		if b, err := json.Marshal(req.Metadata); err == nil && len(b) > 0 {
 			metadataJSON = string(b)
+			_ = json.Unmarshal(b, &metadataMap)
 		}
 	}
 
@@ -509,6 +511,77 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to save heartbeat", http.StatusInternalServerError)
 		return
 	}
+	if node, nodeErr := s.repo.GetLBNodeByName(r.Context(), strings.TrimSpace(req.Name)); nodeErr == nil {
+		if rawRuntime, ok := metadataMap["stream_runtime"]; ok {
+			type runtimeHeartbeatRow struct {
+				StreamID        string `json:"stream_id"`
+				CurrentSourceID int64  `json:"current_source_id"`
+				RuntimeStatus   string `json:"runtime_status"`
+				LastOKAt        string `json:"last_ok_at"`
+				LastOutputAt    string `json:"last_output_at"`
+				RestartCount    int    `json:"restart_count"`
+				SourceFailCount int    `json:"source_fail_count"`
+				LastError       string `json:"last_error"`
+				LastSwitchAt    string `json:"last_switch_at"`
+			}
+			rawBytes, _ := json.Marshal(rawRuntime)
+			var rtRows []runtimeHeartbeatRow
+			if err := json.Unmarshal(rawBytes, &rtRows); err == nil {
+				seen := map[int64]bool{}
+				keep := make([]int64, 0, len(rtRows))
+				parseTime := func(raw string) *time.Time {
+					raw = strings.TrimSpace(raw)
+					if raw == "" {
+						return nil
+					}
+					t, parseErr := time.Parse(time.RFC3339, raw)
+					if parseErr != nil {
+						return nil
+					}
+					u := t.UTC()
+					return &u
+				}
+				for _, row := range rtRows {
+					streamID, convErr := strconv.ParseInt(strings.TrimSpace(row.StreamID), 10, 64)
+					if convErr != nil || streamID <= 0 {
+						continue
+					}
+					if !seen[streamID] {
+						seen[streamID] = true
+						keep = append(keep, streamID)
+					}
+					status := strings.ToLower(strings.TrimSpace(row.RuntimeStatus))
+					if status == "" {
+						status = "running"
+					}
+					currentSourceID := int64(row.CurrentSourceID)
+					var currentSourcePtr *int64
+					if currentSourceID > 0 {
+						currentSourcePtr = &currentSourceID
+					}
+					lastOutputAt := parseTime(row.LastOutputAt)
+					lastSeenAt := lastOutputAt
+					if lastSeenAt == nil {
+						lastSeenAt = parseTime(row.LastOKAt)
+					}
+					_ = s.repo.UpsertNodeStreamRuntime(r.Context(), node.ID, storage.StreamRuntimeInput{
+						NodeID:          node.ID,
+						CurrentSourceID: currentSourcePtr,
+						IsRunning:       status == "running",
+						RuntimeStatus:   status,
+						LastOKAt:        parseTime(row.LastOKAt),
+						LastOutputAt:    lastOutputAt,
+						RestartCount:    row.RestartCount,
+						SourceFailCount: row.SourceFailCount,
+						LastSwitchAt:    parseTime(row.LastSwitchAt),
+						LastError:       strings.TrimSpace(row.LastError),
+						LastSeenAt:      lastSeenAt,
+					}, streamID)
+				}
+				_ = s.repo.MarkNodeRuntimeOfflineExcept(r.Context(), node.ID, keep, "missing in lb runtime heartbeat")
+			}
+		}
+	}
 	desiredIDs, desiredErr := s.repo.ListAutoStartStreamIDsByLBName(r.Context(), strings.TrimSpace(req.Name))
 	if desiredErr != nil {
 		log.Printf("warning: failed to list autostart streams for lb=%s err=%v", strings.TrimSpace(req.Name), desiredErr)
@@ -519,6 +592,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		idStr := strconv.FormatInt(id, 10)
 		desired = append(desired, idStr)
 		sourceURL := ""
+		activeSources := make([]map[string]any, 0)
 		userAgent := ""
 		httpReferrer := ""
 		customHeaders := map[string]string{}
@@ -528,8 +602,15 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		} else {
 			for _, src := range sources {
 				if src.IsActive && strings.TrimSpace(src.SourceURL) != "" {
-					sourceURL = strings.TrimSpace(src.SourceURL)
-					break
+					srcURL := strings.TrimSpace(src.SourceURL)
+					activeSources = append(activeSources, map[string]any{
+						"id":         src.ID,
+						"source_url": srcURL,
+						"priority":   src.Priority,
+					})
+					if len(activeSources) == 1 {
+						sourceURL = srcURL
+					}
 				}
 			}
 		}
@@ -551,6 +632,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		desiredStreams = append(desiredStreams, map[string]any{
 			"id":                  idStr,
 			"source_url":          sourceURL,
+			"sources":             activeSources,
 			"user_agent":          userAgent,
 			"http_referrer":       httpReferrer,
 			"custom_headers_json": customHeaders,
@@ -7622,22 +7704,34 @@ func (s *Server) reconcileStreamRuntime(ctx context.Context, streamID int64, for
 	for _, node := range nodes {
 		nodeRunning := running && node.IsEnabled
 		lastError := ""
+		runtimeStatus := "running"
 		if !nodeRunning {
 			if !node.IsEnabled {
 				lastError = "node disabled"
 			} else {
 				lastError = reason
 			}
+			runtimeStatus = "offline"
 		}
 		var seenAt *time.Time
+		var lastOKAt *time.Time
+		var lastOutputAt *time.Time
 		if nodeRunning {
 			t := now
 			seenAt = &t
+			lastOKAt = &t
+			lastOutputAt = &t
 		}
 		runtimeRows = append(runtimeRows, storage.StreamRuntimeInput{
 			NodeID:          node.NodeID,
 			CurrentSourceID: activeSourceID,
 			IsRunning:       nodeRunning,
+			RuntimeStatus:   runtimeStatus,
+			LastOKAt:        lastOKAt,
+			LastOutputAt:    lastOutputAt,
+			RestartCount:    0,
+			SourceFailCount: 0,
+			LastSwitchAt:    nil,
 			LastError:       lastError,
 			LastSeenAt:      seenAt,
 		})

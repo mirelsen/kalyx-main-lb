@@ -39,12 +39,19 @@ var (
 )
 
 type desiredAutoStartStream struct {
-	ID              string            `json:"id"`
-	SourceURL       string            `json:"source_url"`
-	UserAgent       string            `json:"user_agent"`
-	HTTPReferrer    string            `json:"http_referrer"`
-	CustomHeaders   map[string]string `json:"custom_headers_json"`
-	FFmpegProfileID string            `json:"ffmpeg_profile_id"`
+	ID              string                `json:"id"`
+	SourceURL       string                `json:"source_url"`
+	Sources         []desiredStreamSource `json:"sources,omitempty"`
+	UserAgent       string                `json:"user_agent"`
+	HTTPReferrer    string                `json:"http_referrer"`
+	CustomHeaders   map[string]string     `json:"custom_headers_json"`
+	FFmpegProfileID string                `json:"ffmpeg_profile_id"`
+}
+
+type desiredStreamSource struct {
+	ID        int64  `json:"id"`
+	SourceURL string `json:"source_url"`
+	Priority  int    `json:"priority"`
 }
 
 type ffmpegProfileOption struct {
@@ -308,7 +315,7 @@ func main() {
 	defer cleanupTicker.Stop()
 
 	// Send first heartbeat immediately for fast ONLINE detection.
-	if desired, err := sendHeartbeat(httpClient, cfg, authz); err != nil {
+	if desired, err := sendHeartbeat(httpClient, cfg, authz, streams); err != nil {
 		log.Printf("lb-agent initial heartbeat failed: %v", err)
 	} else {
 		streams.SetFFmpegConfig(desired.FFmpeg)
@@ -318,7 +325,7 @@ func main() {
 	for {
 		select {
 		case <-heartbeatTicker.C:
-			desired, err := sendHeartbeat(httpClient, cfg, authz)
+			desired, err := sendHeartbeat(httpClient, cfg, authz, streams)
 			if err != nil {
 				log.Printf("lb-agent heartbeat failed: %v", err)
 				continue
@@ -409,7 +416,7 @@ func extractJWTFromURI(uri string) string {
 	return token
 }
 
-func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer) (heartbeatDesired, error) {
+func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer, streams *streamManager) (heartbeatDesired, error) {
 	if strings.TrimSpace(cfg.MainHeartbeatURL) == "" {
 		return heartbeatDesired{}, fmt.Errorf("missing MAIN_HEARTBEAT_URL")
 	}
@@ -447,6 +454,10 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		capacityScore = 100
 	}
 
+	runtimeRows := []runtimeSnapshot{}
+	if streams != nil {
+		runtimeRows = streams.RuntimeSnapshot()
+	}
 	payload := map[string]any{
 		"name":           cfg.LBNodeName,
 		"public_ip":      cfg.LBPublicIP,
@@ -479,6 +490,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			"public_domain":        strings.TrimSpace(cfg.PublicDomain),
 			"enable_ssl":           cfg.EnableSSL,
 			"last_error":           "",
+			"stream_runtime":       runtimeRows,
 		},
 	}
 	body, err := json.Marshal(payload)
@@ -675,33 +687,63 @@ type streamManager struct {
 	cfgHash             string
 }
 
+type runtimeSnapshot struct {
+	StreamID        string `json:"stream_id"`
+	CurrentSourceID int64  `json:"current_source_id"`
+	RuntimeStatus   string `json:"runtime_status"`
+	LastOKAt        string `json:"last_ok_at,omitempty"`
+	LastOutputAt    string `json:"last_output_at,omitempty"`
+	RestartCount    int    `json:"restart_count"`
+	SourceFailCount int    `json:"source_fail_count"`
+	LastError       string `json:"last_error,omitempty"`
+	LastSwitchAt    string `json:"last_switch_at,omitempty"`
+}
+
 type streamProc struct {
-	lastSeen        time.Time
-	cancel          context.CancelFunc
-	cmd             *exec.Cmd
-	outDir          string
-	auto            bool
-	streamID        string
-	source          string
-	userAgent       string
-	httpReferrer    string
-	customHeaders   map[string]string
-	ffmpegProfileID string
-	suppressRestart bool
-	dnsFallback     bool
+	lastSeen          time.Time
+	cancel            context.CancelFunc
+	cmd               *exec.Cmd
+	outDir            string
+	auto              bool
+	streamID          string
+	source            string
+	userAgent         string
+	httpReferrer      string
+	customHeaders     map[string]string
+	ffmpegProfileID   string
+	suppressRestart   bool
+	dnsFallback       bool
+	sourceOptions     []desiredStreamSource
+	sourceIndex       int
+	currentSourceID   int64
+	restartCount      int
+	sourceFailCount   int
+	sourceSwitchCount int
+	runtimeStatus     string
+	lastOKAt          time.Time
+	lastOutputAt      time.Time
+	lastSwitchAt      time.Time
+	lastError         string
 }
 
 type startRequest struct {
-	streamID        string
-	source          string
-	userAgent       string
-	httpReferrer    string
-	customHeaders   map[string]string
-	ffmpegProfileID string
-	auto            bool
-	readyAt         time.Time
-	hostKey         string
-	dnsFallback     bool
+	streamID          string
+	source            string
+	userAgent         string
+	httpReferrer      string
+	customHeaders     map[string]string
+	ffmpegProfileID   string
+	auto              bool
+	readyAt           time.Time
+	hostKey           string
+	dnsFallback       bool
+	sourceOptions     []desiredStreamSource
+	sourceIndex       int
+	currentSourceID   int64
+	restartCount      int
+	sourceFailCount   int
+	sourceSwitchCount int
+	lastSwitchAt      time.Time
 }
 
 func newStreamManager(cfg config.Config) *streamManager {
@@ -721,6 +763,7 @@ func newStreamManager(cfg config.Config) *streamManager {
 		startSchedulerWake:  make(chan struct{}, 1),
 	}
 	go m.runStartScheduler()
+	go m.runWatchdog()
 	return m
 }
 
@@ -735,15 +778,20 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 		return nil
 	}
 	item := m.desiredMeta[streamID]
+	sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
+	sourceURL, sourceID, sourceIdx := pickDesiredSource(sources, 0)
 	req := startRequest{
 		streamID:        streamID,
-		source:          strings.TrimSpace(item.SourceURL),
+		source:          sourceURL,
 		userAgent:       strings.TrimSpace(item.UserAgent),
 		httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
 		customHeaders:   item.CustomHeaders,
 		ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
 		auto:            false,
 		readyAt:         time.Now(),
+		sourceOptions:   sources,
+		sourceIndex:     sourceIdx,
+		currentSourceID: sourceID,
 	}
 	m.enqueueStartLocked(req)
 	return nil
@@ -764,17 +812,23 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		proc, exists := m.streams[key]
 		if exists {
 			proc.auto = true
+			proc.sourceOptions = normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
 			continue
 		}
+		sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
+		sourceURL, sourceID, sourceIdx := pickDesiredSource(sources, 0)
 		m.enqueueStartLocked(startRequest{
 			streamID:        key,
-			source:          strings.TrimSpace(item.SourceURL),
+			source:          sourceURL,
 			userAgent:       strings.TrimSpace(item.UserAgent),
 			httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
 			customHeaders:   item.CustomHeaders,
 			ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
 			auto:            true,
 			readyAt:         time.Now(),
+			sourceOptions:   sources,
+			sourceIndex:     sourceIdx,
+			currentSourceID: sourceID,
 		})
 	}
 	for streamID, proc := range m.streams {
@@ -814,6 +868,65 @@ func (m *streamManager) Count() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.streams)
+}
+
+func (m *streamManager) RuntimeSnapshot() []runtimeSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]runtimeSnapshot, 0, len(m.streams)+len(m.pendingStarts))
+	seen := map[string]bool{}
+	now := time.Now()
+	for streamID, proc := range m.streams {
+		if proc == nil {
+			continue
+		}
+		status := strings.TrimSpace(proc.runtimeStatus)
+		if status == "" {
+			status = "running"
+		}
+		snap := runtimeSnapshot{
+			StreamID:        streamID,
+			CurrentSourceID: proc.currentSourceID,
+			RuntimeStatus:   status,
+			RestartCount:    proc.restartCount,
+			SourceFailCount: proc.sourceFailCount,
+			LastError:       strings.TrimSpace(proc.lastError),
+		}
+		if !proc.lastOKAt.IsZero() {
+			snap.LastOKAt = proc.lastOKAt.UTC().Format(time.RFC3339)
+		}
+		if !proc.lastOutputAt.IsZero() {
+			snap.LastOutputAt = proc.lastOutputAt.UTC().Format(time.RFC3339)
+		}
+		if !proc.lastSwitchAt.IsZero() {
+			snap.LastSwitchAt = proc.lastSwitchAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, snap)
+		seen[streamID] = true
+	}
+	for streamID, req := range m.pendingStarts {
+		if seen[streamID] {
+			continue
+		}
+		status := "restarting"
+		if req.readyAt.Sub(now) >= 15*time.Second {
+			status = "offline"
+		} else if req.sourceSwitchCount > 0 && !req.lastSwitchAt.IsZero() && now.Sub(req.lastSwitchAt) <= 30*time.Second {
+			status = "switching_source"
+		}
+		snap := runtimeSnapshot{
+			StreamID:        streamID,
+			CurrentSourceID: req.currentSourceID,
+			RuntimeStatus:   status,
+			RestartCount:    req.restartCount,
+			SourceFailCount: req.sourceFailCount,
+		}
+		if !req.lastSwitchAt.IsZero() {
+			snap.LastSwitchAt = req.lastSwitchAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, snap)
+	}
+	return out
 }
 
 func (m *streamManager) SetFFmpegConfig(cfg desiredFFmpegConfig) {
@@ -930,18 +1043,10 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 			dnsResolveErr := strings.Contains(strings.ToLower(tail), "failed to resolve hostname")
 			m.mu.Lock()
 			if current, ok := m.streams[localStreamID]; ok && current != nil && current.cmd == localCmd {
-				shouldSchedule := current.auto && !current.suppressRestart
-				delete(m.streams, localStreamID)
 				if !current.suppressRestart {
-					blockUntil := time.Now().Add(4 * time.Second)
-					m.restartBlockedUntil[localStreamID] = blockUntil
-					if shouldSchedule {
-						req := m.startRequestFromProc(current, blockUntil)
-						if dnsResolveErr {
-							req.dnsFallback = true
-						}
-						m.enqueueStartLocked(req)
-					}
+					m.handleFailureLocked(localStreamID, current, time.Now(), tail, dnsResolveErr)
+				} else {
+					delete(m.streams, localStreamID)
 				}
 			}
 			m.mu.Unlock()
@@ -950,14 +1055,10 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		log.Printf("stream process exited stream_id=%s", localStreamID)
 		m.mu.Lock()
 		if current, ok := m.streams[localStreamID]; ok && current != nil && current.cmd == localCmd {
-			shouldSchedule := current.auto && !current.suppressRestart
-			delete(m.streams, localStreamID)
 			if !current.suppressRestart {
-				blockUntil := time.Now().Add(4 * time.Second)
-				m.restartBlockedUntil[localStreamID] = blockUntil
-				if shouldSchedule {
-					m.enqueueStartLocked(m.startRequestFromProc(current, blockUntil))
-				}
+				m.handleFailureLocked(localStreamID, current, time.Now(), "ffmpeg exited", false)
+			} else {
+				delete(m.streams, localStreamID)
 			}
 		}
 		m.mu.Unlock()
@@ -1172,6 +1273,39 @@ func (m *streamManager) runStartScheduler() {
 	}
 }
 
+func (m *streamManager) runWatchdog() {
+	checkEvery := 10 * time.Second
+	staleAfter := 20 * time.Second
+	ticker := time.NewTicker(checkEvery)
+	defer ticker.Stop()
+	for range ticker.C {
+		now := time.Now()
+		m.mu.Lock()
+		for streamID, proc := range m.streams {
+			if proc == nil || proc.cmd == nil || proc.cmd.Process == nil {
+				m.handleFailureLocked(streamID, proc, now, "ffmpeg process missing", false)
+				continue
+			}
+			latestOutput, hasPlaylist, hasSegments := streamOutputState(proc.outDir)
+			if !hasPlaylist || !hasSegments {
+				m.handleFailureLocked(streamID, proc, now, "watchdog: missing playlist or segments", false)
+				continue
+			}
+			if !latestOutput.IsZero() {
+				proc.lastOutputAt = latestOutput
+			}
+			if now.Sub(latestOutput) > staleAfter {
+				m.handleFailureLocked(streamID, proc, now, "watchdog: stale output", false)
+				continue
+			}
+			proc.lastOKAt = latestOutput
+			proc.runtimeStatus = "running"
+			proc.lastError = ""
+		}
+		m.mu.Unlock()
+	}
+}
+
 func (m *streamManager) dispatchStartQueue() {
 	m.mu.Lock()
 	now := time.Now()
@@ -1243,6 +1377,46 @@ func (m *streamManager) dispatchStartQueue() {
 	}
 }
 
+func (m *streamManager) handleFailureLocked(streamID string, proc *streamProc, now time.Time, lastError string, dnsFallback bool) {
+	if proc == nil {
+		return
+	}
+	proc.lastError = strings.TrimSpace(lastError)
+	proc.restartCount++
+	proc.sourceFailCount++
+	proc.runtimeStatus = "restarting"
+
+	req := m.startRequestFromProc(proc, now.Add(4*time.Second))
+	req.dnsFallback = req.dnsFallback || dnsFallback
+
+	if req.sourceFailCount >= 3 {
+		nextIndex := req.sourceIndex + 1
+		if nextIndex < len(req.sourceOptions) {
+			nextURL, nextSourceID, idx := pickDesiredSource(req.sourceOptions, nextIndex)
+			if strings.TrimSpace(nextURL) != "" {
+				req.source = nextURL
+				req.sourceIndex = idx
+				req.currentSourceID = nextSourceID
+				req.sourceFailCount = 0
+				req.sourceSwitchCount++
+				req.lastSwitchAt = now
+				proc.runtimeStatus = "switching_source"
+			}
+		} else {
+			req.sourceFailCount = 0
+			req.readyAt = now.Add(20 * time.Second)
+			proc.runtimeStatus = "offline"
+		}
+	}
+
+	m.stopFFmpegProcess(streamID, proc, "watchdog_recovery")
+	delete(m.streams, streamID)
+	m.restartBlockedUntil[streamID] = req.readyAt
+	if req.auto {
+		m.enqueueStartLocked(req)
+	}
+}
+
 func (m *streamManager) startQueuedStream(req startRequest) {
 	started, err := m.startFFmpegProcess(
 		req.streamID,
@@ -1259,7 +1433,23 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 	delete(m.startingStreams, req.streamID)
 	if err != nil {
 		log.Printf("stream start failed stream_id=%s err=%v", req.streamID, err)
+		req.restartCount++
+		req.sourceFailCount++
 		blockUntil := time.Now().Add(4 * time.Second)
+		if req.sourceFailCount >= 3 {
+			nextURL, nextSourceID, nextIdx := pickDesiredSource(req.sourceOptions, req.sourceIndex+1)
+			if strings.TrimSpace(nextURL) != "" && nextIdx != req.sourceIndex {
+				req.source = nextURL
+				req.currentSourceID = nextSourceID
+				req.sourceIndex = nextIdx
+				req.sourceFailCount = 0
+				req.sourceSwitchCount++
+				req.lastSwitchAt = time.Now()
+			} else {
+				req.sourceFailCount = 0
+				blockUntil = time.Now().Add(20 * time.Second)
+			}
+		}
 		m.restartBlockedUntil[req.streamID] = blockUntil
 		if req.auto {
 			req.readyAt = blockUntil
@@ -1270,6 +1460,17 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 	delete(m.restartBlockedUntil, req.streamID)
 	started.auto = req.auto
 	started.lastSeen = time.Now()
+	started.sourceOptions = cloneDesiredSources(req.sourceOptions)
+	started.sourceIndex = req.sourceIndex
+	started.currentSourceID = req.currentSourceID
+	started.restartCount = req.restartCount
+	started.sourceFailCount = req.sourceFailCount
+	started.sourceSwitchCount = req.sourceSwitchCount
+	started.lastSwitchAt = req.lastSwitchAt
+	started.runtimeStatus = "running"
+	started.lastOKAt = time.Now()
+	started.lastOutputAt = detectLastOutputTime(started.outDir)
+	started.lastError = ""
 	m.streams[req.streamID] = started
 }
 
@@ -1289,21 +1490,107 @@ func sourceHostKey(rawSource string) string {
 	return host
 }
 
+func cloneDesiredSources(in []desiredStreamSource) []desiredStreamSource {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]desiredStreamSource, 0, len(in))
+	for _, src := range in {
+		url := strings.TrimSpace(src.SourceURL)
+		if url == "" {
+			continue
+		}
+		out = append(out, desiredStreamSource{
+			ID:        src.ID,
+			SourceURL: url,
+			Priority:  src.Priority,
+		})
+	}
+	return out
+}
+
+func normalizeDesiredSources(in []desiredStreamSource, fallback string) []desiredStreamSource {
+	out := cloneDesiredSources(in)
+	if len(out) == 0 {
+		fallback = strings.TrimSpace(fallback)
+		if fallback != "" {
+			out = append(out, desiredStreamSource{ID: 0, SourceURL: fallback, Priority: 1})
+		}
+	}
+	return out
+}
+
+func pickDesiredSource(sources []desiredStreamSource, preferredIndex int) (string, int64, int) {
+	if len(sources) == 0 {
+		return "", 0, 0
+	}
+	if preferredIndex < 0 || preferredIndex >= len(sources) {
+		preferredIndex = 0
+	}
+	src := sources[preferredIndex]
+	return strings.TrimSpace(src.SourceURL), src.ID, preferredIndex
+}
+
+func detectLastOutputTime(outDir string) time.Time {
+	latest, _, _ := streamOutputState(outDir)
+	if !latest.IsZero() {
+		return latest
+	}
+	return time.Now()
+}
+
+func streamOutputState(outDir string) (latest time.Time, playlistUpdated bool, segmentUpdated bool) {
+	indexPath := filepath.Join(outDir, "index.m3u8")
+	if info, err := os.Stat(indexPath); err == nil {
+		t := info.ModTime()
+		playlistUpdated = true
+		if t.After(latest) {
+			latest = t
+		}
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		return latest, playlistUpdated, segmentUpdated
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".ts") {
+			continue
+		}
+		info, statErr := entry.Info()
+		if statErr != nil {
+			continue
+		}
+		segmentUpdated = true
+		t := info.ModTime()
+		if t.After(latest) {
+			latest = t
+		}
+	}
+	return latest, playlistUpdated, segmentUpdated
+}
+
 func (m *streamManager) startRequestFromProc(proc *streamProc, readyAt time.Time) startRequest {
 	custom := map[string]string{}
 	for k, v := range proc.customHeaders {
 		custom[k] = v
 	}
 	req := startRequest{
-		streamID:        strings.TrimSpace(proc.streamID),
-		source:          strings.TrimSpace(proc.source),
-		userAgent:       strings.TrimSpace(proc.userAgent),
-		httpReferrer:    strings.TrimSpace(proc.httpReferrer),
-		customHeaders:   custom,
-		ffmpegProfileID: strings.TrimSpace(proc.ffmpegProfileID),
-		auto:            proc.auto,
-		readyAt:         readyAt,
-		dnsFallback:     proc.dnsFallback,
+		streamID:          strings.TrimSpace(proc.streamID),
+		source:            strings.TrimSpace(proc.source),
+		userAgent:         strings.TrimSpace(proc.userAgent),
+		httpReferrer:      strings.TrimSpace(proc.httpReferrer),
+		customHeaders:     custom,
+		ffmpegProfileID:   strings.TrimSpace(proc.ffmpegProfileID),
+		auto:              proc.auto,
+		readyAt:           readyAt,
+		dnsFallback:       proc.dnsFallback,
+		sourceOptions:     cloneDesiredSources(proc.sourceOptions),
+		sourceIndex:       proc.sourceIndex,
+		currentSourceID:   proc.currentSourceID,
+		restartCount:      proc.restartCount,
+		sourceFailCount:   proc.sourceFailCount,
+		sourceSwitchCount: proc.sourceSwitchCount,
+		lastSwitchAt:      proc.lastSwitchAt,
 	}
 	req.hostKey = sourceHostKey(req.source)
 	return req
@@ -1325,7 +1612,11 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 	}
 	if strings.TrimSpace(req.source) == "" {
 		if item, ok := m.desiredMeta[req.streamID]; ok {
-			req.source = strings.TrimSpace(item.SourceURL)
+			req.sourceOptions = normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
+			selectedURL, selectedID, selectedIdx := pickDesiredSource(req.sourceOptions, req.sourceIndex)
+			req.source = selectedURL
+			req.currentSourceID = selectedID
+			req.sourceIndex = selectedIdx
 			if strings.TrimSpace(req.userAgent) == "" {
 				req.userAgent = strings.TrimSpace(item.UserAgent)
 			}
@@ -1340,6 +1631,12 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 			}
 		}
 	}
+	if strings.TrimSpace(req.source) == "" && len(req.sourceOptions) > 0 {
+		selectedURL, selectedID, selectedIdx := pickDesiredSource(req.sourceOptions, req.sourceIndex)
+		req.source = selectedURL
+		req.currentSourceID = selectedID
+		req.sourceIndex = selectedIdx
+	}
 	if strings.TrimSpace(req.source) == "" {
 		req.source = renderSource(m.cfg.StreamSourceTpl, req.streamID)
 	}
@@ -1350,6 +1647,27 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 		}
 		if existing.dnsFallback {
 			req.dnsFallback = true
+		}
+		if len(req.sourceOptions) == 0 {
+			req.sourceOptions = cloneDesiredSources(existing.sourceOptions)
+		}
+		if req.currentSourceID <= 0 {
+			req.currentSourceID = existing.currentSourceID
+		}
+		if req.sourceIndex < 0 {
+			req.sourceIndex = existing.sourceIndex
+		}
+		if req.restartCount < existing.restartCount {
+			req.restartCount = existing.restartCount
+		}
+		if req.sourceFailCount < existing.sourceFailCount {
+			req.sourceFailCount = existing.sourceFailCount
+		}
+		if req.sourceSwitchCount < existing.sourceSwitchCount {
+			req.sourceSwitchCount = existing.sourceSwitchCount
+		}
+		if req.lastSwitchAt.IsZero() {
+			req.lastSwitchAt = existing.lastSwitchAt
 		}
 	}
 	m.pendingStarts[req.streamID] = req
