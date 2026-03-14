@@ -431,8 +431,11 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_info":   userInfo,
-		"server_info": serverInfo,
+		"user_info":          userInfo,
+		"server_info":        serverInfo,
+		"available_channels": availableChannels,
+		"available_movies":   []any{},
+		"available_series":   []any{},
 	})
 }
 
