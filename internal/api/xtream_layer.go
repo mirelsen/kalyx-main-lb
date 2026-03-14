@@ -1,0 +1,504 @@
+package api
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"kalyx/internal/storage"
+)
+
+type xtreamCategory struct {
+	CategoryID   string `json:"category_id"`
+	CategoryName string `json:"category_name"`
+	ParentID     int    `json:"parent_id"`
+}
+
+type xtreamLiveStream struct {
+	Num               int    `json:"num"`
+	Name              string `json:"name"`
+	StreamType        string `json:"stream_type"`
+	StreamID          int64  `json:"stream_id"`
+	StreamIcon        string `json:"stream_icon"`
+	EPGChannelID      any    `json:"epg_channel_id"`
+	Added             string `json:"added"`
+	CategoryID        string `json:"category_id"`
+	CustomSID         string `json:"custom_sid"`
+	TVArchive         int    `json:"tv_archive"`
+	DirectSource      string `json:"direct_source"`
+	TVArchiveDuration int    `json:"tv_archive_duration"`
+}
+
+type xtreamVodStream struct {
+	Num                int     `json:"num"`
+	Name               string  `json:"name"`
+	StreamType         string  `json:"stream_type"`
+	StreamID           int64   `json:"stream_id"`
+	StreamIcon         string  `json:"stream_icon"`
+	Rating             string  `json:"rating"`
+	Rating5Based       float64 `json:"rating_5based"`
+	Added              string  `json:"added"`
+	CategoryID         string  `json:"category_id"`
+	ContainerExtension string  `json:"container_extension"`
+	CustomSID          string  `json:"custom_sid"`
+	DirectSource       string  `json:"direct_source"`
+}
+
+type xtreamSeriesItem struct {
+	Num            int      `json:"num"`
+	Name           string   `json:"name"`
+	SeriesID       int64    `json:"series_id"`
+	Cover          string   `json:"cover"`
+	Plot           string   `json:"plot"`
+	Cast           string   `json:"cast"`
+	Director       string   `json:"director"`
+	Genre          string   `json:"genre"`
+	ReleaseDate    string   `json:"releaseDate"`
+	LastModified   string   `json:"last_modified"`
+	Rating         string   `json:"rating"`
+	Rating5Based   float64  `json:"rating_5based"`
+	BackdropPath   []string `json:"backdrop_path"`
+	YoutubeTrailer string   `json:"youtube_trailer"`
+	EpisodeRunTime string   `json:"episode_run_time"`
+	CategoryID     string   `json:"category_id"`
+}
+
+type xtreamUserInfo struct {
+	Username             string   `json:"username"`
+	Password             string   `json:"password"`
+	Message              string   `json:"message"`
+	Auth                 int      `json:"auth"`
+	Status               string   `json:"status"`
+	ExpDate              string   `json:"exp_date"`
+	IsTrial              string   `json:"is_trial"`
+	ActiveCons           string   `json:"active_cons"`
+	CreatedAt            string   `json:"created_at"`
+	MaxConnections       string   `json:"max_connections"`
+	AllowedOutputFormats []string `json:"allowed_output_formats"`
+}
+
+type xtreamServerInfo struct {
+	URL            string `json:"url"`
+	Port           string `json:"port"`
+	HTTPSPort      string `json:"https_port"`
+	ServerProtocol string `json:"server_protocol"`
+	RTMPPort       string `json:"rtmp_port"`
+	Timezone       string `json:"timezone"`
+	TimestampNow   int64  `json:"timestamp_now"`
+	TimeNow        string `json:"time_now"`
+}
+
+type xtreamBaseLogin struct {
+	UserInfo   xtreamUserInfo   `json:"user_info"`
+	ServerInfo xtreamServerInfo `json:"server_info"`
+}
+
+type xtreamLineStream struct {
+	ID        int64
+	Name      string
+	Type      string
+	LogoURL   string
+	EPGID     string
+	BouquetID int64
+}
+
+func normalizeXtreamType(v string) string {
+	t := strings.ToLower(strings.TrimSpace(v))
+	switch t {
+	case "movie", "movies", "vod":
+		return "vod"
+	case "series", "serial", "serials":
+		return "series"
+	case "live", "tv":
+		return "live"
+	case "radio":
+		return "radio"
+	default:
+		return t
+	}
+}
+
+func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
+	username := strings.TrimSpace(r.URL.Query().Get("username"))
+	password := strings.TrimSpace(r.URL.Query().Get("password"))
+	if username == "" || password == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing username/password"})
+		return
+	}
+
+	ip := clientIP(r)
+	geo := s.lookupGeoIPInfo(ip)
+	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, geo.Country, geo.City, geo.ISP, "", r.UserAgent(), geo.ASN)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
+		return
+	}
+
+	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_LOGIN_PLAYER_API", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+		"line_id":     line.ID,
+		"username":    line.Username,
+		"country":     geo.Country,
+		"city":        geo.City,
+		"isp":         geo.ISP,
+		"asn":         geo.ASN,
+		"last_stream": line.LastChannel,
+	})
+
+	assignedBouquetIDs, _ := s.repo.ListLineBouquetIDs(r.Context(), line.ID)
+	assignedSet := map[int64]bool{}
+	for _, id := range assignedBouquetIDs {
+		assignedSet[id] = true
+	}
+
+	bouquets, _ := s.repo.ListBouquets(r.Context(), false, "")
+	bouquetByID := map[int64]storage.Bouquet{}
+	for _, b := range bouquets {
+		if assignedSet[b.ID] {
+			bouquetByID[b.ID] = b
+		}
+	}
+
+	streamsAll, _ := s.repo.ListStreams(r.Context(), false)
+	lineStreams := make([]xtreamLineStream, 0)
+	for _, it := range streamsAll {
+		if !assignedSet[it.BouquetID] {
+			continue
+		}
+		lineStreams = append(lineStreams, xtreamLineStream{
+			ID:        it.ID,
+			Name:      strings.TrimSpace(it.Name),
+			Type:      strings.TrimSpace(it.StreamType),
+			LogoURL:   strings.TrimSpace(it.LogoURL),
+			EPGID:     strings.TrimSpace(it.EPGID),
+			BouquetID: it.BouquetID,
+		})
+	}
+
+	buildCategories := func(types ...string) []xtreamCategory {
+		allow := map[string]bool{}
+		for _, t := range types {
+			allow[normalizeXtreamType(t)] = true
+		}
+		out := make([]xtreamCategory, 0)
+		for _, b := range bouquets {
+			if !assignedSet[b.ID] {
+				continue
+			}
+			if !allow[normalizeXtreamType(b.ContentType)] {
+				continue
+			}
+			out = append(out, xtreamCategory{
+				CategoryID:   strconv.FormatInt(b.ID, 10),
+				CategoryName: b.Name,
+				ParentID:     0,
+			})
+		}
+		return out
+	}
+
+	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
+	nowUnix := strconv.FormatInt(time.Now().Unix(), 10)
+
+	if action != "" {
+		switch action {
+		case "get_live_categories":
+			writeJSON(w, http.StatusOK, buildCategories("live", "radio"))
+			return
+		case "get_vod_categories":
+			writeJSON(w, http.StatusOK, buildCategories("vod"))
+			return
+		case "get_series_categories":
+			writeJSON(w, http.StatusOK, buildCategories("series"))
+			return
+		case "get_live_streams":
+			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
+			out := make([]xtreamLiveStream, 0)
+			for _, st := range lineStreams {
+				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
+				tt := normalizeXtreamType(st.Type)
+				if !(tt == "live" || tt == "radio" || bt == "live" || bt == "radio") {
+					continue
+				}
+				categoryID := strconv.FormatInt(st.BouquetID, 10)
+				if categoryFilter != "" && categoryFilter != categoryID {
+					continue
+				}
+				streamType := "live"
+				if tt == "radio" || bt == "radio" {
+					streamType = "radio"
+				}
+				var epg any
+				if st.EPGID != "" {
+					epg = st.EPGID
+				}
+				out = append(out, xtreamLiveStream{
+					Num:               len(out) + 1,
+					Name:              st.Name,
+					StreamType:        streamType,
+					StreamID:          st.ID,
+					StreamIcon:        st.LogoURL,
+					EPGChannelID:      epg,
+					Added:             nowUnix,
+					CategoryID:        categoryID,
+					CustomSID:         "",
+					TVArchive:         0,
+					DirectSource:      "",
+					TVArchiveDuration: 0,
+				})
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		case "get_vod_streams":
+			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
+			out := make([]xtreamVodStream, 0)
+			for _, st := range lineStreams {
+				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
+				tt := normalizeXtreamType(st.Type)
+				if !(tt == "vod" || bt == "vod") {
+					continue
+				}
+				categoryID := strconv.FormatInt(st.BouquetID, 10)
+				if categoryFilter != "" && categoryFilter != categoryID {
+					continue
+				}
+				out = append(out, xtreamVodStream{
+					Num:                len(out) + 1,
+					Name:               st.Name,
+					StreamType:         "movie",
+					StreamID:           st.ID,
+					StreamIcon:         st.LogoURL,
+					Rating:             "0",
+					Rating5Based:       0.0,
+					Added:              nowUnix,
+					CategoryID:         categoryID,
+					ContainerExtension: "mp4",
+					CustomSID:          "",
+					DirectSource:       "",
+				})
+			}
+			if len(out) == 0 {
+				cats := buildCategories("vod")
+				for _, c := range cats {
+					cid, _ := strconv.ParseInt(c.CategoryID, 10, 64)
+					out = append(out, xtreamVodStream{
+						Num:                len(out) + 1,
+						Name:               "TEMP VOD - " + c.CategoryName,
+						StreamType:         "movie",
+						StreamID:           9000000 + cid,
+						StreamIcon:         "",
+						Rating:             "0",
+						Rating5Based:       0.0,
+						Added:              nowUnix,
+						CategoryID:         c.CategoryID,
+						ContainerExtension: "mp4",
+						CustomSID:          "",
+						DirectSource:       "",
+					})
+				}
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		case "get_series":
+			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
+			out := make([]xtreamSeriesItem, 0)
+			for _, st := range lineStreams {
+				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
+				tt := normalizeXtreamType(st.Type)
+				if !(tt == "series" || bt == "series") {
+					continue
+				}
+				categoryID := strconv.FormatInt(st.BouquetID, 10)
+				if categoryFilter != "" && categoryFilter != categoryID {
+					continue
+				}
+				out = append(out, xtreamSeriesItem{
+					Num:            len(out) + 1,
+					Name:           st.Name,
+					SeriesID:       st.ID,
+					Cover:          st.LogoURL,
+					Plot:           "",
+					Cast:           "",
+					Director:       "",
+					Genre:          "",
+					ReleaseDate:    "",
+					LastModified:   nowUnix,
+					Rating:         "0",
+					Rating5Based:   0,
+					BackdropPath:   []string{},
+					YoutubeTrailer: "",
+					EpisodeRunTime: "",
+					CategoryID:     categoryID,
+				})
+			}
+			if len(out) == 0 {
+				cats := buildCategories("series")
+				for _, c := range cats {
+					cid, _ := strconv.ParseInt(c.CategoryID, 10, 64)
+					out = append(out, xtreamSeriesItem{
+						Num:            len(out) + 1,
+						Name:           "TEMP SERIES - " + c.CategoryName,
+						SeriesID:       9100000 + cid,
+						Cover:          "",
+						Plot:           "",
+						Cast:           "",
+						Director:       "",
+						Genre:          "",
+						ReleaseDate:    "",
+						LastModified:   nowUnix,
+						Rating:         "0",
+						Rating5Based:   0,
+						BackdropPath:   []string{},
+						YoutubeTrailer: "",
+						EpisodeRunTime: "",
+						CategoryID:     c.CategoryID,
+					})
+				}
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		case "get_vod_info":
+			vodID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("vod_id")), 10, 64)
+			categoryID := ""
+			for _, st := range lineStreams {
+				if st.ID == vodID {
+					categoryID = strconv.FormatInt(st.BouquetID, 10)
+					break
+				}
+			}
+			if categoryID == "" && vodID >= 9000000 {
+				categoryID = strconv.FormatInt(vodID-9000000, 10)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"info": map[string]any{
+					"name":          fmt.Sprintf("VOD #%d", vodID),
+					"plot":          "",
+					"cast":          "",
+					"director":      "",
+					"genre":         "",
+					"duration":      "00:00:00",
+					"releaseDate":   "",
+					"backdrop_path": []string{},
+				},
+				"movie_data": map[string]any{
+					"stream_id":           vodID,
+					"name":                fmt.Sprintf("VOD #%d", vodID),
+					"stream_icon":         "",
+					"rating":              "0",
+					"rating_5based":       0.0,
+					"category_id":         categoryID,
+					"container_extension": "mp4",
+				},
+			})
+			return
+		case "get_series_info":
+			seriesID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("series_id")), 10, 64)
+			categoryID := ""
+			for _, st := range lineStreams {
+				if st.ID == seriesID {
+					categoryID = strconv.FormatInt(st.BouquetID, 10)
+					break
+				}
+			}
+			if categoryID == "" && seriesID >= 9100000 {
+				categoryID = strconv.FormatInt(seriesID-9100000, 10)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"info": map[string]any{
+					"name":        fmt.Sprintf("SERIES #%d", seriesID),
+					"plot":        "",
+					"cast":        "",
+					"director":    "",
+					"genre":       "",
+					"cover":       "",
+					"category_id": categoryID,
+				},
+				"seasons":  []map[string]any{},
+				"episodes": map[string]any{},
+			})
+			return
+		case "get_short_epg", "get_simple_data_table":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"epg_listings": []any{},
+			})
+			return
+		}
+	}
+
+	expDate := ""
+	if line.ExpiresAt != nil {
+		expDate = strconv.FormatInt(line.ExpiresAt.Unix(), 10)
+	}
+	serverHost, serverPort, httpsPort, proto := s.xtreamServerInfoFromRequest(r)
+	serverInfo := xtreamServerInfo{
+		URL:            serverHost,
+		Port:           serverPort,
+		HTTPSPort:      httpsPort,
+		ServerProtocol: proto,
+		RTMPPort:       "80",
+		Timezone:       "UTC",
+		TimestampNow:   time.Now().Unix(),
+		TimeNow:        time.Now().Format("2006-01-02 15:04:05"),
+	}
+	userInfo := xtreamUserInfo{
+		Username:       line.Username,
+		Password:       password,
+		Message:        "Welcome to Kalyx Panel",
+		Auth:           1,
+		Status:         "Active",
+		ExpDate:        expDate,
+		IsTrial:        "0",
+		ActiveCons:     "0",
+		CreatedAt:      strconv.FormatInt(line.CreatedAt.Unix(), 10),
+		MaxConnections: strconv.Itoa(line.MaxConnections),
+		AllowedOutputFormats: []string{
+			"m3u8",
+			"ts",
+			"rtmp",
+		},
+	}
+	writeJSON(w, http.StatusOK, xtreamBaseLogin{
+		UserInfo:   userInfo,
+		ServerInfo: serverInfo,
+	})
+}
+
+func (s *Server) xtreamServerInfoFromRequest(r *http.Request) (host, port, httpsPort, protocol string) {
+	host = strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	host = strings.TrimSpace(strings.Split(host, ",")[0])
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		if strings.TrimSpace(h) != "" {
+			host = strings.TrimSpace(h)
+		}
+		if strings.TrimSpace(p) != "" {
+			port = strings.TrimSpace(p)
+		}
+	}
+	if host == "" {
+		host = strings.TrimSpace(s.cfg.PublicDomain)
+	}
+	if host == "" {
+		host = "localhost"
+	}
+	protocol = "http"
+	forwardedProto := strings.TrimSpace(strings.Split(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), ",")[0])
+	if strings.EqualFold(forwardedProto, "https") || r.TLS != nil {
+		protocol = "https"
+	}
+	port = "80"
+	httpsPort = "443"
+	if fp := strings.TrimSpace(strings.Split(strings.TrimSpace(r.Header.Get("X-Forwarded-Port")), ",")[0]); fp != "" {
+		if protocol == "https" {
+			httpsPort = fp
+		} else {
+			port = fp
+		}
+	}
+	// Classic Xtream style keeps protocol/port as HTTP defaults for broad compatibility.
+	return host, "80", httpsPort, "http"
+}
