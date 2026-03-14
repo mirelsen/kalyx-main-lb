@@ -235,7 +235,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	type xtreamCategory struct {
-		CategoryID   any    `json:"category_id"`
+		CategoryID   string `json:"category_id"`
 		CategoryName string `json:"category_name"`
 		ParentID     int    `json:"parent_id"`
 	}
@@ -247,7 +247,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		StreamIcon        string `json:"stream_icon"`
 		EPGChannelID      any    `json:"epg_channel_id"`
 		Added             string `json:"added"`
-		CategoryID        any    `json:"category_id"`
+		CategoryID        string `json:"category_id"`
 		CustomSID         string `json:"custom_sid"`
 		TVArchive         int    `json:"tv_archive"`
 		DirectSource      string `json:"direct_source"`
@@ -262,7 +262,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		Rating             string  `json:"rating"`
 		Rating5Based       float64 `json:"rating_5based"`
 		Added              string  `json:"added"`
-		CategoryID         any     `json:"category_id"`
+		CategoryID         string  `json:"category_id"`
 		ContainerExtension string  `json:"container_extension"`
 		CustomSID          string  `json:"custom_sid"`
 		DirectSource       string  `json:"direct_source"`
@@ -272,7 +272,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		Name        string `json:"name"`
 		SeriesID    int64  `json:"series_id"`
 		Cover       string `json:"cover"`
-		CategoryID  any    `json:"category_id"`
+		CategoryID  string `json:"category_id"`
 		Plot        string `json:"plot"`
 		Cast        string `json:"cast"`
 		Director    string `json:"director"`
@@ -315,18 +315,6 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		TimeNow        string `json:"time_now"`
 	}
 	type xtreamBaseLogin struct {
-		UserInfo              xtreamUserInfo   `json:"user_info"`
-		ServerInfo            xtreamServerInfo `json:"server_info"`
-		ActiveCons            string           `json:"active_cons"`
-		MaxConnections        string           `json:"max_connections"`
-		ExpDate               string           `json:"exp_date"`
-		IsTrial               string           `json:"is_trial"`
-		AvailableChannels     int              `json:"available_channels"`
-		AvailableMovies       int              `json:"available_movies"`
-		AvailableSeries       int              `json:"available_series"`
-		AvailableChannelsData []any            `json:"available_channels_data"`
-	}
-	type xtreamBaseLoginStrict struct {
 		UserInfo   xtreamUserInfo   `json:"user_info"`
 		ServerInfo xtreamServerInfo `json:"server_info"`
 	}
@@ -360,18 +348,6 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	})
 	streams, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
 	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
-	uaLower := strings.ToLower(strings.TrimSpace(r.UserAgent()))
-	xtreamLegacyNumericCategory := strings.Contains(uaLower, "dalvik")
-	categoryIDValue := func(id string) any {
-		clean := strings.TrimSpace(id)
-		if !xtreamLegacyNumericCategory {
-			return clean
-		}
-		if n, err := strconv.ParseInt(clean, 10, 64); err == nil {
-			return n
-		}
-		return clean
-	}
 	logXtreamResponse := func(actionName string, payload any) {
 		total := 0
 		missingCategoryID := 0
@@ -579,7 +555,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			out := make([]xtreamCategory, 0, len(raw))
 			for _, c := range raw {
 				out = append(out, xtreamCategory{
-					CategoryID:   categoryIDValue(fmt.Sprintf("%v", c["category_id"])),
+					CategoryID:   fmt.Sprintf("%v", c["category_id"]),
 					CategoryName: fmt.Sprintf("%v", c["category_name"]),
 					ParentID:     0,
 				})
@@ -592,7 +568,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			out := make([]xtreamCategory, 0, len(raw))
 			for _, c := range raw {
 				out = append(out, xtreamCategory{
-					CategoryID:   categoryIDValue(fmt.Sprintf("%v", c["category_id"])),
+					CategoryID:   fmt.Sprintf("%v", c["category_id"]),
 					CategoryName: fmt.Sprintf("%v", c["category_name"]),
 					ParentID:     0,
 				})
@@ -605,7 +581,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			out := make([]xtreamCategory, 0, len(raw))
 			for _, c := range raw {
 				out = append(out, xtreamCategory{
-					CategoryID:   categoryIDValue(fmt.Sprintf("%v", c["category_id"])),
+					CategoryID:   fmt.Sprintf("%v", c["category_id"]),
 					CategoryName: fmt.Sprintf("%v", c["category_name"]),
 					ParentID:     0,
 				})
@@ -663,7 +639,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					StreamIcon:   ch.LogoURL,
 					EPGChannelID: epgVal,
 					Added:        strconv.FormatInt(time.Now().Unix(), 10),
-					CategoryID:   categoryIDValue(resolvedCategoryID),
+					CategoryID:   resolvedCategoryID,
 					CustomSID:    "",
 					TVArchive:    0,
 					// Keep Xtream behavior close to reference panels: direct_source is often blank.
@@ -698,7 +674,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					Rating:             "0",
 					Rating5Based:       0,
 					Added:              now,
-					CategoryID:         categoryIDValue(cid),
+					CategoryID:         cid,
 					ContainerExtension: "mp4",
 					CustomSID:          "",
 					DirectSource:       "",
@@ -727,7 +703,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					Name:        name,
 					SeriesID:    9100000 + seriesID,
 					Cover:       "",
-					CategoryID:  categoryIDValue(cid),
+					CategoryID:  cid,
 					Plot:        "",
 					Cast:        "",
 					Director:    "",
@@ -769,7 +745,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					"rating":              "0",
 					"rating_5based":       0,
 					"container_extension": "mp4",
-					"category_id":         categoryIDValue(vodCategoryID),
+					"category_id":         vodCategoryID,
 				},
 			}
 			logXtreamResponse(action, out)
@@ -793,7 +769,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					"director":    "",
 					"genre":       "",
 					"cover":       "",
-					"category_id": categoryIDValue(seriesCategoryID),
+					"category_id": seriesCategoryID,
 				},
 				Seasons:  []map[string]any{},
 				Episodes: map[string]any{},
@@ -812,29 +788,13 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	baseResp := xtreamBaseLogin{
-		UserInfo:              userInfo,
-		ServerInfo:            serverInfo,
-		ActiveCons:            userInfo.ActiveCons,
-		MaxConnections:        userInfo.MaxConnections,
-		ExpDate:               userInfo.ExpDate,
-		IsTrial:               userInfo.IsTrial,
-		AvailableChannels:     1,
-		AvailableMovies:       1,
-		AvailableSeries:       1,
-		AvailableChannelsData: []any{},
+		UserInfo:   userInfo,
+		ServerInfo: serverInfo,
 	}
 	logXtreamResponse("base_login", map[string]any{
 		"user_info":   baseResp.UserInfo,
 		"server_info": baseResp.ServerInfo,
 	})
-	// Some XCIPTV/Dalvik builds parse base_login strictly and ignore/bug on extra top-level keys.
-	if xtreamLegacyNumericCategory {
-		writeJSON(w, http.StatusOK, xtreamBaseLoginStrict{
-			UserInfo:   baseResp.UserInfo,
-			ServerInfo: baseResp.ServerInfo,
-		})
-		return
-	}
 	writeJSON(w, http.StatusOK, baseResp)
 }
 
