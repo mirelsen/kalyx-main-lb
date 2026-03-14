@@ -254,25 +254,24 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		TVArchiveDuration int    `json:"tv_archive_duration"`
 	}
 	type xtreamVodStream struct {
-		Num                int     `json:"num"`
-		Name               string  `json:"name"`
-		StreamType         string  `json:"stream_type"`
-		StreamID           int64   `json:"stream_id"`
-		StreamIcon         string  `json:"stream_icon"`
-		Rating             string  `json:"rating"`
-		Rating5Based       float64 `json:"rating_5based"`
-		Added              string  `json:"added"`
-		CategoryID         string  `json:"category_id"`
-		ContainerExtension string  `json:"container_extension"`
-		CustomSID          string  `json:"custom_sid"`
-		DirectSource       string  `json:"direct_source"`
+		Num                int    `json:"num"`
+		Name               string `json:"name"`
+		StreamType         string `json:"stream_type"`
+		StreamID           int64  `json:"stream_id"`
+		StreamIcon         string `json:"stream_icon"`
+		Rating             string `json:"rating"`
+		Rating5Based       any    `json:"rating_5based"`
+		Added              string `json:"added"`
+		CategoryID         string `json:"category_id"`
+		ContainerExtension string `json:"container_extension"`
+		CustomSID          string `json:"custom_sid"`
+		DirectSource       string `json:"direct_source"`
 	}
 	type xtreamSeriesItem struct {
 		Num            int      `json:"num"`
 		Name           string   `json:"name"`
 		SeriesID       int64    `json:"series_id"`
 		Cover          string   `json:"cover"`
-		CategoryID     string   `json:"category_id"`
 		Plot           string   `json:"plot"`
 		Cast           string   `json:"cast"`
 		Director       string   `json:"director"`
@@ -284,6 +283,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		BackdropPath   []string `json:"backdrop_path"`
 		YouTubeTrailer string   `json:"youtube_trailer"`
 		EpisodeRunTime string   `json:"episode_run_time"`
+		CategoryID     string   `json:"category_id"`
 	}
 	type xtreamVodInfoResponse struct {
 		Info      map[string]any `json:"info"`
@@ -641,7 +641,12 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 				}
-				epgVal := strings.TrimSpace(ch.EPGID)
+				var epgVal any
+				if trimmed := strings.TrimSpace(ch.EPGID); trimmed != "" {
+					epgVal = trimmed
+				} else {
+					epgVal = nil
+				}
 				streamType := "live"
 				if chType == "radio" || bouquetTypeByID[ch.BouquetID] == "radio" {
 					streamType = "radio"
@@ -695,7 +700,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					StreamID:           ch.ID,
 					StreamIcon:         ch.LogoURL,
 					Rating:             "0",
-					Rating5Based:       0,
+					Rating5Based:       json.Number("0.0"),
 					Added:              now,
 					CategoryID:         cid,
 					ContainerExtension: "mp4",
@@ -718,7 +723,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 						StreamID:           9000000 + streamID,
 						StreamIcon:         "",
 						Rating:             "0",
-						Rating5Based:       0,
+						Rating5Based:       json.Number("0.0"),
 						Added:              now,
 						CategoryID:         cid,
 						ContainerExtension: "mp4",
