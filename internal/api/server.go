@@ -525,11 +525,37 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			if raw := strings.TrimSpace(r.URL.Query().Get("category_id")); raw != "" {
 				categoryFilter, _ = strconv.ParseInt(raw, 10, 64)
 			}
+			// Build explicit bouquet_id -> category_id mapping for LIVE/RADIO.
+			// XCIPTV may send streams to Favorites when category_id is missing/0.
+			liveCategoryMap := map[int64]string{}
+			defaultLiveCategoryID := ""
+			for _, b := range allBouquets {
+				ct := normalizeBouquetType(b.ContentType)
+				if ct != "live" && ct != "radio" {
+					continue
+				}
+				cid := strconv.FormatInt(b.ID, 10)
+				liveCategoryMap[b.ID] = cid
+				if defaultLiveCategoryID == "" {
+					defaultLiveCategoryID = cid
+				}
+			}
 			targets, _ := s.repo.ListActiveDeliveryTargets(r.Context())
 			out := make([]xtreamLiveStream, 0, len(streams))
 			for idx, ch := range streams {
-				if categoryFilter > 0 && ch.BouquetID != categoryFilter {
+				resolvedCategoryID := liveCategoryMap[ch.BouquetID]
+				if strings.TrimSpace(resolvedCategoryID) == "" || resolvedCategoryID == "0" {
+					resolvedCategoryID = defaultLiveCategoryID
+				}
+				if strings.TrimSpace(resolvedCategoryID) == "" || resolvedCategoryID == "0" {
+					// No valid category mapping available; avoid returning broken rows.
 					continue
+				}
+				if categoryFilter > 0 {
+					filterAsString := strconv.FormatInt(categoryFilter, 10)
+					if resolvedCategoryID != filterAsString {
+						continue
+					}
 				}
 				epgVal := any(nil)
 				if strings.TrimSpace(ch.EPGID) != "" {
@@ -549,7 +575,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					StreamIcon:        ch.LogoURL,
 					EPGChannelID:      epgVal,
 					Added:             strconv.FormatInt(time.Now().Unix(), 10),
-					CategoryID:        strconv.FormatInt(ch.BouquetID, 10),
+					CategoryID:        resolvedCategoryID,
 					CustomSID:         "",
 					TVArchive:         0,
 					DirectSource:      streamURL,
