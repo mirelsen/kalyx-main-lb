@@ -660,13 +660,18 @@ func readDiskInfoGB(path string) (used int, total int) {
 }
 
 type streamManager struct {
-	mu          sync.Mutex
-	cfg         config.Config
-	idleTimeout time.Duration
-	streams     map[string]*streamProc
-	desiredMeta map[string]desiredAutoStartStream
-	ffmpegCfg   desiredFFmpegConfig
-	cfgHash     string
+	mu                  sync.Mutex
+	cfg                 config.Config
+	idleTimeout         time.Duration
+	streams             map[string]*streamProc
+	desiredMeta         map[string]desiredAutoStartStream
+	pendingStarts       map[string]startRequest
+	startingStreams     map[string]bool
+	restartBlockedUntil map[string]time.Time
+	hostNextStart       map[string]time.Time
+	startSchedulerWake  chan struct{}
+	ffmpegCfg           desiredFFmpegConfig
+	cfgHash             string
 }
 
 type streamProc struct {
@@ -681,6 +686,19 @@ type streamProc struct {
 	httpReferrer    string
 	customHeaders   map[string]string
 	ffmpegProfileID string
+	suppressRestart bool
+}
+
+type startRequest struct {
+	streamID        string
+	source          string
+	userAgent       string
+	httpReferrer    string
+	customHeaders   map[string]string
+	ffmpegProfileID string
+	auto            bool
+	readyAt         time.Time
+	hostKey         string
 }
 
 func newStreamManager(cfg config.Config) *streamManager {
@@ -688,38 +706,43 @@ func newStreamManager(cfg config.Config) *streamManager {
 	if idle <= 0 {
 		idle = 90 * time.Second
 	}
-	return &streamManager{
-		cfg:         cfg,
-		idleTimeout: idle,
-		streams:     map[string]*streamProc{},
-		desiredMeta: map[string]desiredAutoStartStream{},
+	m := &streamManager{
+		cfg:                 cfg,
+		idleTimeout:         idle,
+		streams:             map[string]*streamProc{},
+		desiredMeta:         map[string]desiredAutoStartStream{},
+		pendingStarts:       map[string]startRequest{},
+		startingStreams:     map[string]bool{},
+		restartBlockedUntil: map[string]time.Time{},
+		hostNextStart:       map[string]time.Time{},
+		startSchedulerWake:  make(chan struct{}, 1),
 	}
+	go m.runStartScheduler()
+	return m
 }
 
 func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
+	_ = claims
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	proc, exists := m.streams[streamID]
-	if !exists {
-		item := m.desiredMeta[streamID]
-		started, err := m.startFFmpegProcess(
-			streamID,
-			claims,
-			strings.TrimSpace(item.SourceURL),
-			strings.TrimSpace(item.UserAgent),
-			strings.TrimSpace(item.HTTPReferrer),
-			item.CustomHeaders,
-			strings.TrimSpace(item.FFmpegProfileID),
-		)
-		if err != nil {
-			log.Printf("stream start failed stream_id=%s err=%v", streamID, err)
-			return err
-		}
-		proc = started
-		m.streams[streamID] = proc
+	if exists {
+		proc.auto = false
+		proc.lastSeen = time.Now()
+		return nil
 	}
-	proc.auto = false
-	proc.lastSeen = time.Now()
+	item := m.desiredMeta[streamID]
+	req := startRequest{
+		streamID:        streamID,
+		source:          strings.TrimSpace(item.SourceURL),
+		userAgent:       strings.TrimSpace(item.UserAgent),
+		httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
+		customHeaders:   item.CustomHeaders,
+		ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
+		auto:            false,
+		readyAt:         time.Now(),
+	}
+	m.enqueueStartLocked(req)
 	return nil
 }
 
@@ -740,21 +763,16 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 			proc.auto = true
 			continue
 		}
-		started, err := m.startFFmpegProcess(
-			key,
-			jwt.MapClaims{},
-			strings.TrimSpace(item.SourceURL),
-			strings.TrimSpace(item.UserAgent),
-			strings.TrimSpace(item.HTTPReferrer),
-			item.CustomHeaders,
-			strings.TrimSpace(item.FFmpegProfileID),
-		)
-		if err != nil {
-			log.Printf("autostart failed stream_id=%s err=%v", key, err)
-			continue
-		}
-		started.auto = true
-		m.streams[key] = started
+		m.enqueueStartLocked(startRequest{
+			streamID:        key,
+			source:          strings.TrimSpace(item.SourceURL),
+			userAgent:       strings.TrimSpace(item.UserAgent),
+			httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
+			customHeaders:   item.CustomHeaders,
+			ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
+			auto:            true,
+			readyAt:         time.Now(),
+		})
 	}
 	for streamID, proc := range m.streams {
 		if !proc.auto {
@@ -765,6 +783,8 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		}
 		m.stopFFmpegProcess(streamID, proc, "autostart_removed")
 		delete(m.streams, streamID)
+		delete(m.pendingStarts, streamID)
+		delete(m.restartBlockedUntil, streamID)
 	}
 	// Keep desired stream metadata available for on-demand Touch starts too.
 	m.desiredMeta = nextDesiredMeta
@@ -781,6 +801,8 @@ func (m *streamManager) Cleanup() {
 		if now.Sub(proc.lastSeen) > m.idleTimeout {
 			m.stopFFmpegProcess(streamID, proc, "idle_timeout")
 			delete(m.streams, streamID)
+			delete(m.pendingStarts, streamID)
+			delete(m.restartBlockedUntil, streamID)
 		}
 	}
 }
@@ -803,23 +825,10 @@ func (m *streamManager) SetFFmpegConfig(cfg desiredFFmpegConfig) {
 		return
 	}
 	for streamID, proc := range m.streams {
-		auto := proc.auto
-		source := proc.source
-		userAgent := proc.userAgent
-		httpRef := proc.httpReferrer
-		custom := map[string]string{}
-		for k, v := range proc.customHeaders {
-			custom[k] = v
-		}
+		req := m.startRequestFromProc(proc, time.Now())
 		m.stopFFmpegProcess(streamID, proc, "ffmpeg_profile_updated")
-		started, err := m.startFFmpegProcess(streamID, jwt.MapClaims{}, source, userAgent, httpRef, custom, strings.TrimSpace(proc.ffmpegProfileID))
-		if err != nil {
-			log.Printf("stream restart failed after ffmpeg profile change stream_id=%s err=%v", streamID, err)
-			delete(m.streams, streamID)
-			continue
-		}
-		started.auto = auto
-		m.streams[streamID] = started
+		delete(m.streams, streamID)
+		m.enqueueStartLocked(req)
 	}
 }
 
@@ -917,7 +926,15 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 			}
 			m.mu.Lock()
 			if current, ok := m.streams[localStreamID]; ok && current != nil && current.cmd == localCmd {
+				shouldSchedule := current.auto && !current.suppressRestart
 				delete(m.streams, localStreamID)
+				if !current.suppressRestart {
+					blockUntil := time.Now().Add(4 * time.Second)
+					m.restartBlockedUntil[localStreamID] = blockUntil
+					if shouldSchedule {
+						m.enqueueStartLocked(m.startRequestFromProc(current, blockUntil))
+					}
+				}
 			}
 			m.mu.Unlock()
 			return
@@ -925,7 +942,15 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		log.Printf("stream process exited stream_id=%s", localStreamID)
 		m.mu.Lock()
 		if current, ok := m.streams[localStreamID]; ok && current != nil && current.cmd == localCmd {
+			shouldSchedule := current.auto && !current.suppressRestart
 			delete(m.streams, localStreamID)
+			if !current.suppressRestart {
+				blockUntil := time.Now().Add(4 * time.Second)
+				m.restartBlockedUntil[localStreamID] = blockUntil
+				if shouldSchedule {
+					m.enqueueStartLocked(m.startRequestFromProc(current, blockUntil))
+				}
+			}
 		}
 		m.mu.Unlock()
 	}(cmd, streamID)
@@ -1110,6 +1135,9 @@ func resolveFFMPEGBin(configured string) string {
 }
 
 func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, reason string) {
+	if proc != nil {
+		proc.suppressRestart = true
+	}
 	if proc.cancel != nil {
 		proc.cancel()
 	}
@@ -1120,6 +1148,201 @@ func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, rea
 		_ = os.RemoveAll(proc.outDir)
 	}
 	log.Printf("stream stop stream_id=%s reason=%s", streamID, reason)
+}
+
+func (m *streamManager) runStartScheduler() {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			m.dispatchStartQueue()
+		case <-m.startSchedulerWake:
+			m.dispatchStartQueue()
+		}
+	}
+}
+
+func (m *streamManager) dispatchStartQueue() {
+	m.mu.Lock()
+	now := time.Now()
+	type candidate struct {
+		streamID string
+		req      startRequest
+	}
+	candidates := make([]candidate, 0, len(m.pendingStarts))
+	for streamID, req := range m.pendingStarts {
+		if _, ok := m.streams[streamID]; ok {
+			delete(m.pendingStarts, streamID)
+			continue
+		}
+		if m.startingStreams[streamID] {
+			continue
+		}
+		if until, ok := m.restartBlockedUntil[streamID]; ok && now.Before(until) {
+			req.readyAt = until
+			m.pendingStarts[streamID] = req
+			continue
+		}
+		if now.Before(req.readyAt) {
+			continue
+		}
+		hostKey := strings.TrimSpace(req.hostKey)
+		if hostKey == "" {
+			hostKey = "_default"
+		}
+		if nextAt, ok := m.hostNextStart[hostKey]; ok && now.Before(nextAt) {
+			continue
+		}
+		candidates = append(candidates, candidate{streamID: streamID, req: req})
+	}
+	if len(candidates) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	selected := make([]candidate, 0, 2)
+	usedHost := map[string]bool{}
+	for _, c := range candidates {
+		host := strings.TrimSpace(c.req.hostKey)
+		if host == "" {
+			host = "_default"
+		}
+		if usedHost[host] {
+			continue
+		}
+		selected = append(selected, c)
+		usedHost[host] = true
+		if len(selected) >= 2 {
+			break
+		}
+	}
+	if len(selected) == 0 {
+		selected = append(selected, candidates[0])
+	}
+	for _, c := range selected {
+		delete(m.pendingStarts, c.streamID)
+		m.startingStreams[c.streamID] = true
+		host := strings.TrimSpace(c.req.hostKey)
+		if host == "" {
+			host = "_default"
+		}
+		m.hostNextStart[host] = now.Add(1 * time.Second)
+	}
+	m.mu.Unlock()
+	for _, c := range selected {
+		go m.startQueuedStream(c.req)
+	}
+}
+
+func (m *streamManager) startQueuedStream(req startRequest) {
+	started, err := m.startFFmpegProcess(
+		req.streamID,
+		jwt.MapClaims{},
+		strings.TrimSpace(req.source),
+		strings.TrimSpace(req.userAgent),
+		strings.TrimSpace(req.httpReferrer),
+		req.customHeaders,
+		strings.TrimSpace(req.ffmpegProfileID),
+	)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.startingStreams, req.streamID)
+	if err != nil {
+		log.Printf("stream start failed stream_id=%s err=%v", req.streamID, err)
+		blockUntil := time.Now().Add(4 * time.Second)
+		m.restartBlockedUntil[req.streamID] = blockUntil
+		if req.auto {
+			req.readyAt = blockUntil
+			m.enqueueStartLocked(req)
+		}
+		return
+	}
+	delete(m.restartBlockedUntil, req.streamID)
+	started.auto = req.auto
+	started.lastSeen = time.Now()
+	m.streams[req.streamID] = started
+}
+
+func sourceHostKey(rawSource string) string {
+	source := strings.TrimSpace(rawSource)
+	if source == "" {
+		return "_default"
+	}
+	u, err := neturl.Parse(source)
+	if err != nil {
+		return "_default"
+	}
+	host := strings.TrimSpace(strings.ToLower(u.Hostname()))
+	if host == "" {
+		return "_default"
+	}
+	return host
+}
+
+func (m *streamManager) startRequestFromProc(proc *streamProc, readyAt time.Time) startRequest {
+	custom := map[string]string{}
+	for k, v := range proc.customHeaders {
+		custom[k] = v
+	}
+	req := startRequest{
+		streamID:        strings.TrimSpace(proc.streamID),
+		source:          strings.TrimSpace(proc.source),
+		userAgent:       strings.TrimSpace(proc.userAgent),
+		httpReferrer:    strings.TrimSpace(proc.httpReferrer),
+		customHeaders:   custom,
+		ffmpegProfileID: strings.TrimSpace(proc.ffmpegProfileID),
+		auto:            proc.auto,
+		readyAt:         readyAt,
+	}
+	req.hostKey = sourceHostKey(req.source)
+	return req
+}
+
+func (m *streamManager) enqueueStartLocked(req startRequest) {
+	if strings.TrimSpace(req.streamID) == "" {
+		return
+	}
+	if _, running := m.streams[req.streamID]; running {
+		return
+	}
+	blockedUntil := m.restartBlockedUntil[req.streamID]
+	if req.readyAt.IsZero() || req.readyAt.Before(time.Now()) {
+		req.readyAt = time.Now()
+	}
+	if !blockedUntil.IsZero() && req.readyAt.Before(blockedUntil) {
+		req.readyAt = blockedUntil
+	}
+	if strings.TrimSpace(req.source) == "" {
+		if item, ok := m.desiredMeta[req.streamID]; ok {
+			req.source = strings.TrimSpace(item.SourceURL)
+			if strings.TrimSpace(req.userAgent) == "" {
+				req.userAgent = strings.TrimSpace(item.UserAgent)
+			}
+			if strings.TrimSpace(req.httpReferrer) == "" {
+				req.httpReferrer = strings.TrimSpace(item.HTTPReferrer)
+			}
+			if len(req.customHeaders) == 0 {
+				req.customHeaders = item.CustomHeaders
+			}
+			if strings.TrimSpace(req.ffmpegProfileID) == "" {
+				req.ffmpegProfileID = strings.TrimSpace(item.FFmpegProfileID)
+			}
+		}
+	}
+	if strings.TrimSpace(req.source) == "" {
+		req.source = renderSource(m.cfg.StreamSourceTpl, req.streamID)
+	}
+	req.hostKey = sourceHostKey(req.source)
+	if existing, ok := m.pendingStarts[req.streamID]; ok {
+		if existing.readyAt.Before(req.readyAt) {
+			req.readyAt = existing.readyAt
+		}
+	}
+	m.pendingStarts[req.streamID] = req
+	select {
+	case m.startSchedulerWake <- struct{}{}:
+	default:
+	}
 }
 
 func renderSource(tpl, streamID string) string {
