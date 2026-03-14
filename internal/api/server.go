@@ -264,6 +264,28 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	if action != "" {
 		log.Printf("xtream player_api action=%s user=%s ua=%s", action, line.Username, strings.TrimSpace(r.UserAgent()))
 	}
+	logXtreamResponse := func(actionName string, payload any) {
+		typeName := "unknown"
+		count := 0
+		switch v := payload.(type) {
+		case []map[string]any:
+			typeName = "list_map"
+			count = len(v)
+		case []any:
+			typeName = "list_any"
+			count = len(v)
+		case map[string]any:
+			typeName = "map"
+			count = len(v)
+		default:
+			typeName = fmt.Sprintf("%T", payload)
+		}
+		size := 0
+		if b, err := json.Marshal(payload); err == nil {
+			size = len(b)
+		}
+		log.Printf("xtream player_api action=%s user=%s response_type=%s count=%d bytes=%d", actionName, line.Username, typeName, count, size)
+	}
 	availableChannels := make([]map[string]any, 0, len(streams))
 	for _, ch := range streams {
 		epgVal := any(nil)
@@ -384,10 +406,13 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					"parent_id":     0,
 				})
 			}
+			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_vod_categories", "get_series_categories":
-			writeJSON(w, http.StatusOK, []any{})
+			out := []any{}
+			logXtreamResponse(action, out)
+			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_live_streams":
 			var categoryFilter int64
@@ -425,26 +450,33 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					"tv_archive_duration": 0,
 				})
 			}
+			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_vod_streams", "get_series":
-			writeJSON(w, http.StatusOK, []any{})
+			out := []any{}
+			logXtreamResponse(action, out)
+			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_short_epg", "get_simple_data_table":
-			writeJSON(w, http.StatusOK, map[string]any{
+			out := map[string]any{
 				"epg_listings": []any{},
-			})
+			}
+			logXtreamResponse(action, out)
+			writeJSON(w, http.StatusOK, out)
 			return
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	baseResp := map[string]any{
 		"user_info":          userInfo,
 		"server_info":        serverInfo,
 		"available_channels": availableChannels,
 		"available_movies":   []any{},
 		"available_series":   []any{},
-	})
+	}
+	logXtreamResponse("base_login", baseResp)
+	writeJSON(w, http.StatusOK, baseResp)
 }
 
 func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
