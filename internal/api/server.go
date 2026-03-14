@@ -268,19 +268,22 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		DirectSource       string  `json:"direct_source"`
 	}
 	type xtreamSeriesItem struct {
-		Num         int    `json:"num"`
-		Name        string `json:"name"`
-		SeriesID    int64  `json:"series_id"`
-		Cover       string `json:"cover"`
-		CategoryID  string `json:"category_id"`
-		Plot        string `json:"plot"`
-		Cast        string `json:"cast"`
-		Director    string `json:"director"`
-		Genre       string `json:"genre"`
-		ReleaseDate string `json:"releaseDate"`
-		LastMod     string `json:"last_modified"`
-		Rating      string `json:"rating"`
-		Rating5     string `json:"rating_5based"`
+		Num            int      `json:"num"`
+		Name           string   `json:"name"`
+		SeriesID       int64    `json:"series_id"`
+		Cover          string   `json:"cover"`
+		CategoryID     string   `json:"category_id"`
+		Plot           string   `json:"plot"`
+		Cast           string   `json:"cast"`
+		Director       string   `json:"director"`
+		Genre          string   `json:"genre"`
+		ReleaseDate    string   `json:"releaseDate"`
+		LastMod        string   `json:"last_modified"`
+		Rating         string   `json:"rating"`
+		Rating5        float64  `json:"rating_5based"`
+		BackdropPath   []string `json:"backdrop_path"`
+		YouTubeTrailer string   `json:"youtube_trailer"`
+		EpisodeRunTime string   `json:"episode_run_time"`
 	}
 	type xtreamVodInfoResponse struct {
 		Info      map[string]any `json:"info"`
@@ -751,19 +754,22 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				}
 				num++
 				out = append(out, xtreamSeriesItem{
-					Num:         num,
-					Name:        ch.Name,
-					SeriesID:    ch.ID,
-					Cover:       ch.LogoURL,
-					CategoryID:  cid,
-					Plot:        "",
-					Cast:        "",
-					Director:    "",
-					Genre:       "",
-					ReleaseDate: "",
-					LastMod:     now,
-					Rating:      "0",
-					Rating5:     "0",
+					Num:            num,
+					Name:           ch.Name,
+					SeriesID:       ch.ID,
+					Cover:          ch.LogoURL,
+					CategoryID:     cid,
+					Plot:           "",
+					Cast:           "",
+					Director:       "",
+					Genre:          "",
+					ReleaseDate:    "",
+					LastMod:        now,
+					Rating:         "0",
+					Rating5:        0,
+					BackdropPath:   []string{},
+					YouTubeTrailer: "",
+					EpisodeRunTime: "",
 				})
 			}
 			if len(out) == 0 {
@@ -775,19 +781,22 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					name := fmt.Sprintf("TEMP SERIES - %v", c["category_name"])
 					seriesID, _ := strconv.ParseInt(cid, 10, 64)
 					out = append(out, xtreamSeriesItem{
-						Num:         i + 1,
-						Name:        name,
-						SeriesID:    9100000 + seriesID,
-						Cover:       "",
-						CategoryID:  cid,
-						Plot:        "",
-						Cast:        "",
-						Director:    "",
-						Genre:       "",
-						ReleaseDate: "",
-						LastMod:     now,
-						Rating:      "0",
-						Rating5:     "0",
+						Num:            i + 1,
+						Name:           name,
+						SeriesID:       9100000 + seriesID,
+						Cover:          "",
+						CategoryID:     cid,
+						Plot:           "",
+						Cast:           "",
+						Director:       "",
+						Genre:          "",
+						ReleaseDate:    "",
+						LastMod:        now,
+						Rating:         "0",
+						Rating5:        0,
+						BackdropPath:   []string{},
+						YouTubeTrailer: "",
+						EpisodeRunTime: "",
 					})
 				}
 			}
