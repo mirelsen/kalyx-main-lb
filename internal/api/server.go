@@ -279,6 +279,15 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		Rating      string `json:"rating"`
 		Rating5     string `json:"rating_5based"`
 	}
+	type xtreamVodInfoResponse struct {
+		Info      map[string]any `json:"info"`
+		MovieData map[string]any `json:"movie_data"`
+	}
+	type xtreamSeriesInfoResponse struct {
+		Info     map[string]any   `json:"info"`
+		Seasons  []map[string]any `json:"seasons"`
+		Episodes map[string]any   `json:"episodes"`
+	}
 	type xtreamUserInfo struct {
 		Username             string   `json:"username"`
 		Password             string   `json:"password"`
@@ -336,6 +345,56 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	})
 	streams, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
 	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
+	logXtreamResponse := func(actionName string, payload any) {
+		total := 0
+		missingCategoryID := 0
+		missingParentID := 0
+		switch v := payload.(type) {
+		case []xtreamCategory:
+			total = len(v)
+			for _, c := range v {
+				if strings.TrimSpace(c.CategoryID) == "" || strings.TrimSpace(c.CategoryID) == "0" {
+					missingCategoryID++
+				}
+				if c.ParentID != 0 {
+					missingParentID++
+				}
+			}
+		case []xtreamLiveStream:
+			total = len(v)
+			for _, it := range v {
+				if strings.TrimSpace(it.CategoryID) == "" || strings.TrimSpace(it.CategoryID) == "0" {
+					missingCategoryID++
+				}
+			}
+		case []xtreamVodStream:
+			total = len(v)
+			for _, it := range v {
+				if strings.TrimSpace(it.CategoryID) == "" || strings.TrimSpace(it.CategoryID) == "0" {
+					missingCategoryID++
+				}
+			}
+		case []xtreamSeriesItem:
+			total = len(v)
+			for _, it := range v {
+				if strings.TrimSpace(it.CategoryID) == "" || strings.TrimSpace(it.CategoryID) == "0" {
+					missingCategoryID++
+				}
+			}
+		case map[string]any:
+			total = len(v)
+		default:
+			total = 1
+		}
+		log.Printf(
+			"xtream action=%s user=%s count=%d missing_category_id=%d missing_parent_id=%d",
+			actionName,
+			line.Username,
+			total,
+			missingCategoryID,
+			missingParentID,
+		)
+	}
 	allBouquets, _ := s.repo.ListBouquets(r.Context(), false, "")
 	normalizeBouquetType := func(raw string) string {
 		ct := strings.ToLower(strings.TrimSpace(raw))
@@ -494,6 +553,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					ParentID:     0,
 				})
 			}
+			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_vod_categories":
@@ -506,6 +566,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					ParentID:     0,
 				})
 			}
+			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_series_categories":
@@ -518,6 +579,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					ParentID:     0,
 				})
 			}
+			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_live_streams":
@@ -567,10 +629,14 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 						streamURL = u
 					}
 				}
+				streamType := strings.ToLower(strings.TrimSpace(ch.Type))
+				if streamType == "" || streamType == "direct_source" || streamType == "ts_source" {
+					streamType = "live"
+				}
 				out = append(out, xtreamLiveStream{
 					Num:               idx + 1,
 					Name:              ch.Name,
-					StreamType:        "live",
+					StreamType:        streamType,
 					StreamID:          ch.ID,
 					StreamIcon:        ch.LogoURL,
 					EPGChannelID:      epgVal,
@@ -582,6 +648,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					TVArchiveDuration: 0,
 				})
 			}
+			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_vod_streams":
@@ -614,6 +681,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					DirectSource:       "",
 				})
 			}
+			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_series":
@@ -647,12 +715,59 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					Rating5:     "0",
 				})
 			}
+			logXtreamResponse(action, out)
+			writeJSON(w, http.StatusOK, out)
+			return
+		case "get_vod_info":
+			vodIDRaw := strings.TrimSpace(r.URL.Query().Get("vod_id"))
+			vodID, _ := strconv.ParseInt(vodIDRaw, 10, 64)
+			out := xtreamVodInfoResponse{
+				Info: map[string]any{
+					"name":          fmt.Sprintf("TEMP VOD #%d", vodID),
+					"plot":          "",
+					"cast":          "",
+					"director":      "",
+					"genre":         "",
+					"duration":      "00:00:00",
+					"releaseDate":   "",
+					"backdrop_path": []string{},
+				},
+				MovieData: map[string]any{
+					"stream_id":           vodID,
+					"name":                fmt.Sprintf("TEMP VOD #%d", vodID),
+					"stream_icon":         "",
+					"rating":              "0",
+					"rating_5based":       0,
+					"container_extension": "mp4",
+					"category_id":         "",
+				},
+			}
+			logXtreamResponse(action, out)
+			writeJSON(w, http.StatusOK, out)
+			return
+		case "get_series_info":
+			seriesIDRaw := strings.TrimSpace(r.URL.Query().Get("series_id"))
+			seriesID, _ := strconv.ParseInt(seriesIDRaw, 10, 64)
+			out := xtreamSeriesInfoResponse{
+				Info: map[string]any{
+					"name":     fmt.Sprintf("TEMP SERIES #%d", seriesID),
+					"plot":     "",
+					"cast":     "",
+					"director": "",
+					"genre":    "",
+					"cover":    "",
+				},
+				Seasons:  []map[string]any{},
+				Episodes: map[string]any{},
+			}
+			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_short_epg", "get_simple_data_table":
 			out := map[string]any{
 				"epg_listings": []any{},
 			}
+			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		}
@@ -662,6 +777,10 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		UserInfo:   userInfo,
 		ServerInfo: serverInfo,
 	}
+	logXtreamResponse("base_login", map[string]any{
+		"user_info":   baseResp.UserInfo,
+		"server_info": baseResp.ServerInfo,
+	})
 	writeJSON(w, http.StatusOK, baseResp)
 }
 
