@@ -16,6 +16,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	neturl "net/url"
 	"os"
 	"os/exec"
@@ -185,6 +186,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/tmdb/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBCredentials)))
 	s.mux.Handle("/api/admin/tools/tmdb/test", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBTest)))
 	s.mux.Handle("/api/admin/tools/tmdb/search", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBSearch)))
+	s.mux.Handle("/api/admin/tools/xtream/shape-debug", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsXtreamShapeDebug)))
 	s.mux.Handle("/api/admin/profile", s.authMiddleware(http.HandlerFunc(s.handleAdminProfile)))
 	s.mux.Handle("/api/admin/logs/geoip", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsGeoIP)))
 	s.mux.Handle("/api/admin/logs/auth", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsAuth)))
@@ -513,13 +515,19 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			serverPort = forwardedPort
 		}
 	}
-	// Xtream reference panels commonly report server_protocol=http and separate https_port.
 	xtreamServerProtocol := "http"
+	if strings.EqualFold(strings.TrimSpace(serverProtocol), "https") {
+		xtreamServerProtocol = "https"
+	}
 	if strings.TrimSpace(serverPort) == "" {
 		serverPort = "80"
 	}
 	if strings.TrimSpace(httpsPort) == "" {
 		httpsPort = "443"
+	}
+	effectivePort := serverPort
+	if xtreamServerProtocol == "https" {
+		effectivePort = httpsPort
 	}
 	userInfo := xtreamUserInfo{
 		Username:       line.Username,
@@ -540,7 +548,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	serverInfo := xtreamServerInfo{
 		URL:            serverHost,
-		Port:           serverPort,
+		Port:           effectivePort,
 		HTTPSPort:      httpsPort,
 		ServerProtocol: xtreamServerProtocol,
 		RTMPPort:       serverPort,
@@ -899,6 +907,246 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"server_info": baseResp.ServerInfo,
 	})
 	writeJSON(w, http.StatusOK, baseResp)
+}
+
+func (s *Server) handleAdminToolsXtreamShapeDebug(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	username := strings.TrimSpace(r.URL.Query().Get("username"))
+	password := strings.TrimSpace(r.URL.Query().Get("password"))
+	if username == "" || password == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "missing username/password",
+		})
+		return
+	}
+	ua := strings.TrimSpace(r.URL.Query().Get("ua"))
+	if ua == "" {
+		ua = "Dalvik/2.1.0 (Linux; U; Android 7.1.2; AFTMM Build/NS6711)"
+	}
+	query := neturl.Values{}
+	query.Set("username", username)
+	query.Set("password", password)
+	reqPath := "/player_api.php?" + query.Encode()
+	req := httptest.NewRequest(http.MethodGet, reqPath, nil)
+	req.Header.Set("User-Agent", ua)
+	if h := strings.TrimSpace(r.Host); h != "" {
+		req.Host = h
+	}
+	if fp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); fp != "" {
+		req.Header.Set("X-Forwarded-Proto", fp)
+	}
+	if fport := strings.TrimSpace(r.Header.Get("X-Forwarded-Port")); fport != "" {
+		req.Header.Set("X-Forwarded-Port", fport)
+	}
+	rec := httptest.NewRecorder()
+	s.handlePlayerAPI(rec, req)
+	rawBody := strings.TrimSpace(rec.Body.String())
+	if rec.Code != http.StatusOK {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status_code": rec.Code,
+			"raw_body":    rawBody,
+		})
+		return
+	}
+	decoder := json.NewDecoder(strings.NewReader(rawBody))
+	decoder.UseNumber()
+	var parsed map[string]any
+	if err := decoder.Decode(&parsed); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status_code": rec.Code,
+			"raw_body":    rawBody,
+			"parse_error": err.Error(),
+		})
+		return
+	}
+	userInfo, _ := parsed["user_info"].(map[string]any)
+	serverInfo, _ := parsed["server_info"].(map[string]any)
+
+	userRequired := []string{"auth", "status", "exp_date", "is_trial", "active_cons", "created_at", "max_connections", "allowed_output_formats"}
+	serverRequired := []string{"url", "port", "https_port", "server_protocol", "rtmp_port", "timezone", "timestamp_now", "time_now"}
+
+	userChecks := map[string]any{
+		"auth_is_1":              valueAsInt(userInfo["auth"]) == 1,
+		"status_is_active":       strings.EqualFold(strings.TrimSpace(fmt.Sprintf("%v", userInfo["status"])), "active"),
+		"exp_date_is_ts_string":  isTimestampString(userInfo["exp_date"]),
+		"allowed_formats_is_arr": isStringArray(userInfo["allowed_output_formats"]),
+	}
+	serverChecks := map[string]any{
+		"url_non_empty":            strings.TrimSpace(fmt.Sprintf("%v", serverInfo["url"])) != "",
+		"timestamp_now_is_numeric": isNumericValue(serverInfo["timestamp_now"]),
+		"time_now_fmt_ok":          isClassicDateTime(serverInfo["time_now"]),
+		"port_protocol_coherent":   isPortProtocolCoherent(serverInfo),
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status_code": rec.Code,
+		"top_level": map[string]any{
+			"keys":         mapKeys(parsed),
+			"missing_keys": missingKeys(parsed, []string{"user_info", "server_info"}),
+			"extra_keys":   extraKeys(parsed, []string{"user_info", "server_info"}),
+		},
+		"user_info": map[string]any{
+			"keys":          mapKeys(userInfo),
+			"required_keys": userRequired,
+			"missing_keys":  missingKeys(userInfo, userRequired),
+			"extra_keys":    extraKeys(userInfo, userRequired),
+			"type_map":      mapTypeMap(userInfo),
+			"value_checks":  userChecks,
+		},
+		"server_info": map[string]any{
+			"keys":          mapKeys(serverInfo),
+			"required_keys": serverRequired,
+			"missing_keys":  missingKeys(serverInfo, serverRequired),
+			"extra_keys":    extraKeys(serverInfo, serverRequired),
+			"type_map":      mapTypeMap(serverInfo),
+			"value_checks":  serverChecks,
+		},
+		"sample_response": parsed,
+	})
+}
+
+func mapKeys(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func missingKeys(m map[string]any, required []string) []string {
+	out := make([]string, 0)
+	for _, k := range required {
+		if _, ok := m[k]; !ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func extraKeys(m map[string]any, required []string) []string {
+	allowed := map[string]bool{}
+	for _, k := range required {
+		allowed[k] = true
+	}
+	out := make([]string, 0)
+	for k := range m {
+		if !allowed[k] {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func mapTypeMap(m map[string]any) map[string]string {
+	out := map[string]string{}
+	for k, v := range m {
+		out[k] = jsonTypeName(v)
+	}
+	return out
+}
+
+func jsonTypeName(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "string"
+	case bool:
+		return "bool"
+	case json.Number:
+		return "number"
+	case float64, float32, int, int64, int32, uint, uint64, uint32:
+		return "number"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	default:
+		return fmt.Sprintf("%T", v)
+	}
+}
+
+func valueAsInt(v any) int64 {
+	switch t := v.(type) {
+	case int:
+		return int64(t)
+	case int64:
+		return t
+	case float64:
+		return int64(t)
+	case json.Number:
+		i, _ := t.Int64()
+		return i
+	default:
+		n, _ := strconv.ParseInt(strings.TrimSpace(fmt.Sprintf("%v", v)), 10, 64)
+		return n
+	}
+}
+
+func isTimestampString(v any) bool {
+	s := strings.TrimSpace(fmt.Sprintf("%v", v))
+	if s == "" {
+		return false
+	}
+	_, err := strconv.ParseInt(s, 10, 64)
+	return err == nil
+}
+
+func isStringArray(v any) bool {
+	arr, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	if len(arr) == 0 {
+		return false
+	}
+	for _, it := range arr {
+		if _, ok := it.(string); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func isNumericValue(v any) bool {
+	switch v.(type) {
+	case float64, float32, int, int64, int32, uint, uint64, uint32, json.Number:
+		return true
+	default:
+		return false
+	}
+}
+
+func isClassicDateTime(v any) bool {
+	s := strings.TrimSpace(fmt.Sprintf("%v", v))
+	if s == "" {
+		return false
+	}
+	_, err := time.Parse("2006-01-02 15:04:05", s)
+	return err == nil
+}
+
+func isPortProtocolCoherent(serverInfo map[string]any) bool {
+	proto := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", serverInfo["server_protocol"])))
+	port := strings.TrimSpace(fmt.Sprintf("%v", serverInfo["port"]))
+	httpsPort := strings.TrimSpace(fmt.Sprintf("%v", serverInfo["https_port"]))
+	if proto == "https" {
+		return port != "" && (port == httpsPort || port == "443")
+	}
+	if proto == "http" {
+		return port != ""
+	}
+	return false
 }
 
 func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
