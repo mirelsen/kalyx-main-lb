@@ -231,6 +231,53 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
+	type xtreamCategory struct {
+		CategoryID   string `json:"category_id"`
+		CategoryName string `json:"category_name"`
+		ParentID     int    `json:"parent_id"`
+	}
+	type xtreamLiveStream struct {
+		Num               int    `json:"num"`
+		Name              string `json:"name"`
+		StreamType        string `json:"stream_type"`
+		StreamID          int64  `json:"stream_id"`
+		StreamIcon        string `json:"stream_icon"`
+		EPGChannelID      any    `json:"epg_channel_id"`
+		Added             string `json:"added"`
+		CategoryID        string `json:"category_id"`
+		CustomSID         string `json:"custom_sid"`
+		TVArchive         int    `json:"tv_archive"`
+		DirectSource      string `json:"direct_source"`
+		TVArchiveDuration int    `json:"tv_archive_duration"`
+	}
+	type xtreamUserInfo struct {
+		Username             string   `json:"username"`
+		Password             string   `json:"password"`
+		Message              string   `json:"message"`
+		Auth                 int      `json:"auth"`
+		Status               string   `json:"status"`
+		ExpDate              string   `json:"exp_date"`
+		IsTrial              string   `json:"is_trial"`
+		ActiveCons           string   `json:"active_cons"`
+		CreatedAt            string   `json:"created_at"`
+		MaxConnections       string   `json:"max_connections"`
+		AllowedOutputFormats []string `json:"allowed_output_formats"`
+	}
+	type xtreamServerInfo struct {
+		URL            string `json:"url"`
+		Port           string `json:"port"`
+		HTTPSPort      string `json:"https_port"`
+		ServerProtocol string `json:"server_protocol"`
+		RTMPPort       string `json:"rtmp_port"`
+		Timezone       string `json:"timezone"`
+		TimestampNow   int64  `json:"timestamp_now"`
+		TimeNow        string `json:"time_now"`
+	}
+	type xtreamBaseLogin struct {
+		UserInfo   xtreamUserInfo   `json:"user_info"`
+		ServerInfo xtreamServerInfo `json:"server_info"`
+	}
+
 	username := r.URL.Query().Get("username")
 	password := r.URL.Query().Get("password")
 	if username == "" || password == "" {
@@ -295,31 +342,6 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		return out
 	}
-	bouquetNameByID := map[string]string{}
-	for _, b := range allBouquets {
-		bouquetNameByID[strconv.FormatInt(b.ID, 10)] = b.Name
-	}
-	availableChannels := make([]map[string]any, 0, len(streams))
-	for _, ch := range streams {
-		epgVal := any(nil)
-		if strings.TrimSpace(ch.EPGID) != "" {
-			epgVal = strings.TrimSpace(ch.EPGID)
-		}
-		availableChannels = append(availableChannels, map[string]any{
-			"stream_id":   ch.ID,
-			"category_id": strconv.FormatInt(ch.BouquetID, 10),
-			"category_name": func() string {
-				if n := bouquetNameByID[strconv.FormatInt(ch.BouquetID, 10)]; strings.TrimSpace(n) != "" {
-					return n
-				}
-				return ""
-			}(),
-			"name":        ch.Name,
-			"stream_type": ch.Type,
-			"stream_icon": ch.LogoURL,
-			"epg_id":      epgVal,
-		})
-	}
 	forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
 	if forwardedHost == "" {
 		forwardedHost = strings.TrimSpace(r.Host)
@@ -374,46 +396,70 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			serverPort = forwardedPort
 		}
 	}
-	userInfo := map[string]any{
-		"username":        line.Username,
-		"password":        password,
-		"auth":            1,
-		"status":          "Active",
-		"message":         "Welcome to Kalyx Panel",
-		"exp_date":        expDate,
-		"created_at":      strconv.FormatInt(line.CreatedAt.Unix(), 10),
-		"is_trial":        "0",
-		"active_cons":     "0",
-		"max_connections": strconv.Itoa(line.MaxConnections),
-		"allowed_output_formats": []string{
+	userInfo := xtreamUserInfo{
+		Username:       line.Username,
+		Password:       password,
+		Message:        "Welcome to Kalyx Panel",
+		Auth:           1,
+		Status:         "Active",
+		ExpDate:        expDate,
+		IsTrial:        "0",
+		ActiveCons:     "0",
+		CreatedAt:      strconv.FormatInt(line.CreatedAt.Unix(), 10),
+		MaxConnections: strconv.Itoa(line.MaxConnections),
+		AllowedOutputFormats: []string{
 			"m3u8",
 			"ts",
 			"rtmp",
 		},
 	}
-	serverInfo := map[string]any{
-		"url":             serverHost,
-		"port":            serverPort,
-		"https_port":      httpsPort,
-		"server_protocol": serverProtocol,
-		"rtmp_port":       serverPort,
-		"timezone":        "UTC",
-		"timestamp_now":   time.Now().Unix(),
+	serverInfo := xtreamServerInfo{
+		URL:            serverHost,
+		Port:           serverPort,
+		HTTPSPort:      httpsPort,
+		ServerProtocol: serverProtocol,
+		RTMPPort:       serverPort,
+		Timezone:       "UTC",
+		TimestampNow:   time.Now().Unix(),
 		// Xtream clients often expect classic datetime format, not RFC3339.
-		"time_now": time.Now().Format("2006-01-02 15:04:05"),
+		TimeNow: time.Now().Format("2006-01-02 15:04:05"),
 	}
 	if action != "" {
 		switch action {
 		case "get_live_categories":
-			out := buildCategories("live", "radio")
+			raw := buildCategories("live", "radio")
+			out := make([]xtreamCategory, 0, len(raw))
+			for _, c := range raw {
+				out = append(out, xtreamCategory{
+					CategoryID:   fmt.Sprintf("%v", c["category_id"]),
+					CategoryName: fmt.Sprintf("%v", c["category_name"]),
+					ParentID:     0,
+				})
+			}
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_vod_categories":
-			out := buildCategories("vod")
+			raw := buildCategories("vod")
+			out := make([]xtreamCategory, 0, len(raw))
+			for _, c := range raw {
+				out = append(out, xtreamCategory{
+					CategoryID:   fmt.Sprintf("%v", c["category_id"]),
+					CategoryName: fmt.Sprintf("%v", c["category_name"]),
+					ParentID:     0,
+				})
+			}
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_series_categories":
-			out := buildCategories("series")
+			raw := buildCategories("series")
+			out := make([]xtreamCategory, 0, len(raw))
+			for _, c := range raw {
+				out = append(out, xtreamCategory{
+					CategoryID:   fmt.Sprintf("%v", c["category_id"]),
+					CategoryName: fmt.Sprintf("%v", c["category_name"]),
+					ParentID:     0,
+				})
+			}
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_live_streams":
@@ -422,7 +468,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				categoryFilter, _ = strconv.ParseInt(raw, 10, 64)
 			}
 			targets, _ := s.repo.ListActiveDeliveryTargets(r.Context())
-			out := make([]map[string]any, 0, len(streams))
+			out := make([]xtreamLiveStream, 0, len(streams))
 			for idx, ch := range streams {
 				if categoryFilter > 0 && ch.BouquetID != categoryFilter {
 					continue
@@ -437,19 +483,19 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 						streamURL = u
 					}
 				}
-				out = append(out, map[string]any{
-					"num":                 idx + 1,
-					"name":                ch.Name,
-					"stream_type":         "live",
-					"stream_id":           ch.ID,
-					"stream_icon":         ch.LogoURL,
-					"epg_channel_id":      epgVal,
-					"added":               strconv.FormatInt(time.Now().Unix(), 10),
-					"category_id":         strconv.FormatInt(ch.BouquetID, 10),
-					"custom_sid":          "",
-					"tv_archive":          0,
-					"direct_source":       streamURL,
-					"tv_archive_duration": 0,
+				out = append(out, xtreamLiveStream{
+					Num:               idx + 1,
+					Name:              ch.Name,
+					StreamType:        "live",
+					StreamID:          ch.ID,
+					StreamIcon:        ch.LogoURL,
+					EPGChannelID:      epgVal,
+					Added:             strconv.FormatInt(time.Now().Unix(), 10),
+					CategoryID:        strconv.FormatInt(ch.BouquetID, 10),
+					CustomSID:         "",
+					TVArchive:         0,
+					DirectSource:      streamURL,
+					TVArchiveDuration: 0,
 				})
 			}
 			writeJSON(w, http.StatusOK, out)
@@ -467,9 +513,9 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	baseResp := map[string]any{
-		"user_info":   userInfo,
-		"server_info": serverInfo,
+	baseResp := xtreamBaseLogin{
+		UserInfo:   userInfo,
+		ServerInfo: serverInfo,
 	}
 	writeJSON(w, http.StatusOK, baseResp)
 }
