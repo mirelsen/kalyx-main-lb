@@ -266,13 +266,17 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	availableChannels := make([]map[string]any, 0, len(streams))
 	for _, ch := range streams {
+		epgVal := any(nil)
+		if strings.TrimSpace(ch.EPGID) != "" {
+			epgVal = strings.TrimSpace(ch.EPGID)
+		}
 		availableChannels = append(availableChannels, map[string]any{
 			"stream_id":   ch.ID,
-			"category_id": ch.BouquetID,
+			"category_id": strconv.FormatInt(ch.BouquetID, 10),
 			"name":        ch.Name,
 			"stream_type": ch.Type,
 			"stream_icon": ch.LogoURL,
-			"epg_id":      ch.EPGID,
+			"epg_id":      epgVal,
 		})
 	}
 	forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
@@ -374,7 +378,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				out = append(out, map[string]any{
-					"category_id":   b.ID,
+					"category_id":   strconv.FormatInt(b.ID, 10),
 					"category_name": b.Name,
 					"parent_id":     0,
 				})
@@ -395,6 +399,10 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				if categoryFilter > 0 && ch.BouquetID != categoryFilter {
 					continue
 				}
+				epgVal := any(nil)
+				if strings.TrimSpace(ch.EPGID) != "" {
+					epgVal = strings.TrimSpace(ch.EPGID)
+				}
 				streamURL := ""
 				if len(targets) > 0 {
 					if u, err := s.buildPlaybackURL(r.Context(), line, strconv.FormatInt(ch.ID, 10), targets); err == nil {
@@ -407,10 +415,9 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					"stream_type":         "live",
 					"stream_id":           ch.ID,
 					"stream_icon":         ch.LogoURL,
-					"epg_channel_id":      ch.EPGID,
+					"epg_channel_id":      epgVal,
 					"added":               strconv.FormatInt(time.Now().Unix(), 10),
-					"is_adult":            "0",
-					"category_id":         ch.BouquetID,
+					"category_id":         strconv.FormatInt(ch.BouquetID, 10),
 					"custom_sid":          "",
 					"tv_archive":          0,
 					"direct_source":       streamURL,
