@@ -17,6 +17,10 @@ services:
     dns:
       - 1.1.1.1
       - 8.8.8.8
+    dns_opt:
+      - timeout:1
+      - attempts:2
+      - rotate
     volumes:
       - ./deploy/letsencrypt:/etc/letsencrypt:ro
 
@@ -29,6 +33,13 @@ services:
     image: nginx:1.27-alpine
     container_name: kalyx-lb-nginx
     restart: unless-stopped
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    dns_opt:
+      - timeout:1
+      - attempts:2
+      - rotate
     ports:
       - "${STREAM_HTTP_BIND:-0.0.0.0}:${STREAM_HTTP_PORT:-80}:80"
       - "${STREAM_HTTPS_BIND:-0.0.0.0}:${STREAM_HTTPS_PORT:-443}:443"
