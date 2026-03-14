@@ -359,14 +359,29 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if action != "" {
 		allBouquets, _ := s.repo.ListBouquets(r.Context(), false, "")
+		normalizeBouquetType := func(raw string) string {
+			ct := strings.ToLower(strings.TrimSpace(raw))
+			switch ct {
+			case "movie", "movies", "vod":
+				return "vod"
+			case "series", "serial", "serials":
+				return "series"
+			case "radio":
+				return "radio"
+			case "live", "tv":
+				return "live"
+			default:
+				return ct
+			}
+		}
 		buildCategories := func(contentTypes ...string) []map[string]any {
 			allowed := map[string]bool{}
 			for _, ct := range contentTypes {
-				allowed[strings.ToLower(strings.TrimSpace(ct))] = true
+				allowed[normalizeBouquetType(ct)] = true
 			}
 			out := make([]map[string]any, 0)
 			for _, b := range allBouquets {
-				ct := strings.ToLower(strings.TrimSpace(b.ContentType))
+				ct := normalizeBouquetType(b.ContentType)
 				if !allowed[ct] {
 					continue
 				}
@@ -443,8 +458,11 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	baseResp := map[string]any{
-		"user_info":   userInfo,
-		"server_info": serverInfo,
+		"user_info":          userInfo,
+		"server_info":        serverInfo,
+		"available_channels": availableChannels,
+		"available_movies":   []any{},
+		"available_series":   []any{},
 	}
 	writeJSON(w, http.StatusOK, baseResp)
 }
