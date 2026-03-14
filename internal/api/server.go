@@ -428,10 +428,8 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_info":          userInfo,
-		"server_info":        serverInfo,
-		"assigned_bouquets":  bouquetIDs,
-		"available_channels": availableChannels,
+		"user_info":   userInfo,
+		"server_info": serverInfo,
 	})
 }
 
