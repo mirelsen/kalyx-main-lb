@@ -315,8 +315,17 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		TimeNow        string `json:"time_now"`
 	}
 	type xtreamBaseLogin struct {
-		UserInfo   xtreamUserInfo   `json:"user_info"`
-		ServerInfo xtreamServerInfo `json:"server_info"`
+		UserInfo              xtreamUserInfo   `json:"user_info"`
+		ServerInfo            xtreamServerInfo `json:"server_info"`
+		ActiveCons            string           `json:"active_cons"`
+		MaxConnections        string           `json:"max_connections"`
+		ExpDate               string           `json:"exp_date"`
+		IsTrial               string           `json:"is_trial"`
+		AllowedOutputFormats  []string         `json:"allowed_output_formats"`
+		AvailableChannels     int              `json:"available_channels"`
+		AvailableMovies       int              `json:"available_movies"`
+		AvailableSeries       int              `json:"available_series"`
+		AvailableChannelsData []any            `json:"available_channels_data"`
 	}
 
 	username := r.URL.Query().Get("username")
@@ -455,6 +464,33 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		return out
+	}
+	contentAvailability := func() (int, int, int) {
+		liveCount := 0
+		vodCount := 0
+		seriesCount := 0
+		for _, ch := range streams {
+			st := normalizeStreamType(ch.Type)
+			bt := bouquetTypeByID[ch.BouquetID]
+			switch {
+			case st == "live" || st == "radio" || bt == "live" || bt == "radio":
+				liveCount++
+			case st == "vod" || bt == "vod":
+				vodCount++
+			case st == "series" || bt == "series":
+				seriesCount++
+			}
+		}
+		available := func(count int, categories int) int {
+			if count > 0 || categories > 0 {
+				return 1
+			}
+			return 0
+		}
+		liveCategories := len(buildCategories("live", "radio"))
+		vodCategories := len(buildCategories("vod"))
+		seriesCategories := len(buildCategories("series"))
+		return available(liveCount, liveCategories), available(vodCount, vodCategories), available(seriesCount, seriesCategories)
 	}
 	forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
 	if forwardedHost == "" {
@@ -876,9 +912,19 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	availableChannels, availableMovies, availableSeries := contentAvailability()
 	baseResp := xtreamBaseLogin{
-		UserInfo:   userInfo,
-		ServerInfo: serverInfo,
+		UserInfo:              userInfo,
+		ServerInfo:            serverInfo,
+		ActiveCons:            userInfo.ActiveCons,
+		MaxConnections:        userInfo.MaxConnections,
+		ExpDate:               userInfo.ExpDate,
+		IsTrial:               userInfo.IsTrial,
+		AllowedOutputFormats:  userInfo.AllowedOutputFormats,
+		AvailableChannels:     availableChannels,
+		AvailableMovies:       availableMovies,
+		AvailableSeries:       availableSeries,
+		AvailableChannelsData: []any{},
 	}
 	logXtreamResponse("base_login", map[string]any{
 		"user_info":   baseResp.UserInfo,
