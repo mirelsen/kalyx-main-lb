@@ -338,7 +338,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"password":        password,
 		"auth":            1,
 		"status":          "Active",
-		"message":         "",
+		"message":         "Welcome to Kalyx Panel",
 		"exp_date":        expDate,
 		"created_at":      strconv.FormatInt(line.CreatedAt.Unix(), 10),
 		"is_trial":        "0",
@@ -347,6 +347,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"allowed_output_formats": []string{
 			"ts",
 			"m3u8",
+			"rtmp",
 		},
 	}
 	serverInfo := map[string]any{
