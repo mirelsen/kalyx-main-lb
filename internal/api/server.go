@@ -326,6 +326,10 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		AvailableSeries       int              `json:"available_series"`
 		AvailableChannelsData []any            `json:"available_channels_data"`
 	}
+	type xtreamBaseLoginStrict struct {
+		UserInfo   xtreamUserInfo   `json:"user_info"`
+		ServerInfo xtreamServerInfo `json:"server_info"`
+	}
 
 	username := r.URL.Query().Get("username")
 	password := r.URL.Query().Get("password")
@@ -825,9 +829,9 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	})
 	// Some XCIPTV/Dalvik builds parse base_login strictly and ignore/bug on extra top-level keys.
 	if xtreamLegacyNumericCategory {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"user_info":   baseResp.UserInfo,
-			"server_info": baseResp.ServerInfo,
+		writeJSON(w, http.StatusOK, xtreamBaseLoginStrict{
+			UserInfo:   baseResp.UserInfo,
+			ServerInfo: baseResp.ServerInfo,
 		})
 		return
 	}
