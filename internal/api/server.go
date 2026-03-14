@@ -721,6 +721,13 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		case "get_vod_info":
 			vodIDRaw := strings.TrimSpace(r.URL.Query().Get("vod_id"))
 			vodID, _ := strconv.ParseInt(vodIDRaw, 10, 64)
+			vodCategoryID := ""
+			if vodID >= 9000000 {
+				derived := vodID - 9000000
+				if derived > 0 {
+					vodCategoryID = strconv.FormatInt(derived, 10)
+				}
+			}
 			out := xtreamVodInfoResponse{
 				Info: map[string]any{
 					"name":          fmt.Sprintf("TEMP VOD #%d", vodID),
@@ -739,7 +746,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					"rating":              "0",
 					"rating_5based":       0,
 					"container_extension": "mp4",
-					"category_id":         "",
+					"category_id":         vodCategoryID,
 				},
 			}
 			logXtreamResponse(action, out)
@@ -748,14 +755,22 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		case "get_series_info":
 			seriesIDRaw := strings.TrimSpace(r.URL.Query().Get("series_id"))
 			seriesID, _ := strconv.ParseInt(seriesIDRaw, 10, 64)
+			seriesCategoryID := ""
+			if seriesID >= 9100000 {
+				derived := seriesID - 9100000
+				if derived > 0 {
+					seriesCategoryID = strconv.FormatInt(derived, 10)
+				}
+			}
 			out := xtreamSeriesInfoResponse{
 				Info: map[string]any{
-					"name":     fmt.Sprintf("TEMP SERIES #%d", seriesID),
-					"plot":     "",
-					"cast":     "",
-					"director": "",
-					"genre":    "",
-					"cover":    "",
+					"name":        fmt.Sprintf("TEMP SERIES #%d", seriesID),
+					"plot":        "",
+					"cast":        "",
+					"director":    "",
+					"genre":       "",
+					"cover":       "",
+					"category_id": seriesCategoryID,
 				},
 				Seasons:  []map[string]any{},
 				Episodes: map[string]any{},
