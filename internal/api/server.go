@@ -315,8 +315,16 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		TimeNow        string `json:"time_now"`
 	}
 	type xtreamBaseLogin struct {
-		UserInfo   xtreamUserInfo   `json:"user_info"`
-		ServerInfo xtreamServerInfo `json:"server_info"`
+		UserInfo              xtreamUserInfo   `json:"user_info"`
+		ServerInfo            xtreamServerInfo `json:"server_info"`
+		ActiveCons            string           `json:"active_cons"`
+		MaxConnections        string           `json:"max_connections"`
+		ExpDate               string           `json:"exp_date"`
+		IsTrial               string           `json:"is_trial"`
+		AvailableChannels     int              `json:"available_channels"`
+		AvailableMovies       int              `json:"available_movies"`
+		AvailableSeries       int              `json:"available_series"`
+		AvailableChannelsData []any            `json:"available_channels_data"`
 	}
 
 	username := r.URL.Query().Get("username")
@@ -607,6 +615,10 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			out := make([]xtreamLiveStream, 0, len(streams))
 			for idx, ch := range streams {
+				chType := strings.ToLower(strings.TrimSpace(ch.Type))
+				if chType != "live" && chType != "radio" && chType != "tv" {
+					continue
+				}
 				resolvedCategoryID := liveCategoryMap[ch.BouquetID]
 				if strings.TrimSpace(resolvedCategoryID) == "" || resolvedCategoryID == "0" {
 					resolvedCategoryID = defaultLiveCategoryID
@@ -621,25 +633,19 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 				}
-				epgVal := any(nil)
-				if strings.TrimSpace(ch.EPGID) != "" {
-					epgVal = strings.TrimSpace(ch.EPGID)
-				}
-				streamType := strings.ToLower(strings.TrimSpace(ch.Type))
-				if streamType == "" || streamType == "direct_source" || streamType == "ts_source" {
-					streamType = "live"
-				}
+				epgVal := strings.TrimSpace(ch.EPGID)
+				streamType := "live"
 				out = append(out, xtreamLiveStream{
-					Num:               idx + 1,
-					Name:              ch.Name,
-					StreamType:        streamType,
-					StreamID:          ch.ID,
-					StreamIcon:        ch.LogoURL,
-					EPGChannelID:      epgVal,
-					Added:             strconv.FormatInt(time.Now().Unix(), 10),
-					CategoryID:        resolvedCategoryID,
-					CustomSID:         "",
-					TVArchive:         0,
+					Num:          idx + 1,
+					Name:         ch.Name,
+					StreamType:   streamType,
+					StreamID:     ch.ID,
+					StreamIcon:   ch.LogoURL,
+					EPGChannelID: epgVal,
+					Added:        strconv.FormatInt(time.Now().Unix(), 10),
+					CategoryID:   resolvedCategoryID,
+					CustomSID:    "",
+					TVArchive:    0,
 					// Keep Xtream behavior close to reference panels: direct_source is often blank.
 					DirectSource:      "",
 					TVArchiveDuration: 0,
@@ -786,8 +792,16 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	baseResp := xtreamBaseLogin{
-		UserInfo:   userInfo,
-		ServerInfo: serverInfo,
+		UserInfo:              userInfo,
+		ServerInfo:            serverInfo,
+		ActiveCons:            userInfo.ActiveCons,
+		MaxConnections:        userInfo.MaxConnections,
+		ExpDate:               userInfo.ExpDate,
+		IsTrial:               userInfo.IsTrial,
+		AvailableChannels:     1,
+		AvailableMovies:       1,
+		AvailableSeries:       1,
+		AvailableChannelsData: []any{},
 	}
 	logXtreamResponse("base_login", map[string]any{
 		"user_info":   baseResp.UserInfo,
