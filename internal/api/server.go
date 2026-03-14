@@ -823,6 +823,14 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"user_info":   baseResp.UserInfo,
 		"server_info": baseResp.ServerInfo,
 	})
+	// Some XCIPTV/Dalvik builds parse base_login strictly and ignore/bug on extra top-level keys.
+	if xtreamLegacyNumericCategory {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"user_info":   baseResp.UserInfo,
+			"server_info": baseResp.ServerInfo,
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, baseResp)
 }
 
