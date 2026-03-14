@@ -602,7 +602,6 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					defaultLiveCategoryID = cid
 				}
 			}
-			targets, _ := s.repo.ListActiveDeliveryTargets(r.Context())
 			out := make([]xtreamLiveStream, 0, len(streams))
 			for idx, ch := range streams {
 				resolvedCategoryID := liveCategoryMap[ch.BouquetID]
@@ -623,12 +622,6 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				if strings.TrimSpace(ch.EPGID) != "" {
 					epgVal = strings.TrimSpace(ch.EPGID)
 				}
-				streamURL := ""
-				if len(targets) > 0 {
-					if u, err := s.buildPlaybackURL(r.Context(), line, strconv.FormatInt(ch.ID, 10), targets); err == nil {
-						streamURL = u
-					}
-				}
 				streamType := strings.ToLower(strings.TrimSpace(ch.Type))
 				if streamType == "" || streamType == "direct_source" || streamType == "ts_source" {
 					streamType = "live"
@@ -644,7 +637,8 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					CategoryID:        resolvedCategoryID,
 					CustomSID:         "",
 					TVArchive:         0,
-					DirectSource:      streamURL,
+					// Keep Xtream behavior close to reference panels: direct_source is often blank.
+					DirectSource:      "",
 					TVArchiveDuration: 0,
 				})
 			}
@@ -875,6 +869,42 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	token, streamID := extractJWTAndStreamIDFromLivePath(r.URL.Path)
+	if token == "" {
+		// Xtream-compatible fallback: /live/{username}/{password}/{stream_id}.{ext}
+		xtreamUser, xtreamPass, xtreamStreamID := extractXtreamCredentialsAndStreamIDFromLivePath(r.URL.Path)
+		if xtreamUser != "" && xtreamPass != "" && xtreamStreamID != "" {
+			ip := clientIP(r)
+			geo := s.lookupGeoIPInfo(ip)
+			line, err := s.repo.ValidateLineCredentials(r.Context(), xtreamUser, xtreamPass, ip, geo.Country, geo.City, geo.ISP, "playback:xtream-live-path", r.UserAgent(), geo.ASN)
+			if err != nil {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			targets, err := s.repo.ListActiveDeliveryTargets(r.Context())
+			if err != nil || len(targets) == 0 {
+				http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			playURL, err := s.buildPlaybackURL(r.Context(), line, xtreamStreamID, targets)
+			if err != nil {
+				http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+				"line_id":      line.ID,
+				"stream_id":    xtreamStreamID,
+				"redirect_url": playURL,
+				"source":       "xtream_live_path",
+				"country":      geo.Country,
+				"city":         geo.City,
+				"isp":          geo.ISP,
+				"asn":          geo.ASN,
+			})
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, playURL, http.StatusFound)
+			return
+		}
+	}
 	if token == "" {
 		token = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
@@ -8904,6 +8934,26 @@ func extractJWTAndStreamIDFromLivePath(path string) (string, string) {
 		return token, streamID
 	}
 	return "", ""
+}
+
+func extractXtreamCredentialsAndStreamIDFromLivePath(path string) (string, string, string) {
+	trimmed := strings.TrimSpace(path)
+	trimmed = strings.TrimPrefix(trimmed, "/")
+	parts := strings.Split(trimmed, "/")
+	// Expected: live/{username}/{password}/{stream_id}.{ext}
+	if len(parts) >= 4 && parts[0] == "live" {
+		username := strings.TrimSpace(parts[1])
+		password := strings.TrimSpace(parts[2])
+		streamPart := strings.TrimSpace(parts[3])
+		streamID := streamPart
+		if dot := strings.Index(streamPart, "."); dot > 0 {
+			streamID = strings.TrimSpace(streamPart[:dot])
+		}
+		if username != "" && password != "" && streamID != "" {
+			return username, password, streamID
+		}
+	}
+	return "", "", ""
 }
 
 func int64Claim(claims map[string]any, key string) (int64, bool) {
