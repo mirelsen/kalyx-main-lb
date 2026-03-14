@@ -260,6 +260,45 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	})
 	streams, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
 	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
+	allBouquets, _ := s.repo.ListBouquets(r.Context(), false, "")
+	normalizeBouquetType := func(raw string) string {
+		ct := strings.ToLower(strings.TrimSpace(raw))
+		switch ct {
+		case "movie", "movies", "vod":
+			return "vod"
+		case "series", "serial", "serials":
+			return "series"
+		case "radio":
+			return "radio"
+		case "live", "tv":
+			return "live"
+		default:
+			return ct
+		}
+	}
+	buildCategories := func(contentTypes ...string) []map[string]any {
+		allowed := map[string]bool{}
+		for _, ct := range contentTypes {
+			allowed[normalizeBouquetType(ct)] = true
+		}
+		out := make([]map[string]any, 0)
+		for _, b := range allBouquets {
+			ct := normalizeBouquetType(b.ContentType)
+			if !allowed[ct] {
+				continue
+			}
+			out = append(out, map[string]any{
+				"category_id":   strconv.FormatInt(b.ID, 10),
+				"category_name": b.Name,
+				"parent_id":     0,
+			})
+		}
+		return out
+	}
+	bouquetNameByID := map[string]string{}
+	for _, b := range allBouquets {
+		bouquetNameByID[strconv.FormatInt(b.ID, 10)] = b.Name
+	}
 	availableChannels := make([]map[string]any, 0, len(streams))
 	for _, ch := range streams {
 		epgVal := any(nil)
@@ -269,6 +308,12 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		availableChannels = append(availableChannels, map[string]any{
 			"stream_id":   ch.ID,
 			"category_id": strconv.FormatInt(ch.BouquetID, 10),
+			"category_name": func() string {
+				if n := bouquetNameByID[strconv.FormatInt(ch.BouquetID, 10)]; strings.TrimSpace(n) != "" {
+					return n
+				}
+				return ""
+			}(),
 			"name":        ch.Name,
 			"stream_type": ch.Type,
 			"stream_icon": ch.LogoURL,
@@ -358,41 +403,6 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"time_now": time.Now().Format("2006-01-02 15:04:05"),
 	}
 	if action != "" {
-		allBouquets, _ := s.repo.ListBouquets(r.Context(), false, "")
-		normalizeBouquetType := func(raw string) string {
-			ct := strings.ToLower(strings.TrimSpace(raw))
-			switch ct {
-			case "movie", "movies", "vod":
-				return "vod"
-			case "series", "serial", "serials":
-				return "series"
-			case "radio":
-				return "radio"
-			case "live", "tv":
-				return "live"
-			default:
-				return ct
-			}
-		}
-		buildCategories := func(contentTypes ...string) []map[string]any {
-			allowed := map[string]bool{}
-			for _, ct := range contentTypes {
-				allowed[normalizeBouquetType(ct)] = true
-			}
-			out := make([]map[string]any, 0)
-			for _, b := range allBouquets {
-				ct := normalizeBouquetType(b.ContentType)
-				if !allowed[ct] {
-					continue
-				}
-				out = append(out, map[string]any{
-					"category_id":   strconv.FormatInt(b.ID, 10),
-					"category_name": b.Name,
-					"parent_id":     0,
-				})
-			}
-			return out
-		}
 		switch action {
 		case "get_live_categories":
 			out := buildCategories("live", "radio")
@@ -463,6 +473,9 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"available_channels": availableChannels,
 		"available_movies":   []any{},
 		"available_series":   []any{},
+		"live_categories":    buildCategories("live", "radio"),
+		"vod_categories":     buildCategories("vod"),
+		"series_categories":  buildCategories("series"),
 	}
 	writeJSON(w, http.StatusOK, baseResp)
 }
