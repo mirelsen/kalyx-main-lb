@@ -270,6 +270,34 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			"epg_id":      ch.EPGID,
 		})
 	}
+	forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if forwardedHost == "" {
+		forwardedHost = strings.TrimSpace(r.Host)
+	}
+	forwardedHost = strings.TrimSpace(strings.Split(forwardedHost, ",")[0])
+	serverHost := forwardedHost
+	if h, _, err := net.SplitHostPort(forwardedHost); err == nil && strings.TrimSpace(h) != "" {
+		serverHost = strings.TrimSpace(h)
+	}
+	if serverHost == "" {
+		serverHost = strings.TrimSpace(s.cfg.PublicDomain)
+	}
+	if serverHost == "" {
+		serverHost = "localhost"
+	}
+	serverProtocol := "http"
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") || r.TLS != nil {
+		serverProtocol = "https"
+	}
+	serverPort := "80"
+	httpsPort := "443"
+	if _, port, err := net.SplitHostPort(forwardedHost); err == nil && strings.TrimSpace(port) != "" {
+		if serverProtocol == "https" {
+			httpsPort = strings.TrimSpace(port)
+		} else {
+			serverPort = strings.TrimSpace(port)
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_info": map[string]any{
@@ -282,10 +310,10 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			"max_connections": strconv.Itoa(line.MaxConnections),
 		},
 		"server_info": map[string]any{
-			"url":             "kalyx.local",
-			"port":            "80",
-			"https_port":      "443",
-			"server_protocol": "http",
+			"url":             serverHost,
+			"port":            serverPort,
+			"https_port":      httpsPort,
+			"server_protocol": serverProtocol,
 			"time_now":        time.Now().Format(time.RFC3339),
 		},
 		"assigned_bouquets":  bouquetIDs,
