@@ -470,29 +470,6 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	baseResp := map[string]any{
 		"user_info":   userInfo,
 		"server_info": serverInfo,
-		// Legacy Xtream clients may expect numeric availability flags.
-		"available_channels": func() int {
-			if len(buildCategories("live", "radio")) > 0 {
-				return 1
-			}
-			return 0
-		}(),
-		"available_movies": func() int {
-			if len(buildCategories("vod")) > 0 {
-				return 1
-			}
-			return 0
-		}(),
-		"available_series": func() int {
-			if len(buildCategories("series")) > 0 {
-				return 1
-			}
-			return 0
-		}(),
-		"available_channels_data": availableChannels,
-		"live_categories":         buildCategories("live", "radio"),
-		"vod_categories":          buildCategories("vod"),
-		"series_categories":       buildCategories("series"),
 	}
 	writeJSON(w, http.StatusOK, baseResp)
 }
