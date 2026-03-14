@@ -1604,7 +1604,7 @@ func (m *streamManager) startRequestFromProc(proc *streamProc, readyAt time.Time
 		ffmpegProfileID:   strings.TrimSpace(proc.ffmpegProfileID),
 		auto:              proc.auto,
 		readyAt:           readyAt,
-		dnsFallback:       proc.dnsFallback,
+		dnsFallback:       false,
 		sourceOptions:     cloneDesiredSources(proc.sourceOptions),
 		sourceIndex:       proc.sourceIndex,
 		currentSourceID:   proc.currentSourceID,
@@ -1665,9 +1665,6 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 	if existing, ok := m.pendingStarts[req.streamID]; ok {
 		if existing.readyAt.Before(req.readyAt) {
 			req.readyAt = existing.readyAt
-		}
-		if existing.dnsFallback {
-			req.dnsFallback = true
 		}
 		if len(req.sourceOptions) == 0 {
 			req.sourceOptions = cloneDesiredSources(existing.sourceOptions)
