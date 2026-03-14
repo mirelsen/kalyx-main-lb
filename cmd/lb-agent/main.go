@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -687,6 +688,7 @@ type streamProc struct {
 	customHeaders   map[string]string
 	ffmpegProfileID string
 	suppressRestart bool
+	dnsFallback     bool
 }
 
 type startRequest struct {
@@ -699,6 +701,7 @@ type startRequest struct {
 	auto            bool
 	readyAt         time.Time
 	hostKey         string
+	dnsFallback     bool
 }
 
 func newStreamManager(cfg config.Config) *streamManager {
@@ -832,7 +835,7 @@ func (m *streamManager) SetFFmpegConfig(cfg desiredFFmpegConfig) {
 	}
 }
 
-func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string, ffmpegProfileID string) (*streamProc, error) {
+func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string, ffmpegProfileID string, dnsFallback bool) (*streamProc, error) {
 	source := strings.TrimSpace(sourceOverride)
 	if source == "" {
 		source = renderSource(m.cfg.StreamSourceTpl, streamID)
@@ -840,7 +843,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	if strings.TrimSpace(source) == "" {
 		return nil, fmt.Errorf("missing STREAM_SOURCE_TEMPLATE for stream_id=%s", streamID)
 	}
-	ffmpegSource, hostHeader, err := prepareFFmpegSource(source)
+	ffmpegSource, hostHeader, err := prepareFFmpegSource(source, dnsFallback)
 	if err != nil {
 		return nil, err
 	}
@@ -924,6 +927,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 			} else {
 				log.Printf("stream process exited stream_id=%s err=%v", localStreamID, err)
 			}
+			dnsResolveErr := strings.Contains(strings.ToLower(tail), "failed to resolve hostname")
 			m.mu.Lock()
 			if current, ok := m.streams[localStreamID]; ok && current != nil && current.cmd == localCmd {
 				shouldSchedule := current.auto && !current.suppressRestart
@@ -932,7 +936,11 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 					blockUntil := time.Now().Add(4 * time.Second)
 					m.restartBlockedUntil[localStreamID] = blockUntil
 					if shouldSchedule {
-						m.enqueueStartLocked(m.startRequestFromProc(current, blockUntil))
+						req := m.startRequestFromProc(current, blockUntil)
+						if dnsResolveErr {
+							req.dnsFallback = true
+						}
+						m.enqueueStartLocked(req)
 					}
 				}
 			}
@@ -967,6 +975,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		httpReferrer:    strings.TrimSpace(httpReferrer),
 		customHeaders:   customHeaders,
 		ffmpegProfileID: strings.TrimSpace(ffmpegProfileID),
+		dnsFallback:     dnsFallback,
 	}, nil
 }
 
@@ -1243,6 +1252,7 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 		strings.TrimSpace(req.httpReferrer),
 		req.customHeaders,
 		strings.TrimSpace(req.ffmpegProfileID),
+		req.dnsFallback,
 	)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1293,6 +1303,7 @@ func (m *streamManager) startRequestFromProc(proc *streamProc, readyAt time.Time
 		ffmpegProfileID: strings.TrimSpace(proc.ffmpegProfileID),
 		auto:            proc.auto,
 		readyAt:         readyAt,
+		dnsFallback:     proc.dnsFallback,
 	}
 	req.hostKey = sourceHostKey(req.source)
 	return req
@@ -1337,6 +1348,9 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 		if existing.readyAt.Before(req.readyAt) {
 			req.readyAt = existing.readyAt
 		}
+		if existing.dnsFallback {
+			req.dnsFallback = true
+		}
 	}
 	m.pendingStarts[req.streamID] = req
 	select {
@@ -1349,15 +1363,84 @@ func renderSource(tpl, streamID string) string {
 	return strings.TrimSpace(strings.ReplaceAll(tpl, "{stream_id}", streamID))
 }
 
-func prepareFFmpegSource(raw string) (string, string, error) {
+func prepareFFmpegSource(raw string, forceResolveIP bool) (string, string, error) {
 	src := strings.TrimSpace(raw)
 	if src == "" {
 		return "", "", fmt.Errorf("empty source")
 	}
-	// Keep original source hostname for all streams. Some providers (e.g. Cloudflare-protected)
-	// reject direct IP access and require DNS-based host routing.
-	_, _ = neturl.Parse(src)
-	return src, "", nil
+	if !forceResolveIP {
+		// Default mode: keep original source hostname for providers that require DNS-based routing.
+		return src, "", nil
+	}
+	u, err := neturl.Parse(src)
+	if err != nil || strings.TrimSpace(u.Host) == "" {
+		return src, "", nil
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" || net.ParseIP(host) != nil {
+		return src, "", nil
+	}
+	ip, err := resolveHostIPv4(host)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve source host %s: %w", host, err)
+	}
+	originalHost := strings.TrimSpace(u.Host)
+	port := strings.TrimSpace(u.Port())
+	if port != "" {
+		u.Host = net.JoinHostPort(ip, port)
+	} else {
+		u.Host = ip
+	}
+	switch strings.ToLower(strings.TrimSpace(u.Scheme)) {
+	case "http", "https":
+		return u.String(), originalHost, nil
+	default:
+		return u.String(), "", nil
+	}
+}
+
+func resolveHostIPv4(host string) (string, error) {
+	tryLookup := func(resolver *net.Resolver) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		items, err := resolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return "", err
+		}
+		var firstAny string
+		for _, item := range items {
+			txt := strings.TrimSpace(item.IP.String())
+			if txt == "" {
+				continue
+			}
+			if firstAny == "" {
+				firstAny = txt
+			}
+			if v4 := item.IP.To4(); v4 != nil {
+				return v4.String(), nil
+			}
+		}
+		if firstAny != "" {
+			return firstAny, nil
+		}
+		return "", fmt.Errorf("no records")
+	}
+	if ip, err := tryLookup(net.DefaultResolver); err == nil {
+		return ip, nil
+	}
+	for _, dnsAddr := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
+		resolver := &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				dialer := &net.Dialer{Timeout: 1500 * time.Millisecond}
+				return dialer.DialContext(ctx, "udp", dnsAddr)
+			},
+		}
+		if ip, err := tryLookup(resolver); err == nil {
+			return ip, nil
+		}
+	}
+	return "", fmt.Errorf("resolution failed")
 }
 
 func hasRequiredClaims(claims jwt.MapClaims, streamID string) bool {
