@@ -425,6 +425,14 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			serverPort = forwardedPort
 		}
 	}
+	// Keep server_info coherent for strict Xtream parsers.
+	// Some clients reject combinations like server_protocol=https with port=80.
+	if serverProtocol == "https" {
+		if strings.TrimSpace(httpsPort) == "" {
+			httpsPort = "443"
+		}
+		serverPort = httpsPort
+	}
 	userInfo := xtreamUserInfo{
 		Username:       line.Username,
 		Password:       password,
