@@ -141,6 +141,8 @@ func (s *Server) routes() {
 	// Opaque playlist endpoint.
 	s.mux.HandleFunc("/p/", s.handleOpaquePlaylist)
 	s.mux.HandleFunc("/live/", s.handleLiveRedirect)
+	s.mux.HandleFunc("/movie/", s.handleMovieRedirect)
+	s.mux.HandleFunc("/series/", s.handleSeriesRedirect)
 	s.mux.HandleFunc("/api/internal/nodes/heartbeat", s.handleInternalNodeHeartbeat)
 	s.mux.HandleFunc("/api/internal/lines/activity", s.handleInternalLineActivity)
 	s.mux.HandleFunc("/api/internal/ip-pool/rotate", s.handleInternalIPPoolRotate)
@@ -956,6 +958,51 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, redirectURL, http.StatusFound)
+}
+
+func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
+	s.handleXtreamMediaRedirectByPath(w, r, "movie", "playback:xtream-movie-path")
+}
+
+func (s *Server) handleSeriesRedirect(w http.ResponseWriter, r *http.Request) {
+	s.handleXtreamMediaRedirectByPath(w, r, "series", "playback:xtream-series-path")
+}
+
+func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.Request, prefix string, auditSource string) {
+	username, password, streamID := extractXtreamCredentialsAndStreamIDFromPath(r.URL.Path, prefix)
+	if username == "" || password == "" || streamID == "" {
+		http.Error(w, "missing media credentials", http.StatusUnauthorized)
+		return
+	}
+	ip := clientIP(r)
+	geo := s.lookupGeoIPInfo(ip)
+	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, geo.Country, geo.City, geo.ISP, auditSource, r.UserAgent(), geo.ASN)
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	targets, err := s.repo.ListActiveDeliveryTargets(r.Context())
+	if err != nil || len(targets) == 0 {
+		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	playURL, err := s.buildPlaybackURL(r.Context(), line, streamID, targets)
+	if err != nil {
+		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+		"line_id":      line.ID,
+		"stream_id":    streamID,
+		"redirect_url": playURL,
+		"source":       auditSource,
+		"country":      geo.Country,
+		"city":         geo.City,
+		"isp":          geo.ISP,
+		"asn":          geo.ASN,
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, playURL, http.StatusFound)
 }
 
 func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (string, error) {
@@ -8937,11 +8984,15 @@ func extractJWTAndStreamIDFromLivePath(path string) (string, string) {
 }
 
 func extractXtreamCredentialsAndStreamIDFromLivePath(path string) (string, string, string) {
+	return extractXtreamCredentialsAndStreamIDFromPath(path, "live")
+}
+
+func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (string, string, string) {
 	trimmed := strings.TrimSpace(path)
 	trimmed = strings.TrimPrefix(trimmed, "/")
 	parts := strings.Split(trimmed, "/")
-	// Expected: live/{username}/{password}/{stream_id}.{ext}
-	if len(parts) >= 4 && parts[0] == "live" {
+	// Expected: {prefix}/{username}/{password}/{stream_id}.{ext}
+	if len(parts) >= 4 && parts[0] == prefix {
 		username := strings.TrimSpace(parts[1])
 		password := strings.TrimSpace(parts[2])
 		streamPart := strings.TrimSpace(parts[3])
