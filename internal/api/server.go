@@ -333,6 +333,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"status":          "Active",
 		"message":         "",
 		"exp_date":        expDate,
+		"created_at":      strconv.FormatInt(line.CreatedAt.Unix(), 10),
 		"is_trial":        "0",
 		"active_cons":     "0",
 		"max_connections": strconv.Itoa(line.MaxConnections),
@@ -349,7 +350,8 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"rtmp_port":       serverPort,
 		"timezone":        "UTC",
 		"timestamp_now":   time.Now().Unix(),
-		"time_now":        time.Now().Format(time.RFC3339),
+		// Xtream clients often expect classic datetime format, not RFC3339.
+		"time_now": time.Now().Format("2006-01-02 15:04:05"),
 	}
 	if action != "" {
 		bouquetSet := map[int64]bool{}
