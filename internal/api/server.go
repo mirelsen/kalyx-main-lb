@@ -418,6 +418,25 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			return ct
 		}
 	}
+	normalizeStreamType := func(raw string) string {
+		ct := strings.ToLower(strings.TrimSpace(raw))
+		switch ct {
+		case "movie", "movies", "vod":
+			return "vod"
+		case "series", "serial", "serials":
+			return "series"
+		case "radio":
+			return "radio"
+		case "live", "tv":
+			return "live"
+		default:
+			return ct
+		}
+	}
+	bouquetTypeByID := map[int64]string{}
+	for _, b := range allBouquets {
+		bouquetTypeByID[b.ID] = normalizeBouquetType(b.ContentType)
+	}
 	buildCategories := func(contentTypes ...string) []map[string]any {
 		allowed := map[string]bool{}
 		for _, ct := range contentTypes {
@@ -530,20 +549,10 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	if action != "" {
 		switch action {
 		case "get_live_categories":
-			liveCategoryIDs := map[int64]bool{}
-			for _, ch := range streams {
-				st := strings.ToLower(strings.TrimSpace(ch.Type))
-				if st == "live" || st == "radio" {
-					liveCategoryIDs[ch.BouquetID] = true
-				}
-			}
 			raw := make([]map[string]any, 0)
 			for _, b := range allBouquets {
 				ct := normalizeBouquetType(b.ContentType)
 				if ct != "live" && ct != "radio" {
-					continue
-				}
-				if !liveCategoryIDs[b.ID] {
 					continue
 				}
 				raw = append(raw, map[string]any{
@@ -611,7 +620,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			out := make([]xtreamLiveStream, 0, len(streams))
 			for idx, ch := range streams {
-				chType := strings.ToLower(strings.TrimSpace(ch.Type))
+				chType := normalizeStreamType(ch.Type)
 				if chType != "live" && chType != "radio" && chType != "tv" {
 					continue
 				}
@@ -631,6 +640,9 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				}
 				epgVal := strings.TrimSpace(ch.EPGID)
 				streamType := "live"
+				if chType == "radio" || bouquetTypeByID[ch.BouquetID] == "radio" {
+					streamType = "radio"
+				}
 				out = append(out, xtreamLiveStream{
 					Num:          idx + 1,
 					Name:         ch.Name,
@@ -658,19 +670,27 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			out := make([]xtreamVodStream, 0)
 			now := strconv.FormatInt(time.Now().Unix(), 10)
-			for i, c := range raw {
-				cid := fmt.Sprintf("%v", c["category_id"])
+			num := 0
+			for _, ch := range streams {
+				ctype := normalizeStreamType(ch.Type)
+				btype := bouquetTypeByID[ch.BouquetID]
+				if ctype != "vod" && btype != "vod" {
+					continue
+				}
+				cid := strconv.FormatInt(ch.BouquetID, 10)
+				if strings.TrimSpace(cid) == "" || cid == "0" {
+					continue
+				}
 				if categoryFilter != "" && categoryFilter != cid {
 					continue
 				}
-				name := fmt.Sprintf("TEMP VOD - %v", c["category_name"])
-				streamID, _ := strconv.ParseInt(cid, 10, 64)
+				num++
 				out = append(out, xtreamVodStream{
-					Num:                i + 1,
-					Name:               name,
+					Num:                num,
+					Name:               ch.Name,
 					StreamType:         "movie",
-					StreamID:           9000000 + streamID,
-					StreamIcon:         "",
+					StreamID:           ch.ID,
+					StreamIcon:         ch.LogoURL,
 					Rating:             "0",
 					Rating5Based:       0,
 					Added:              now,
@@ -679,6 +699,30 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					CustomSID:          "",
 					DirectSource:       "",
 				})
+			}
+			if len(out) == 0 {
+				for i, c := range raw {
+					cid := fmt.Sprintf("%v", c["category_id"])
+					if categoryFilter != "" && categoryFilter != cid {
+						continue
+					}
+					name := fmt.Sprintf("TEMP VOD - %v", c["category_name"])
+					streamID, _ := strconv.ParseInt(cid, 10, 64)
+					out = append(out, xtreamVodStream{
+						Num:                i + 1,
+						Name:               name,
+						StreamType:         "movie",
+						StreamID:           9000000 + streamID,
+						StreamIcon:         "",
+						Rating:             "0",
+						Rating5Based:       0,
+						Added:              now,
+						CategoryID:         cid,
+						ContainerExtension: "mp4",
+						CustomSID:          "",
+						DirectSource:       "",
+					})
+				}
 			}
 			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
@@ -691,18 +735,26 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			out := make([]xtreamSeriesItem, 0)
 			now := strconv.FormatInt(time.Now().Unix(), 10)
-			for i, c := range raw {
-				cid := fmt.Sprintf("%v", c["category_id"])
+			num := 0
+			for _, ch := range streams {
+				ctype := normalizeStreamType(ch.Type)
+				btype := bouquetTypeByID[ch.BouquetID]
+				if ctype != "series" && btype != "series" {
+					continue
+				}
+				cid := strconv.FormatInt(ch.BouquetID, 10)
+				if strings.TrimSpace(cid) == "" || cid == "0" {
+					continue
+				}
 				if categoryFilter != "" && categoryFilter != cid {
 					continue
 				}
-				name := fmt.Sprintf("TEMP SERIES - %v", c["category_name"])
-				seriesID, _ := strconv.ParseInt(cid, 10, 64)
+				num++
 				out = append(out, xtreamSeriesItem{
-					Num:         i + 1,
-					Name:        name,
-					SeriesID:    9100000 + seriesID,
-					Cover:       "",
+					Num:         num,
+					Name:        ch.Name,
+					SeriesID:    ch.ID,
+					Cover:       ch.LogoURL,
 					CategoryID:  cid,
 					Plot:        "",
 					Cast:        "",
@@ -714,6 +766,31 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					Rating5:     "0",
 				})
 			}
+			if len(out) == 0 {
+				for i, c := range raw {
+					cid := fmt.Sprintf("%v", c["category_id"])
+					if categoryFilter != "" && categoryFilter != cid {
+						continue
+					}
+					name := fmt.Sprintf("TEMP SERIES - %v", c["category_name"])
+					seriesID, _ := strconv.ParseInt(cid, 10, 64)
+					out = append(out, xtreamSeriesItem{
+						Num:         i + 1,
+						Name:        name,
+						SeriesID:    9100000 + seriesID,
+						Cover:       "",
+						CategoryID:  cid,
+						Plot:        "",
+						Cast:        "",
+						Director:    "",
+						Genre:       "",
+						ReleaseDate: "",
+						LastMod:     now,
+						Rating:      "0",
+						Rating5:     "0",
+					})
+				}
+			}
 			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
 			return
@@ -721,6 +798,12 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			vodIDRaw := strings.TrimSpace(r.URL.Query().Get("vod_id"))
 			vodID, _ := strconv.ParseInt(vodIDRaw, 10, 64)
 			vodCategoryID := ""
+			for _, ch := range streams {
+				if ch.ID == vodID {
+					vodCategoryID = strconv.FormatInt(ch.BouquetID, 10)
+					break
+				}
+			}
 			if vodID >= 9000000 {
 				derived := vodID - 9000000
 				if derived > 0 {
@@ -755,6 +838,12 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			seriesIDRaw := strings.TrimSpace(r.URL.Query().Get("series_id"))
 			seriesID, _ := strconv.ParseInt(seriesIDRaw, 10, 64)
 			seriesCategoryID := ""
+			for _, ch := range streams {
+				if ch.ID == seriesID {
+					seriesCategoryID = strconv.FormatInt(ch.BouquetID, 10)
+					break
+				}
+			}
 			if seriesID >= 9100000 {
 				derived := seriesID - 9100000
 				if derived > 0 {
