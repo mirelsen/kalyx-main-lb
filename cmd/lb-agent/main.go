@@ -700,6 +700,7 @@ type runtimeSnapshot struct {
 }
 
 type streamProc struct {
+	startedAt         time.Time
 	lastSeen          time.Time
 	cancel            context.CancelFunc
 	cmd               *exec.Cmd
@@ -1066,6 +1067,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 
 	_ = claims
 	return &streamProc{
+		startedAt:       time.Now(),
 		lastSeen:        time.Now(),
 		cancel:          cancel,
 		cmd:             cmd,
@@ -1276,6 +1278,7 @@ func (m *streamManager) runStartScheduler() {
 func (m *streamManager) runWatchdog() {
 	checkEvery := 10 * time.Second
 	staleAfter := 20 * time.Second
+	startupGrace := 45 * time.Second
 	ticker := time.NewTicker(checkEvery)
 	defer ticker.Stop()
 	for range ticker.C {
@@ -1287,12 +1290,29 @@ func (m *streamManager) runWatchdog() {
 				continue
 			}
 			latestOutput, hasPlaylist, hasSegments := streamOutputState(proc.outDir)
-			if !hasPlaylist || !hasSegments {
-				m.handleFailureLocked(streamID, proc, now, "watchdog: missing playlist or segments", false)
-				continue
+			age := now.Sub(proc.startedAt)
+			if proc.startedAt.IsZero() {
+				age = startupGrace
 			}
 			if !latestOutput.IsZero() {
 				proc.lastOutputAt = latestOutput
+			}
+			// Grace period: avoid false restarts while ffmpeg warms up.
+			if age < startupGrace {
+				if !latestOutput.IsZero() {
+					proc.lastOKAt = latestOutput
+					proc.runtimeStatus = "running"
+					proc.lastError = ""
+				}
+				continue
+			}
+			if !hasPlaylist && !hasSegments && latestOutput.IsZero() {
+				m.handleFailureLocked(streamID, proc, now, "watchdog: no output files", false)
+				continue
+			}
+			if latestOutput.IsZero() {
+				m.handleFailureLocked(streamID, proc, now, "watchdog: output timestamp missing", false)
+				continue
 			}
 			if now.Sub(latestOutput) > staleAfter {
 				m.handleFailureLocked(streamID, proc, now, "watchdog: stale output", false)
@@ -1459,6 +1479,7 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 	}
 	delete(m.restartBlockedUntil, req.streamID)
 	started.auto = req.auto
+	started.startedAt = time.Now()
 	started.lastSeen = time.Now()
 	started.sourceOptions = cloneDesiredSources(req.sourceOptions)
 	started.sourceIndex = req.sourceIndex
