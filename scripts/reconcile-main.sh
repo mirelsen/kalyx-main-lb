@@ -435,8 +435,8 @@ server {
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
-    location ~ ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ {
-        rewrite ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break;
+    location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ {
+        rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -534,8 +534,8 @@ server {
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
-    location ~ ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ {
-        rewrite ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break;
+    location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ {
+        rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -726,8 +726,8 @@ server {
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
-    location ~ ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ {
-        rewrite ^/([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break;
+    location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ {
+        rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
