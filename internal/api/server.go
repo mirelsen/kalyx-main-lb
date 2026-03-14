@@ -515,20 +515,15 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			serverPort = forwardedPort
 		}
 	}
+	// Keep classic Xtream server_info semantics for maximum client compatibility.
 	xtreamServerProtocol := "http"
-	if strings.EqualFold(strings.TrimSpace(serverProtocol), "https") {
-		xtreamServerProtocol = "https"
-	}
 	if strings.TrimSpace(serverPort) == "" {
 		serverPort = "80"
 	}
 	if strings.TrimSpace(httpsPort) == "" {
 		httpsPort = "443"
 	}
-	effectivePort := serverPort
-	if xtreamServerProtocol == "https" {
-		effectivePort = httpsPort
-	}
+	effectivePort := "80"
 	userInfo := xtreamUserInfo{
 		Username:       line.Username,
 		Password:       password,
@@ -551,7 +546,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		Port:           effectivePort,
 		HTTPSPort:      httpsPort,
 		ServerProtocol: xtreamServerProtocol,
-		RTMPPort:       serverPort,
+		RTMPPort:       "80",
 		Timezone:       "UTC",
 		TimestampNow:   time.Now().Unix(),
 		// Xtream clients often expect classic datetime format, not RFC3339.
