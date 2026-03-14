@@ -286,8 +286,26 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		serverHost = "localhost"
 	}
 	serverProtocol := "http"
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") || r.TLS != nil {
+	forwardedProto := strings.TrimSpace(strings.Split(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), ",")[0])
+	if strings.EqualFold(forwardedProto, "https") || r.TLS != nil {
 		serverProtocol = "https"
+	} else {
+		cfVisitor := strings.TrimSpace(r.Header.Get("CF-Visitor"))
+		if cfVisitor != "" {
+			var cf map[string]any
+			if json.Unmarshal([]byte(cfVisitor), &cf) == nil {
+				if scheme, _ := cf["scheme"].(string); strings.EqualFold(strings.TrimSpace(scheme), "https") {
+					serverProtocol = "https"
+				}
+			}
+		}
+		if serverProtocol != "https" && s.cfg.EnableSSL {
+			publicDomain := strings.TrimSpace(strings.ToLower(s.cfg.PublicDomain))
+			hostLower := strings.TrimSpace(strings.ToLower(serverHost))
+			if publicDomain != "" && hostLower == publicDomain {
+				serverProtocol = "https"
+			}
+		}
 	}
 	serverPort := "80"
 	httpsPort := "443"
@@ -298,22 +316,36 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			serverPort = strings.TrimSpace(port)
 		}
 	}
+	if serverProtocol == "https" && httpsPort == "443" {
+		if p := strings.TrimSpace(s.cfg.UIPort); p != "" {
+			httpsPort = p
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_info": map[string]any{
 			"username":        line.Username,
+			"password":        password,
 			"auth":            1,
 			"status":          "Active",
+			"message":         "",
 			"exp_date":        expDate,
 			"is_trial":        "0",
 			"active_cons":     "0",
 			"max_connections": strconv.Itoa(line.MaxConnections),
+			"allowed_output_formats": []string{
+				"ts",
+				"m3u8",
+			},
 		},
 		"server_info": map[string]any{
 			"url":             serverHost,
 			"port":            serverPort,
 			"https_port":      httpsPort,
 			"server_protocol": serverProtocol,
+			"rtmp_port":       serverPort,
+			"timezone":        "UTC",
+			"timestamp_now":   time.Now().Unix(),
 			"time_now":        time.Now().Format(time.RFC3339),
 		},
 		"assigned_bouquets":  bouquetIDs,
