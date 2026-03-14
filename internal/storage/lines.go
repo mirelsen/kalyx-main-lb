@@ -819,16 +819,17 @@ WHERE id = $1
 }
 
 type PlayableStream struct {
-	ID      int64  `json:"id"`
-	Name    string `json:"name"`
-	LogoURL string `json:"logo_url"`
-	EPGID   string `json:"epg_id"`
-	Type    string `json:"stream_type"`
+	ID        int64  `json:"id"`
+	BouquetID int64  `json:"bouquet_id"`
+	Name      string `json:"name"`
+	LogoURL   string `json:"logo_url"`
+	EPGID     string `json:"epg_id"`
+	Type      string `json:"stream_type"`
 }
 
 func (r *Repository) ListLinePlayableStreams(ctx context.Context, lineID int64) ([]PlayableStream, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT DISTINCT s.id, s.name, s.logo_url, s.epg_id, s.stream_type
+SELECT DISTINCT s.id, s.bouquet_id, s.name, s.logo_url, s.epg_id, s.stream_type
 FROM line_bouquets lb
 JOIN bouquets b ON b.id = lb.bouquet_id
 JOIN streams s ON s.bouquet_id = b.id
@@ -844,7 +845,7 @@ ORDER BY s.id ASC
 	out := []PlayableStream{}
 	for rows.Next() {
 		var item PlayableStream
-		if err := rows.Scan(&item.ID, &item.Name, &item.LogoURL, &item.EPGID, &item.Type); err != nil {
+		if err := rows.Scan(&item.ID, &item.BouquetID, &item.Name, &item.LogoURL, &item.EPGID, &item.Type); err != nil {
 			return nil, err
 		}
 		out = append(out, item)

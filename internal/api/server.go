@@ -260,10 +260,12 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	})
 	streams, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
 	bouquetIDs, _ := s.repo.ListLineBouquetIDs(r.Context(), line.ID)
+	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
 	availableChannels := make([]map[string]any, 0, len(streams))
 	for _, ch := range streams {
 		availableChannels = append(availableChannels, map[string]any{
 			"stream_id":   ch.ID,
+			"category_id": ch.BouquetID,
 			"name":        ch.Name,
 			"stream_type": ch.Type,
 			"stream_icon": ch.LogoURL,
@@ -324,33 +326,108 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			serverPort = forwardedPort
 		}
 	}
+	userInfo := map[string]any{
+		"username":        line.Username,
+		"password":        password,
+		"auth":            1,
+		"status":          "Active",
+		"message":         "",
+		"exp_date":        expDate,
+		"is_trial":        "0",
+		"active_cons":     "0",
+		"max_connections": strconv.Itoa(line.MaxConnections),
+		"allowed_output_formats": []string{
+			"ts",
+			"m3u8",
+		},
+	}
+	serverInfo := map[string]any{
+		"url":             serverHost,
+		"port":            serverPort,
+		"https_port":      httpsPort,
+		"server_protocol": serverProtocol,
+		"rtmp_port":       serverPort,
+		"timezone":        "UTC",
+		"timestamp_now":   time.Now().Unix(),
+		"time_now":        time.Now().Format(time.RFC3339),
+	}
+	if action != "" {
+		bouquetSet := map[int64]bool{}
+		for _, id := range bouquetIDs {
+			bouquetSet[id] = true
+		}
+		switch action {
+		case "get_live_categories":
+			bouquets, _ := s.repo.ListBouquets(r.Context(), false, "")
+			out := make([]map[string]any, 0, len(bouquets))
+			for _, b := range bouquets {
+				if !bouquetSet[b.ID] {
+					continue
+				}
+				ct := strings.ToLower(strings.TrimSpace(b.ContentType))
+				if ct != "live" && ct != "radio" {
+					continue
+				}
+				out = append(out, map[string]any{
+					"category_id":   strconv.FormatInt(b.ID, 10),
+					"category_name": b.Name,
+					"parent_id":     0,
+				})
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		case "get_vod_categories", "get_series_categories":
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		case "get_live_streams":
+			var categoryFilter int64
+			if raw := strings.TrimSpace(r.URL.Query().Get("category_id")); raw != "" {
+				categoryFilter, _ = strconv.ParseInt(raw, 10, 64)
+			}
+			targets, _ := s.repo.ListActiveDeliveryTargets(r.Context())
+			out := make([]map[string]any, 0, len(streams))
+			for idx, ch := range streams {
+				if categoryFilter > 0 && ch.BouquetID != categoryFilter {
+					continue
+				}
+				streamURL := ""
+				if len(targets) > 0 {
+					if u, err := s.buildPlaybackURL(r.Context(), line, strconv.FormatInt(ch.ID, 10), targets); err == nil {
+						streamURL = u
+					}
+				}
+				out = append(out, map[string]any{
+					"num":                 idx + 1,
+					"name":                ch.Name,
+					"stream_type":         "live",
+					"stream_id":           ch.ID,
+					"stream_icon":         ch.LogoURL,
+					"epg_channel_id":      ch.EPGID,
+					"added":               strconv.FormatInt(time.Now().Unix(), 10),
+					"is_adult":            "0",
+					"category_id":         strconv.FormatInt(ch.BouquetID, 10),
+					"custom_sid":          "",
+					"tv_archive":          0,
+					"direct_source":       streamURL,
+					"tv_archive_duration": 0,
+				})
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		case "get_vod_streams", "get_series":
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		case "get_short_epg", "get_simple_data_table":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"epg_listings": []any{},
+			})
+			return
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_info": map[string]any{
-			"username":        line.Username,
-			"password":        password,
-			"auth":            1,
-			"status":          "Active",
-			"message":         "",
-			"exp_date":        expDate,
-			"is_trial":        "0",
-			"active_cons":     "0",
-			"max_connections": strconv.Itoa(line.MaxConnections),
-			"allowed_output_formats": []string{
-				"ts",
-				"m3u8",
-			},
-		},
-		"server_info": map[string]any{
-			"url":             serverHost,
-			"port":            serverPort,
-			"https_port":      httpsPort,
-			"server_protocol": serverProtocol,
-			"rtmp_port":       serverPort,
-			"timezone":        "UTC",
-			"timestamp_now":   time.Now().Unix(),
-			"time_now":        time.Now().Format(time.RFC3339),
-		},
+		"user_info":          userInfo,
+		"server_info":        serverInfo,
 		"assigned_bouquets":  bouquetIDs,
 		"available_channels": availableChannels,
 	})
