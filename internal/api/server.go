@@ -427,7 +427,28 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	if action != "" {
 		switch action {
 		case "get_live_categories":
-			raw := buildCategories("live", "radio")
+			liveCategoryIDs := map[int64]bool{}
+			for _, ch := range streams {
+				st := strings.ToLower(strings.TrimSpace(ch.Type))
+				if st == "live" || st == "radio" {
+					liveCategoryIDs[ch.BouquetID] = true
+				}
+			}
+			raw := make([]map[string]any, 0)
+			for _, b := range allBouquets {
+				ct := normalizeBouquetType(b.ContentType)
+				if ct != "live" && ct != "radio" {
+					continue
+				}
+				if !liveCategoryIDs[b.ID] {
+					continue
+				}
+				raw = append(raw, map[string]any{
+					"category_id":   strconv.FormatInt(b.ID, 10),
+					"category_name": b.Name,
+					"parent_id":     0,
+				})
+			}
 			out := make([]xtreamCategory, 0, len(raw))
 			for _, c := range raw {
 				out = append(out, xtreamCategory{
