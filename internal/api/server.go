@@ -261,6 +261,9 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	streams, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
 	bouquetIDs, _ := s.repo.ListLineBouquetIDs(r.Context(), line.ID)
 	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
+	if action != "" {
+		log.Printf("xtream player_api action=%s user=%s ua=%s", action, line.Username, strings.TrimSpace(r.UserAgent()))
+	}
 	availableChannels := make([]map[string]any, 0, len(streams))
 	for _, ch := range streams {
 		availableChannels = append(availableChannels, map[string]any{
@@ -371,7 +374,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				out = append(out, map[string]any{
-					"category_id":   strconv.FormatInt(b.ID, 10),
+					"category_id":   b.ID,
 					"category_name": b.Name,
 					"parent_id":     0,
 				})
@@ -407,7 +410,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					"epg_channel_id":      ch.EPGID,
 					"added":               strconv.FormatInt(time.Now().Unix(), 10),
 					"is_adult":            "0",
-					"category_id":         strconv.FormatInt(ch.BouquetID, 10),
+					"category_id":         ch.BouquetID,
 					"custom_sid":          "",
 					"tv_archive":          0,
 					"direct_source":       streamURL,
