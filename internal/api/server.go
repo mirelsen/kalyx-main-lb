@@ -259,6 +259,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"last_stream": line.LastChannel,
 	})
 	streams, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
+	bouquetIDs, _ := s.repo.ListLineBouquetIDs(r.Context(), line.ID)
 	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
 	availableChannels := make([]map[string]any, 0, len(streams))
 	for _, ch := range streams {
@@ -358,31 +359,48 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"time_now": time.Now().Format("2006-01-02 15:04:05"),
 	}
 	if action != "" {
-		buildCategories := func(contentTypes ...string) []map[string]any {
-			out := make([]map[string]any, 0)
+		bouquetSet := map[int64]bool{}
+		for _, id := range bouquetIDs {
+			bouquetSet[id] = true
+		}
+		allBouquets, _ := s.repo.ListBouquets(r.Context(), false, "")
+		buildCategories := func(includeUntyped bool, contentTypes ...string) []map[string]any {
+			allowed := map[string]bool{}
 			for _, ct := range contentTypes {
-				bouquets, _ := s.repo.ListBouquets(r.Context(), false, ct)
-				for _, b := range bouquets {
-					out = append(out, map[string]any{
-						"category_id":   strconv.FormatInt(b.ID, 10),
-						"category_name": b.Name,
-						"parent_id":     0,
-					})
+				allowed[strings.ToLower(strings.TrimSpace(ct))] = true
+			}
+			out := make([]map[string]any, 0)
+			for _, b := range allBouquets {
+				if !bouquetSet[b.ID] {
+					continue
 				}
+				ct := strings.ToLower(strings.TrimSpace(b.ContentType))
+				if ct == "" {
+					if !includeUntyped {
+						continue
+					}
+				} else if !allowed[ct] {
+					continue
+				}
+				out = append(out, map[string]any{
+					"category_id":   strconv.FormatInt(b.ID, 10),
+					"category_name": b.Name,
+					"parent_id":     0,
+				})
 			}
 			return out
 		}
 		switch action {
 		case "get_live_categories":
-			out := buildCategories("live", "radio")
+			out := buildCategories(true, "live", "radio")
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_vod_categories":
-			out := buildCategories("vod")
+			out := buildCategories(true, "vod")
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_series_categories":
-			out := buildCategories("series")
+			out := buildCategories(true, "series")
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_live_streams":
