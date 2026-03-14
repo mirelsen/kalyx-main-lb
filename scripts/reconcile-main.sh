@@ -436,6 +436,24 @@ server {
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
+    location /movie/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /series/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
 }
 
 server {
@@ -503,6 +521,24 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /live/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /movie/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /series/ {
         auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
@@ -671,6 +707,24 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /live/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /movie/ {
+        auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /series/ {
         auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
