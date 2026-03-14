@@ -309,6 +309,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	serverPort := "80"
 	httpsPort := "443"
+	forwardedPort := strings.TrimSpace(strings.Split(strings.TrimSpace(r.Header.Get("X-Forwarded-Port")), ",")[0])
 	if _, port, err := net.SplitHostPort(forwardedHost); err == nil && strings.TrimSpace(port) != "" {
 		if serverProtocol == "https" {
 			httpsPort = strings.TrimSpace(port)
@@ -316,9 +317,11 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			serverPort = strings.TrimSpace(port)
 		}
 	}
-	if serverProtocol == "https" && httpsPort == "443" {
-		if p := strings.TrimSpace(s.cfg.UIPort); p != "" {
-			httpsPort = p
+	if forwardedPort != "" {
+		if serverProtocol == "https" {
+			httpsPort = forwardedPort
+		} else {
+			serverPort = forwardedPort
 		}
 	}
 
