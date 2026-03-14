@@ -8271,7 +8271,31 @@ func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		next.ServeHTTP(w, r)
-		log.Printf("method=%s path=%s duration_ms=%d", r.Method, r.URL.Path, time.Since(start).Milliseconds())
+		duration := time.Since(start).Milliseconds()
+		if r.URL.Path == "/player_api.php" {
+			q := r.URL.Query()
+			safe := neturl.Values{}
+			for key, vals := range q {
+				if strings.EqualFold(key, "password") {
+					safe.Set(key, "***")
+					continue
+				}
+				for _, v := range vals {
+					safe.Add(key, v)
+				}
+			}
+			log.Printf(
+				"method=%s path=%s action=%s query=%s ua=%q duration_ms=%d",
+				r.Method,
+				r.URL.Path,
+				strings.TrimSpace(q.Get("action")),
+				safe.Encode(),
+				strings.TrimSpace(r.UserAgent()),
+				duration,
+			)
+			return
+		}
+		log.Printf("method=%s path=%s duration_ms=%d", r.Method, r.URL.Path, duration)
 	})
 }
 
