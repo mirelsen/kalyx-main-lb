@@ -186,12 +186,39 @@ export default function NodesPage() {
     try {
       setBusyServerID(serverID);
       appendActionLog(`Start update for ${serverID}`);
-      const resp = await apiPost<{ message: string; mode?: string; command?: string; executed_command?: string; output?: string }>(
+      const resp = await apiPost<{ job_id?: string; status?: string; message?: string; mode?: string; command?: string; executed_command?: string; output?: string }>(
         "/api/admin/servers/ffmpeg/update",
         {
           server_id: serverID
         }
       );
+      if (resp.job_id) {
+        appendActionLog(`Update job started: ${resp.job_id}`);
+        let mirrored = 0;
+        while (true) {
+          const job = await apiGet<{
+            id: string;
+            status: string;
+            logs: string[];
+            error?: string;
+          }>(`/api/admin/servers/ffmpeg/update/${encodeURIComponent(resp.job_id)}`);
+          const lines = Array.isArray(job.logs) ? job.logs : [];
+          if (lines.length > mirrored) {
+            lines.slice(mirrored).forEach((line) => appendActionLog(line));
+            mirrored = lines.length;
+          }
+          if (job.status === "success") {
+            appendActionLog(`LB update finished successfully (${resp.job_id})`);
+            break;
+          }
+          if (job.status === "failed") {
+            appendActionLog(`ERROR: ${job.error || "Update failed"}`);
+            break;
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        }
+        return;
+      }
       if (resp.message) {
         appendActionLog(resp.message);
       }

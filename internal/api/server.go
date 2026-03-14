@@ -38,26 +38,28 @@ import (
 )
 
 type Server struct {
-	cfg             config.Config
-	mux             *http.ServeMux
-	repo            *storage.Repository
-	provisionMu     sync.Mutex
-	provisionJobs   map[string]*ProvisionJob
-	provisionSSHKey string
-	networkMu       sync.Mutex
-	networkPrevRx   uint64
-	networkPrevTx   uint64
-	networkPrevAt   time.Time
-	dnsRotateMu     sync.Mutex
-	geoIPUpdateMu   sync.Mutex
-	geoIPReadersMu  sync.RWMutex
-	geoIPReaders    map[string]*geoip2.Reader
-	geoIPCacheMu    sync.RWMutex
-	geoIPCache      map[string]geoIPLookupInfo
-	playbackAuthz   *edge.PlaybackAuthorizer
-	gatewayRedis    *redis.Client
-	gatewayPolicyMu sync.RWMutex
-	gatewayPolicy   gatewayPolicyCache
+	cfg              config.Config
+	mux              *http.ServeMux
+	repo             *storage.Repository
+	provisionMu      sync.Mutex
+	provisionJobs    map[string]*ProvisionJob
+	ffmpegUpdateMu   sync.Mutex
+	ffmpegUpdateJobs map[string]*ProvisionJob
+	provisionSSHKey  string
+	networkMu        sync.Mutex
+	networkPrevRx    uint64
+	networkPrevTx    uint64
+	networkPrevAt    time.Time
+	dnsRotateMu      sync.Mutex
+	geoIPUpdateMu    sync.Mutex
+	geoIPReadersMu   sync.RWMutex
+	geoIPReaders     map[string]*geoip2.Reader
+	geoIPCacheMu     sync.RWMutex
+	geoIPCache       map[string]geoIPLookupInfo
+	playbackAuthz    *edge.PlaybackAuthorizer
+	gatewayRedis     *redis.Client
+	gatewayPolicyMu  sync.RWMutex
+	gatewayPolicy    gatewayPolicyCache
 }
 
 type gatewayPolicyCache struct {
@@ -104,15 +106,16 @@ const requestUserKey contextKey = "requestUser"
 func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	gatewayRedis := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
 	s := &Server{
-		cfg:             cfg,
-		mux:             http.NewServeMux(),
-		repo:            repo,
-		provisionJobs:   map[string]*ProvisionJob{},
-		provisionSSHKey: "/app/deploy/ssh/main_lb_ed25519",
-		geoIPReaders:    map[string]*geoip2.Reader{},
-		geoIPCache:      map[string]geoIPLookupInfo{},
-		playbackAuthz:   edge.NewPlaybackAuthorizer(cfg.RedisAddr),
-		gatewayRedis:    gatewayRedis,
+		cfg:              cfg,
+		mux:              http.NewServeMux(),
+		repo:             repo,
+		provisionJobs:    map[string]*ProvisionJob{},
+		ffmpegUpdateJobs: map[string]*ProvisionJob{},
+		provisionSSHKey:  "/app/deploy/ssh/main_lb_ed25519",
+		geoIPReaders:     map[string]*geoip2.Reader{},
+		geoIPCache:       map[string]geoIPLookupInfo{},
+		playbackAuthz:    edge.NewPlaybackAuthorizer(cfg.RedisAddr),
+		gatewayRedis:     gatewayRedis,
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
@@ -156,6 +159,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/nodes", s.authMiddleware(http.HandlerFunc(s.handleAdminNodes)))
 	s.mux.Handle("/api/admin/servers", s.authMiddleware(http.HandlerFunc(s.handleAdminServers)))
 	s.mux.Handle("/api/admin/servers/ffmpeg/update", s.authMiddleware(http.HandlerFunc(s.handleAdminServerFFmpegUpdate)))
+	s.mux.Handle("/api/admin/servers/ffmpeg/update/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerFFmpegUpdateByID)))
 	s.mux.Handle("/api/admin/servers/provision-lb", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLB)))
 	s.mux.Handle("/api/admin/servers/provision-lb/", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLBByID)))
 	s.mux.Handle("/api/admin/servers/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerByID)))
@@ -1200,132 +1204,11 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		target = "main"
 	}
 	if strings.HasPrefix(target, "lb:") {
-		lbID, err := parseLBServerID(target)
-		if err != nil {
-			http.Error(w, "invalid lb server id", http.StatusBadRequest)
-			return
-		}
-		node, err := s.repo.GetLBNodeByID(r.Context(), lbID)
-		if err != nil {
-			http.Error(w, "failed to resolve lb node", http.StatusInternalServerError)
-			return
-		}
-		bundleSyncUsed := false
-		bundleSyncErr := s.syncLBSourceBundle(r.Context(), lbID)
-		if bundleSyncErr == nil {
-			bundleSyncUsed = true
-		} else {
-			log.Printf("lb update: source bundle sync skipped for lb:%d: %v", lbID, bundleSyncErr)
-		}
-		mainHeartbeatURL := strings.TrimSpace(s.cfg.MainHeartbeatURL)
-		if shouldReplaceInternalHeartbeatURL(mainHeartbeatURL) {
-			scheme := "http"
-			defaultPort := "80"
-			if s.cfg.EnableSSL {
-				scheme = "https"
-				defaultPort = "443"
-			}
-			host := strings.TrimSpace(s.cfg.PublicDomain)
-			if host != "" {
-				uiPort := strings.TrimSpace(s.cfg.UIPort)
-				if uiPort == "" {
-					uiPort = "8443"
-				}
-				base := scheme + "://" + host
-				if uiPort != defaultPort {
-					base = base + ":" + uiPort
-				}
-				mainHeartbeatURL = base + "/api/internal/nodes/heartbeat"
-			}
-		}
-		repoURL := sanitizeForShellSingleQuoted(s.detectMainRepoOriginURL())
-		mainHeartbeatURL = strings.ReplaceAll(strings.TrimSpace(mainHeartbeatURL), "'", "")
-		internalAPIToken := strings.ReplaceAll(strings.TrimSpace(s.cfg.InternalAPIToken), "'", "")
-		jwtSignKey := strings.ReplaceAll(strings.TrimSpace(s.cfg.JWTSignKey), "'", "")
-		lbNodeName := strings.ReplaceAll(strings.TrimSpace(node.Name), "'", "")
-		lbPublicIP := strings.ReplaceAll(strings.TrimSpace(node.PublicIP), "'", "")
-		lbIDValue := strconv.FormatInt(lbID, 10)
-		tlsDomain, useLetsEncrypt, err := s.selectLBTLSDomain(r.Context(), lbID)
-		if err != nil {
-			http.Error(w, "failed to resolve lb tls domain", http.StatusInternalServerError)
-			return
-		}
-		tlsMode := "selfsigned"
-		if useLetsEncrypt {
-			tlsMode = "letsencrypt"
-		}
-		tlsEmail := "admin@" + tlsDomain
-		tlsDomain = strings.ReplaceAll(strings.TrimSpace(tlsDomain), "'", "")
-		tlsMode = strings.ReplaceAll(strings.TrimSpace(tlsMode), "'", "")
-		tlsEmail = strings.ReplaceAll(strings.TrimSpace(tlsEmail), "'", "")
-		remoteCmd := "bash -lc 'set -e; " +
-			"repo_url='" + repoURL + "'; " +
-			"repo_dir=\"$HOME/kalyx\"; " +
-			"if [ ! -d \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; " +
-			"mkdir -p \"$(dirname \"$repo_dir\")\"; " +
-			"mkdir -p \"$repo_dir\"; " +
-			"if [ -d \"$repo_dir/.git\" ]; then " +
-			"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
-			"git fetch origin main >/dev/null 2>&1 || true; " +
-			"git checkout main >/dev/null 2>&1 || true; " +
-			"git pull --ff-only origin main >/dev/null 2>&1 || true; " +
-			"else " +
-			"echo INFO_NO_GIT_REPO=1; " +
-			"if [ ! -f \"$repo_dir/scripts/reconcile.sh\" ]; then " +
-			"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
-			"git clone --depth 1 --branch main \"$repo_url\" \"$repo_dir\" >/dev/null 2>&1 || true; " +
-			"fi; " +
-			"fi; " +
-			"cd \"$repo_dir\"; " +
-			"if [ ! -f scripts/reconcile.sh ]; then echo ERROR_MISSING_RECONCILE_SCRIPT=1; exit 1; fi; " +
-			"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
-			"tls_domain='" + tlsDomain + "'; tls_mode='" + tlsMode + "'; tls_email='" + tlsEmail + "'; " +
-			"upsert(){ k=\"$1\"; v=\"$2\"; f=.env; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-			"upsert APP_ENV production; " +
-			"upsert MAIN_HEARTBEAT_URL \"" + mainHeartbeatURL + "\"; " +
-			"upsert INTERNAL_API_TOKEN \"" + internalAPIToken + "\"; " +
-			"upsert JWT_SIGN_KEY \"" + jwtSignKey + "\"; " +
-			"upsert LB_ID \"" + lbIDValue + "\"; " +
-			"upsert LB_NODE_NAME \"" + lbNodeName + "\"; " +
-			"upsert LB_PUBLIC_IP \"" + lbPublicIP + "\"; " +
-			"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN \"$tls_domain\"; " +
-			"mkdir -p deploy/letsencrypt deploy/acme; cert_dir=\"deploy/letsencrypt/live/${tls_domain}\"; cert_file=\"${cert_dir}/fullchain.pem\"; key_file=\"${cert_dir}/privkey.pem\"; " +
-			"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
-			"if [ \"$tls_mode\" = \"letsencrypt\" ]; then docker compose -f docker-compose.lb.yml stop nginx >/dev/null 2>&1 || true; docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d \"$tls_domain\" --email \"$tls_email\" --agree-tos --no-eff-email --non-interactive >/dev/null 2>&1 || true; fi; " +
-			"fi; " +
-			"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
-			"if ! command -v openssl >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y openssl >/dev/null 2>&1 || true; fi; " +
-			"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
-			"fi; " +
-			"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
-			"if [ -d .git ]; then echo LB_HEAD=$(git rev-parse --short HEAD); else echo LB_HEAD=source_bundle; fi; " +
-			"echo UPDATE_OK'"
-		out, err := s.runLBSSH(r.Context(), lbID, remoteCmd, 180*time.Second)
-		if err != nil {
-			_ = s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, map[string]any{
-				"last_error": strings.TrimSpace(err.Error()),
-			})
-			http.Error(w, "lb update via ssh failed: "+err.Error(), http.StatusBadGateway)
-			return
-		}
-		_ = s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, map[string]any{
-			"last_error": "",
-		})
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":           "applied",
-			"mode":             "ssh",
-			"message":          "LB updated and reconciled via SSH (git optional, source bundle fallback).",
-			"executed_command": remoteCmd,
-			"output":           out,
-			"source_bundle_sync": map[string]any{
-				"used": bundleSyncUsed,
-				"error": func() string {
-					if bundleSyncErr != nil {
-						return bundleSyncErr.Error()
-					}
-					return ""
-				}(),
-			},
+		job := s.newFFmpegUpdateJob("lb update queued for "+target, "lbupd")
+		go s.runFFmpegUpdateJob(job.ID, target)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"job_id": job.ID,
+			"status": job.Status,
 		})
 		return
 	}
@@ -9279,6 +9162,243 @@ func shouldReplaceInternalHeartbeatURL(raw string) bool {
 		return true
 	}
 	return false
+}
+
+func (s *Server) handleAdminServerFFmpegUpdateByID(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/servers/ffmpeg/update/"), "/")
+	if id == "" {
+		http.Error(w, "missing job id", http.StatusBadRequest)
+		return
+	}
+	job, found := s.getFFmpegUpdateJob(id)
+	if !found {
+		http.Error(w, "job not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
+func (s *Server) newFFmpegUpdateJob(initialLog string, prefix string) *ProvisionJob {
+	id := fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
+	now := time.Now().UTC().Format(time.RFC3339)
+	first := strings.TrimSpace(initialLog)
+	if first == "" {
+		first = "Update job created"
+	}
+	job := &ProvisionJob{
+		ID:        id,
+		Status:    "running",
+		Logs:      []string{first},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	s.ffmpegUpdateMu.Lock()
+	s.ffmpegUpdateJobs[id] = job
+	s.ffmpegUpdateMu.Unlock()
+	return job
+}
+
+func (s *Server) getFFmpegUpdateJob(id string) (ProvisionJob, bool) {
+	s.ffmpegUpdateMu.Lock()
+	defer s.ffmpegUpdateMu.Unlock()
+	j, ok := s.ffmpegUpdateJobs[id]
+	if !ok {
+		return ProvisionJob{}, false
+	}
+	clone := *j
+	clone.Logs = append([]string{}, j.Logs...)
+	return clone, true
+}
+
+func (s *Server) appendFFmpegUpdateLog(jobID string, line string) {
+	s.ffmpegUpdateMu.Lock()
+	defer s.ffmpegUpdateMu.Unlock()
+	j, ok := s.ffmpegUpdateJobs[jobID]
+	if !ok {
+		return
+	}
+	stamp := time.Now().UTC().Format("15:04:05")
+	j.Logs = append(j.Logs, "["+stamp+"] "+line)
+	if len(j.Logs) > 900 {
+		j.Logs = j.Logs[len(j.Logs)-900:]
+	}
+	j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+}
+
+func (s *Server) finalizeFFmpegUpdateJob(jobID string, err error) {
+	s.ffmpegUpdateMu.Lock()
+	defer s.ffmpegUpdateMu.Unlock()
+	j, ok := s.ffmpegUpdateJobs[jobID]
+	if !ok {
+		return
+	}
+	if err != nil {
+		j.Status = "failed"
+		j.Error = err.Error()
+	} else {
+		j.Status = "success"
+	}
+	j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+}
+
+func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("panic: %v", r))
+		}
+	}()
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "main"
+	}
+	s.appendFFmpegUpdateLog(jobID, "Start update for "+target)
+	if !strings.HasPrefix(target, "lb:") {
+		command := "git pull && bash scripts/reconcile.sh"
+		s.appendFFmpegUpdateLog(jobID, "Manual mode for non-LB target")
+		s.appendFFmpegUpdateLog(jobID, "$ "+command)
+		s.finalizeFFmpegUpdateJob(jobID, nil)
+		return
+	}
+	lbID, err := parseLBServerID(target)
+	if err != nil {
+		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("invalid lb server id"))
+		return
+	}
+	node, err := s.repo.GetLBNodeByID(context.Background(), lbID)
+	if err != nil {
+		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("failed to resolve lb node: %w", err))
+		return
+	}
+	bundleSyncUsed := false
+	bundleSyncErr := s.syncLBSourceBundle(context.Background(), lbID)
+	if bundleSyncErr == nil {
+		bundleSyncUsed = true
+		s.appendFFmpegUpdateLog(jobID, "LB source bundle sync completed")
+	} else {
+		s.appendFFmpegUpdateLog(jobID, "LB source bundle sync skipped: "+bundleSyncErr.Error())
+	}
+	mainHeartbeatURL := strings.TrimSpace(s.cfg.MainHeartbeatURL)
+	if shouldReplaceInternalHeartbeatURL(mainHeartbeatURL) {
+		scheme := "http"
+		defaultPort := "80"
+		if s.cfg.EnableSSL {
+			scheme = "https"
+			defaultPort = "443"
+		}
+		host := strings.TrimSpace(s.cfg.PublicDomain)
+		if host != "" {
+			uiPort := strings.TrimSpace(s.cfg.UIPort)
+			if uiPort == "" {
+				uiPort = "8443"
+			}
+			base := scheme + "://" + host
+			if uiPort != defaultPort {
+				base = base + ":" + uiPort
+			}
+			mainHeartbeatURL = base + "/api/internal/nodes/heartbeat"
+		}
+	}
+	repoURL := sanitizeForShellSingleQuoted(s.detectMainRepoOriginURL())
+	mainHeartbeatURL = strings.ReplaceAll(strings.TrimSpace(mainHeartbeatURL), "'", "")
+	internalAPIToken := strings.ReplaceAll(strings.TrimSpace(s.cfg.InternalAPIToken), "'", "")
+	jwtSignKey := strings.ReplaceAll(strings.TrimSpace(s.cfg.JWTSignKey), "'", "")
+	lbNodeName := strings.ReplaceAll(strings.TrimSpace(node.Name), "'", "")
+	lbPublicIP := strings.ReplaceAll(strings.TrimSpace(node.PublicIP), "'", "")
+	lbIDValue := strconv.FormatInt(lbID, 10)
+	tlsDomain, useLetsEncrypt, err := s.selectLBTLSDomain(context.Background(), lbID)
+	if err != nil {
+		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("failed to resolve lb tls domain: %w", err))
+		return
+	}
+	tlsMode := "selfsigned"
+	if useLetsEncrypt {
+		tlsMode = "letsencrypt"
+	}
+	tlsEmail := "admin@" + tlsDomain
+	tlsDomain = strings.ReplaceAll(strings.TrimSpace(tlsDomain), "'", "")
+	tlsMode = strings.ReplaceAll(strings.TrimSpace(tlsMode), "'", "")
+	tlsEmail = strings.ReplaceAll(strings.TrimSpace(tlsEmail), "'", "")
+	remoteCmd := "bash -lc 'set -e; " +
+		"repo_url='" + repoURL + "'; " +
+		"repo_dir=\"$HOME/kalyx\"; " +
+		"if [ ! -d \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; " +
+		"mkdir -p \"$(dirname \"$repo_dir\")\"; " +
+		"mkdir -p \"$repo_dir\"; " +
+		"if [ -d \"$repo_dir/.git\" ]; then " +
+		"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
+		"git fetch origin main >/dev/null 2>&1 || true; " +
+		"git checkout main >/dev/null 2>&1 || true; " +
+		"git pull --ff-only origin main >/dev/null 2>&1 || true; " +
+		"else " +
+		"echo INFO_NO_GIT_REPO=1; " +
+		"if [ ! -f \"$repo_dir/scripts/reconcile.sh\" ]; then " +
+		"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
+		"git clone --depth 1 --branch main \"$repo_url\" \"$repo_dir\" >/dev/null 2>&1 || true; " +
+		"fi; " +
+		"fi; " +
+		"cd \"$repo_dir\"; " +
+		"if [ ! -f scripts/reconcile.sh ]; then echo ERROR_MISSING_RECONCILE_SCRIPT=1; exit 1; fi; " +
+		"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
+		"tls_domain='" + tlsDomain + "'; tls_mode='" + tlsMode + "'; tls_email='" + tlsEmail + "'; " +
+		"upsert(){ k=\"$1\"; v=\"$2\"; f=.env; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+		"upsert APP_ENV production; " +
+		"upsert MAIN_HEARTBEAT_URL \"" + mainHeartbeatURL + "\"; " +
+		"upsert INTERNAL_API_TOKEN \"" + internalAPIToken + "\"; " +
+		"upsert JWT_SIGN_KEY \"" + jwtSignKey + "\"; " +
+		"upsert LB_ID \"" + lbIDValue + "\"; " +
+		"upsert LB_NODE_NAME \"" + lbNodeName + "\"; " +
+		"upsert LB_PUBLIC_IP \"" + lbPublicIP + "\"; " +
+		"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN \"$tls_domain\"; " +
+		"mkdir -p deploy/letsencrypt deploy/acme; cert_dir=\"deploy/letsencrypt/live/${tls_domain}\"; cert_file=\"${cert_dir}/fullchain.pem\"; key_file=\"${cert_dir}/privkey.pem\"; " +
+		"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
+		"if [ \"$tls_mode\" = \"letsencrypt\" ]; then docker compose -f docker-compose.lb.yml stop nginx >/dev/null 2>&1 || true; docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d \"$tls_domain\" --email \"$tls_email\" --agree-tos --no-eff-email --non-interactive >/dev/null 2>&1 || true; fi; " +
+		"fi; " +
+		"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
+		"if ! command -v openssl >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y openssl >/dev/null 2>&1 || true; fi; " +
+		"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
+		"fi; " +
+		"echo STOP_FFMPEG_BEFORE_UPDATE=1; docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc \"pkill -f ffmpeg || true\" >/dev/null 2>&1 || true; " +
+		"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
+		"if [ -d .git ]; then echo LB_HEAD=$(git rev-parse --short HEAD); else echo LB_HEAD=source_bundle; fi; " +
+		"echo UPDATE_OK'"
+	s.appendFFmpegUpdateLog(jobID, "Executing LB update + reconcile via SSH")
+	s.appendFFmpegUpdateLog(jobID, "$ "+remoteCmd)
+	out, err := s.runLBSSH(context.Background(), lbID, remoteCmd, 12*time.Minute)
+	if err != nil {
+		_ = s.repo.MergeLBNodeMetadataByID(context.Background(), lbID, map[string]any{
+			"last_error": strings.TrimSpace(err.Error()),
+		})
+		s.appendFFmpegUpdateLog(jobID, "ERROR: "+err.Error())
+		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("lb update via ssh failed: %w", err))
+		return
+	}
+	_ = s.repo.MergeLBNodeMetadataByID(context.Background(), lbID, map[string]any{
+		"last_error": "",
+	})
+	if strings.TrimSpace(out) != "" {
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" {
+				s.appendFFmpegUpdateLog(jobID, line)
+			}
+		}
+	}
+	if bundleSyncUsed {
+		s.appendFFmpegUpdateLog(jobID, "Source bundle sync: used")
+	} else if bundleSyncErr != nil {
+		s.appendFFmpegUpdateLog(jobID, "Source bundle sync: skipped ("+bundleSyncErr.Error()+")")
+	}
+	s.appendFFmpegUpdateLog(jobID, "LB updated and reconciled successfully")
+	s.finalizeFFmpegUpdateJob(jobID, nil)
 }
 
 func (s *Server) newProvisionJob() *ProvisionJob {
