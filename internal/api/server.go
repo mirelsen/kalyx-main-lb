@@ -134,6 +134,7 @@ func (s *Server) routes() {
 
 	// Xtream-like compatibility endpoints (MVP placeholders).
 	s.mux.HandleFunc("/player_api.php", s.handlePlayerAPI)
+	s.mux.HandleFunc("/panel_api.php", s.handlePlayerAPI)
 	s.mux.HandleFunc("/get.php", s.handleGetM3U)
 	s.mux.HandleFunc("/xmltv.php", s.handleXMLTV)
 
