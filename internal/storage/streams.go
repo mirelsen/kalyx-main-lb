@@ -702,6 +702,45 @@ ORDER BY s.id ASC
 	return out, rows.Err()
 }
 
+func (r *Repository) ListSourceBackedStreamIDsByLBName(ctx context.Context, lbName string) ([]int64, error) {
+	lbName = strings.TrimSpace(lbName)
+	if lbName == "" {
+		return nil, fmt.Errorf("lb name is required")
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT DISTINCT s.id
+FROM streams s
+JOIN stream_nodes sn ON sn.stream_id = s.id
+JOIN lb_nodes n ON n.id = sn.node_id
+WHERE LOWER(n.name) = LOWER($1)
+  AND sn.is_enabled = TRUE
+  AND LOWER(s.status) = 'active'
+  AND EXISTS (
+      SELECT 1
+      FROM stream_sources src
+      WHERE src.stream_id = s.id
+        AND src.is_active = TRUE
+        AND TRIM(src.source_url) <> ''
+  )
+ORDER BY s.id ASC
+`, lbName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
+}
+
 type int64Array []int64
 
 func (a int64Array) Value() (driver.Value, error) {

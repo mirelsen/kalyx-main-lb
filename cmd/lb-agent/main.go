@@ -75,6 +75,7 @@ type desiredFFmpegConfig struct {
 
 type heartbeatDesired struct {
 	Streams []desiredAutoStartStream
+	Catalog []desiredAutoStartStream
 	FFmpeg  desiredFFmpegConfig
 }
 
@@ -336,6 +337,7 @@ func main() {
 		log.Printf("lb-agent initial heartbeat failed: %v", err)
 	} else {
 		streams.SetFFmpegConfig(desired.FFmpeg)
+		streams.SetDesiredCatalog(desired.Catalog)
 		streams.ReconcileDesired(desired.Streams)
 	}
 
@@ -348,6 +350,7 @@ func main() {
 				continue
 			}
 			streams.SetFFmpegConfig(desired.FFmpeg)
+			streams.SetDesiredCatalog(desired.Catalog)
 			streams.ReconcileDesired(desired.Streams)
 			log.Printf("lb-agent heartbeat sent")
 		case <-cleanupTicker.C:
@@ -536,6 +539,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 	var out struct {
 		DesiredAutoStartStreamIDs []string                 `json:"desired_autostart_stream_ids"`
 		DesiredAutoStartStreams   []desiredAutoStartStream `json:"desired_autostart_streams"`
+		DesiredStreamCatalog      []desiredAutoStartStream `json:"desired_stream_catalog"`
 		DesiredFFmpeg             desiredFFmpegConfig      `json:"desired_ffmpeg"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil && err != io.EOF {
@@ -544,6 +548,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 	if len(out.DesiredAutoStartStreams) > 0 {
 		return heartbeatDesired{
 			Streams: out.DesiredAutoStartStreams,
+			Catalog: out.DesiredStreamCatalog,
 			FFmpeg:  out.DesiredFFmpeg,
 		}, nil
 	}
@@ -557,6 +562,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 	}
 	return heartbeatDesired{
 		Streams: fallback,
+		Catalog: out.DesiredStreamCatalog,
 		FFmpeg:  out.DesiredFFmpeg,
 	}, nil
 }
@@ -863,8 +869,28 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		delete(m.pendingStarts, streamID)
 		delete(m.restartBlockedUntil, streamID)
 	}
-	// Keep desired stream metadata available for on-demand Touch starts too.
-	m.desiredMeta = nextDesiredMeta
+	// Merge autostart metadata over the catalog so Touch has source data for
+	// both on-demand and autostart streams.
+	if m.desiredMeta == nil {
+		m.desiredMeta = map[string]desiredAutoStartStream{}
+	}
+	for streamID, item := range nextDesiredMeta {
+		m.desiredMeta[streamID] = item
+	}
+}
+
+func (m *streamManager) SetDesiredCatalog(catalog []desiredAutoStartStream) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := make(map[string]desiredAutoStartStream, len(catalog))
+	for _, item := range catalog {
+		key := strings.TrimSpace(item.ID)
+		if key == "" {
+			continue
+		}
+		next[key] = item
+	}
+	m.desiredMeta = next
 }
 
 func (m *streamManager) Cleanup() {

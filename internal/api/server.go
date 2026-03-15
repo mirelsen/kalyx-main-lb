@@ -1550,67 +1550,86 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			}
 		}
 	}
+	buildDesiredStreamPayloads := func(ids []int64) []map[string]any {
+		out := make([]map[string]any, 0, len(ids))
+		for _, id := range ids {
+			idStr := strconv.FormatInt(id, 10)
+			sourceURL := ""
+			activeSources := make([]map[string]any, 0)
+			userAgent := ""
+			httpReferrer := ""
+			customHeaders := map[string]string{}
+			ffmpegProfileID := ""
+
+			sources, srcErr := s.repo.ListStreamSources(r.Context(), id)
+			if srcErr != nil {
+				log.Printf("warning: failed to list stream sources for stream_id=%d err=%v", id, srcErr)
+			} else {
+				for _, src := range sources {
+					if src.IsActive && strings.TrimSpace(src.SourceURL) != "" {
+						srcURL := strings.TrimSpace(src.SourceURL)
+						activeSources = append(activeSources, map[string]any{
+							"id":         src.ID,
+							"source_url": srcURL,
+							"priority":   src.Priority,
+						})
+						if len(activeSources) == 1 {
+							sourceURL = srcURL
+						}
+					}
+				}
+			}
+			settings, settingsErr := s.repo.GetStreamSettings(r.Context(), id)
+			if settingsErr != nil {
+				log.Printf("warning: failed to read stream settings for stream_id=%d err=%v", id, settingsErr)
+			} else {
+				userAgent = strings.TrimSpace(settings.UserAgent)
+				httpReferrer = strings.TrimSpace(settings.HTTPReferrer)
+				ffmpegProfileID = strings.TrimSpace(settings.FFmpegProfileID)
+				for k, v := range settings.CustomHeaders {
+					key := strings.TrimSpace(k)
+					val := strings.TrimSpace(v)
+					if key == "" || val == "" {
+						continue
+					}
+					customHeaders[key] = val
+				}
+			}
+			out = append(out, map[string]any{
+				"id":                  idStr,
+				"source_url":          sourceURL,
+				"sources":             activeSources,
+				"user_agent":          userAgent,
+				"http_referrer":       httpReferrer,
+				"custom_headers_json": customHeaders,
+				"ffmpeg_profile_id":   ffmpegProfileID,
+			})
+		}
+		return out
+	}
+
 	desiredIDs, desiredErr := s.repo.ListAutoStartStreamIDsByLBName(r.Context(), strings.TrimSpace(req.Name))
 	if desiredErr != nil {
 		log.Printf("warning: failed to list autostart streams for lb=%s err=%v", strings.TrimSpace(req.Name), desiredErr)
 	}
 	desired := make([]string, 0, len(desiredIDs))
-	desiredStreams := make([]map[string]any, 0, len(desiredIDs))
 	for _, id := range desiredIDs {
 		idStr := strconv.FormatInt(id, 10)
 		desired = append(desired, idStr)
-		sourceURL := ""
-		activeSources := make([]map[string]any, 0)
-		userAgent := ""
-		httpReferrer := ""
-		customHeaders := map[string]string{}
-		sources, srcErr := s.repo.ListStreamSources(r.Context(), id)
-		if srcErr != nil {
-			log.Printf("warning: failed to list stream sources for stream_id=%d err=%v", id, srcErr)
-		} else {
-			for _, src := range sources {
-				if src.IsActive && strings.TrimSpace(src.SourceURL) != "" {
-					srcURL := strings.TrimSpace(src.SourceURL)
-					activeSources = append(activeSources, map[string]any{
-						"id":         src.ID,
-						"source_url": srcURL,
-						"priority":   src.Priority,
-					})
-					if len(activeSources) == 1 {
-						sourceURL = srcURL
-					}
-				}
-			}
-		}
-		settings, settingsErr := s.repo.GetStreamSettings(r.Context(), id)
-		if settingsErr != nil {
-			log.Printf("warning: failed to read stream settings for stream_id=%d err=%v", id, settingsErr)
-		} else {
-			userAgent = strings.TrimSpace(settings.UserAgent)
-			httpReferrer = strings.TrimSpace(settings.HTTPReferrer)
-			for k, v := range settings.CustomHeaders {
-				key := strings.TrimSpace(k)
-				val := strings.TrimSpace(v)
-				if key == "" || val == "" {
-					continue
-				}
-				customHeaders[key] = val
-			}
-		}
-		desiredStreams = append(desiredStreams, map[string]any{
-			"id":                  idStr,
-			"source_url":          sourceURL,
-			"sources":             activeSources,
-			"user_agent":          userAgent,
-			"http_referrer":       httpReferrer,
-			"custom_headers_json": customHeaders,
-			"ffmpeg_profile_id":   strings.TrimSpace(settings.FFmpegProfileID),
-		})
 	}
+	desiredStreams := buildDesiredStreamPayloads(desiredIDs)
+
+	catalogIDs, catalogErr := s.repo.ListSourceBackedStreamIDsByLBName(r.Context(), strings.TrimSpace(req.Name))
+	if catalogErr != nil {
+		log.Printf("warning: failed to list source-backed streams for lb=%s err=%v", strings.TrimSpace(req.Name), catalogErr)
+	}
+	desiredCatalog := buildDesiredStreamPayloads(catalogIDs)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":                       "ok",
 		"desired_autostart_stream_ids": desired,
 		"desired_autostart_streams":    desiredStreams,
+		"desired_stream_catalog":       desiredCatalog,
 		"desired_ffmpeg":               s.currentDesiredFFmpegConfig(r.Context()),
 	})
 }
