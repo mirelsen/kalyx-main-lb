@@ -13,8 +13,8 @@ import (
 )
 
 var xtreamSymbolFallback = map[rune]string{
-	0x2605: "★",      // ★
-	0x2B50: "★",      // ⭐
+	0x2605: "⭐",      // ★ -> colored star style
+	0x2B50: "⭐",      // ⭐
 	0x2728: "✦",      // ✨
 	0x2713: "[OK]",   // ✓
 	0x2714: "[OK]",   // ✔
@@ -144,8 +144,8 @@ func xtreamDisplayText(v string) string {
 	lastSpace := false
 	for _, r := range in {
 		switch r {
-		case '\uFE0E', '\uFE0F', '\u200D':
-			// Strip emoji/text variation selectors and ZWJ for legacy clients.
+		case '\uFE0E', '\u200D':
+			// Strip text style selector and ZWJ for better cross-client consistency.
 			continue
 		}
 		if rep, ok := xtreamSymbolFallback[r]; ok {
