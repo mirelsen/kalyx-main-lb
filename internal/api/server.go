@@ -1327,6 +1327,12 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		"isp":            geo.ISP,
 		"asn":            geo.ASN,
 	})
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(target)), "http://") {
+		// Keep end-user session on HTTPS portal when downstream LB is plain HTTP.
+		if err := s.proxyLiveStreamThroughPortal(w, r, redirectURL); err == nil {
+			return
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, redirectURL, http.StatusFound)
 }
@@ -1440,6 +1446,40 @@ func normalizeXtreamOutputFormat(raw string) string {
 	default:
 		return "m3u8"
 	}
+}
+
+func (s *Server) proxyLiveStreamThroughPortal(w http.ResponseWriter, r *http.Request, targetURL string) error {
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, nil)
+	if err != nil {
+		return err
+	}
+	for k, vals := range r.Header {
+		if strings.EqualFold(k, "Host") {
+			continue
+		}
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	for k, vals := range resp.Header {
+		if strings.EqualFold(k, "Content-Length") {
+			// Allow chunked transfer when proxying.
+			continue
+		}
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(resp.StatusCode)
+	_, copyErr := io.Copy(w, resp.Body)
+	return copyErr
 }
 
 func sanitizeM3UAttr(v string) string {
