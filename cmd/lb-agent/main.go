@@ -1208,6 +1208,9 @@ func buildFFmpegPostInputArgs(cfg desiredFFmpegConfig, listFile string, segmentP
 		val := strings.TrimSpace(opt.Value)
 		val = strings.ReplaceAll(val, "{segment_list}", listFile)
 		val = strings.ReplaceAll(val, "{segment_pattern}", segmentPattern)
+		if strings.TrimSpace(opt.ID) == "segment_list_flags" {
+			val = normalizeSegmentListFlags(val)
+		}
 		// Keep output file argument LAST, otherwise ffmpeg reports:
 		// "Trailing options were found on the commandline."
 		if strings.TrimSpace(opt.ID) == "segment_pattern" || (arg == "" && val != "") {
@@ -1228,6 +1231,30 @@ func buildFFmpegPostInputArgs(cfg desiredFFmpegConfig, listFile string, segmentP
 	}
 	out = append(out, outputPattern)
 	return out
+}
+
+func normalizeSegmentListFlags(raw string) string {
+	v := strings.TrimSpace(strings.ToLower(raw))
+	if v == "" {
+		return ""
+	}
+	v = strings.ReplaceAll(v, "+", ",")
+	parts := strings.Split(v, ",")
+	allow := map[string]bool{
+		"live":  true,
+		"cache": true,
+	}
+	out := make([]string, 0, len(parts))
+	seen := map[string]bool{}
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || !allow[p] || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return strings.Join(out, "+")
 }
 
 func defaultFFmpegProfileOptions() []ffmpegProfileOption {
@@ -1261,7 +1288,7 @@ func defaultFFmpegProfileOptions() []ffmpegProfileOption {
 		{ID: "segment_list_size", Arg: "-segment_list_size", Value: "6", Enabled: true, Phase: "post_input"},
 		{ID: "segment_format_options", Arg: "-segment_format_options", Value: "mpegts_flags=+initial_discontinuity:mpegts_copyts=1", Enabled: true, Phase: "post_input"},
 		{ID: "segment_list_type", Arg: "-segment_list_type", Value: "m3u8", Enabled: true, Phase: "post_input"},
-		{ID: "segment_list_flags", Arg: "-segment_list_flags", Value: "+live+delete", Enabled: true, Phase: "post_input"},
+		{ID: "segment_list_flags", Arg: "-segment_list_flags", Value: "live", Enabled: true, Phase: "post_input"},
 		{ID: "segment_list", Arg: "-segment_list", Value: "{segment_list}", Enabled: true, Phase: "post_input"},
 		{ID: "segment_pattern", Arg: "", Value: "{segment_pattern}", Enabled: true, Phase: "post_input"},
 	}
