@@ -9517,6 +9517,25 @@ func (s *Server) lbBaseURLFromDeliveryTarget(target storage.DeliveryTarget) stri
 	if strings.HasPrefix(strings.ToLower(addr), "http://") || strings.HasPrefix(strings.ToLower(addr), "https://") {
 		return strings.TrimRight(addr, "/")
 	}
+	host, port, splitErr := net.SplitHostPort(addr)
+	if splitErr == nil {
+		host = strings.TrimSpace(host)
+		port = strings.TrimSpace(port)
+		if host == "" {
+			return ""
+		}
+		switch port {
+		case "443":
+			return "https://" + net.JoinHostPort(host, port)
+		case "80":
+			return "http://" + net.JoinHostPort(host, port)
+		default:
+			if s.cfg.EnableSSL {
+				return "https://" + net.JoinHostPort(host, port)
+			}
+			return "http://" + net.JoinHostPort(host, port)
+		}
+	}
 	if s.cfg.EnableSSL {
 		return "https://" + strings.TrimRight(addr, "/")
 	}
