@@ -1169,7 +1169,8 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
+	outputFormat := normalizeXtreamOutputFormat(r.URL.Query().Get("output"))
+	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, outputFormat)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1209,7 +1210,8 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
+	outputFormat := normalizeXtreamOutputFormat(r.URL.Query().Get("output"))
+	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, outputFormat)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1378,7 +1380,7 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 	http.Redirect(w, r, playURL, http.StatusFound)
 }
 
-func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (string, error) {
+func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, outputFormat string) (string, error) {
 	streams, err := s.repo.ListLinePlayableStreams(ctx, line.ID)
 	if err != nil {
 		return "", fmt.Errorf("failed to read line streams")
@@ -1399,11 +1401,12 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve delivery targets")
 	}
+	outputFormat = normalizeXtreamOutputFormat(outputFormat)
 	builder := strings.Builder{}
 	builder.WriteString("#EXTM3U\n")
 	for _, stream := range streams {
 		streamID := strconv.FormatInt(stream.ID, 10)
-		url, err := s.buildPlaybackURL(ctx, line, streamID, targets)
+		url, err := s.buildPlaybackURLWithExt(ctx, line, streamID, targets, outputFormat, false)
 		if err != nil {
 			continue
 		}
@@ -1430,6 +1433,18 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 		builder.WriteString(url + "\n")
 	}
 	return builder.String(), nil
+}
+
+func normalizeXtreamOutputFormat(raw string) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "m3u8", "hls":
+		return "m3u8"
+	case "ts":
+		return "ts"
+	default:
+		return "m3u8"
+	}
 }
 
 func sanitizeM3UAttr(v string) string {
@@ -7902,7 +7917,8 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "line not available for playlist", http.StatusBadRequest)
 			return
 		}
-		playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
+		outputFormat := normalizeXtreamOutputFormat(r.URL.Query().Get("output"))
+		playlist, err := s.renderLinePlaylistM3U(r.Context(), line, outputFormat)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
