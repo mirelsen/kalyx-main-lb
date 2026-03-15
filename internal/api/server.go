@@ -9397,7 +9397,26 @@ func (s *Server) lbBaseURLFromDeliveryTarget(target storage.DeliveryTarget) stri
 	if strings.HasPrefix(strings.ToLower(addr), "http://") || strings.HasPrefix(strings.ToLower(addr), "https://") {
 		return strings.TrimRight(addr, "/")
 	}
-	// LB delivery is typically plain HTTP even when portal runs HTTPS.
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		host = strings.Trim(strings.TrimSpace(host), "[]")
+		port = strings.TrimSpace(port)
+		if port == "443" {
+			return "https://" + strings.TrimRight(addr, "/")
+		}
+		if port == "80" {
+			return "http://" + strings.TrimRight(addr, "/")
+		}
+		if strings.TrimSpace(target.LBID) != "" && host != "" && net.ParseIP(host) == nil {
+			return "https://" + strings.TrimRight(addr, "/")
+		}
+	}
+	// For LB DNS hostnames, prefer HTTPS by default.
+	if strings.TrimSpace(target.LBID) != "" && net.ParseIP(addr) == nil && strings.Contains(addr, ".") {
+		return "https://" + strings.TrimRight(addr, "/")
+	}
+	if s.cfg.EnableSSL {
+		return "https://" + strings.TrimRight(addr, "/")
+	}
 	return "http://" + strings.TrimRight(addr, "/")
 }
 
