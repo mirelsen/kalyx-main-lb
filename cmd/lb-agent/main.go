@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1408,38 +1409,23 @@ func (m *streamManager) dispatchStartQueue() {
 		m.mu.Unlock()
 		return
 	}
-	selected := make([]candidate, 0, 2)
-	usedHost := map[string]bool{}
-	for _, c := range candidates {
-		host := strings.TrimSpace(c.req.hostKey)
-		if host == "" {
-			host = "_default"
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].req.readyAt.Equal(candidates[j].req.readyAt) {
+			return candidates[i].streamID < candidates[j].streamID
 		}
-		if usedHost[host] {
-			continue
-		}
-		selected = append(selected, c)
-		usedHost[host] = true
-		if len(selected) >= 2 {
-			break
-		}
+		return candidates[i].req.readyAt.Before(candidates[j].req.readyAt)
+	})
+	// Start strictly one stream at a time to avoid DNS resolver spikes.
+	selected := candidates[0]
+	delete(m.pendingStarts, selected.streamID)
+	m.startingStreams[selected.streamID] = true
+	host := strings.TrimSpace(selected.req.hostKey)
+	if host == "" {
+		host = "_default"
 	}
-	if len(selected) == 0 {
-		selected = append(selected, candidates[0])
-	}
-	for _, c := range selected {
-		delete(m.pendingStarts, c.streamID)
-		m.startingStreams[c.streamID] = true
-		host := strings.TrimSpace(c.req.hostKey)
-		if host == "" {
-			host = "_default"
-		}
-		m.hostNextStart[host] = now.Add(1 * time.Second)
-	}
+	m.hostNextStart[host] = now.Add(1500 * time.Millisecond)
 	m.mu.Unlock()
-	for _, c := range selected {
-		go m.startQueuedStream(c.req)
-	}
+	go m.startQueuedStream(selected.req)
 }
 
 func (m *streamManager) handleFailureLocked(streamID string, proc *streamProc, now time.Time, lastError string, dnsFallback bool) {
