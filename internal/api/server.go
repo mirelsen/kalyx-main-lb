@@ -1329,7 +1329,11 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	})
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(target)), "http://") {
 		// Keep end-user session on HTTPS portal when downstream LB is plain HTTP.
-		if err := s.proxyLiveStreamThroughPortal(w, r, redirectURL); err == nil {
+		fallbackURL := ""
+		if streamExt == "ts" {
+			fallbackURL = target + "/live/" + token + "/" + streamID + ".m3u8"
+		}
+		if err := s.proxyLiveStreamThroughPortal(w, r, redirectURL, fallbackURL); err == nil {
 			return
 		}
 	}
@@ -1448,22 +1452,33 @@ func normalizeXtreamOutputFormat(raw string) string {
 	}
 }
 
-func (s *Server) proxyLiveStreamThroughPortal(w http.ResponseWriter, r *http.Request, targetURL string) error {
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, nil)
+func (s *Server) proxyLiveStreamThroughPortal(w http.ResponseWriter, r *http.Request, targetURL string, fallbackURL string) error {
+	doRequest := func(url string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		for k, vals := range r.Header {
+			if strings.EqualFold(k, "Host") {
+				continue
+			}
+			for _, v := range vals {
+				req.Header.Add(k, v)
+			}
+		}
+		return http.DefaultClient.Do(req)
+	}
+
+	resp, err := doRequest(targetURL)
 	if err != nil {
 		return err
 	}
-	for k, vals := range r.Header {
-		if strings.EqualFold(k, "Host") {
-			continue
+	if resp.StatusCode == http.StatusNotFound && strings.TrimSpace(fallbackURL) != "" {
+		_ = resp.Body.Close()
+		resp, err = doRequest(fallbackURL)
+		if err != nil {
+			return err
 		}
-		for _, v := range vals {
-			req.Header.Add(k, v)
-		}
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
 	}
 	defer resp.Body.Close()
 
