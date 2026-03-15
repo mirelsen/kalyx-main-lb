@@ -1295,11 +1295,15 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lbClaim, _ := claims["lb_id"].(string)
-
-	target, err := s.resolveLiveRedirectTarget(r.Context(), streamID, strings.TrimSpace(lbClaim))
-	if err != nil {
-		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
-		return
+	lbBaseClaim, _ := claims["lb_base_url"].(string)
+	target := strings.TrimSpace(lbBaseClaim)
+	if target == "" {
+		var err error
+		target, err = s.resolveLiveRedirectTarget(r.Context(), streamID, strings.TrimSpace(lbClaim))
+		if err != nil {
+			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	redirectURL := target + "/live/" + token + "/" + streamID + ".m3u8"
 	ip := clientIP(r)
@@ -1309,6 +1313,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		"stream_id":      streamID,
 		"redirect_url":   redirectURL,
 		"redirect_lb_id": strings.TrimSpace(lbClaim),
+		"redirect_base":  target,
 		"country":        geo.Country,
 		"city":           geo.City,
 		"isp":            geo.ISP,
@@ -9316,14 +9321,20 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 		servedBy = "main"
 	}
 	if !directTarget {
-		_ = s.repo.SetLineServedBy(ctx, line.ID, servedBy)
+		go func(lineID int64, lb string) {
+			setCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = s.repo.SetLineServedBy(setCtx, lineID, lb)
+		}(line.ID, servedBy)
 	}
+	lbBaseURL := s.lbBaseURLFromDeliveryTarget(target)
 	jwtToken, err := security.SignPlaybackJWT(
 		s.cfg.JWTSignKey,
 		line.ID,
 		streamID,
 		line.MaxConnections,
 		target.LBID,
+		lbBaseURL,
 	)
 	if err != nil {
 		return "", err
@@ -9341,23 +9352,36 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 
 func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
 	target := selectStickyWeightedTarget(line.ID, streamID, targets)
+	lbBaseURL := s.lbBaseURLFromDeliveryTarget(target)
 	jwtToken, err := security.SignPlaybackJWT(
 		s.cfg.JWTSignKey,
 		line.ID,
 		streamID,
 		line.MaxConnections,
 		target.LBID,
+		lbBaseURL,
 	)
 	if err != nil {
 		return "", err
 	}
 
-	// Resolve the real LB URL in first hop, so Xtream path avoids a second redirect.
-	baseTarget, resolveErr := s.resolveLiveRedirectTarget(ctx, streamID, strings.TrimSpace(target.LBID))
-	if resolveErr != nil {
+	baseTarget := strings.TrimSpace(lbBaseURL)
+	if baseTarget == "" {
 		return s.buildPlaybackURL(ctx, line, streamID, targets)
 	}
 	return baseTarget + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
+}
+
+func (s *Server) lbBaseURLFromDeliveryTarget(target storage.DeliveryTarget) string {
+	addr := strings.TrimSpace(target.Address)
+	if addr == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(addr), "http://") || strings.HasPrefix(strings.ToLower(addr), "https://") {
+		return strings.TrimRight(addr, "/")
+	}
+	// LB delivery is typically plain HTTP even when portal runs HTTPS.
+	return "http://" + strings.TrimRight(addr, "/")
 }
 
 func extractJWTAndStreamIDFromLivePath(path string) (string, string) {
