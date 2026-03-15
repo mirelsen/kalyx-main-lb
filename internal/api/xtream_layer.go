@@ -11,6 +11,12 @@ import (
 	"kalyx/internal/storage"
 )
 
+var xtreamDisplayReplacer = strings.NewReplacer(
+	"\u2B50", "\u2605", // ⭐ -> ★ (better legacy font support)
+	"\u2728", "*",      // ✨ -> *
+	"\uFE0F", "",       // remove emoji presentation selector
+)
+
 type xtreamCategory struct {
 	CategoryID   string `json:"category_id"`
 	CategoryName string `json:"category_name"`
@@ -121,6 +127,14 @@ func normalizeXtreamType(v string) string {
 	}
 }
 
+func xtreamDisplayText(v string) string {
+	clean := strings.TrimSpace(v)
+	if clean == "" {
+		return ""
+	}
+	return xtreamDisplayReplacer.Replace(clean)
+}
+
 func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.URL.Query().Get("username"))
 	password := strings.TrimSpace(r.URL.Query().Get("password"))
@@ -189,7 +203,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, xtreamCategory{
 				CategoryID:   strconv.FormatInt(b.ID, 10),
-				CategoryName: b.Name,
+				CategoryName: xtreamDisplayText(b.Name),
 				ParentID:     0,
 			})
 		}
@@ -237,7 +251,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				}
 				out = append(out, xtreamLiveStream{
 					Num:               len(out) + 1,
-					Name:              st.Name,
+					Name:              xtreamDisplayText(st.Name),
 					StreamType:        streamType,
 					StreamID:          st.ID,
 					StreamIcon:        st.LogoURL,
@@ -271,7 +285,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				}
 				out = append(out, xtreamLiveStream{
 					Num:               len(out) + 1,
-					Name:              st.Name,
+					Name:              xtreamDisplayText(st.Name),
 					StreamType:        "radio_streams",
 					StreamID:          st.ID,
 					StreamIcon:        st.LogoURL,
@@ -301,7 +315,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				}
 				out = append(out, xtreamVodStream{
 					Num:                len(out) + 1,
-					Name:               st.Name,
+					Name:               xtreamDisplayText(st.Name),
 					StreamType:         "movie",
 					StreamID:           st.ID,
 					StreamIcon:         st.LogoURL,
@@ -320,7 +334,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					cid, _ := strconv.ParseInt(c.CategoryID, 10, 64)
 					out = append(out, xtreamVodStream{
 						Num:                len(out) + 1,
-						Name:               "TEMP VOD - " + c.CategoryName,
+						Name:               "TEMP VOD - " + xtreamDisplayText(c.CategoryName),
 						StreamType:         "movie",
 						StreamID:           9000000 + cid,
 						StreamIcon:         "",
@@ -351,7 +365,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				}
 				out = append(out, xtreamSeriesItem{
 					Num:            len(out) + 1,
-					Name:           st.Name,
+					Name:           xtreamDisplayText(st.Name),
 					SeriesID:       st.ID,
 					Cover:          st.LogoURL,
 					Plot:           "",
@@ -374,7 +388,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					cid, _ := strconv.ParseInt(c.CategoryID, 10, 64)
 					out = append(out, xtreamSeriesItem{
 						Num:            len(out) + 1,
-						Name:           "TEMP SERIES - " + c.CategoryName,
+						Name:           "TEMP SERIES - " + xtreamDisplayText(c.CategoryName),
 						SeriesID:       9100000 + cid,
 						Cover:          "",
 						Plot:           "",
