@@ -1384,7 +1384,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 		}
 		bouquetNameByID[b.ID] = name
 	}
-	targets, err := s.repo.ListActiveDeliveryTargets(ctx)
+	targets, err := s.getActiveDeliveryTargetsCached(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve delivery targets")
 	}
