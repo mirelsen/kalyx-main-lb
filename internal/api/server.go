@@ -1247,12 +1247,12 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		playURL := ""
-		if strings.EqualFold(strings.TrimSpace(requestedExt), "ts") {
-			// TS clients often fail on double-redirect loops, so return direct LB URL in first hop.
-			playURL, err = s.buildXtreamFastPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, "ts")
-		} else {
-			// XCIPTV and similar clients keep fast direct-LB flow.
+		if shouldUseXtreamDirectLBFastPath(r, requestedExt) {
+			// XCIPTV-like clients keep fast direct-LB flow.
 			playURL, err = s.buildXtreamFastPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, "m3u8")
+		} else {
+			// Compatibility path: keep redirect on portal token URL.
+			playURL, err = s.buildPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, requestedExt, false)
 		}
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
@@ -1445,6 +1445,20 @@ func normalizeXtreamOutputFormat(raw string) string {
 	default:
 		return "m3u8"
 	}
+}
+
+func shouldUseXtreamDirectLBFastPath(r *http.Request, requestedExt string) bool {
+	ext := strings.ToLower(strings.TrimSpace(requestedExt))
+	// TS mode is stricter across MAC/panel apps; keep portal token route.
+	if ext == "ts" {
+		return false
+	}
+	ua := strings.ToLower(strings.TrimSpace(r.UserAgent()))
+	// Known strict clients that often retry/loop on cross-host LB redirects.
+	if strings.Contains(ua, "luctv") || strings.Contains(ua, "dalvik") {
+		return false
+	}
+	return true
 }
 
 func sanitizeM3UAttr(v string) string {
