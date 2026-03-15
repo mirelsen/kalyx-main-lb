@@ -9353,6 +9353,9 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
 	target := selectStickyWeightedTarget(line.ID, streamID, targets)
 	lbBaseURL := s.lbBaseURLFromDeliveryTarget(target)
+	if lbBaseURL == "" {
+		return "", fmt.Errorf("no lb target available")
+	}
 	jwtToken, err := security.SignPlaybackJWT(
 		s.cfg.JWTSignKey,
 		line.ID,
@@ -9364,12 +9367,7 @@ func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Li
 	if err != nil {
 		return "", err
 	}
-
-	baseTarget := strings.TrimSpace(lbBaseURL)
-	if baseTarget == "" {
-		return s.buildPlaybackURL(ctx, line, streamID, targets)
-	}
-	return baseTarget + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
+	return lbBaseURL + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
 }
 
 func (s *Server) lbBaseURLFromDeliveryTarget(target storage.DeliveryTarget) string {
