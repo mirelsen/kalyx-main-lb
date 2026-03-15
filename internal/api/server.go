@@ -1247,7 +1247,8 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ext := normalizeXtreamOutputFormat(requestedExt)
-		playURL, err := s.buildXtreamFastPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, ext)
+		// Compatibility-first: keep first hop on portal domain for both TS/HLS clients.
+		playURL, err := s.buildPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, ext, false)
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
