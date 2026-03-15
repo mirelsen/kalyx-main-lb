@@ -202,7 +202,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_LOGIN_PLAYER_API", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+	s.insertAuditEventAsync(nil, "ENDUSER_LOGIN_PLAYER_API", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 		"line_id":     line.ID,
 		"username":    line.Username,
 		"country":     geo.Country,
@@ -212,34 +212,44 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"last_stream": line.LastChannel,
 	})
 
-	assignedBouquetIDs, _ := s.repo.ListLineBouquetIDs(r.Context(), line.ID)
 	assignedSet := map[int64]bool{}
-	for _, id := range assignedBouquetIDs {
-		assignedSet[id] = true
-	}
-
-	bouquets, _ := s.repo.ListBouquets(r.Context(), false, "")
+	bouquets := make([]storage.Bouquet, 0)
 	bouquetByID := map[int64]storage.Bouquet{}
-	for _, b := range bouquets {
-		if assignedSet[b.ID] {
-			bouquetByID[b.ID] = b
+	lineStreams := make([]xtreamLineStream, 0)
+	lineDataLoaded := false
+	loadLineData := func() {
+		if lineDataLoaded {
+			return
+		}
+		lineDataLoaded = true
+
+		assignedBouquetIDs, _ := s.repo.ListLineBouquetIDs(r.Context(), line.ID)
+		for _, id := range assignedBouquetIDs {
+			assignedSet[id] = true
+		}
+
+		bouquets, _ = s.repo.ListBouquets(r.Context(), false, "")
+		for _, b := range bouquets {
+			if assignedSet[b.ID] {
+				bouquetByID[b.ID] = b
+			}
+		}
+
+		streamsAll, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
+		for _, it := range streamsAll {
+			lineStreams = append(lineStreams, xtreamLineStream{
+				ID:        it.ID,
+				Name:      strings.TrimSpace(it.Name),
+				Type:      strings.TrimSpace(it.Type),
+				LogoURL:   strings.TrimSpace(it.LogoURL),
+				EPGID:     strings.TrimSpace(it.EPGID),
+				BouquetID: it.BouquetID,
+			})
 		}
 	}
 
-	streamsAll, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
-	lineStreams := make([]xtreamLineStream, 0)
-	for _, it := range streamsAll {
-		lineStreams = append(lineStreams, xtreamLineStream{
-			ID:        it.ID,
-			Name:      strings.TrimSpace(it.Name),
-			Type:      strings.TrimSpace(it.Type),
-			LogoURL:   strings.TrimSpace(it.LogoURL),
-			EPGID:     strings.TrimSpace(it.EPGID),
-			BouquetID: it.BouquetID,
-		})
-	}
-
 	buildCategories := func(types ...string) []xtreamCategory {
+		loadLineData()
 		allow := map[string]bool{}
 		for _, t := range types {
 			allow[normalizeXtreamType(t)] = true
@@ -279,6 +289,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, buildCategories("series"))
 			return
 		case "get_live_streams":
+			loadLineData()
 			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
 			out := make([]xtreamLiveStream, 0)
 			for _, st := range lineStreams {
@@ -318,6 +329,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_radio_streams":
+			loadLineData()
 			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
 			out := make([]xtreamLiveStream, 0)
 			for _, st := range lineStreams {
@@ -352,6 +364,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_vod_streams":
+			loadLineData()
 			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
 			out := make([]xtreamVodStream, 0)
 			for _, st := range lineStreams {
@@ -402,6 +415,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_series":
+			loadLineData()
 			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
 			out := make([]xtreamSeriesItem, 0)
 			for _, st := range lineStreams {
@@ -460,6 +474,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_vod_info":
+			loadLineData()
 			vodID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("vod_id")), 10, 64)
 			categoryID := ""
 			for _, st := range lineStreams {
@@ -494,6 +509,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		case "get_series_info":
+			loadLineData()
 			seriesID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("series_id")), 10, 64)
 			categoryID := ""
 			for _, st := range lineStreams {
