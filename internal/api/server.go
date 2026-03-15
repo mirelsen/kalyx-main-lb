@@ -9371,7 +9371,16 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 
 func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
 	target := selectStickyWeightedTarget(line.ID, streamID, targets)
-	lbBaseURL := s.lbBaseURLFromDeliveryTarget(target)
+	lbID := strings.TrimSpace(target.LBID)
+	lbBaseURL := strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(target))
+	// Prefer stream-aware routing for Xtream direct redirects, so we pick the LB
+	// where this stream is assigned/running instead of generic weighted selection.
+	if resolved, err := s.resolveLiveRedirectTarget(ctx, streamID, lbID); err == nil && strings.TrimSpace(resolved) != "" {
+		lbBaseURL = strings.TrimSpace(resolved)
+		// Keep lb_id optional in this path to avoid strict mismatch when target is
+		// resolved dynamically by stream assignment/runtime.
+		lbID = ""
+	}
 	if lbBaseURL == "" {
 		return "", fmt.Errorf("no lb target available")
 	}
@@ -9380,7 +9389,7 @@ func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Li
 		line.ID,
 		streamID,
 		line.MaxConnections,
-		target.LBID,
+		lbID,
 		lbBaseURL,
 	)
 	if err != nil {
