@@ -1248,7 +1248,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		}
 		ext := normalizeXtreamOutputFormat(requestedExt)
 		// Compatibility-first: keep first hop on portal domain for both TS/HLS clients.
-		playURL, err := s.buildPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, ext, false)
+		playURL, err := s.buildPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, ext, true)
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
@@ -9517,7 +9517,9 @@ func (s *Server) lbBaseURLFromDeliveryTarget(target storage.DeliveryTarget) stri
 	if strings.HasPrefix(strings.ToLower(addr), "http://") || strings.HasPrefix(strings.ToLower(addr), "https://") {
 		return strings.TrimRight(addr, "/")
 	}
-	// LB delivery is typically plain HTTP even when portal runs HTTPS.
+	if s.cfg.EnableSSL {
+		return "https://" + strings.TrimRight(addr, "/")
+	}
 	return "http://" + strings.TrimRight(addr, "/")
 }
 
