@@ -7,15 +7,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"kalyx/internal/storage"
 )
 
-var xtreamDisplayReplacer = strings.NewReplacer(
-	"\u2B50", "\u2605", // ⭐ -> ★ (better legacy font support)
-	"\u2728", "*",      // ✨ -> *
-	"\uFE0F", "",       // remove emoji presentation selector
-)
+var xtreamSymbolFallback = map[rune]string{
+	0x2605: "*",      // ★
+	0x2B50: "*",      // ⭐
+	0x2728: "*",      // ✨
+	0x2713: "[OK]",   // ✓
+	0x2714: "[OK]",   // ✔
+	0x2716: "[X]",    // ✖
+	0x274C: "[X]",    // ❌
+	0x26A0: "[!]",    // ⚠
+	0x1F525: "[HOT]", // 🔥
+	0x1F4A5: "[BOOM]", // 💥
+}
 
 type xtreamCategory struct {
 	CategoryID   string `json:"category_id"`
@@ -128,11 +136,55 @@ func normalizeXtreamType(v string) string {
 }
 
 func xtreamDisplayText(v string) string {
-	clean := strings.TrimSpace(v)
-	if clean == "" {
+	in := strings.TrimSpace(v)
+	if in == "" {
 		return ""
 	}
-	return xtreamDisplayReplacer.Replace(clean)
+	var b strings.Builder
+	lastSpace := false
+	for _, r := range in {
+		switch r {
+		case '\uFE0E', '\uFE0F', '\u200D':
+			// Strip emoji/text variation selectors and ZWJ for legacy clients.
+			continue
+		}
+		if rep, ok := xtreamSymbolFallback[r]; ok {
+			if rep != "" {
+				b.WriteString(rep)
+				lastSpace = strings.HasSuffix(rep, " ")
+			}
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+			continue
+		}
+		// Keep letters/numbers/punctuation as-is to preserve names and diacritics.
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsPunct(r) || unicode.IsSpace(r) {
+			if unicode.IsSpace(r) {
+				if lastSpace {
+					continue
+				}
+				b.WriteByte(' ')
+				lastSpace = true
+			} else {
+				b.WriteRune(r)
+				lastSpace = false
+			}
+			continue
+		}
+		// For unknown symbols, keep information lossless in a legacy-safe token.
+		token := fmt.Sprintf("[U+%04X]", r)
+		if !lastSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(token)
+		b.WriteByte(' ')
+		lastSpace = true
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
