@@ -485,8 +485,10 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			"stream_https_port":    strings.TrimSpace(cfg.StreamHTTPSPort),
 			"stream_http_bind":     strings.TrimSpace(cfg.StreamHTTPBind),
 			"stream_https_bind":    strings.TrimSpace(cfg.StreamHTTPSBind),
-			"stream_http_enabled":  isPublicBind(cfg.StreamHTTPBind),
-			"stream_https_enabled": isPublicBind(cfg.StreamHTTPSBind) && sslCertAvailable(cfg),
+			// Keep "enabled" aligned with configured bind intent (UI checkbox state).
+			"stream_http_enabled":         isPublicBind(cfg.StreamHTTPBind),
+			"stream_https_enabled":        isPublicBind(cfg.StreamHTTPSBind),
+			"stream_https_cert_available": sslCertAvailable(cfg),
 			"public_domain":        strings.TrimSpace(cfg.PublicDomain),
 			"enable_ssl":           cfg.EnableSSL,
 			"last_error":           "",
