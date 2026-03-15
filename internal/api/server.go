@@ -83,8 +83,7 @@ type geoIPLookupInfo struct {
 }
 
 type xtreamAuthSession struct {
-	Line     storage.Line
-	LastSeen time.Time
+	Line storage.Line
 }
 
 type ProvisionJob struct {
@@ -1245,7 +1244,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		playURL, err := s.buildPlaybackURL(r.Context(), line, xtreamStreamID, targets)
+		playURL, err := s.buildXtreamFastPlaybackURL(r.Context(), line, xtreamStreamID, targets)
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
@@ -9340,6 +9339,27 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 	return scheme + "://" + address + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
 }
 
+func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
+	target := selectStickyWeightedTarget(line.ID, streamID, targets)
+	jwtToken, err := security.SignPlaybackJWT(
+		s.cfg.JWTSignKey,
+		line.ID,
+		streamID,
+		line.MaxConnections,
+		target.LBID,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	// Resolve the real LB URL in first hop, so Xtream path avoids a second redirect.
+	baseTarget, resolveErr := s.resolveLiveRedirectTarget(ctx, streamID, strings.TrimSpace(target.LBID))
+	if resolveErr != nil {
+		return s.buildPlaybackURL(ctx, line, streamID, targets)
+	}
+	return baseTarget + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
+}
+
 func extractJWTAndStreamIDFromLivePath(path string) (string, string) {
 	trimmed := strings.TrimSpace(path)
 	trimmed = strings.TrimPrefix(trimmed, "/")
@@ -9378,40 +9398,25 @@ func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (st
 }
 
 const (
-	xtreamAuthSessionIdleTTL = 6 * time.Hour
 	xtreamAuthCacheMaxSize   = 20000
 	deliveryCacheTTL         = 4 * time.Second
 )
 
-func xtreamAuthCacheKey(username, password, ip string) string {
-	raw := strings.TrimSpace(username) + "\x00" + password + "\x00" + strings.TrimSpace(ip)
+func xtreamAuthCacheKey(username, password string) string {
+	raw := strings.TrimSpace(username) + "\x00" + password
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
 
 func (s *Server) getOrValidateXtreamLine(ctx context.Context, username, password, ip, lastChannel, userAgent, _ string) (storage.Line, geoIPLookupInfo, bool, error) {
 	geo := s.lookupGeoIPInfo(ip)
-	now := time.Now().UTC()
-	key := xtreamAuthCacheKey(username, password, ip)
+	key := xtreamAuthCacheKey(username, password)
 
 	s.xtreamAuthMu.RLock()
 	session, ok := s.xtreamAuthCache[key]
 	s.xtreamAuthMu.RUnlock()
 	if ok {
-		if now.Sub(session.LastSeen) <= xtreamAuthSessionIdleTTL {
-			if session.Line.ExpiresAt == nil || now.Before(*session.Line.ExpiresAt) {
-				s.xtreamAuthMu.Lock()
-				if current, okCurrent := s.xtreamAuthCache[key]; okCurrent {
-					current.LastSeen = now
-					s.xtreamAuthCache[key] = current
-				}
-				s.xtreamAuthMu.Unlock()
-				return session.Line, geo, true, nil
-			}
-		}
-		s.xtreamAuthMu.Lock()
-		delete(s.xtreamAuthCache, key)
-		s.xtreamAuthMu.Unlock()
+		return session.Line, geo, true, nil
 	}
 
 	line, err := s.repo.ValidateLineCredentials(ctx, username, password, ip, geo.Country, geo.City, geo.ISP, lastChannel, userAgent, geo.ASN)
@@ -9421,19 +9426,10 @@ func (s *Server) getOrValidateXtreamLine(ctx context.Context, username, password
 
 	s.xtreamAuthMu.Lock()
 	if len(s.xtreamAuthCache) >= xtreamAuthCacheMaxSize {
-		cutoff := now.Add(-xtreamAuthSessionIdleTTL)
-		for k, v := range s.xtreamAuthCache {
-			if v.LastSeen.Before(cutoff) {
-				delete(s.xtreamAuthCache, k)
-			}
-		}
-		if len(s.xtreamAuthCache) >= xtreamAuthCacheMaxSize {
-			s.xtreamAuthCache = map[string]xtreamAuthSession{}
-		}
+		s.xtreamAuthCache = map[string]xtreamAuthSession{}
 	}
 	s.xtreamAuthCache[key] = xtreamAuthSession{
-		Line:     line,
-		LastSeen: now,
+		Line: line,
 	}
 	s.xtreamAuthMu.Unlock()
 
