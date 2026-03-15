@@ -9495,30 +9495,44 @@ func int64Claim(claims map[string]any, key string) (int64, bool) {
 }
 
 func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw string, fallbackLBID string) (string, error) {
-	streamID, err := strconv.ParseInt(strings.TrimSpace(streamIDRaw), 10, 64)
-	if err != nil || streamID <= 0 {
-		return "", fmt.Errorf("invalid stream id")
+	nodes, nodesErr := s.repo.ListLBNodes(ctx)
+	if nodesErr != nil {
+		return "", fmt.Errorf("no active lb target")
+	}
+	nodeByID := make(map[int64]storage.LBNode, len(nodes))
+	nodeByName := make(map[string]storage.LBNode, len(nodes))
+	for _, node := range nodes {
+		nodeByID[node.ID] = node
+		nameKey := strings.ToLower(strings.TrimSpace(node.Name))
+		if nameKey != "" {
+			nodeByName[nameKey] = node
+		}
+	}
+
+	activeDNSHostByNodeID := map[int64]string{}
+	if dnsEntries, dnsErr := s.repo.ListDNSEntries(ctx); dnsErr == nil {
+		for _, entry := range dnsEntries {
+			if entry.LBNodeID == nil || *entry.LBNodeID <= 0 {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+				continue
+			}
+			host := strings.TrimSpace(entry.Hostname)
+			if host == "" {
+				continue
+			}
+			if _, exists := activeDNSHostByNodeID[*entry.LBNodeID]; !exists {
+				activeDNSHostByNodeID[*entry.LBNodeID] = host
+			}
+		}
 	}
 
 	resolveFromNode := func(node storage.LBNode) (string, bool) {
 		if !strings.EqualFold(strings.TrimSpace(node.Status), "ONLINE") {
 			return "", false
 		}
-		host := ""
-		if dnsEntries, dnsErr := s.repo.ListDNSEntries(ctx); dnsErr == nil {
-			for _, entry := range dnsEntries {
-				if entry.LBNodeID == nil || *entry.LBNodeID != node.ID {
-					continue
-				}
-				if !strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
-					continue
-				}
-				host = strings.TrimSpace(entry.Hostname)
-				if host != "" {
-					break
-				}
-			}
-		}
+		host := strings.TrimSpace(activeDNSHostByNodeID[node.ID])
 		md := parseServerMetadata(node.Metadata)
 		if host == "" {
 			host = strings.TrimSpace(md.PublicDomain)
@@ -9566,13 +9580,26 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 		return scheme + "://" + addr, true
 	}
 
+	if fallbackKey := strings.ToLower(strings.TrimSpace(fallbackLBID)); fallbackKey != "" {
+		if node, ok := nodeByName[fallbackKey]; ok {
+			if out, okResolve := resolveFromNode(node); okResolve {
+				return out, nil
+			}
+		}
+	}
+
+	streamID, err := strconv.ParseInt(strings.TrimSpace(streamIDRaw), 10, 64)
+	if err != nil || streamID <= 0 {
+		return "", fmt.Errorf("invalid stream id")
+	}
+
 	if runtimeRows, rtErr := s.repo.ListStreamRuntime(ctx, streamID); rtErr == nil {
 		for _, row := range runtimeRows {
 			if !row.IsRunning || row.NodeID <= 0 {
 				continue
 			}
-			node, nodeErr := s.repo.GetLBNodeByID(ctx, row.NodeID)
-			if nodeErr != nil {
+			node, ok := nodeByID[row.NodeID]
+			if !ok {
 				continue
 			}
 			if out, ok := resolveFromNode(node); ok {
@@ -9587,8 +9614,8 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 			if !sn.IsEnabled || sn.NodeID <= 0 {
 				continue
 			}
-			node, nodeErr := s.repo.GetLBNodeByID(ctx, sn.NodeID)
-			if nodeErr != nil {
+			node, ok := nodeByID[sn.NodeID]
+			if !ok {
 				continue
 			}
 			if out, ok := resolveFromNode(node); ok {
@@ -9597,14 +9624,9 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 		}
 	}
 
-	if nodes, err := s.repo.ListLBNodes(ctx); err == nil && strings.TrimSpace(fallbackLBID) != "" {
-		for _, node := range nodes {
-			if strings.EqualFold(strings.TrimSpace(node.Name), strings.TrimSpace(fallbackLBID)) {
-				if out, ok := resolveFromNode(node); ok {
-					return out, nil
-				}
-				break
-			}
+	for _, node := range nodes {
+		if out, ok := resolveFromNode(node); ok {
+			return out, nil
 		}
 	}
 	return "", fmt.Errorf("no active lb target")
