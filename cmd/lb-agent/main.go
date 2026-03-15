@@ -172,12 +172,18 @@ func main() {
 		}
 		if lbClaim, _ := claims["lb_id"].(string); strings.TrimSpace(lbClaim) != "" {
 			claim := strings.TrimSpace(lbClaim)
-			idMatch := strings.TrimSpace(cfg.LBID) != "" && claim == strings.TrimSpace(cfg.LBID)
-			nameMatch := strings.TrimSpace(cfg.LBNodeName) != "" && strings.EqualFold(claim, strings.TrimSpace(cfg.LBNodeName))
-			if !idMatch && !nameMatch {
-				rejectedSessions.Add(1)
-				http.Error(w, "token lb mismatch", http.StatusForbidden)
-				return
+			localID := strings.TrimSpace(cfg.LBID)
+			localName := strings.TrimSpace(cfg.LBNodeName)
+			// Enforce lb affinity only when this LB advertises at least one stable identifier.
+			if localID != "" || localName != "" {
+				idMatch := localID != "" && claim == localID
+				nameMatch := localName != "" && strings.EqualFold(claim, localName)
+				if !idMatch && !nameMatch {
+					log.Printf("auth reject: token lb mismatch claim=%q local_id=%q local_name=%q", claim, localID, localName)
+					rejectedSessions.Add(1)
+					http.Error(w, "token lb mismatch", http.StatusForbidden)
+					return
+				}
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
