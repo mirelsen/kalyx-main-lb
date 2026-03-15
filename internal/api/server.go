@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -61,6 +62,8 @@ type Server struct {
 	gatewayRedis     *redis.Client
 	gatewayPolicyMu  sync.RWMutex
 	gatewayPolicy    gatewayPolicyCache
+	xtreamAuthMu     sync.RWMutex
+	xtreamAuthCache  map[string]xtreamAuthSession
 }
 
 type gatewayPolicyCache struct {
@@ -74,6 +77,11 @@ type geoIPLookupInfo struct {
 	ASN       int64
 	ISP       string
 	CheckedAt time.Time
+}
+
+type xtreamAuthSession struct {
+	Line     storage.Line
+	LastSeen time.Time
 }
 
 type ProvisionJob struct {
@@ -117,6 +125,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		geoIPCache:       map[string]geoIPLookupInfo{},
 		playbackAuthz:    edge.NewPlaybackAuthorizer(cfg.RedisAddr),
 		gatewayRedis:     gatewayRedis,
+		xtreamAuthCache:  map[string]xtreamAuthSession{},
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
@@ -1223,8 +1232,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	xtreamUser, xtreamPass, xtreamStreamID := extractXtreamCredentialsAndStreamIDFromLivePath(r.URL.Path)
 	if xtreamUser != "" && xtreamPass != "" && xtreamStreamID != "" {
 		ip := clientIP(r)
-		geo := s.lookupGeoIPInfo(ip)
-		line, err := s.repo.ValidateLineCredentials(r.Context(), xtreamUser, xtreamPass, ip, geo.Country, geo.City, geo.ISP, "playback:xtream-live-path", r.UserAgent(), geo.ASN)
+		line, geo, _, err := s.getOrValidateXtreamLine(r.Context(), xtreamUser, xtreamPass, ip, "", r.UserAgent(), "playback:xtream-live-path")
 		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -1323,8 +1331,7 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 		return
 	}
 	ip := clientIP(r)
-	geo := s.lookupGeoIPInfo(ip)
-	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, geo.Country, geo.City, geo.ISP, auditSource, r.UserAgent(), geo.ASN)
+	line, geo, _, err := s.getOrValidateXtreamLine(r.Context(), username, password, ip, "", r.UserAgent(), auditSource)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -9353,6 +9360,68 @@ func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (st
 		}
 	}
 	return "", "", ""
+}
+
+const (
+	xtreamAuthSessionIdleTTL = 6 * time.Hour
+	xtreamAuthCacheMaxSize   = 20000
+)
+
+func xtreamAuthCacheKey(username, password, ip string) string {
+	raw := strings.TrimSpace(username) + "\x00" + password + "\x00" + strings.TrimSpace(ip)
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Server) getOrValidateXtreamLine(ctx context.Context, username, password, ip, lastChannel, userAgent, _ string) (storage.Line, geoIPLookupInfo, bool, error) {
+	geo := s.lookupGeoIPInfo(ip)
+	now := time.Now().UTC()
+	key := xtreamAuthCacheKey(username, password, ip)
+
+	s.xtreamAuthMu.RLock()
+	session, ok := s.xtreamAuthCache[key]
+	s.xtreamAuthMu.RUnlock()
+	if ok {
+		if now.Sub(session.LastSeen) <= xtreamAuthSessionIdleTTL {
+			if session.Line.ExpiresAt == nil || now.Before(*session.Line.ExpiresAt) {
+				s.xtreamAuthMu.Lock()
+				if current, okCurrent := s.xtreamAuthCache[key]; okCurrent {
+					current.LastSeen = now
+					s.xtreamAuthCache[key] = current
+				}
+				s.xtreamAuthMu.Unlock()
+				return session.Line, geo, true, nil
+			}
+		}
+		s.xtreamAuthMu.Lock()
+		delete(s.xtreamAuthCache, key)
+		s.xtreamAuthMu.Unlock()
+	}
+
+	line, err := s.repo.ValidateLineCredentials(ctx, username, password, ip, geo.Country, geo.City, geo.ISP, lastChannel, userAgent, geo.ASN)
+	if err != nil {
+		return storage.Line{}, geo, false, err
+	}
+
+	s.xtreamAuthMu.Lock()
+	if len(s.xtreamAuthCache) >= xtreamAuthCacheMaxSize {
+		cutoff := now.Add(-xtreamAuthSessionIdleTTL)
+		for k, v := range s.xtreamAuthCache {
+			if v.LastSeen.Before(cutoff) {
+				delete(s.xtreamAuthCache, k)
+			}
+		}
+		if len(s.xtreamAuthCache) >= xtreamAuthCacheMaxSize {
+			s.xtreamAuthCache = map[string]xtreamAuthSession{}
+		}
+	}
+	s.xtreamAuthCache[key] = xtreamAuthSession{
+		Line:     line,
+		LastSeen: now,
+	}
+	s.xtreamAuthMu.Unlock()
+
+	return line, geo, false, nil
 }
 
 func int64Claim(claims map[string]any, key string) (int64, bool) {

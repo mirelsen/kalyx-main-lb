@@ -196,8 +196,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := clientIP(r)
-	geo := s.lookupGeoIPInfo(ip)
-	line, err := s.repo.ValidateLineCredentials(r.Context(), username, password, ip, geo.Country, geo.City, geo.ISP, "", r.UserAgent(), geo.ASN)
+	line, geo, _, err := s.getOrValidateXtreamLine(r.Context(), username, password, ip, "", r.UserAgent(), "xtream:player_api")
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
 		return
