@@ -67,6 +67,8 @@ type Server struct {
 	deliveryMu       sync.RWMutex
 	deliveryCache    []storage.DeliveryTarget
 	deliveryLoadedAt time.Time
+	liveRedirectMu   sync.RWMutex
+	liveRedirectCache map[string]liveRedirectTargetCacheEntry
 }
 
 type gatewayPolicyCache struct {
@@ -84,6 +86,11 @@ type geoIPLookupInfo struct {
 
 type xtreamAuthSession struct {
 	Line storage.Line
+}
+
+type liveRedirectTargetCacheEntry struct {
+	Target   string
+	LoadedAt time.Time
 }
 
 type ProvisionJob struct {
@@ -128,6 +135,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		playbackAuthz:    edge.NewPlaybackAuthorizer(cfg.RedisAddr),
 		gatewayRedis:     gatewayRedis,
 		xtreamAuthCache:  map[string]xtreamAuthSession{},
+		liveRedirectCache: map[string]liveRedirectTargetCacheEntry{},
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
@@ -1299,7 +1307,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	target := strings.TrimSpace(lbBaseClaim)
 	if target == "" {
 		var err error
-		target, err = s.resolveLiveRedirectTarget(r.Context(), streamID, strings.TrimSpace(lbClaim))
+		target, err = s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim))
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
@@ -9394,7 +9402,7 @@ func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Li
 	lbBaseURL := strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(target))
 	// Prefer stream-aware routing for Xtream direct redirects, so we pick the LB
 	// where this stream is assigned/running instead of generic weighted selection.
-	if resolved, err := s.resolveLiveRedirectTarget(ctx, streamID, lbID); err == nil && strings.TrimSpace(resolved) != "" {
+	if resolved, err := s.resolveLiveRedirectTargetCached(ctx, streamID, lbID); err == nil && strings.TrimSpace(resolved) != "" {
 		lbBaseURL = strings.TrimSpace(resolved)
 		// Keep lb_id optional in this path to avoid strict mismatch when target is
 		// resolved dynamically by stream assignment/runtime.
@@ -9488,6 +9496,8 @@ func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (st
 const (
 	xtreamAuthCacheMaxSize   = 20000
 	deliveryCacheTTL         = 4 * time.Second
+	liveRedirectCacheTTL     = 3 * time.Second
+	liveRedirectCacheMaxSize = 10000
 )
 
 func xtreamAuthCacheKey(username, password string) string {
@@ -9546,6 +9556,41 @@ func (s *Server) getActiveDeliveryTargetsCached(ctx context.Context) ([]storage.
 	s.deliveryLoadedAt = now
 	s.deliveryMu.Unlock()
 	return targets, nil
+}
+
+func liveRedirectCacheKey(streamIDRaw, fallbackLBID string) string {
+	return strings.TrimSpace(streamIDRaw) + "|" + strings.ToLower(strings.TrimSpace(fallbackLBID))
+}
+
+func (s *Server) resolveLiveRedirectTargetCached(ctx context.Context, streamIDRaw string, fallbackLBID string) (string, error) {
+	key := liveRedirectCacheKey(streamIDRaw, fallbackLBID)
+	now := time.Now().UTC()
+
+	s.liveRedirectMu.RLock()
+	if entry, ok := s.liveRedirectCache[key]; ok {
+		if strings.TrimSpace(entry.Target) != "" && now.Sub(entry.LoadedAt) <= liveRedirectCacheTTL {
+			target := entry.Target
+			s.liveRedirectMu.RUnlock()
+			return target, nil
+		}
+	}
+	s.liveRedirectMu.RUnlock()
+
+	target, err := s.resolveLiveRedirectTarget(ctx, streamIDRaw, fallbackLBID)
+	if err != nil || strings.TrimSpace(target) == "" {
+		return target, err
+	}
+
+	s.liveRedirectMu.Lock()
+	if len(s.liveRedirectCache) >= liveRedirectCacheMaxSize {
+		s.liveRedirectCache = map[string]liveRedirectTargetCacheEntry{}
+	}
+	s.liveRedirectCache[key] = liveRedirectTargetCacheEntry{
+		Target:   strings.TrimSpace(target),
+		LoadedAt: now,
+	}
+	s.liveRedirectMu.Unlock()
+	return target, nil
 }
 
 func (s *Server) filterPreferredDeliveryTargets(targets []storage.DeliveryTarget) []storage.DeliveryTarget {
