@@ -1372,6 +1372,18 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 	if err != nil {
 		return "", fmt.Errorf("failed to read line streams")
 	}
+	bouquets, err := s.repo.ListBouquets(ctx, false, "")
+	if err != nil {
+		return "", fmt.Errorf("failed to read bouquets")
+	}
+	bouquetNameByID := make(map[int64]string, len(bouquets))
+	for _, b := range bouquets {
+		name := strings.TrimSpace(b.Name)
+		if name == "" {
+			continue
+		}
+		bouquetNameByID[b.ID] = name
+	}
 	targets, err := s.repo.ListActiveDeliveryTargets(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve delivery targets")
@@ -1390,13 +1402,20 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 		if name == "" {
 			name = "Channel " + streamID
 		}
+		groupTitle := strings.TrimSpace(bouquetNameByID[stream.BouquetID])
+		if groupTitle == "" {
+			groupTitle = "Ungrouped"
+		}
 		builder.WriteString(fmt.Sprintf(
-			"#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\",%s\n",
+			"#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n",
 			sanitizeM3UAttr(epgID),
 			sanitizeM3UAttr(name),
 			sanitizeM3UAttr(logo),
+			sanitizeM3UAttr(groupTitle),
 			sanitizeM3UTitle(name),
 		))
+		// Legacy compatibility: some apps also read group from EXTGRP line.
+		builder.WriteString("#EXTGRP:" + sanitizeM3UTitle(groupTitle) + "\n")
 		builder.WriteString(url + "\n")
 	}
 	return builder.String(), nil
