@@ -97,6 +97,7 @@ func main() {
 		}
 		token := extractJWTFromURI(originalURI)
 		if token == "" {
+			log.Printf("auth reject: missing token uri=%q ip=%q ua=%q", originalURI, requestClientIP(r), r.UserAgent())
 			http.Error(w, "missing token", http.StatusUnauthorized)
 			return
 		}
@@ -108,22 +109,26 @@ func main() {
 			if errors.Is(err, jwt.ErrTokenExpired) {
 				expiredClaims, parseErr := parsePlaybackJWTAllowExpired(token, cfg.JWTSignKey)
 				if parseErr != nil {
+					log.Printf("auth reject: invalid expired token parse uri=%q ip=%q err=%v", originalURI, clientIP, parseErr)
 					http.Error(w, "invalid token", http.StatusUnauthorized)
 					return
 				}
 				active, activeErr := authz.HasActiveSession(r.Context(), expiredClaims, token, clientIP)
 				if activeErr != nil || !active {
+					log.Printf("auth reject: token expired uri=%q ip=%q active=%v err=%v", originalURI, clientIP, active, activeErr)
 					http.Error(w, "token expired", http.StatusUnauthorized)
 					return
 				}
 				claims = expiredClaims
 			} else {
+				log.Printf("auth reject: invalid token uri=%q ip=%q err=%v", originalURI, clientIP, err)
 				http.Error(w, "invalid token", http.StatusUnauthorized)
 				return
 			}
 		}
 		_, streamID := extractJWTAndStreamIDFromURI(originalURI)
 		if !hasRequiredClaims(claims, streamID) {
+			log.Printf("auth reject: invalid claims uri=%q ip=%q stream_id_path=%q stream_id_claim=%q line_id=%v", originalURI, clientIP, streamID, streamIDFromClaims(claims), claims["line_id"])
 			rejectedSessions.Add(1)
 			http.Error(w, "invalid claims", http.StatusForbidden)
 			return
@@ -141,6 +146,7 @@ func main() {
 			if strings.TrimSpace(reason) == "" {
 				reason = "forbidden"
 			}
+			log.Printf("auth reject: gateway policy uri=%q ip=%q reason=%q", originalURI, clientIP, reason)
 			http.Error(w, reason, http.StatusForbidden)
 			return
 		}
@@ -150,11 +156,13 @@ func main() {
 			return
 		}
 		if revoked {
+			log.Printf("auth reject: token revoked uri=%q ip=%q", originalURI, clientIP)
 			rejectedSessions.Add(1)
 			http.Error(w, "token revoked", http.StatusForbidden)
 			return
 		}
 		if _, err := authz.Enforce(r.Context(), claims, token, clientIP); err != nil {
+			log.Printf("auth reject: max connections uri=%q ip=%q err=%v", originalURI, clientIP, err)
 			rejectedSessions.Add(1)
 			http.Error(w, "max connections reached", http.StatusTooManyRequests)
 			return
