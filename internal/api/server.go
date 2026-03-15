@@ -9511,12 +9511,55 @@ func (s *Server) getActiveDeliveryTargetsCached(ctx context.Context) ([]storage.
 	if err != nil {
 		return nil, err
 	}
+	targets = s.filterPreferredDeliveryTargets(targets)
 	s.deliveryMu.Lock()
 	s.deliveryCache = make([]storage.DeliveryTarget, len(targets))
 	copy(s.deliveryCache, targets)
 	s.deliveryLoadedAt = now
 	s.deliveryMu.Unlock()
 	return targets, nil
+}
+
+func (s *Server) filterPreferredDeliveryTargets(targets []storage.DeliveryTarget) []storage.DeliveryTarget {
+	if len(targets) == 0 {
+		return targets
+	}
+	if !s.cfg.EnableSSL {
+		return targets
+	}
+	dnsTargets := make([]storage.DeliveryTarget, 0, len(targets))
+	for _, t := range targets {
+		if isDNSDeliveryTarget(t) {
+			dnsTargets = append(dnsTargets, t)
+		}
+	}
+	if len(dnsTargets) > 0 {
+		return dnsTargets
+	}
+	return targets
+}
+
+func isDNSDeliveryTarget(target storage.DeliveryTarget) bool {
+	if strings.TrimSpace(target.LBID) == "" {
+		return false
+	}
+	addr := strings.TrimSpace(target.Address)
+	if addr == "" {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(addr), "http://") || strings.HasPrefix(strings.ToLower(addr), "https://") {
+		if u, err := neturl.Parse(addr); err == nil {
+			addr = strings.TrimSpace(u.Host)
+		}
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		addr = strings.Trim(strings.TrimSpace(host), "[]")
+	}
+	addr = strings.Trim(strings.TrimSpace(addr), "[]")
+	if addr == "" {
+		return false
+	}
+	return net.ParseIP(addr) == nil && strings.Contains(addr, ".")
 }
 
 func (s *Server) insertAuditEventAsync(actorID *int64, event, entityType, entityID, ip, userAgent string, metadata map[string]any) {
