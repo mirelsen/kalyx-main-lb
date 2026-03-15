@@ -1248,11 +1248,11 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		}
 		playURL := ""
 		if strings.EqualFold(strings.TrimSpace(requestedExt), "ts") {
-			// Compatibility split: TS clients stay on stable token flow and preserve extension.
-			playURL, err = s.buildPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, "ts", false)
+			// TS clients often fail on double-redirect loops, so return direct LB URL in first hop.
+			playURL, err = s.buildXtreamFastPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, "ts")
 		} else {
 			// XCIPTV and similar clients keep fast direct-LB flow.
-			playURL, err = s.buildXtreamFastPlaybackURL(r.Context(), line, xtreamStreamID, targets)
+			playURL, err = s.buildXtreamFastPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, "m3u8")
 		}
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
@@ -9435,7 +9435,7 @@ func (s *Server) buildPlaybackURLWithExt(ctx context.Context, line storage.Line,
 	return scheme + "://" + address + "/live/" + jwtToken + "/" + streamID + "." + ext, nil
 }
 
-func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
+func (s *Server) buildXtreamFastPlaybackURLWithExt(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, ext string) (string, error) {
 	target := selectStickyWeightedTarget(line.ID, streamID, targets)
 	lbBaseURL := s.lbBaseURLFromDeliveryTarget(target)
 	if lbBaseURL == "" {
@@ -9452,7 +9452,11 @@ func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Li
 	if err != nil {
 		return "", err
 	}
-	return lbBaseURL + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	if ext == "" {
+		ext = "m3u8"
+	}
+	return lbBaseURL + "/live/" + jwtToken + "/" + streamID + "." + ext, nil
 }
 
 func (s *Server) lbBaseURLFromDeliveryTarget(target storage.DeliveryTarget) string {
