@@ -707,6 +707,7 @@ type streamManager struct {
 	startingStreams     map[string]bool
 	restartBlockedUntil map[string]time.Time
 	hostNextStart       map[string]time.Time
+	dnsFallbackUntil    map[string]time.Time
 	startSchedulerWake  chan struct{}
 	ffmpegCfg           desiredFFmpegConfig
 	cfgHash             string
@@ -786,6 +787,7 @@ func newStreamManager(cfg config.Config) *streamManager {
 		startingStreams:     map[string]bool{},
 		restartBlockedUntil: map[string]time.Time{},
 		hostNextStart:       map[string]time.Time{},
+		dnsFallbackUntil:    map[string]time.Time{},
 		startSchedulerWake:  make(chan struct{}, 1),
 	}
 	go m.runStartScheduler()
@@ -815,6 +817,7 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 		ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
 		auto:            false,
 		readyAt:         time.Now(),
+		dnsFallback:     m.shouldUseDNSFallbackLocked(sourceURL, time.Now()),
 		sourceOptions:   sources,
 		sourceIndex:     sourceIdx,
 		currentSourceID: sourceID,
@@ -852,6 +855,7 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 			ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
 			auto:            true,
 			readyAt:         time.Now(),
+			dnsFallback:     m.shouldUseDNSFallbackLocked(sourceURL, time.Now()),
 			sourceOptions:   sources,
 			sourceIndex:     sourceIdx,
 			currentSourceID: sourceID,
@@ -1453,6 +1457,9 @@ func (m *streamManager) handleFailureLocked(streamID string, proc *streamProc, n
 
 	req := m.startRequestFromProc(proc, now.Add(4*time.Second))
 	req.dnsFallback = req.dnsFallback || dnsFallback
+	if dnsFallback {
+		m.markDNSFallbackLocked(strings.TrimSpace(req.source), now)
+	}
 
 	if req.sourceFailCount >= 3 {
 		nextIndex := req.sourceIndex + 1
@@ -1498,6 +1505,10 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 	delete(m.startingStreams, req.streamID)
 	if err != nil {
 		log.Printf("stream start failed stream_id=%s err=%v", req.streamID, err)
+		if strings.Contains(strings.ToLower(strings.TrimSpace(err.Error())), "resolve source host") {
+			req.dnsFallback = true
+			m.markDNSFallbackLocked(strings.TrimSpace(req.source), time.Now())
+		}
 		req.restartCount++
 		req.sourceFailCount++
 		blockUntil := time.Now().Add(4 * time.Second)
@@ -1554,6 +1565,30 @@ func sourceHostKey(rawSource string) string {
 		return "_default"
 	}
 	return host
+}
+
+func (m *streamManager) markDNSFallbackLocked(rawSource string, now time.Time) {
+	key := sourceHostKey(rawSource)
+	if key == "_default" {
+		return
+	}
+	m.dnsFallbackUntil[key] = now.Add(15 * time.Minute)
+}
+
+func (m *streamManager) shouldUseDNSFallbackLocked(rawSource string, now time.Time) bool {
+	key := sourceHostKey(rawSource)
+	if key == "_default" {
+		return false
+	}
+	until, ok := m.dnsFallbackUntil[key]
+	if !ok {
+		return false
+	}
+	if now.After(until) {
+		delete(m.dnsFallbackUntil, key)
+		return false
+	}
+	return true
 }
 
 func cloneDesiredSources(in []desiredStreamSource) []desiredStreamSource {
