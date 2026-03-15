@@ -64,6 +64,9 @@ type Server struct {
 	gatewayPolicy    gatewayPolicyCache
 	xtreamAuthMu     sync.RWMutex
 	xtreamAuthCache  map[string]xtreamAuthSession
+	deliveryMu       sync.RWMutex
+	deliveryCache    []storage.DeliveryTarget
+	deliveryLoadedAt time.Time
 }
 
 type gatewayPolicyCache struct {
@@ -1237,17 +1240,18 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		targets, err := s.repo.ListActiveDeliveryTargets(r.Context())
+		targets, err := s.getActiveDeliveryTargetsCached(r.Context())
 		if err != nil || len(targets) == 0 {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		playURL, err := s.buildPlaybackURL(r.Context(), line, xtreamStreamID, targets)
+		// Keep Xtream channel switches on a single redirect by targeting LB directly.
+		playURL, err := s.buildPlaybackURLDirect(r.Context(), line, xtreamStreamID, targets)
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 			"line_id":      line.ID,
 			"stream_id":    xtreamStreamID,
 			"redirect_url": playURL,
@@ -1302,7 +1306,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	redirectURL := target + "/live/" + token + "/" + streamID + ".m3u8"
 	ip := clientIP(r)
 	geo := s.lookupGeoIPInfo(ip)
-	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
+	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
 		"line_id":        lineID,
 		"stream_id":      streamID,
 		"redirect_url":   redirectURL,
@@ -1336,17 +1340,17 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	targets, err := s.repo.ListActiveDeliveryTargets(r.Context())
+	targets, err := s.getActiveDeliveryTargetsCached(r.Context())
 	if err != nil || len(targets) == 0 {
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	playURL, err := s.buildPlaybackURL(r.Context(), line, streamID, targets)
+	playURL, err := s.buildPlaybackURLDirect(r.Context(), line, streamID, targets)
 	if err != nil {
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	_ = s.repo.InsertAuditEvent(r.Context(), nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 		"line_id":      line.ID,
 		"stream_id":    streamID,
 		"redirect_url": playURL,
@@ -9300,12 +9304,22 @@ func generateSecureToken(size int) (string, error) {
 }
 
 func (s *Server) buildPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
+	return s.buildPlaybackURLWithTargetMode(ctx, line, streamID, targets, false)
+}
+
+func (s *Server) buildPlaybackURLDirect(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
+	return s.buildPlaybackURLWithTargetMode(ctx, line, streamID, targets, true)
+}
+
+func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, directTarget bool) (string, error) {
 	target := selectStickyWeightedTarget(line.ID, streamID, targets)
 	servedBy := strings.TrimSpace(target.LBID)
 	if servedBy == "" {
 		servedBy = "main"
 	}
-	_ = s.repo.SetLineServedBy(ctx, line.ID, servedBy)
+	if !directTarget {
+		_ = s.repo.SetLineServedBy(ctx, line.ID, servedBy)
+	}
 	jwtToken, err := security.SignPlaybackJWT(
 		s.cfg.JWTSignKey,
 		line.ID,
@@ -9320,8 +9334,10 @@ func (s *Server) buildPlaybackURL(ctx context.Context, line storage.Line, stream
 	if s.cfg.EnableSSL {
 		scheme = "https"
 	}
-	// Playlist must keep portal DNS only; LB is selected at /live redirect time.
 	address := s.resolvePublicAddress("", s.cfg.EnableSSL)
+	if directTarget {
+		address = s.resolvePublicAddress(strings.TrimSpace(target.Address), s.cfg.EnableSSL)
+	}
 	return scheme + "://" + address + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
 }
 
@@ -9365,6 +9381,7 @@ func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (st
 const (
 	xtreamAuthSessionIdleTTL = 6 * time.Hour
 	xtreamAuthCacheMaxSize   = 20000
+	deliveryCacheTTL         = 4 * time.Second
 )
 
 func xtreamAuthCacheKey(username, password, ip string) string {
@@ -9422,6 +9439,37 @@ func (s *Server) getOrValidateXtreamLine(ctx context.Context, username, password
 	s.xtreamAuthMu.Unlock()
 
 	return line, geo, false, nil
+}
+
+func (s *Server) getActiveDeliveryTargetsCached(ctx context.Context) ([]storage.DeliveryTarget, error) {
+	now := time.Now().UTC()
+	s.deliveryMu.RLock()
+	if len(s.deliveryCache) > 0 && now.Sub(s.deliveryLoadedAt) <= deliveryCacheTTL {
+		out := make([]storage.DeliveryTarget, len(s.deliveryCache))
+		copy(out, s.deliveryCache)
+		s.deliveryMu.RUnlock()
+		return out, nil
+	}
+	s.deliveryMu.RUnlock()
+
+	targets, err := s.repo.ListActiveDeliveryTargets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.deliveryMu.Lock()
+	s.deliveryCache = make([]storage.DeliveryTarget, len(targets))
+	copy(s.deliveryCache, targets)
+	s.deliveryLoadedAt = now
+	s.deliveryMu.Unlock()
+	return targets, nil
+}
+
+func (s *Server) insertAuditEventAsync(actorID *int64, event, entityType, entityID, ip, userAgent string, metadata map[string]any) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = s.repo.InsertAuditEvent(ctx, actorID, event, entityType, entityID, ip, userAgent, metadata)
+	}()
 }
 
 func int64Claim(claims map[string]any, key string) (int64, bool) {
