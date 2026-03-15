@@ -1169,8 +1169,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	outputFormat := normalizeXtreamOutputFormat(r.URL.Query().Get("output"))
-	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, outputFormat)
+	playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1210,8 +1209,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	outputFormat := normalizeXtreamOutputFormat(r.URL.Query().Get("output"))
-	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, outputFormat)
+	playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1233,7 +1231,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	// Xtream-compatible path has priority: /live/{username}/{password}/{stream_id}.{ext}
-	xtreamUser, xtreamPass, xtreamStreamID, requestedExt := extractXtreamCredentialsAndExtFromLivePath(r.URL.Path)
+	xtreamUser, xtreamPass, xtreamStreamID := extractXtreamCredentialsAndStreamIDFromLivePath(r.URL.Path)
 	if xtreamUser != "" && xtreamPass != "" && xtreamStreamID != "" {
 		ip := clientIP(r)
 		line, geo, _, err := s.getOrValidateXtreamLine(r.Context(), xtreamUser, xtreamPass, ip, "", r.UserAgent(), "playback:xtream-live-path")
@@ -1246,9 +1244,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		ext := normalizeXtreamOutputFormat(requestedExt)
-		// Compatibility-first: keep first hop on portal domain for both TS/HLS clients.
-		playURL, err := s.buildPlaybackURLWithExt(r.Context(), line, xtreamStreamID, targets, ext, true)
+		playURL, err := s.buildXtreamFastPlaybackURL(r.Context(), line, xtreamStreamID, targets)
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
@@ -1268,7 +1264,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, streamID, streamExt := extractJWTAndStreamAndExtFromLivePath(r.URL.Path)
+	token, streamID := extractJWTAndStreamIDFromLivePath(r.URL.Path)
 	if token == "" {
 		token = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
@@ -1309,11 +1305,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	streamExt = strings.ToLower(strings.TrimSpace(streamExt))
-	if streamExt == "" {
-		streamExt = "m3u8"
-	}
-	redirectURL := target + "/live/" + token + "/" + streamID + "." + streamExt
+	redirectURL := target + "/live/" + token + "/" + streamID + ".m3u8"
 	ip := clientIP(r)
 	geo := s.lookupGeoIPInfo(ip)
 	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
@@ -1327,16 +1319,6 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		"isp":            geo.ISP,
 		"asn":            geo.ASN,
 	})
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(target)), "http://") {
-		// Keep end-user session on HTTPS portal when downstream LB is plain HTTP.
-		fallbackURL := ""
-		if streamExt == "ts" {
-			fallbackURL = target + "/live/" + token + "/" + streamID + ".m3u8"
-		}
-		if err := s.proxyLiveStreamThroughPortal(w, r, redirectURL, fallbackURL); err == nil {
-			return
-		}
-	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, redirectURL, http.StatusFound)
 }
@@ -1350,7 +1332,7 @@ func (s *Server) handleSeriesRedirect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.Request, prefix string, auditSource string) {
-	username, password, streamID, _ := extractXtreamCredentialsAndExtFromPath(r.URL.Path, prefix)
+	username, password, streamID := extractXtreamCredentialsAndStreamIDFromPath(r.URL.Path, prefix)
 	if username == "" || password == "" || streamID == "" {
 		http.Error(w, "missing media credentials", http.StatusUnauthorized)
 		return
@@ -1385,7 +1367,7 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 	http.Redirect(w, r, playURL, http.StatusFound)
 }
 
-func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, outputFormat string) (string, error) {
+func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (string, error) {
 	streams, err := s.repo.ListLinePlayableStreams(ctx, line.ID)
 	if err != nil {
 		return "", fmt.Errorf("failed to read line streams")
@@ -1406,12 +1388,11 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve delivery targets")
 	}
-	outputFormat = normalizeXtreamOutputFormat(outputFormat)
 	builder := strings.Builder{}
 	builder.WriteString("#EXTM3U\n")
 	for _, stream := range streams {
 		streamID := strconv.FormatInt(stream.ID, 10)
-		url, err := s.buildPlaybackURLWithExt(ctx, line, streamID, targets, outputFormat, true)
+		url, err := s.buildPlaybackURL(ctx, line, streamID, targets)
 		if err != nil {
 			continue
 		}
@@ -1438,63 +1419,6 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 		builder.WriteString(url + "\n")
 	}
 	return builder.String(), nil
-}
-
-func normalizeXtreamOutputFormat(raw string) string {
-	v := strings.ToLower(strings.TrimSpace(raw))
-	switch v {
-	case "", "m3u8", "hls":
-		return "m3u8"
-	case "ts":
-		return "ts"
-	default:
-		return "m3u8"
-	}
-}
-
-func (s *Server) proxyLiveStreamThroughPortal(w http.ResponseWriter, r *http.Request, targetURL string, fallbackURL string) error {
-	doRequest := func(url string) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(r.Context(), r.Method, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		for k, vals := range r.Header {
-			if strings.EqualFold(k, "Host") {
-				continue
-			}
-			for _, v := range vals {
-				req.Header.Add(k, v)
-			}
-		}
-		return http.DefaultClient.Do(req)
-	}
-
-	resp, err := doRequest(targetURL)
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode == http.StatusNotFound && strings.TrimSpace(fallbackURL) != "" {
-		_ = resp.Body.Close()
-		resp, err = doRequest(fallbackURL)
-		if err != nil {
-			return err
-		}
-	}
-	defer resp.Body.Close()
-
-	for k, vals := range resp.Header {
-		if strings.EqualFold(k, "Content-Length") {
-			// Allow chunked transfer when proxying.
-			continue
-		}
-		for _, v := range vals {
-			w.Header().Add(k, v)
-		}
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(resp.StatusCode)
-	_, copyErr := io.Copy(w, resp.Body)
-	return copyErr
 }
 
 func sanitizeM3UAttr(v string) string {
@@ -7967,8 +7891,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "line not available for playlist", http.StatusBadRequest)
 			return
 		}
-		outputFormat := normalizeXtreamOutputFormat(r.URL.Query().Get("output"))
-		playlist, err := s.renderLinePlaylistM3U(r.Context(), line, outputFormat)
+		playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -9411,7 +9334,7 @@ func (s *Server) buildPlaybackURLDirect(ctx context.Context, line storage.Line, 
 }
 
 func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, directTarget bool) (string, error) {
-	target := selectPlaybackTarget(line.ID, streamID, targets, s.cfg.EnableSSL)
+	target := selectStickyWeightedTarget(line.ID, streamID, targets)
 	servedBy := strings.TrimSpace(target.LBID)
 	if servedBy == "" {
 		servedBy = "main"
@@ -9446,47 +9369,8 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 	return scheme + "://" + address + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
 }
 
-func (s *Server) buildPlaybackURLWithExt(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, ext string, embedLBBase bool) (string, error) {
-	target := selectPlaybackTarget(line.ID, streamID, targets, s.cfg.EnableSSL)
-	servedBy := strings.TrimSpace(target.LBID)
-	if servedBy == "" {
-		servedBy = "main"
-	}
-	go func(lineID int64, lb string) {
-		setCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = s.repo.SetLineServedBy(setCtx, lineID, lb)
-	}(line.ID, servedBy)
-
-	lbBaseURL := ""
-	if embedLBBase {
-		lbBaseURL = s.lbBaseURLFromDeliveryTarget(target)
-	}
-	jwtToken, err := security.SignPlaybackJWT(
-		s.cfg.JWTSignKey,
-		line.ID,
-		streamID,
-		line.MaxConnections,
-		target.LBID,
-		lbBaseURL,
-	)
-	if err != nil {
-		return "", err
-	}
-	ext = strings.ToLower(strings.TrimSpace(ext))
-	if ext == "" {
-		ext = "m3u8"
-	}
-	scheme := "http"
-	if s.cfg.EnableSSL {
-		scheme = "https"
-	}
-	address := s.resolvePublicAddress("", s.cfg.EnableSSL)
-	return scheme + "://" + address + "/live/" + jwtToken + "/" + streamID + "." + ext, nil
-}
-
-func (s *Server) buildXtreamFastPlaybackURLWithExt(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, ext string) (string, error) {
-	target := selectPlaybackTarget(line.ID, streamID, targets, s.cfg.EnableSSL)
+func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
+	target := selectStickyWeightedTarget(line.ID, streamID, targets)
 	lbBaseURL := s.lbBaseURLFromDeliveryTarget(target)
 	if lbBaseURL == "" {
 		return "", fmt.Errorf("no lb target available")
@@ -9502,11 +9386,7 @@ func (s *Server) buildXtreamFastPlaybackURLWithExt(ctx context.Context, line sto
 	if err != nil {
 		return "", err
 	}
-	ext = strings.ToLower(strings.TrimSpace(ext))
-	if ext == "" {
-		ext = "m3u8"
-	}
-	return lbBaseURL + "/live/" + jwtToken + "/" + streamID + "." + ext, nil
+	return lbBaseURL + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
 }
 
 func (s *Server) lbBaseURLFromDeliveryTarget(target storage.DeliveryTarget) string {
@@ -9517,55 +9397,28 @@ func (s *Server) lbBaseURLFromDeliveryTarget(target storage.DeliveryTarget) stri
 	if strings.HasPrefix(strings.ToLower(addr), "http://") || strings.HasPrefix(strings.ToLower(addr), "https://") {
 		return strings.TrimRight(addr, "/")
 	}
-	host, port, splitErr := net.SplitHostPort(addr)
-	if splitErr == nil {
-		host = strings.TrimSpace(host)
-		port = strings.TrimSpace(port)
-		if host == "" {
-			return ""
-		}
-		switch port {
-		case "443":
-			return "https://" + net.JoinHostPort(host, port)
-		case "80":
-			return "http://" + net.JoinHostPort(host, port)
-		default:
-			if s.cfg.EnableSSL {
-				return "https://" + net.JoinHostPort(host, port)
-			}
-			return "http://" + net.JoinHostPort(host, port)
-		}
-	}
-	if s.cfg.EnableSSL {
-		return "https://" + strings.TrimRight(addr, "/")
-	}
+	// LB delivery is typically plain HTTP even when portal runs HTTPS.
 	return "http://" + strings.TrimRight(addr, "/")
 }
 
-func extractJWTAndStreamAndExtFromLivePath(path string) (string, string, string) {
+func extractJWTAndStreamIDFromLivePath(path string) (string, string) {
 	trimmed := strings.TrimSpace(path)
 	trimmed = strings.TrimPrefix(trimmed, "/")
 	parts := strings.Split(trimmed, "/")
-	// Expected: live/{jwt}/{stream_id}.{ext}
+	// Expected: live/{jwt}/{stream_id}.m3u8
 	if len(parts) >= 3 && parts[0] == "live" {
 		token := strings.TrimSpace(parts[1])
-		streamPart := strings.TrimSpace(parts[2])
-		streamID := streamPart
-		ext := ""
-		if dot := strings.LastIndex(streamPart, "."); dot > 0 && dot+1 < len(streamPart) {
-			streamID = strings.TrimSpace(streamPart[:dot])
-			ext = strings.ToLower(strings.TrimSpace(streamPart[dot+1:]))
-		}
-		return token, streamID, ext
+		streamID := strings.TrimSuffix(strings.TrimSpace(parts[2]), ".m3u8")
+		return token, streamID
 	}
-	return "", "", ""
+	return "", ""
 }
 
-func extractXtreamCredentialsAndExtFromLivePath(path string) (string, string, string, string) {
-	return extractXtreamCredentialsAndExtFromPath(path, "live")
+func extractXtreamCredentialsAndStreamIDFromLivePath(path string) (string, string, string) {
+	return extractXtreamCredentialsAndStreamIDFromPath(path, "live")
 }
 
-func extractXtreamCredentialsAndExtFromPath(path string, prefix string) (string, string, string, string) {
+func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (string, string, string) {
 	trimmed := strings.TrimSpace(path)
 	trimmed = strings.TrimPrefix(trimmed, "/")
 	parts := strings.Split(trimmed, "/")
@@ -9575,16 +9428,14 @@ func extractXtreamCredentialsAndExtFromPath(path string, prefix string) (string,
 		password := strings.TrimSpace(parts[2])
 		streamPart := strings.TrimSpace(parts[3])
 		streamID := streamPart
-		ext := ""
 		if dot := strings.Index(streamPart, "."); dot > 0 {
 			streamID = strings.TrimSpace(streamPart[:dot])
-			ext = strings.ToLower(strings.TrimSpace(streamPart[dot+1:]))
 		}
 		if username != "" && password != "" && streamID != "" {
-			return username, password, streamID, ext
+			return username, password, streamID
 		}
 	}
-	return "", "", "", ""
+	return "", "", ""
 }
 
 const (
@@ -9858,26 +9709,6 @@ func selectStickyWeightedTarget(lineID int64, streamID string, targets []storage
 		}
 	}
 	return ordered[len(ordered)-1]
-}
-
-func selectPlaybackTarget(lineID int64, streamID string, targets []storage.DeliveryTarget, preferSSL bool) storage.DeliveryTarget {
-	if len(targets) == 0 {
-		return storage.DeliveryTarget{Address: "localhost", Weight: 1}
-	}
-	if !preferSSL {
-		return selectStickyWeightedTarget(lineID, streamID, targets)
-	}
-	// When SSL is enabled, prefer LB-identified DNS targets over raw IP pool entries.
-	sslPreferred := make([]storage.DeliveryTarget, 0, len(targets))
-	for _, t := range targets {
-		if strings.TrimSpace(t.LBID) != "" {
-			sslPreferred = append(sslPreferred, t)
-		}
-	}
-	if len(sslPreferred) > 0 {
-		return selectStickyWeightedTarget(lineID, streamID, sslPreferred)
-	}
-	return selectStickyWeightedTarget(lineID, streamID, targets)
 }
 
 func (s *Server) resolvePublicAddress(address string, sslEnabled bool) string {

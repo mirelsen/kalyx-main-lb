@@ -170,11 +170,8 @@ func main() {
 				lineActivity.Touch(lineID, streamIDFromClaims(claims), clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
 			}
 		}
-		if lbClaim, _ := claims["lb_id"].(string); strings.TrimSpace(lbClaim) != "" {
-			lbClaim = strings.TrimSpace(lbClaim)
-			matchesID := cfg.LBID != "" && strings.EqualFold(lbClaim, strings.TrimSpace(cfg.LBID))
-			matchesName := cfg.LBNodeName != "" && strings.EqualFold(lbClaim, strings.TrimSpace(cfg.LBNodeName))
-			if !matchesID && !matchesName {
+		if cfg.LBID != "" {
+			if lbClaim, _ := claims["lb_id"].(string); lbClaim != "" && lbClaim != cfg.LBID {
 				rejectedSessions.Add(1)
 				http.Error(w, "token lb mismatch", http.StatusForbidden)
 				return
