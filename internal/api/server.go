@@ -1411,7 +1411,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 	builder.WriteString("#EXTM3U\n")
 	for _, stream := range streams {
 		streamID := strconv.FormatInt(stream.ID, 10)
-		url, err := s.buildPlaybackURLWithExt(ctx, line, streamID, targets, outputFormat, false)
+		url, err := s.buildPlaybackURLWithExt(ctx, line, streamID, targets, outputFormat, true)
 		if err != nil {
 			continue
 		}
@@ -9411,7 +9411,7 @@ func (s *Server) buildPlaybackURLDirect(ctx context.Context, line storage.Line, 
 }
 
 func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, directTarget bool) (string, error) {
-	target := selectStickyWeightedTarget(line.ID, streamID, targets)
+	target := selectPlaybackTarget(line.ID, streamID, targets, s.cfg.EnableSSL)
 	servedBy := strings.TrimSpace(target.LBID)
 	if servedBy == "" {
 		servedBy = "main"
@@ -9447,7 +9447,7 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 }
 
 func (s *Server) buildPlaybackURLWithExt(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, ext string, embedLBBase bool) (string, error) {
-	target := selectStickyWeightedTarget(line.ID, streamID, targets)
+	target := selectPlaybackTarget(line.ID, streamID, targets, s.cfg.EnableSSL)
 	servedBy := strings.TrimSpace(target.LBID)
 	if servedBy == "" {
 		servedBy = "main"
@@ -9486,7 +9486,7 @@ func (s *Server) buildPlaybackURLWithExt(ctx context.Context, line storage.Line,
 }
 
 func (s *Server) buildXtreamFastPlaybackURLWithExt(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, ext string) (string, error) {
-	target := selectStickyWeightedTarget(line.ID, streamID, targets)
+	target := selectPlaybackTarget(line.ID, streamID, targets, s.cfg.EnableSSL)
 	lbBaseURL := s.lbBaseURLFromDeliveryTarget(target)
 	if lbBaseURL == "" {
 		return "", fmt.Errorf("no lb target available")
@@ -9858,6 +9858,26 @@ func selectStickyWeightedTarget(lineID int64, streamID string, targets []storage
 		}
 	}
 	return ordered[len(ordered)-1]
+}
+
+func selectPlaybackTarget(lineID int64, streamID string, targets []storage.DeliveryTarget, preferSSL bool) storage.DeliveryTarget {
+	if len(targets) == 0 {
+		return storage.DeliveryTarget{Address: "localhost", Weight: 1}
+	}
+	if !preferSSL {
+		return selectStickyWeightedTarget(lineID, streamID, targets)
+	}
+	// When SSL is enabled, prefer LB-identified DNS targets over raw IP pool entries.
+	sslPreferred := make([]storage.DeliveryTarget, 0, len(targets))
+	for _, t := range targets {
+		if strings.TrimSpace(t.LBID) != "" {
+			sslPreferred = append(sslPreferred, t)
+		}
+	}
+	if len(sslPreferred) > 0 {
+		return selectStickyWeightedTarget(lineID, streamID, sslPreferred)
+	}
+	return selectStickyWeightedTarget(lineID, streamID, targets)
 }
 
 func (s *Server) resolvePublicAddress(address string, sslEnabled bool) string {
