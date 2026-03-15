@@ -112,15 +112,13 @@ func normalizeXtreamType(v string) string {
 		return "vod"
 	case "series", "serial", "serials":
 		return "series"
-	case "live", "tv", "radio":
+	case "live", "tv":
 		return "live"
+	case "radio", "radio_streams":
+		return "radio"
 	default:
 		return t
 	}
-}
-
-func isRawRadioType(v string) bool {
-	return strings.EqualFold(strings.TrimSpace(v), "radio")
 }
 
 func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
@@ -163,16 +161,13 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	streamsAll, _ := s.repo.ListStreams(r.Context(), false)
+	streamsAll, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
 	lineStreams := make([]xtreamLineStream, 0)
 	for _, it := range streamsAll {
-		if !assignedSet[it.BouquetID] {
-			continue
-		}
 		lineStreams = append(lineStreams, xtreamLineStream{
 			ID:        it.ID,
 			Name:      strings.TrimSpace(it.Name),
-			Type:      strings.TrimSpace(it.StreamType),
+			Type:      strings.TrimSpace(it.Type),
 			LogoURL:   strings.TrimSpace(it.LogoURL),
 			EPGID:     strings.TrimSpace(it.EPGID),
 			BouquetID: it.BouquetID,
@@ -201,51 +196,16 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 		return out
 	}
 
-	liveCategoryID := ""
-	buildLiveCategories := func() []xtreamCategory {
-		out := make([]xtreamCategory, 0)
-		for _, b := range bouquets {
-			if !assignedSet[b.ID] {
-				continue
-			}
-			if normalizeXtreamType(b.ContentType) != "live" {
-				continue
-			}
-			// Do not expose radio bouquets as separate top-level categories.
-			if isRawRadioType(b.ContentType) {
-				continue
-			}
-			if liveCategoryID == "" {
-				liveCategoryID = strconv.FormatInt(b.ID, 10)
-			}
-			out = append(out, xtreamCategory{
-				CategoryID:   strconv.FormatInt(b.ID, 10),
-				CategoryName: b.Name,
-				ParentID:     0,
-			})
-		}
-		if liveCategoryID == "" {
-			liveCategoryID = "0"
-			out = append(out, xtreamCategory{
-				CategoryID:   liveCategoryID,
-				CategoryName: "Live",
-				ParentID:     0,
-			})
-		}
-		return out
-	}
-
 	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
 	nowUnix := strconv.FormatInt(time.Now().Unix(), 10)
 
 	if action != "" {
 		switch action {
 		case "get_live_categories":
-			writeJSON(w, http.StatusOK, buildLiveCategories())
+			writeJSON(w, http.StatusOK, buildCategories("live", "radio"))
 			return
-		case "get_radio_categories", "get_radio_streams":
-			// Return empty arrays so clients do not detect a separate Radio section.
-			writeJSON(w, http.StatusOK, []any{})
+		case "get_radio_categories":
+			writeJSON(w, http.StatusOK, buildCategories("radio"))
 			return
 		case "get_vod_categories":
 			writeJSON(w, http.StatusOK, buildCategories("vod"))
@@ -256,20 +216,52 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 		case "get_live_streams":
 			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
 			out := make([]xtreamLiveStream, 0)
-			if liveCategoryID == "" {
-				_ = buildLiveCategories()
-			}
 			for _, st := range lineStreams {
-				bouquet := bouquetByID[st.BouquetID]
-				bt := normalizeXtreamType(bouquet.ContentType)
+				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
 				tt := normalizeXtreamType(st.Type)
-				if !(tt == "live" || bt == "live") {
+				if !(tt == "live" || tt == "radio" || bt == "live" || bt == "radio") {
 					continue
 				}
 				categoryID := strconv.FormatInt(st.BouquetID, 10)
-				if isRawRadioType(bouquet.ContentType) {
-					categoryID = liveCategoryID
+				if categoryFilter != "" && categoryFilter != categoryID {
+					continue
 				}
+				streamType := "live"
+				if tt == "radio" || bt == "radio" {
+					// XCIPTV stores radio channels with "radio_streams" in liststreams.
+					streamType = "radio_streams"
+				}
+				var epg any
+				if st.EPGID != "" {
+					epg = st.EPGID
+				}
+				out = append(out, xtreamLiveStream{
+					Num:               len(out) + 1,
+					Name:              st.Name,
+					StreamType:        streamType,
+					StreamID:          st.ID,
+					StreamIcon:        st.LogoURL,
+					EPGChannelID:      epg,
+					Added:             nowUnix,
+					CategoryID:        categoryID,
+					CustomSID:         "",
+					TVArchive:         0,
+					DirectSource:      "",
+					TVArchiveDuration: 0,
+				})
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		case "get_radio_streams":
+			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
+			out := make([]xtreamLiveStream, 0)
+			for _, st := range lineStreams {
+				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
+				tt := normalizeXtreamType(st.Type)
+				if !(tt == "radio" || bt == "radio") {
+					continue
+				}
+				categoryID := strconv.FormatInt(st.BouquetID, 10)
 				if categoryFilter != "" && categoryFilter != categoryID {
 					continue
 				}
@@ -280,7 +272,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				out = append(out, xtreamLiveStream{
 					Num:               len(out) + 1,
 					Name:              st.Name,
-					StreamType:        "live",
+					StreamType:        "radio_streams",
 					StreamID:          st.ID,
 					StreamIcon:        st.LogoURL,
 					EPGChannelID:      epg,
