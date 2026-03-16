@@ -128,6 +128,7 @@ export default function StreamsPage() {
     Array<{
       node_name: string;
       current_source_id?: number;
+      current_source?: string;
       is_running: boolean;
       runtime_status?: string;
       viewer_count: number;
@@ -224,6 +225,7 @@ export default function StreamsPage() {
           runtime: Array<{
             node_name: string;
             current_source_id?: number;
+            current_source?: string;
             is_running: boolean;
             runtime_status?: string;
             viewer_count: number;
@@ -291,6 +293,7 @@ export default function StreamsPage() {
         runtime: Array<{
           node_name: string;
           current_source_id?: number;
+          current_source?: string;
           is_running: boolean;
           runtime_status?: string;
           viewer_count: number;
@@ -839,7 +842,11 @@ export default function StreamsPage() {
                   <tr key={`rt-${idx}`}>
                     <td>{row.node_name}</td>
                     <td>{String(row.runtime_status || (row.is_running ? "running" : "offline")).toUpperCase()}</td>
-                    <td>{row.current_source_id || "-"}</td>
+                    <td title={row.current_source || (row.current_source_id ? `Source #${row.current_source_id}` : "-")}>
+                      <small style={{ display: "inline-block", maxWidth: 340, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {row.current_source || (row.current_source_id ? `#${row.current_source_id}` : "-")}
+                      </small>
+                    </td>
                     <td>{row.viewer_count}</td>
                     <td>{row.last_output_at ? new Date(row.last_output_at).toLocaleString() : "-"}</td>
                     <td>{row.restart_count ?? 0}</td>
@@ -850,7 +857,7 @@ export default function StreamsPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={8} className="muted-row">
+                  <td colSpan={9} className="muted-row">
                     No runtime status yet.
                   </td>
                 </tr>

@@ -70,6 +70,7 @@ type StreamRuntime struct {
 	NodeID          int64      `json:"node_id"`
 	NodeName        string     `json:"node_name,omitempty"`
 	CurrentSourceID *int64     `json:"current_source_id,omitempty"`
+	CurrentSource   string     `json:"current_source,omitempty"`
 	IsRunning       bool       `json:"is_running"`
 	RuntimeStatus   string     `json:"runtime_status,omitempty"`
 	LastOKAt        *time.Time `json:"last_ok_at,omitempty"`
@@ -431,11 +432,13 @@ ORDER BY CASE WHEN sn.role = 'primary' THEN 0 ELSE 1 END, sn.id ASC
 func (r *Repository) ListStreamRuntime(ctx context.Context, streamID int64) ([]StreamRuntime, error) {
 	rows, err := r.db.QueryContext(ctx, `
 SELECT sr.id, sr.stream_id, sr.node_id, COALESCE(n.name, ''), sr.current_source_id,
+       COALESCE(ss.source_url, ''),
        sr.is_running, sr.runtime_status, sr.last_ok_at, sr.last_output_at, sr.restart_count, sr.source_fail_count, sr.last_switch_at,
        sr.last_start_at, sr.last_stop_at, sr.last_error, sr.last_seen_at,
        sr.viewer_count, sr.updated_at
 FROM stream_runtime sr
 JOIN lb_nodes n ON n.id = sr.node_id
+LEFT JOIN stream_sources ss ON ss.id = sr.current_source_id
 WHERE sr.stream_id = $1
 ORDER BY sr.updated_at DESC, sr.id DESC
 `, streamID)
@@ -454,7 +457,7 @@ ORDER BY sr.updated_at DESC, sr.id DESC
 		var lastOutput sql.NullTime
 		var lastSwitch sql.NullTime
 		if err := rows.Scan(
-			&item.ID, &item.StreamID, &item.NodeID, &item.NodeName, &currentSource,
+			&item.ID, &item.StreamID, &item.NodeID, &item.NodeName, &currentSource, &item.CurrentSource,
 			&item.IsRunning, &item.RuntimeStatus, &lastOK, &lastOutput, &item.RestartCount, &item.SourceFailCount, &lastSwitch,
 			&lastStart, &lastStop, &item.LastError, &lastSeen,
 			&item.ViewerCount, &item.UpdatedAt,
@@ -533,13 +536,18 @@ func (r *Repository) ReplaceStreamRuntime(ctx context.Context, streamID int64, r
 				lastSeen = row.LastSeenAt.UTC()
 			}
 		}
+		lastSwitchAt := row.LastSwitchAt
+		if lastSwitchAt == nil && row.CurrentSourceID != nil && *row.CurrentSourceID > 0 {
+			now := time.Now().UTC()
+			lastSwitchAt = &now
+		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO stream_runtime (
     stream_id, node_id, current_source_id, is_running, runtime_status, last_ok_at, last_output_at, restart_count, source_fail_count, last_switch_at,
     last_start_at, last_stop_at, last_error, last_seen_at, viewer_count, updated_at
 )
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,NOW())
-`, streamID, row.NodeID, row.CurrentSourceID, row.IsRunning || runtimeStatus == "running", runtimeStatus, row.LastOKAt, row.LastOutputAt, row.RestartCount, row.SourceFailCount, row.LastSwitchAt, lastStart, lastStop, strings.TrimSpace(row.LastError), lastSeen); err != nil {
+`, streamID, row.NodeID, row.CurrentSourceID, row.IsRunning || runtimeStatus == "running", runtimeStatus, row.LastOKAt, row.LastOutputAt, row.RestartCount, row.SourceFailCount, lastSwitchAt, lastStart, lastStop, strings.TrimSpace(row.LastError), lastSeen); err != nil {
 			return err
 		}
 	}
@@ -572,6 +580,11 @@ func (r *Repository) UpsertNodeStreamRuntime(ctx context.Context, nodeID int64, 
 		}
 	}
 	isRunning := in.IsRunning || runtimeStatus == "running"
+	lastSwitchAt := in.LastSwitchAt
+	if lastSwitchAt == nil && in.CurrentSourceID != nil && *in.CurrentSourceID > 0 {
+		now := time.Now().UTC()
+		lastSwitchAt = &now
+	}
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO stream_runtime (
     stream_id, node_id, current_source_id, is_running, runtime_status, last_ok_at, last_output_at, restart_count, source_fail_count, last_switch_at,
@@ -589,13 +602,17 @@ ON CONFLICT (stream_id, node_id) DO UPDATE SET
     last_output_at = EXCLUDED.last_output_at,
     restart_count = EXCLUDED.restart_count,
     source_fail_count = EXCLUDED.source_fail_count,
-    last_switch_at = EXCLUDED.last_switch_at,
+    last_switch_at = CASE
+        WHEN stream_runtime.current_source_id IS DISTINCT FROM EXCLUDED.current_source_id AND EXCLUDED.current_source_id IS NOT NULL
+            THEN COALESCE(EXCLUDED.last_switch_at, NOW())
+        ELSE COALESCE(EXCLUDED.last_switch_at, stream_runtime.last_switch_at)
+    END,
     last_start_at = CASE WHEN EXCLUDED.is_running THEN NOW() ELSE stream_runtime.last_start_at END,
     last_stop_at = CASE WHEN EXCLUDED.is_running THEN stream_runtime.last_stop_at ELSE NOW() END,
     last_error = EXCLUDED.last_error,
     last_seen_at = EXCLUDED.last_seen_at,
     updated_at = NOW()
-`, streamID, nodeID, in.CurrentSourceID, isRunning, runtimeStatus, in.LastOKAt, in.LastOutputAt, in.RestartCount, in.SourceFailCount, in.LastSwitchAt, strings.TrimSpace(in.LastError), in.LastSeenAt)
+`, streamID, nodeID, in.CurrentSourceID, isRunning, runtimeStatus, in.LastOKAt, in.LastOutputAt, in.RestartCount, in.SourceFailCount, lastSwitchAt, strings.TrimSpace(in.LastError), in.LastSeenAt)
 	return err
 }
 
