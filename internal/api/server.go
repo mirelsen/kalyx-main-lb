@@ -80,6 +80,8 @@ type Server struct {
 	streamViewersMu   sync.RWMutex
 	streamViewers     map[int64]int
 	streamViewersAt   time.Time
+	epgMu             sync.Mutex
+	epgRunning        map[int64]bool
 }
 
 type gatewayPolicyCache struct {
@@ -151,11 +153,13 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		lbLineSessions:    map[int64]int{},
 		lineIPSessions:    map[int64]map[string]int{},
 		streamViewers:     map[int64]int{},
+		epgRunning:        map[int64]bool{},
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
 	go s.runGeoIPUpdateScheduler()
 	go s.runAuditLogsRetentionScheduler()
+	go s.runEPGImportScheduler()
 	return s
 }
 
@@ -217,6 +221,11 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/stream-tools/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsBootstrap)))
 	s.mux.Handle("/api/admin/tools/stream-tools/m3u/preview", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsM3UPreview)))
 	s.mux.Handle("/api/admin/tools/stream-tools/m3u/import", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsM3UImport)))
+	s.mux.Handle("/api/admin/tools/epg/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGBootstrap)))
+	s.mux.Handle("/api/admin/tools/epg/sources", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSources)))
+	s.mux.Handle("/api/admin/tools/epg/sources/", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSourceByID)))
+	s.mux.Handle("/api/admin/tools/epg/match/preview", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGMatchPreview)))
+	s.mux.Handle("/api/admin/tools/epg/match/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGMatchApply)))
 	s.mux.Handle("/api/admin/tools/tmdb/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBCredentials)))
 	s.mux.Handle("/api/admin/tools/tmdb/test", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBTest)))
 	s.mux.Handle("/api/admin/tools/tmdb/search", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBSearch)))
@@ -1213,10 +1222,8 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(playlist))
 }
 
-func (s *Server) handleXMLTV(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/xml")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><tv></tv>`))
+func (s *Server) handleXMLTV(w http.ResponseWriter, r *http.Request) {
+	s.renderXMLTVFromDB(w, r)
 }
 
 func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {

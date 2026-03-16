@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
-import { apiDelete, apiGet, apiPost } from "../lib/api";
+import { apiDelete, apiGet, apiPost, apiPut } from "../lib/api";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type GeoIPResult = {
@@ -125,6 +125,50 @@ type BulkStreamItem = {
   source_count: number;
 };
 
+type EPGSourceItem = {
+  id: number;
+  name: string;
+  source_url: string;
+  enabled: boolean;
+  schedule_times: string;
+  fetch_timeout_sec: number;
+  status: string;
+  last_run_at?: string;
+  last_success_at?: string;
+  last_error?: string;
+  last_result_channels?: number;
+  last_result_programmes?: number;
+};
+
+type EPGRunItem = {
+  id: number;
+  source_id: number;
+  trigger_type: string;
+  status: string;
+  message: string;
+  channels_count: number;
+  programmes_count: number;
+  started_at: string;
+  finished_at?: string;
+};
+
+type EPGMatchCandidate = {
+  tvg_id: string;
+  display_name: string;
+  score: number;
+};
+
+type EPGMatchPreviewItem = {
+  stream_id: number;
+  stream_name: string;
+  current_epg_id: string;
+  suggested_epg_id: string;
+  score: number;
+  selected: boolean;
+  alternatives: EPGMatchCandidate[];
+  manual_epg_id?: string;
+};
+
 const manualMMDBEditionOptions: { id: string; filename: string }[] = [
   { id: "GeoLite2-Country", filename: "GeoLite2-Country.mmdb" },
   { id: "GeoLite2-City", filename: "GeoLite2-City.mmdb" },
@@ -138,7 +182,7 @@ const manualMMDBEditionOptions: { id: string; filename: string }[] = [
 ];
 
 export default function ToolsPage() {
-  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -192,6 +236,18 @@ export default function ToolsPage() {
     updated_sources: number;
     errors: Array<{ stream_id: number; error: string }>;
   } | null>(null);
+  const [epgSources, setEPGSources] = useState<EPGSourceItem[]>([]);
+  const [epgRuns, setEPGRuns] = useState<EPGRunItem[]>([]);
+  const [epgSourceName, setEPGSourceName] = useState("");
+  const [epgSourceURL, setEPGSourceURL] = useState("");
+  const [epgSourceEnabled, setEPGSourceEnabled] = useState(true);
+  const [epgScheduleTimes, setEPGScheduleTimes] = useState("03:00");
+  const [epgFetchTimeoutSec, setEPGFetchTimeoutSec] = useState(30);
+  const [epgEditingID, setEPGEditingID] = useState<number | null>(null);
+  const [epgMatchSourceID, setEPGMatchSourceID] = useState<number | "">("");
+  const [epgMatchBouquetID, setEPGMatchBouquetID] = useState<number | "">("");
+  const [epgMatchRows, setEPGMatchRows] = useState<EPGMatchPreviewItem[]>([]);
+  const [epgMatchSearch, setEPGMatchSearch] = useState("");
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
@@ -246,6 +302,20 @@ export default function ToolsPage() {
     setBulkSelectedIDs((prev) => prev.filter((id) => rows.some((row) => row.id === id)));
   };
 
+  const loadEPGBootstrap = async () => {
+    const resp = await apiGet<{ sources: EPGSourceItem[]; runs: EPGRunItem[]; bouquets: Array<{ id: number; name: string; content_type: string; status: string }> }>("/api/admin/tools/epg/bootstrap");
+    const sources = Array.isArray(resp.sources) ? resp.sources : [];
+    const runs = Array.isArray(resp.runs) ? resp.runs : [];
+    setEPGSources(sources);
+    setEPGRuns(runs);
+    if (Array.isArray(resp.bouquets) && resp.bouquets.length > 0) {
+      setStreamToolsBouquets(resp.bouquets);
+    }
+    if (!epgMatchSourceID && sources.length > 0) {
+      setEPGMatchSourceID(Number(sources[0].id));
+    }
+  };
+
   const loadStreamToolsBootstrap = async () => {
     const resp = await apiGet<StreamToolsBootstrap>("/api/admin/tools/stream-tools/bootstrap");
     setStreamToolsBouquets(Array.isArray(resp.bouquets) ? resp.bouquets : []);
@@ -283,7 +353,8 @@ export default function ToolsPage() {
           loadFFmpegProfiles(),
           loadLBNodes(),
           loadStreamToolsBootstrap(),
-          loadBulkStreams()
+          loadBulkStreams(),
+          loadEPGBootstrap()
         ]);
       } catch {
         // Keep defaults.
@@ -347,6 +418,13 @@ export default function ToolsPage() {
     }
     return map;
   }, [ffmpegState]);
+  const filteredEPGMatchRows = useMemo(() => {
+    const q = epgMatchSearch.trim().toLowerCase();
+    if (!q) return epgMatchRows;
+    return epgMatchRows.filter((row) =>
+      [row.stream_name, row.current_epg_id, row.suggested_epg_id, row.manual_epg_id].join(" ").toLowerCase().includes(q)
+    );
+  }, [epgMatchRows, epgMatchSearch]);
 
   const canReuseStoredCredentials = (currentUser: string, currentPass: string) =>
     hasStoredCredentials && currentPass === "" && (currentUser === "" || currentUser === storedAccountID);
@@ -860,6 +938,128 @@ export default function ToolsPage() {
     }
   };
 
+  const resetEPGForm = () => {
+    setEPGEditingID(null);
+    setEPGSourceName("");
+    setEPGSourceURL("");
+    setEPGSourceEnabled(true);
+    setEPGScheduleTimes("03:00");
+    setEPGFetchTimeoutSec(30);
+  };
+
+  const onEPGSaveSource = async () => {
+    if (!epgSourceName.trim() || !epgSourceURL.trim()) {
+      setError("EPG source name and URL are required.");
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      const payload = {
+        name: epgSourceName.trim(),
+        source_url: epgSourceURL.trim(),
+        enabled: epgSourceEnabled,
+        schedule_times: epgScheduleTimes.trim(),
+        fetch_timeout_sec: Math.min(300, Math.max(5, Number(epgFetchTimeoutSec || 30)))
+      };
+      if (epgEditingID) {
+        await apiPut(`/api/admin/tools/epg/sources/${epgEditingID}`, payload);
+      } else {
+        await apiPost("/api/admin/tools/epg/sources", payload);
+      }
+      await loadEPGBootstrap();
+      resetEPGForm();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save EPG source");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onEPGEditSource = (src: EPGSourceItem) => {
+    setEPGEditingID(Number(src.id));
+    setEPGSourceName(String(src.name ?? ""));
+    setEPGSourceURL(String(src.source_url ?? ""));
+    setEPGSourceEnabled(Boolean(src.enabled));
+    setEPGScheduleTimes(String(src.schedule_times ?? ""));
+    setEPGFetchTimeoutSec(Number(src.fetch_timeout_sec ?? 30));
+  };
+
+  const onEPGDeleteSource = async (src: EPGSourceItem) => {
+    if (!(await showConfirmDialog(`Delete EPG source "${src.name}"?`))) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiDelete(`/api/admin/tools/epg/sources/${src.id}`);
+      await loadEPGBootstrap();
+      if (epgEditingID === src.id) resetEPGForm();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete EPG source");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onEPGRunNow = async (sourceID: number) => {
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost(`/api/admin/tools/epg/sources/${sourceID}/run`, {});
+      await loadEPGBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to trigger EPG run");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onEPGPreviewMatches = async () => {
+    if (!epgMatchSourceID || !epgMatchBouquetID) {
+      setError("Select source and bouquet first.");
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{ items: EPGMatchPreviewItem[] }>("/api/admin/tools/epg/match/preview", {
+        source_id: epgMatchSourceID,
+        bouquet_id: epgMatchBouquetID
+      });
+      const rows = Array.isArray(resp.items) ? resp.items : [];
+      setEPGMatchRows(rows.map((x) => ({ ...x, manual_epg_id: x.suggested_epg_id || x.current_epg_id || "" })));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate EPG matches");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onEPGApplyMatches = async () => {
+    const selected = epgMatchRows.filter((x) => x.selected && (x.manual_epg_id || "").trim());
+    if (selected.length <= 0) {
+      setError("No selected rows to apply.");
+      return;
+    }
+    if (!(await showConfirmDialog(`Apply EPG IDs for ${selected.length} stream(s)?`))) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/epg/match/apply", {
+        source_id: epgMatchSourceID,
+        items: selected.map((x) => ({
+          stream_id: x.stream_id,
+          epg_id: (x.manual_epg_id || "").trim(),
+          selected: true
+        }))
+      });
+      await loadEPGBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply EPG matches");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onBulkToggleOne = (id: number, selected: boolean) => {
     setBulkSelectedIDs((prev) => {
       if (selected) return prev.includes(id) ? prev : [...prev, id];
@@ -967,6 +1167,9 @@ export default function ToolsPage() {
         </button>
         <button className={`btn ${activeTab === "bulk_streams" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("bulk_streams")}>
           Bulk Streams Edit
+        </button>
+        <button className={`btn ${activeTab === "epg" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("epg")}>
+          EPG
         </button>
       </FilterBar>
 
@@ -1477,6 +1680,199 @@ export default function ToolsPage() {
               </p>
             </div>
           ) : null}
+        </section>
+      ) : null}
+      {activeTab === "epg" ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>EPG Tools (XMLTV)</h3>
+          {error ? <p className="error-text">{error}</p> : null}
+
+          <h4 style={{ marginTop: 8 }}>{epgEditingID ? "Edit source" : "Add source"}</h4>
+          <div className="inline-form">
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Name</span>
+              <input value={epgSourceName} onChange={(e) => setEPGSourceName(e.target.value)} placeholder="Romania EPG" />
+            </label>
+            <label className="field" style={{ minWidth: 420 }}>
+              <span>XMLTV URL</span>
+              <input value={epgSourceURL} onChange={(e) => setEPGSourceURL(e.target.value)} placeholder="https://.../epg.xml.gz" />
+            </label>
+            <label className="field" style={{ minWidth: 150 }}>
+              <span>Timeout (sec)</span>
+              <input type="number" min={5} max={300} value={epgFetchTimeoutSec} onChange={(e) => setEPGFetchTimeoutSec(Number(e.target.value || 30))} />
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Schedule times (UTC, comma)</span>
+              <input value={epgScheduleTimes} onChange={(e) => setEPGScheduleTimes(e.target.value)} placeholder="03:00,15:30,21:45" />
+            </label>
+            <label className="field">
+              <span className="checkbox-row">
+                <input type="checkbox" checked={epgSourceEnabled} onChange={(e) => setEPGSourceEnabled(e.target.checked)} />
+                Enabled
+              </span>
+            </label>
+            <button className="btn btn-primary" onClick={() => void onEPGSaveSource()} disabled={busy}>
+              {epgEditingID ? "Update source" : "Add source"}
+            </button>
+            <button className="btn btn-secondary" onClick={resetEPGForm} disabled={busy}>
+              Clear
+            </button>
+          </div>
+
+          <div className="table-wrap" style={{ marginTop: 10 }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Name</th>
+                  <th>URL</th>
+                  <th>Schedule</th>
+                  <th>Status</th>
+                  <th>Last run</th>
+                  <th>Result</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {epgSources.map((src) => (
+                  <tr key={`epg-src-${src.id}`}>
+                    <td>{src.id}</td>
+                    <td>{src.name}</td>
+                    <td><code>{src.source_url}</code></td>
+                    <td>{src.schedule_times || "-"}</td>
+                    <td>{src.enabled ? `${src.status || "idle"} (enabled)` : "disabled"}</td>
+                    <td>{src.last_run_at ? formatDayHourMinute(src.last_run_at) : "-"}</td>
+                    <td>{`${src.last_result_channels ?? 0} ch / ${src.last_result_programmes ?? 0} prog`}</td>
+                    <td>
+                      <div className="actions">
+                        <button className="btn btn-secondary" onClick={() => onEPGEditSource(src)} disabled={busy}>Edit</button>
+                        <button className="btn btn-secondary" onClick={() => void onEPGRunNow(src.id)} disabled={busy}>Run now</button>
+                        <button className="btn btn-danger" onClick={() => void onEPGDeleteSource(src)} disabled={busy}>Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {epgSources.length <= 0 ? (
+                  <tr><td colSpan={8} className="muted-row">No EPG sources configured.</td></tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+
+          <h4 style={{ marginTop: 16 }}>Smart matching (bouquet to tvg-id)</h4>
+          <div className="inline-form">
+            <label className="field" style={{ minWidth: 250 }}>
+              <span>EPG source</span>
+              <select value={epgMatchSourceID} onChange={(e) => setEPGMatchSourceID(Number(e.target.value) || "")}>
+                <option value="">Select source</option>
+                {epgSources.map((src) => (
+                  <option key={`match-src-${src.id}`} value={src.id}>{src.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 260 }}>
+              <span>Bouquet</span>
+              <select value={epgMatchBouquetID} onChange={(e) => setEPGMatchBouquetID(Number(e.target.value) || "")}>
+                <option value="">Select bouquet</option>
+                {streamToolsBouquets.map((bq) => (
+                  <option key={`match-bq-${bq.id}`} value={bq.id}>{bq.name}</option>
+                ))}
+              </select>
+            </label>
+            <button className="btn btn-secondary" onClick={() => void onEPGPreviewMatches()} disabled={busy || !epgMatchSourceID || !epgMatchBouquetID}>
+              Build matches
+            </button>
+            <input placeholder="Search match rows..." value={epgMatchSearch} onChange={(e) => setEPGMatchSearch(e.target.value)} />
+            <button className="btn btn-primary" onClick={() => void onEPGApplyMatches()} disabled={busy || epgMatchRows.filter((x) => x.selected).length <= 0}>
+              Save selected
+            </button>
+          </div>
+          <div className="table-wrap" style={{ marginTop: 10 }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Select</th>
+                  <th>Stream</th>
+                  <th>Current tvg-id</th>
+                  <th>Suggested</th>
+                  <th>Score</th>
+                  <th>Choose tvg-id</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredEPGMatchRows.map((row) => (
+                  <tr key={`match-row-${row.stream_id}`}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(row.selected)}
+                        onChange={(e) =>
+                          setEPGMatchRows((old) => old.map((x) => (x.stream_id === row.stream_id ? { ...x, selected: e.target.checked } : x)))
+                        }
+                      />
+                    </td>
+                    <td>{row.stream_name}</td>
+                    <td>{row.current_epg_id || "-"}</td>
+                    <td>{row.suggested_epg_id || "-"}</td>
+                    <td>{row.score}</td>
+                    <td>
+                      <select
+                        value={row.manual_epg_id || ""}
+                        onChange={(e) =>
+                          setEPGMatchRows((old) => old.map((x) => (x.stream_id === row.stream_id ? { ...x, manual_epg_id: e.target.value } : x)))
+                        }
+                      >
+                        <option value="">Select tvg-id</option>
+                        {row.alternatives.map((c) => (
+                          <option key={`alt-${row.stream_id}-${c.tvg_id}`} value={c.tvg_id}>
+                            {`${c.tvg_id} (${c.display_name}) - ${c.score}%`}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+                {filteredEPGMatchRows.length <= 0 ? (
+                  <tr><td colSpan={6} className="muted-row">No match rows. Run "Build matches".</td></tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+
+          <h4 style={{ marginTop: 16 }}>Import runs</h4>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Source</th>
+                  <th>Trigger</th>
+                  <th>Status</th>
+                  <th>Started</th>
+                  <th>Finished</th>
+                  <th>Result</th>
+                  <th>Message</th>
+                </tr>
+              </thead>
+              <tbody>
+                {epgRuns.map((run) => (
+                  <tr key={`epg-run-${run.id}`}>
+                    <td>{run.id}</td>
+                    <td>{run.source_id}</td>
+                    <td>{run.trigger_type}</td>
+                    <td>{run.status}</td>
+                    <td>{formatDayHourMinute(run.started_at)}</td>
+                    <td>{run.finished_at ? formatDayHourMinute(run.finished_at) : "-"}</td>
+                    <td>{`${run.channels_count} ch / ${run.programmes_count} prog`}</td>
+                    <td>{run.message || "-"}</td>
+                  </tr>
+                ))}
+                {epgRuns.length <= 0 ? (
+                  <tr><td colSpan={8} className="muted-row">No EPG import runs yet.</td></tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
         </section>
       ) : null}
       {activeTab === "ffmpeg" ? (

@@ -86,6 +86,22 @@ export async function apiPatch<T>(path: string, payload: unknown): Promise<T> {
   return (await resp.json()) as T;
 }
 
+export async function apiPut<T>(path: string, payload: unknown): Promise<T> {
+  const resp = await fetch(buildUrl(path), {
+    method: "PUT",
+    headers: buildHeaders(true),
+    body: JSON.stringify(payload)
+  });
+  if (!resp.ok) {
+    throw await buildHttpError(resp, "PUT", path);
+  }
+  const contentType = resp.headers.get("content-type") ?? "";
+  if (!contentType.includes("application/json")) {
+    return {} as T;
+  }
+  return (await resp.json()) as T;
+}
+
 export async function apiDelete<T>(path: string): Promise<T> {
   const resp = await fetch(buildUrl(path), {
     method: "DELETE",
