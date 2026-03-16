@@ -72,6 +72,11 @@ type Server struct {
 	lbLineSessionsMu  sync.RWMutex
 	lbLineSessions    map[int64]int
 	lbLineLoadedAt    time.Time
+	lbLineRefreshing  bool
+	lineIPSessionsMu  sync.RWMutex
+	lineIPSessions    map[int64]map[string]int
+	lineIPLoadedAt    time.Time
+	lineIPRefreshing  bool
 	streamViewersMu   sync.RWMutex
 	streamViewers     map[int64]int
 	streamViewersAt   time.Time
@@ -144,6 +149,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		xtreamAuthCache:   map[string]xtreamAuthSession{},
 		liveRedirectCache: map[string]liveRedirectTargetCacheEntry{},
 		lbLineSessions:    map[int64]int{},
+		lineIPSessions:    map[int64]map[string]int{},
 		streamViewers:     map[int64]int{},
 	}
 	s.routes()
@@ -7249,31 +7255,29 @@ func parseLBActiveSessionsMetrics(raw string) map[int64]int {
 	return out
 }
 
-func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64]int, error) {
-	now := time.Now().UTC()
-	s.lbLineSessionsMu.RLock()
-	cached := make(map[int64]int, len(s.lbLineSessions))
-	for k, v := range s.lbLineSessions {
-		cached[k] = v
+func cloneIntMap(src map[int64]int) map[int64]int {
+	out := make(map[int64]int, len(src))
+	for k, v := range src {
+		out[k] = v
 	}
-	age := now.Sub(s.lbLineLoadedAt)
-	if len(cached) > 0 && age <= lbLineSessionsCacheTTL {
-		s.lbLineSessionsMu.RUnlock()
-		return cached, nil
+	return out
+}
+
+func cloneLineIPMap(src map[int64]map[string]int) map[int64]map[string]int {
+	out := make(map[int64]map[string]int, len(src))
+	for lineID, counts := range src {
+		nested := make(map[string]int, len(counts))
+		for ip, count := range counts {
+			nested[ip] = count
+		}
+		out[lineID] = nested
 	}
-	allowStaleFallback := len(cached) > 0 && age <= lbLineSessionsStaleGrace
-	s.lbLineSessionsMu.RUnlock()
-	if allowStaleFallback {
-		// Keep UI responsive when LB SSH/metrics collection is temporarily slow.
-		ctx2, cancel2 := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel2()
-		ctx = ctx2
-	}
+	return out
+}
+
+func (s *Server) refreshLBActiveSessionsByLine(ctx context.Context) (map[int64]int, error) {
 	nodes, err := s.repo.ListLBNodes(ctx)
 	if err != nil {
-		if allowStaleFallback {
-			return cached, nil
-		}
 		return nil, err
 	}
 	agg := map[int64]int{}
@@ -7296,25 +7300,121 @@ func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64
 		}
 	}
 	if !success {
-		if allowStaleFallback {
-			return cached, nil
-		}
 		return nil, fmt.Errorf("no lb metrics available")
 	}
-
+	now := time.Now().UTC()
 	s.lbLineSessionsMu.Lock()
-	s.lbLineSessions = make(map[int64]int, len(agg))
-	for k, v := range agg {
-		s.lbLineSessions[k] = v
-	}
+	s.lbLineSessions = cloneIntMap(agg)
 	s.lbLineLoadedAt = now
 	s.lbLineSessionsMu.Unlock()
+	return agg, nil
+}
 
-	out := make(map[int64]int, len(agg))
-	for k, v := range agg {
-		out[k] = v
+func (s *Server) triggerLBLineRefresh() {
+	s.lbLineSessionsMu.Lock()
+	if s.lbLineRefreshing {
+		s.lbLineSessionsMu.Unlock()
+		return
 	}
-	return out, nil
+	s.lbLineRefreshing = true
+	s.lbLineSessionsMu.Unlock()
+	go func() {
+		defer func() {
+			s.lbLineSessionsMu.Lock()
+			s.lbLineRefreshing = false
+			s.lbLineSessionsMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), lbLineRefreshTimeout)
+		defer cancel()
+		_, _ = s.refreshLBActiveSessionsByLine(ctx)
+	}()
+}
+
+func (s *Server) refreshActiveSessionIPMetrics(ctx context.Context) (map[int64]map[string]int, error) {
+	if s.playbackAuthz == nil {
+		return map[int64]map[string]int{}, nil
+	}
+	metrics, err := s.playbackAuthz.ActiveSessionIPMetrics(ctx, lineIPSessionPerLineLimit)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	s.lineIPSessionsMu.Lock()
+	s.lineIPSessions = cloneLineIPMap(metrics)
+	s.lineIPLoadedAt = now
+	s.lineIPSessionsMu.Unlock()
+	return metrics, nil
+}
+
+func (s *Server) triggerLineIPMetricsRefresh() {
+	s.lineIPSessionsMu.Lock()
+	if s.lineIPRefreshing {
+		s.lineIPSessionsMu.Unlock()
+		return
+	}
+	s.lineIPRefreshing = true
+	s.lineIPSessionsMu.Unlock()
+	go func() {
+		defer func() {
+			s.lineIPSessionsMu.Lock()
+			s.lineIPRefreshing = false
+			s.lineIPSessionsMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), lineIPRefreshTimeout)
+		defer cancel()
+		_, _ = s.refreshActiveSessionIPMetrics(ctx)
+	}()
+}
+
+func (s *Server) getActiveSessionIPMetricsCached(ctx context.Context) (map[int64]map[string]int, error) {
+	now := time.Now().UTC()
+	s.lineIPSessionsMu.RLock()
+	cached := cloneLineIPMap(s.lineIPSessions)
+	age := now.Sub(s.lineIPLoadedAt)
+	refreshing := s.lineIPRefreshing
+	s.lineIPSessionsMu.RUnlock()
+	if len(cached) > 0 {
+		if age <= lineIPSessionsCacheTTL {
+			return cached, nil
+		}
+		if !refreshing && age <= lineIPSessionsStaleGrace {
+			s.triggerLineIPMetricsRefresh()
+		}
+		return cached, nil
+	}
+	ctxRefresh, cancel := context.WithTimeout(ctx, lineIPRefreshTimeout)
+	defer cancel()
+	metrics, err := s.refreshActiveSessionIPMetrics(ctxRefresh)
+	if err != nil {
+		return nil, err
+	}
+	return cloneLineIPMap(metrics), nil
+}
+
+func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64]int, error) {
+	now := time.Now().UTC()
+	s.lbLineSessionsMu.RLock()
+	cached := cloneIntMap(s.lbLineSessions)
+	age := now.Sub(s.lbLineLoadedAt)
+	refreshing := s.lbLineRefreshing
+	if len(cached) > 0 && age <= lbLineSessionsCacheTTL {
+		s.lbLineSessionsMu.RUnlock()
+		return cached, nil
+	}
+	s.lbLineSessionsMu.RUnlock()
+	if len(cached) > 0 {
+		if !refreshing && age <= lbLineSessionsStaleGrace {
+			s.triggerLBLineRefresh()
+		}
+		return cached, nil
+	}
+	ctxRefresh, cancel := context.WithTimeout(ctx, lbLineRefreshTimeout)
+	defer cancel()
+	agg, err := s.refreshLBActiveSessionsByLine(ctxRefresh)
+	if err != nil {
+		return nil, err
+	}
+	return cloneIntMap(agg), nil
 }
 
 func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[int64]int, error) {
@@ -7346,12 +7446,9 @@ func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[i
 				perLine[lineID] = count
 			}
 		}
-		cctxIP, cancelIP := context.WithTimeout(ctx, 1800*time.Millisecond)
-		ips, ipErr := s.playbackAuthz.ActiveSessionIPMetrics(cctxIP, 12)
-		cancelIP()
-		if ipErr == nil {
-			perLineIPs = ips
-		}
+	}
+	if ips, ipErr := s.getActiveSessionIPMetricsCached(ctx); ipErr == nil {
+		perLineIPs = ips
 	}
 	if lbPerLine, lbErr := s.getLBActiveSessionsByLineCached(ctx); lbErr == nil {
 		for lineID, count := range lbPerLine {
@@ -7813,11 +7910,8 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ipCountsByLine := map[int64]map[string]int{}
-		if s.playbackAuthz != nil && len(lines) > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), 1800*time.Millisecond)
-			perLineIP, ipErr := s.playbackAuthz.ActiveSessionIPMetrics(ctx, 12)
-			cancel()
-			if ipErr == nil {
+		if len(lines) > 0 {
+			if perLineIP, ipErr := s.getActiveSessionIPMetricsCached(r.Context()); ipErr == nil {
 				ipCountsByLine = perLineIP
 			}
 		}
@@ -8114,11 +8208,8 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ipCountsByLine := map[int64]map[string]int{}
-		if s.playbackAuthz != nil && len(lines) > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), 1800*time.Millisecond)
-			perLineIP, ipErr := s.playbackAuthz.ActiveSessionIPMetrics(ctx, 8)
-			cancel()
-			if ipErr == nil {
+		if len(lines) > 0 {
+			if perLineIP, ipErr := s.getActiveSessionIPMetricsCached(r.Context()); ipErr == nil {
 				ipCountsByLine = perLineIP
 			}
 		}
@@ -10087,6 +10178,11 @@ const (
 	lineActivityOnlineWindow = 12 * time.Second
 	lbLineSessionsCacheTTL   = 8 * time.Second
 	lbLineSessionsStaleGrace = 90 * time.Second
+	lbLineRefreshTimeout     = 6 * time.Second
+	lineIPSessionsCacheTTL   = 20 * time.Second
+	lineIPSessionsStaleGrace = 2 * time.Minute
+	lineIPRefreshTimeout     = 2500 * time.Millisecond
+	lineIPSessionPerLineLimit = 12
 	streamViewersCacheTTL    = 8 * time.Second
 )
 
