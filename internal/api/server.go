@@ -7204,11 +7204,19 @@ func (s *Server) killLineSessionsOnLBs(ctx context.Context, lineID int64) (int, 
 	}
 	total := 0
 	var firstErr error
+	blockTTL := time.Duration(s.cfg.PlaybackJWTTTLSec) * time.Second
+	if blockTTL <= 0 {
+		blockTTL = 12 * time.Hour
+	}
+	blockTTLSeconds := int64(blockTTL / time.Second)
+	if blockTTLSeconds <= 0 {
+		blockTTLSeconds = 43200
+	}
 	for _, node := range nodes {
 		if node.ID <= 0 {
 			continue
 		}
-		remoteCmd := fmt.Sprintf("bash -lc 'cd /root/kalyx && svc=$(docker compose -f docker-compose.lb.yml ps --services | awk \"/kalyx-redis|redis/{print; exit}\"); [ -n \"$svc\" ] || { echo 0; exit 0; }; docker compose -f docker-compose.lb.yml exec -T \"$svc\" sh -lc \"keys=$(redis-cli --raw --scan --pattern \\\"lease:%d:*\\\"); if [ -n \\\"$keys\\\" ]; then count=$(printf %%s\\\\n \\\"$keys\\\" | sed \\\"/^$/d\\\" | wc -l); printf %%s\\\\n \\\"$keys\\\" | xargs -r redis-cli DEL >/dev/null; echo $count; else echo 0; fi\"'", lineID)
+		remoteCmd := fmt.Sprintf("bash -lc 'cd /root/kalyx && svc=$(docker compose -f docker-compose.lb.yml ps --services | awk \"/kalyx-redis|redis/{print; exit}\"); [ -n \"$svc\" ] || { echo 0; exit 0; }; docker compose -f docker-compose.lb.yml exec -T \"$svc\" sh -lc \"keys=$(redis-cli --raw --scan --pattern \\\"lease:%d:*\\\"); if [ -n \\\"$keys\\\" ]; then count=$(printf %%s\\\\n \\\"$keys\\\" | sed \\\"/^$/d\\\" | wc -l); printf %%s\\\\n \\\"$keys\\\" | xargs -r redis-cli DEL >/dev/null; else count=0; fi; redis-cli SETEX \\\"linekill:%d\\\" %d \\\"$(date +%%s)\\\" >/dev/null; echo $count\"'", lineID, lineID, blockTTLSeconds)
 		cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 		out, sshErr := s.runLBSSH(cctx, node.ID, remoteCmd, 8*time.Second)
 		cancel()
@@ -8584,6 +8592,13 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to kill sessions", http.StatusInternalServerError)
 			return
 		}
+		blockTTL := time.Duration(s.cfg.PlaybackJWTTTLSec) * time.Second
+		if blockTTL <= 0 {
+			blockTTL = 12 * time.Hour
+		}
+		ctxBlock, cancelBlock := context.WithTimeout(r.Context(), 1200*time.Millisecond)
+		_ = s.playbackAuthz.MarkLineSessionsKilled(ctxBlock, lineID, blockTTL)
+		cancelBlock()
 		ctxLB, cancelLB := context.WithTimeout(r.Context(), 12*time.Second)
 		lbDeleted, _ := s.killLineSessionsOnLBs(ctxLB, lineID)
 		cancelLB()

@@ -47,6 +47,11 @@ func (a *PlaybackAuthorizer) Enforce(ctx context.Context, claims jwt.MapClaims, 
 	if err != nil {
 		return 0, fmt.Errorf("invalid line_id: %w", err)
 	}
+	if blocked, blockErr := a.isLineTokenBlocked(ctx, lineID, claims); blockErr != nil {
+		return 0, blockErr
+	} else if blocked {
+		return 0, fmt.Errorf("line sessions killed; re-auth required")
+	}
 	maxConn := readIntClaimOrDefault(claims, "max_connections", 1)
 	if maxConn <= 0 {
 		maxConn = 1
@@ -112,6 +117,11 @@ func (a *PlaybackAuthorizer) HasActiveSession(ctx context.Context, claims jwt.Ma
 	lineID, err := readInt64Claim(claims, "line_id")
 	if err != nil {
 		return false, fmt.Errorf("invalid line_id: %w", err)
+	}
+	if blocked, blockErr := a.isLineTokenBlocked(ctx, lineID, claims); blockErr != nil {
+		return false, blockErr
+	} else if blocked {
+		return false, nil
 	}
 	sessionID := buildSessionID(claims, tokenString, clientIP)
 	leaseKey := fmt.Sprintf("lease:%d:%s", lineID, sessionID)
@@ -261,6 +271,17 @@ func (a *PlaybackAuthorizer) KillLineSessions(ctx context.Context, lineID int64)
 	return deleted, nil
 }
 
+func (a *PlaybackAuthorizer) MarkLineSessionsKilled(ctx context.Context, lineID int64, ttl time.Duration) error {
+	if lineID <= 0 {
+		return nil
+	}
+	if ttl <= 0 {
+		ttl = 12 * time.Hour
+	}
+	key := fmt.Sprintf("linekill:%d", lineID)
+	return a.rdb.Set(ctx, key, strconv.FormatInt(time.Now().UTC().Unix(), 10), ttl).Err()
+}
+
 var leaseIPv4Re = regexp.MustCompile(`(?:^|[^0-9])((?:\d{1,3}\.){3}\d{1,3})(?:/\d{1,2})?(?:$|[^0-9])`)
 
 func (a *PlaybackAuthorizer) ActiveSessionIPCountsByLine(ctx context.Context, lineID int64, limit int) (map[string]int, error) {
@@ -394,6 +415,26 @@ func sessionIdentityFromLease(key string, raw any) string {
 	return "key:" + strings.TrimSpace(key)
 }
 
+func (a *PlaybackAuthorizer) isLineTokenBlocked(ctx context.Context, lineID int64, claims jwt.MapClaims) (bool, error) {
+	key := fmt.Sprintf("linekill:%d", lineID)
+	raw, err := a.rdb.Get(ctx, key).Result()
+	if err == redis.Nil {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	killedAfter, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if parseErr != nil || killedAfter <= 0 {
+		return false, nil
+	}
+	issuedAt := readInt64ClaimOrDefault(claims, "iat", 0)
+	if issuedAt <= 0 {
+		return true, nil
+	}
+	return issuedAt <= killedAfter, nil
+}
+
 func extractIPFromLeaseKey(key string) string {
 	raw := strings.TrimSpace(key)
 	if raw == "" {
@@ -459,6 +500,29 @@ func readIntClaimOrDefault(claims jwt.MapClaims, key string, fallback int) int {
 		return int(t)
 	case string:
 		parsed, err := strconv.Atoi(strings.TrimSpace(t))
+		if err != nil {
+			return fallback
+		}
+		return parsed
+	default:
+		return fallback
+	}
+}
+
+func readInt64ClaimOrDefault(claims jwt.MapClaims, key string, fallback int64) int64 {
+	v, ok := claims[key]
+	if !ok {
+		return fallback
+	}
+	switch t := v.(type) {
+	case float64:
+		return int64(t)
+	case int64:
+		return t
+	case int:
+		return int64(t)
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
 		if err != nil {
 			return fallback
 		}
