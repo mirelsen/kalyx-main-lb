@@ -15,6 +15,8 @@ type Line = {
   status: string;
   expires_at?: string;
   max_connections: number;
+  first_ip?: string;
+  last_ip?: string;
   first_country?: string;
   first_city?: string;
   first_isp?: string;
@@ -881,9 +883,7 @@ export default function LinesPage() {
                               {line.isp_lock_enabled ? "locked" : "not locked"}
                             </small>
                           </div>
-                          <small className="muted-row">
-                            ASN lock: {line.asn_lock_enabled ? "locked" : "open"}
-                          </small>
+                          <small className="muted-row">{line.last_ip || line.first_ip || "-"}</small>
                         </div>
                       </td>
                       <td className="line-user-agent-cell">

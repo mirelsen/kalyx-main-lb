@@ -7673,6 +7673,100 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if strings.HasSuffix(path, "/viewers") {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		idRaw := strings.TrimSuffix(path, "/viewers")
+		streamID, err := extractID(idRaw, "/api/streams/")
+		if err != nil {
+			http.Error(w, "invalid stream id", http.StatusBadRequest)
+			return
+		}
+		lines, err := s.repo.ListLines(r.Context(), nil, 0)
+		if err != nil {
+			http.Error(w, "failed to list lines", http.StatusInternalServerError)
+			return
+		}
+		if user.Role != RoleAdmin {
+			allowed := map[int64]bool{user.ID: true}
+			if user.Role == RoleReseller {
+				subIDs, _ := s.repo.ListSubresellerIDsByOwner(r.Context(), user.ID)
+				for _, sid := range subIDs {
+					allowed[sid] = true
+				}
+			}
+			filtered := make([]storage.Line, 0, len(lines))
+			for _, ln := range lines {
+				if allowed[ln.OwnerResellerID] {
+					filtered = append(filtered, ln)
+				}
+			}
+			lines = filtered
+		}
+		if s.playbackAuthz != nil && len(lines) > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+			_, perLine, sessErr := s.playbackAuthz.ActiveSessionsMetrics(ctx, 100000)
+			cancel()
+			if sessErr == nil {
+				for i := range lines {
+					lines[i].ActiveSessions = perLine[lines[i].ID]
+				}
+			}
+		}
+		if len(lines) > 0 {
+			if lbPerLine, err := s.getLBActiveSessionsByLineCached(r.Context()); err == nil {
+				for i := range lines {
+					if count := lbPerLine[lines[i].ID]; count > lines[i].ActiveSessions {
+						lines[i].ActiveSessions = count
+					}
+				}
+			}
+		}
+		now := time.Now().UTC()
+		const lineActivityOnlineWindow = 12 * time.Second
+		for i := range lines {
+			if lines[i].ActiveSessions > 0 {
+				continue
+			}
+			if lines[i].LastLoginAt != nil && now.Sub(lines[i].LastLoginAt.UTC()) <= lineActivityOnlineWindow {
+				lines[i].ActiveSessions = 1
+			}
+		}
+
+		items := make([]map[string]any, 0)
+		for _, ln := range lines {
+			if ln.ActiveSessions <= 0 {
+				continue
+			}
+			lastCh := strings.TrimSpace(ln.LastChannel)
+			chID, convErr := strconv.ParseInt(lastCh, 10, 64)
+			if convErr != nil || chID != streamID {
+				continue
+			}
+			ip := strings.TrimSpace(ln.LastIP)
+			if ip == "" {
+				ip = strings.TrimSpace(ln.FirstIP)
+			}
+			asn := int64(0)
+			if ln.FirstASN != nil {
+				asn = *ln.FirstASN
+			}
+			items = append(items, map[string]any{
+				"line_id":         ln.ID,
+				"username":        ln.Username,
+				"ip":              ip,
+				"asn":             asn,
+				"active_sessions": ln.ActiveSessions,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"stream_id": streamID,
+			"items":     items,
+		})
+		return
+	}
 	streamID, err := extractID(path, "/api/streams/")
 	if err != nil {
 		http.Error(w, "invalid stream id", http.StatusBadRequest)

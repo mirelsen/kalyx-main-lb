@@ -67,6 +67,14 @@ type LBNode = {
   role: "MAIN" | "LB";
 };
 
+type StreamViewerItem = {
+  line_id: number;
+  username: string;
+  ip: string;
+  asn: number;
+  active_sessions: number;
+};
+
 type FFmpegProfileRef = {
   id: string;
   name: string;
@@ -131,6 +139,11 @@ export default function StreamsPage() {
       last_error?: string;
     }>
   >([]);
+  const [viewerDialog, setViewerDialog] = useState<{
+    streamId: number;
+    streamName: string;
+    items: StreamViewerItem[];
+  } | null>(null);
   const [ffmpegProfiles, setFFmpegProfiles] = useState<FFmpegProfileRef[]>([]);
   const autoRefreshBusyRef = useRef(false);
 
@@ -389,6 +402,45 @@ export default function StreamsPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete stream");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openViewersDialog = async (row: StreamListItem) => {
+    try {
+      setLoading(true);
+      setError("");
+      const resp = await apiGet<{ items: StreamViewerItem[] }>(`/api/streams/${row.id}/viewers`);
+      setViewerDialog({
+        streamId: row.id,
+        streamName: row.name,
+        items: Array.isArray(resp.items) ? resp.items : []
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load stream viewers");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const killViewerConnections = async (lineID: number) => {
+    const ok = await showConfirmDialog("Kill this user connection?", "Kill Connection");
+    if (!ok) return;
+    try {
+      setLoading(true);
+      setError("");
+      await apiPost(`/api/lines/${lineID}/kill`, {});
+      await load();
+      if (viewerDialog) {
+        const resp = await apiGet<{ items: StreamViewerItem[] }>(`/api/streams/${viewerDialog.streamId}/viewers`);
+        setViewerDialog({
+          ...viewerDialog,
+          items: Array.isArray(resp.items) ? resp.items : []
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to kill connection");
     } finally {
       setLoading(false);
     }
@@ -838,7 +890,15 @@ export default function StreamsPage() {
                         {String(row.runtime_status || "").toLowerCase() === "running" ? "ONLINE" : "OFFLINE"}
                       </span>
                     </td>
-                    <td>{row.runtime_viewer_count}</td>
+                    <td>
+                      {row.runtime_viewer_count > 0 ? (
+                        <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(row)} disabled={loading}>
+                          {row.runtime_viewer_count}
+                        </button>
+                      ) : (
+                        0
+                      )}
+                    </td>
                     <td>
                       <div className="actions">
                         <button className="btn btn-secondary" type="button" onClick={() => void openStream(row.id)} disabled={loading}>
@@ -860,6 +920,65 @@ export default function StreamsPage() {
           </table>
         </div>
       </section>
+      {viewerDialog ? (
+        <div className="modal-overlay" onClick={() => setViewerDialog(null)}>
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{`Viewers for: ${viewerDialog.streamName} (#${viewerDialog.streamId})`}</h3>
+            </div>
+            <div className="modal-body">
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>User</th>
+                      <th>IP</th>
+                      <th>ASN</th>
+                      <th>Connections</th>
+                      <th>Kill</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {viewerDialog.items.length ? (
+                      viewerDialog.items.map((row) => (
+                        <tr key={`stream-viewer-${row.line_id}`}>
+                          <td>{row.username}</td>
+                          <td>{row.ip || "-"}</td>
+                          <td>{row.asn || "-"}</td>
+                          <td>{row.active_sessions}</td>
+                          <td>
+                            <button
+                              className="btn btn-danger"
+                              type="button"
+                              onClick={() => void killViewerConnections(row.line_id)}
+                              disabled={loading}
+                              title="Kill connection"
+                              aria-label="Kill connection"
+                            >
+                              🔨
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={5} className="muted-row">
+                          No active viewers found.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <div className="actions" style={{ marginTop: 10 }}>
+                <button className="btn btn-secondary" type="button" onClick={() => setViewerDialog(null)}>
+                  Close
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      ) : null}
       {dialogElement}
     </>
   );
