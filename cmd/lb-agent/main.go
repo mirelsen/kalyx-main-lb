@@ -235,9 +235,28 @@ func main() {
 			http.Error(w, "stream mismatch", http.StatusForbidden)
 			return
 		}
+		clientIP := requestClientIP(r)
+		revoked, revErr := authz.IsRevoked(r.Context(), claims, token)
+		if revErr != nil {
+			http.Error(w, "auth backend unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if revoked {
+			http.Error(w, "token revoked", http.StatusForbidden)
+			return
+		}
+		active, activeErr := authz.HasActiveSession(r.Context(), claims, token, clientIP)
+		if activeErr != nil {
+			http.Error(w, "auth backend unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !active {
+			http.Error(w, "session expired", http.StatusUnauthorized)
+			return
+		}
 		if lineActivity != nil {
 			if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
-				lineActivity.Touch(lineID, streamIDClaim, requestClientIP(r), r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
+				lineActivity.Touch(lineID, streamIDClaim, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
 			}
 		}
 
@@ -2124,7 +2143,15 @@ func (c *lineActivityClient) Touch(lineID int64, streamID, clientIP, userAgent, 
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := c.http.Do(req)
 		if err != nil {
+			c.mu.Lock()
+			delete(c.lastTouch, lineID)
+			c.mu.Unlock()
 			return
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			c.mu.Lock()
+			delete(c.lastTouch, lineID)
+			c.mu.Unlock()
 		}
 		_ = resp.Body.Close()
 	}()

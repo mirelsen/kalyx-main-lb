@@ -7355,6 +7355,9 @@ func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[i
 		} else if active <= 0 {
 			active = 1
 		}
+		if line.MaxConnections > 0 && active > line.MaxConnections {
+			active = line.MaxConnections
+		}
 		if active <= 0 {
 			continue
 		}
@@ -7785,6 +7788,9 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			if lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 1
 			}
+			if lines[i].MaxConnections > 0 && lines[i].ActiveSessions > lines[i].MaxConnections {
+				lines[i].ActiveSessions = lines[i].MaxConnections
+			}
 		}
 		ipCountsByLine := map[int64]map[string]int{}
 		if s.playbackAuthz != nil && len(lines) > 0 {
@@ -7800,6 +7806,9 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		for _, ln := range lines {
 			if ln.ActiveSessions <= 0 {
 				continue
+			}
+			if ln.MaxConnections > 0 && ln.ActiveSessions > ln.MaxConnections {
+				ln.ActiveSessions = ln.MaxConnections
 			}
 			lastCh := strings.TrimSpace(ln.LastChannel)
 			chID, convErr := strconv.ParseInt(lastCh, 10, 64)
@@ -8079,6 +8088,9 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			// Fallback for LB-local sessions not visible in MAIN Redis.
 			if lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 1
+			}
+			if lines[i].MaxConnections > 0 && lines[i].ActiveSessions > lines[i].MaxConnections {
+				lines[i].ActiveSessions = lines[i].MaxConnections
 			}
 		}
 		ipCountsByLine := map[int64]map[string]int{}
