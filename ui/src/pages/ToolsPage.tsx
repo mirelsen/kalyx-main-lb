@@ -167,6 +167,7 @@ type EPGMatchPreviewItem = {
   selected: boolean;
   alternatives: EPGMatchCandidate[];
   manual_epg_id?: string;
+  manual_query?: string;
 };
 
 const manualMMDBEditionOptions: { id: string; filename: string }[] = [
@@ -248,6 +249,7 @@ export default function ToolsPage() {
   const [epgMatchBouquetID, setEPGMatchBouquetID] = useState<number | "">("");
   const [epgMatchRows, setEPGMatchRows] = useState<EPGMatchPreviewItem[]>([]);
   const [epgMatchSearch, setEPGMatchSearch] = useState("");
+  const [epgAllChannels, setEPGAllChannels] = useState<EPGMatchCandidate[]>([]);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
@@ -425,6 +427,28 @@ export default function ToolsPage() {
       [row.stream_name, row.current_epg_id, row.suggested_epg_id, row.manual_epg_id].join(" ").toLowerCase().includes(q)
     );
   }, [epgMatchRows, epgMatchSearch]);
+  const getManualEPGOptions = (row: EPGMatchPreviewItem): EPGMatchCandidate[] => {
+    const out: EPGMatchCandidate[] = [];
+    const seen = new Set<string>();
+    for (const alt of row.alternatives ?? []) {
+      const id = String(alt.tvg_id ?? "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(alt);
+    }
+    const q = String(row.manual_query ?? "").trim().toLowerCase();
+    if (!q) return out;
+    for (const ch of epgAllChannels) {
+      const id = String(ch.tvg_id ?? "").trim();
+      if (!id || seen.has(id)) continue;
+      const label = [id, String(ch.display_name ?? "")].join(" ").toLowerCase();
+      if (!label.includes(q)) continue;
+      seen.add(id);
+      out.push(ch);
+      if (out.length >= 80) break;
+    }
+    return out;
+  };
 
   const canReuseStoredCredentials = (currentUser: string, currentPass: string) =>
     hasStoredCredentials && currentPass === "" && (currentUser === "" || currentUser === storedAccountID);
@@ -1021,12 +1045,19 @@ export default function ToolsPage() {
     try {
       setBusy(true);
       setError("");
-      const resp = await apiPost<{ items: EPGMatchPreviewItem[] }>("/api/admin/tools/epg/match/preview", {
+      const resp = await apiPost<{ items: EPGMatchPreviewItem[]; all_channels: EPGMatchCandidate[] }>("/api/admin/tools/epg/match/preview", {
         source_id: Number(epgMatchSourceID),
         bouquet_id: epgMatchBouquetID
       });
       const rows = Array.isArray(resp.items) ? resp.items : [];
-      setEPGMatchRows(rows.map((x) => ({ ...x, manual_epg_id: x.suggested_epg_id || x.current_epg_id || "" })));
+      setEPGAllChannels(Array.isArray(resp.all_channels) ? resp.all_channels : []);
+      setEPGMatchRows(
+        rows.map((x) => ({
+          ...x,
+          manual_epg_id: x.suggested_epg_id || x.current_epg_id || "",
+          manual_query: ""
+        }))
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate EPG matches");
     } finally {
@@ -1817,6 +1848,16 @@ export default function ToolsPage() {
                     <td>{row.suggested_epg_id || "-"}</td>
                     <td>{row.score}</td>
                     <td>
+                      <input
+                        placeholder="Manual search tvg-id/name..."
+                        value={row.manual_query || ""}
+                        onChange={(e) =>
+                          setEPGMatchRows((old) =>
+                            old.map((x) => (x.stream_id === row.stream_id ? { ...x, manual_query: e.target.value } : x))
+                          )
+                        }
+                        style={{ marginBottom: 6 }}
+                      />
                       <select
                         value={row.manual_epg_id || ""}
                         onChange={(e) =>
@@ -1824,7 +1865,7 @@ export default function ToolsPage() {
                         }
                       >
                         <option value="">Select tvg-id</option>
-                        {row.alternatives.map((c) => (
+                        {getManualEPGOptions(row).map((c) => (
                           <option key={`alt-${row.stream_id}-${c.tvg_id}`} value={c.tvg_id}>
                             {`${c.tvg_id} (${c.display_name}) - ${c.score}%`}
                           </option>

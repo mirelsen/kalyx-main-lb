@@ -344,10 +344,11 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":   rows,
-		"total":   len(rows),
-		"source":  req.SourceID,
-		"bouquet": req.BouquetID,
+		"items":        rows,
+		"all_channels": channelRows,
+		"total":        len(rows),
+		"source":       req.SourceID,
+		"bouquet":      req.BouquetID,
 	})
 }
 
