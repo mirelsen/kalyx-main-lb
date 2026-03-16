@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -219,6 +221,92 @@ func (a *PlaybackAuthorizer) KillLineSessions(ctx context.Context, lineID int64)
 		}
 	}
 	return deleted, nil
+}
+
+var leaseIPv4Re = regexp.MustCompile(`(?:^|[^0-9])((?:\d{1,3}\.){3}\d{1,3})(?:/\d{1,2})?(?:$|[^0-9])`)
+
+func (a *PlaybackAuthorizer) ActiveSessionIPCountsByLine(ctx context.Context, lineID int64, limit int) (map[string]int, error) {
+	if lineID <= 0 {
+		return map[string]int{}, nil
+	}
+	pattern := fmt.Sprintf("lease:%d:*", lineID)
+	var cursor uint64
+	counts := map[string]int{}
+	for {
+		keys, nextCursor, err := a.rdb.Scan(ctx, cursor, pattern, 500).Result()
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range keys {
+			ip := extractIPFromLeaseKey(key)
+			if ip == "" {
+				continue
+			}
+			counts[ip]++
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+	if limit <= 0 || len(counts) <= limit {
+		return counts, nil
+	}
+	type kv struct {
+		ip    string
+		count int
+	}
+	pairs := make([]kv, 0, len(counts))
+	for ip, count := range counts {
+		pairs = append(pairs, kv{ip: ip, count: count})
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].count == pairs[j].count {
+			return pairs[i].ip < pairs[j].ip
+		}
+		return pairs[i].count > pairs[j].count
+	})
+	trimmed := map[string]int{}
+	for i := 0; i < len(pairs) && i < limit; i++ {
+		trimmed[pairs[i].ip] = pairs[i].count
+	}
+	return trimmed, nil
+}
+
+func extractIPFromLeaseKey(key string) string {
+	raw := strings.TrimSpace(key)
+	if raw == "" {
+		return ""
+	}
+	if idx := strings.LastIndex(raw, "ip:"); idx >= 0 {
+		return normalizeSessionIP(raw[idx+len("ip:"):])
+	}
+	matches := leaseIPv4Re.FindAllStringSubmatch(raw, -1)
+	for i := len(matches) - 1; i >= 0; i-- {
+		if len(matches[i]) < 2 {
+			continue
+		}
+		if ip := normalizeSessionIP(matches[i][1]); ip != "" {
+			return ip
+		}
+	}
+	return ""
+}
+
+func normalizeSessionIP(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	if strings.Contains(v, "/") {
+		if ip, _, err := net.ParseCIDR(v); err == nil && ip != nil {
+			return ip.String()
+		}
+	}
+	if ip := net.ParseIP(v); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 func readInt64Claim(claims jwt.MapClaims, key string) (int64, error) {

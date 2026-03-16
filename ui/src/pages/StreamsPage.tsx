@@ -71,6 +71,7 @@ type StreamViewerItem = {
   line_id: number;
   username: string;
   ip: string;
+  isp?: string;
   asn: number;
   active_sessions: number;
 };
@@ -933,6 +934,7 @@ export default function StreamsPage() {
                     <tr>
                       <th>User</th>
                       <th>IP</th>
+                      <th>ISP</th>
                       <th>ASN</th>
                       <th>Connections</th>
                       <th>Kill</th>
@@ -941,9 +943,10 @@ export default function StreamsPage() {
                   <tbody>
                     {viewerDialog.items.length ? (
                       viewerDialog.items.map((row) => (
-                        <tr key={`stream-viewer-${row.line_id}`}>
+                        <tr key={`stream-viewer-${row.line_id}-${row.ip || "noip"}`}>
                           <td>{row.username}</td>
                           <td>{row.ip || "-"}</td>
+                          <td>{row.isp || "-"}</td>
                           <td>{row.asn || "-"}</td>
                           <td>{row.active_sessions}</td>
                           <td>
@@ -962,7 +965,7 @@ export default function StreamsPage() {
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={5} className="muted-row">
+                        <td colSpan={6} className="muted-row">
                           No active viewers found.
                         </td>
                       </tr>

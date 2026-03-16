@@ -40,6 +40,8 @@ type Line struct {
 	LastServedBy     string     `json:"last_served_by,omitempty"`
 	Notes            string     `json:"notes,omitempty"`
 	ActiveSessions   int        `json:"active_sessions,omitempty"`
+	ActiveIPs        []string   `json:"active_ips,omitempty"`
+	ActiveISPs       []string   `json:"active_isps,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 }

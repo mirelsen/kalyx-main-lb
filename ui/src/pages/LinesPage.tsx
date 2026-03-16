@@ -20,6 +20,8 @@ type Line = {
   first_country?: string;
   first_city?: string;
   first_isp?: string;
+  active_ips?: string[];
+  active_isps?: string[];
   isp_lock_enabled?: boolean;
   first_asn?: number;
   asn_lock_enabled?: boolean;
@@ -866,7 +868,23 @@ export default function LinesPage() {
                       </td>
                       <td>
                         <div className="geo-cell">
-                          <span>{line.first_isp || "-"}</span>
+                          {(() => {
+                            const ips = Array.isArray(line.active_ips) ? line.active_ips.filter((v) => String(v || "").trim() !== "") : [];
+                            const isps = Array.isArray(line.active_isps) ? line.active_isps : [];
+                            const rows = ips.length
+                              ? ips.map((ip, idx) => ({ ip, isp: String(isps[idx] || line.first_isp || "-") }))
+                              : [{ ip: String(line.last_ip || line.first_ip || "-"), isp: String(line.first_isp || "-") }];
+                            return (
+                              <div className="line-isp-ip-list" title={rows.map((r) => `${r.isp} | ${r.ip}`).join("\n")}>
+                                {rows.map((r, idx) => (
+                                  <div className="line-isp-ip-item" key={`line-isp-ip-${line.id}-${idx}`}>
+                                    <span>{r.isp}</span>
+                                    <small className="muted-row">{r.ip}</small>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
                           <div className="isp-lock-row">
                             <button
                               className={`isp-lock-toggle ${line.isp_lock_enabled ? "isp-lock-locked" : "isp-lock-open"}`}
@@ -883,7 +901,6 @@ export default function LinesPage() {
                               {line.isp_lock_enabled ? "locked" : "not locked"}
                             </small>
                           </div>
-                          <small className="muted-row">{line.last_ip || line.first_ip || "-"}</small>
                         </div>
                       </td>
                       <td className="line-user-agent-cell">

@@ -7745,21 +7745,58 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			if convErr != nil || chID != streamID {
 				continue
 			}
-			ip := strings.TrimSpace(ln.LastIP)
-			if ip == "" {
-				ip = strings.TrimSpace(ln.FirstIP)
+			ipCounts := map[string]int{}
+			if s.playbackAuthz != nil {
+				ctx, cancel := context.WithTimeout(r.Context(), 1200*time.Millisecond)
+				counts, countErr := s.playbackAuthz.ActiveSessionIPCountsByLine(ctx, ln.ID, 12)
+				cancel()
+				if countErr == nil {
+					ipCounts = counts
+				}
 			}
-			asn := int64(0)
-			if ln.FirstASN != nil {
-				asn = *ln.FirstASN
+			if len(ipCounts) == 0 {
+				ip := normalizeDisplayIP(ln.LastIP)
+				if ip == "" {
+					ip = normalizeDisplayIP(ln.FirstIP)
+				}
+				if ip != "" {
+					ipCounts[ip] = ln.ActiveSessions
+				}
 			}
-			items = append(items, map[string]any{
-				"line_id":         ln.ID,
-				"username":        ln.Username,
-				"ip":              ip,
-				"asn":             asn,
-				"active_sessions": ln.ActiveSessions,
-			})
+			if len(ipCounts) == 0 {
+				asn := int64(0)
+				if ln.FirstASN != nil {
+					asn = *ln.FirstASN
+				}
+				items = append(items, map[string]any{
+					"line_id":         ln.ID,
+					"username":        ln.Username,
+					"ip":              "",
+					"isp":             strings.TrimSpace(ln.FirstISP),
+					"asn":             asn,
+					"active_sessions": ln.ActiveSessions,
+				})
+				continue
+			}
+			for _, entry := range sortIPCountPairs(ipCounts) {
+				geo := s.lookupGeoIPInfo(entry.IP)
+				asn := geo.ASN
+				if asn == 0 && ln.FirstASN != nil {
+					asn = *ln.FirstASN
+				}
+				isp := strings.TrimSpace(geo.ISP)
+				if isp == "" {
+					isp = strings.TrimSpace(ln.FirstISP)
+				}
+				items = append(items, map[string]any{
+					"line_id":         ln.ID,
+					"username":        ln.Username,
+					"ip":              entry.IP,
+					"isp":             isp,
+					"asn":             asn,
+					"active_sessions": entry.Count,
+				})
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"stream_id": streamID,
@@ -7994,6 +8031,37 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		}
 		streamNameCache := map[int64]string{}
 		for i := range lines {
+			lines[i].FirstIP = normalizeDisplayIP(lines[i].FirstIP)
+			lines[i].LastIP = normalizeDisplayIP(lines[i].LastIP)
+			lines[i].FirstISP = strings.TrimSpace(lines[i].FirstISP)
+			if lines[i].ActiveSessions > 0 {
+				ipCounts := map[string]int{}
+				if s.playbackAuthz != nil {
+					ctx, cancel := context.WithTimeout(r.Context(), 1200*time.Millisecond)
+					counts, countErr := s.playbackAuthz.ActiveSessionIPCountsByLine(ctx, lines[i].ID, 8)
+					cancel()
+					if countErr == nil {
+						ipCounts = counts
+					}
+				}
+				if len(ipCounts) == 0 {
+					fallbackIP := lines[i].LastIP
+					if fallbackIP == "" {
+						fallbackIP = lines[i].FirstIP
+					}
+					if fallbackIP != "" {
+						ipCounts[fallbackIP] = lines[i].ActiveSessions
+					}
+				}
+				for _, entry := range sortIPCountPairs(ipCounts) {
+					lines[i].ActiveIPs = append(lines[i].ActiveIPs, entry.IP)
+					isp := strings.TrimSpace(s.lookupGeoIPInfo(entry.IP).ISP)
+					if isp == "" {
+						isp = lines[i].FirstISP
+					}
+					lines[i].ActiveISPs = append(lines[i].ActiveISPs, isp)
+				}
+			}
 			raw := strings.TrimSpace(lines[i].LastChannel)
 			if raw == "" {
 				continue
@@ -9474,6 +9542,51 @@ func loggingMiddleware(next http.Handler) http.Handler {
 		}
 		log.Printf("method=%s path=%s duration_ms=%d", r.Method, r.URL.Path, duration)
 	})
+}
+
+type ipCountPair struct {
+	IP    string
+	Count int
+}
+
+func sortIPCountPairs(counts map[string]int) []ipCountPair {
+	out := make([]ipCountPair, 0, len(counts))
+	for ip, count := range counts {
+		ip = normalizeDisplayIP(ip)
+		if ip == "" {
+			continue
+		}
+		out = append(out, ipCountPair{IP: ip, Count: count})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count == out[j].Count {
+			return out[i].IP < out[j].IP
+		}
+		return out[i].Count > out[j].Count
+	})
+	return out
+}
+
+func normalizeDisplayIP(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	if strings.Contains(v, "/") {
+		if ip, _, err := net.ParseCIDR(v); err == nil && ip != nil {
+			return ip.String()
+		}
+	}
+	if ip := net.ParseIP(v); ip != nil {
+		return ip.String()
+	}
+	if host, _, err := net.SplitHostPort(v); err == nil {
+		host = strings.TrimSpace(host)
+		if ip := net.ParseIP(host); ip != nil {
+			return ip.String()
+		}
+	}
+	return v
 }
 
 func clientIP(r *http.Request) string {
