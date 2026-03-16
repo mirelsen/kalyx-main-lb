@@ -235,6 +235,11 @@ func main() {
 			http.Error(w, "stream mismatch", http.StatusForbidden)
 			return
 		}
+		if lineActivity != nil {
+			if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
+				lineActivity.Touch(lineID, streamIDClaim, requestClientIP(r), r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
+			}
+		}
 
 		asset = strings.TrimSpace(filepath.Base(asset))
 		if asset == "" || asset == "." || asset == ".." {
@@ -2092,7 +2097,7 @@ func (c *lineActivityClient) Touch(lineID int64, streamID, clientIP, userAgent, 
 	now := time.Now()
 	c.mu.Lock()
 	last := c.lastTouch[lineID]
-	if now.Sub(last) < 8*time.Second {
+	if now.Sub(last) < 2*time.Second {
 		c.mu.Unlock()
 		return
 	}

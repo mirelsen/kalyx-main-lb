@@ -7187,6 +7187,13 @@ func parseTrailingInt64(raw string) int64 {
 	return 0
 }
 
+func isLineRecentlyActive(lastLoginAt *time.Time, now time.Time) bool {
+	if lastLoginAt == nil {
+		return false
+	}
+	return now.Sub(lastLoginAt.UTC()) <= lineActivityOnlineWindow
+}
+
 func (s *Server) killLineSessionsOnLBs(ctx context.Context, lineID int64) (int, error) {
 	if lineID <= 0 {
 		return 0, nil
@@ -7201,7 +7208,7 @@ func (s *Server) killLineSessionsOnLBs(ctx context.Context, lineID int64) (int, 
 		if node.ID <= 0 {
 			continue
 		}
-		remoteCmd := fmt.Sprintf("bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml exec -T kalyx-redis sh -lc \"keys=$(redis-cli --raw --scan --pattern \\\"lease:%d:*\\\"); if [ -n \\\"$keys\\\" ]; then count=$(printf %%s\\\\n \\\"$keys\\\" | sed \\\"/^$/d\\\" | wc -l); printf %%s\\\\n \\\"$keys\\\" | xargs -r redis-cli DEL >/dev/null; echo $count; else echo 0; fi\"'", lineID)
+		remoteCmd := fmt.Sprintf("bash -lc 'cd /root/kalyx && svc=$(docker compose -f docker-compose.lb.yml ps --services | awk \"/kalyx-redis|redis/{print; exit}\"); [ -n \"$svc\" ] || { echo 0; exit 0; }; docker compose -f docker-compose.lb.yml exec -T \"$svc\" sh -lc \"keys=$(redis-cli --raw --scan --pattern \\\"lease:%d:*\\\"); if [ -n \\\"$keys\\\" ]; then count=$(printf %%s\\\\n \\\"$keys\\\" | sed \\\"/^$/d\\\" | wc -l); printf %%s\\\\n \\\"$keys\\\" | xargs -r redis-cli DEL >/dev/null; echo $count; else echo 0; fi\"'", lineID)
 		cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 		out, sshErr := s.runLBSSH(cctx, node.ID, remoteCmd, 8*time.Second)
 		cancel()
@@ -7340,10 +7347,12 @@ func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[i
 	}
 
 	viewers := map[int64]int{}
-	const lineActivityOnlineWindow = 12 * time.Second
 	for _, line := range lines {
 		active := perLine[line.ID]
-		if active <= 0 && line.LastLoginAt != nil && now.Sub(line.LastLoginAt.UTC()) <= lineActivityOnlineWindow {
+		recent := isLineRecentlyActive(line.LastLoginAt, now)
+		if !recent {
+			active = 0
+		} else if active <= 0 {
 			active = 1
 		}
 		if active <= 0 {
@@ -7767,12 +7776,13 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		now := time.Now().UTC()
-		const lineActivityOnlineWindow = 12 * time.Second
 		for i := range lines {
-			if lines[i].ActiveSessions > 0 {
+			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
+			if !recent {
+				lines[i].ActiveSessions = 0
 				continue
 			}
-			if lines[i].LastLoginAt != nil && now.Sub(lines[i].LastLoginAt.UTC()) <= lineActivityOnlineWindow {
+			if lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 1
 			}
 		}
@@ -8060,18 +8070,14 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		now := time.Now().UTC()
-		const lineActivityOnlineWindow = 12 * time.Second
 		for i := range lines {
-			if lines[i].LastLoginAt == nil {
-				continue
-			}
-
-			age := now.Sub(lines[i].LastLoginAt.UTC())
-			if lines[i].ActiveSessions > 0 {
+			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
+			if !recent {
+				lines[i].ActiveSessions = 0
 				continue
 			}
 			// Fallback for LB-local sessions not visible in MAIN Redis.
-			if age <= lineActivityOnlineWindow {
+			if lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 1
 			}
 		}
@@ -10036,6 +10042,7 @@ const (
 	deliveryCacheTTL         = 4 * time.Second
 	liveRedirectCacheTTL     = 3 * time.Second
 	liveRedirectCacheMaxSize = 10000
+	lineActivityOnlineWindow = 5 * time.Second
 	lbLineSessionsCacheTTL   = 8 * time.Second
 	lbLineSessionsStaleGrace = 90 * time.Second
 	streamViewersCacheTTL    = 8 * time.Second
