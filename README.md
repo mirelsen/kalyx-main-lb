@@ -75,6 +75,8 @@ Variabile utile pentru LB în `.env`:
 - `MAIN_HEARTBEAT_URL`
 - `MAIN_LB_REVOKE_URL`
 - `LB_IDLE_TIMEOUT_SEC`
+- `PLAYBACK_SESSION_IDLE_SEC`
+- `PLAYBACK_JWT_TTL_SEC`
 - `FFMPEG_BIN`
 - `FFMPEG_OUTPUT_ROOT`
 - `STREAM_SOURCE_TEMPLATE` (ex: `udp://source/{stream_id}`)

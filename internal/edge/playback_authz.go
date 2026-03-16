@@ -20,12 +20,19 @@ type PlaybackAuthorizer struct {
 }
 
 func NewPlaybackAuthorizer(redisAddr string) *PlaybackAuthorizer {
+	return NewPlaybackAuthorizerWithTTL(redisAddr, 90*time.Second)
+}
+
+func NewPlaybackAuthorizerWithTTL(redisAddr string, ttl time.Duration) *PlaybackAuthorizer {
+	if ttl <= 0 {
+		ttl = 90 * time.Second
+	}
 	rdb := redis.NewClient(&redis.Options{
 		Addr: redisAddr,
 	})
 	return &PlaybackAuthorizer{
 		rdb: rdb,
-		ttl: 90 * time.Second,
+		ttl: ttl,
 	}
 }
 

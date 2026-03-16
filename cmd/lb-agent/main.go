@@ -85,7 +85,7 @@ func main() {
 	log.Printf("kalyx-lb-agent started env=%s", cfg.Env)
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	streams := newStreamManager(cfg)
-	authz := edge.NewPlaybackAuthorizer(cfg.RedisAddr)
+	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, time.Duration(cfg.PlaybackSessionIdleSec)*time.Second)
 	gatewayPolicy := newGatewayPolicyClient(cfg)
 	lineActivity := newLineActivityClient(cfg)
 	defer authz.Close()
@@ -206,8 +206,25 @@ func main() {
 		}
 		claims, err := validatePlaybackJWT(token, cfg.JWTSignKey)
 		if err != nil {
-			http.Error(w, "invalid token", http.StatusUnauthorized)
-			return
+			// Mirror /auth behavior: keep already-active sessions alive even after
+			// JWT exp, otherwise segment/playlist serving freezes around token TTL.
+			if errors.Is(err, jwt.ErrTokenExpired) {
+				clientIP := requestClientIP(r)
+				expiredClaims, parseErr := parsePlaybackJWTAllowExpired(token, cfg.JWTSignKey)
+				if parseErr != nil {
+					http.Error(w, "invalid token", http.StatusUnauthorized)
+					return
+				}
+				active, activeErr := authz.HasActiveSession(r.Context(), expiredClaims, token, clientIP)
+				if activeErr != nil || !active {
+					http.Error(w, "token expired", http.StatusUnauthorized)
+					return
+				}
+				claims = expiredClaims
+			} else {
+				http.Error(w, "invalid token", http.StatusUnauthorized)
+				return
+			}
 		}
 		streamIDClaim := streamIDFromClaims(claims)
 		if streamIDClaim == "" {
@@ -485,35 +502,35 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		"status":         "ONLINE",
 		"capacity_score": capacityScore,
 		"metadata": map[string]any{
-			"source":               "lb-agent",
-			"cpu_cores":            runtime.NumCPU(),
-			"cpu_percent":          math.Round(cpuPct*10) / 10,
-			"ram_used_mb":          ramUsedMB,
-			"ram_total_mb":         ramTotalMB,
-			"disk_used_gb":         diskUsedGB,
-			"disk_total_gb":        diskTotalGB,
-			"slots_total":          totalSlots,
-			"slots_used":           activeSessions,
-			"slots_free":           freeSlots,
-			"open_connections":     activeSessions,
-			"users_online":         activeSessions,
-			"users_total":          totalSlots,
-			"users_offline":        freeSlots,
-			"bandwidth_mbps":       cfg.LBBandwidthMbps,
-			"network_in_mbps":      math.Round(networkInMbps*10) / 10,
-			"network_out_mbps":     math.Round(networkOutMbps*10) / 10,
-			"stream_http_port":     strings.TrimSpace(cfg.StreamHTTPPort),
-			"stream_https_port":    strings.TrimSpace(cfg.StreamHTTPSPort),
-			"stream_http_bind":     strings.TrimSpace(cfg.StreamHTTPBind),
-			"stream_https_bind":    strings.TrimSpace(cfg.StreamHTTPSBind),
+			"source":            "lb-agent",
+			"cpu_cores":         runtime.NumCPU(),
+			"cpu_percent":       math.Round(cpuPct*10) / 10,
+			"ram_used_mb":       ramUsedMB,
+			"ram_total_mb":      ramTotalMB,
+			"disk_used_gb":      diskUsedGB,
+			"disk_total_gb":     diskTotalGB,
+			"slots_total":       totalSlots,
+			"slots_used":        activeSessions,
+			"slots_free":        freeSlots,
+			"open_connections":  activeSessions,
+			"users_online":      activeSessions,
+			"users_total":       totalSlots,
+			"users_offline":     freeSlots,
+			"bandwidth_mbps":    cfg.LBBandwidthMbps,
+			"network_in_mbps":   math.Round(networkInMbps*10) / 10,
+			"network_out_mbps":  math.Round(networkOutMbps*10) / 10,
+			"stream_http_port":  strings.TrimSpace(cfg.StreamHTTPPort),
+			"stream_https_port": strings.TrimSpace(cfg.StreamHTTPSPort),
+			"stream_http_bind":  strings.TrimSpace(cfg.StreamHTTPBind),
+			"stream_https_bind": strings.TrimSpace(cfg.StreamHTTPSBind),
 			// Keep "enabled" aligned with configured bind intent (UI checkbox state).
 			"stream_http_enabled":         isPublicBind(cfg.StreamHTTPBind),
 			"stream_https_enabled":        isPublicBind(cfg.StreamHTTPSBind),
 			"stream_https_cert_available": sslCertAvailable(cfg),
-			"public_domain":        strings.TrimSpace(cfg.PublicDomain),
-			"enable_ssl":           cfg.EnableSSL,
-			"last_error":           "",
-			"stream_runtime":       runtimeRows,
+			"public_domain":               strings.TrimSpace(cfg.PublicDomain),
+			"enable_ssl":                  cfg.EnableSSL,
+			"last_error":                  "",
+			"stream_runtime":              runtimeRows,
 		},
 	}
 	body, err := json.Marshal(payload)

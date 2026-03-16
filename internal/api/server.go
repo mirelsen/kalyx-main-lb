@@ -40,34 +40,34 @@ import (
 )
 
 type Server struct {
-	cfg              config.Config
-	mux              *http.ServeMux
-	repo             *storage.Repository
-	provisionMu      sync.Mutex
-	provisionJobs    map[string]*ProvisionJob
-	ffmpegUpdateMu   sync.Mutex
-	ffmpegUpdateJobs map[string]*ProvisionJob
-	provisionSSHKey  string
-	networkMu        sync.Mutex
-	networkPrevRx    uint64
-	networkPrevTx    uint64
-	networkPrevAt    time.Time
-	dnsRotateMu      sync.Mutex
-	geoIPUpdateMu    sync.Mutex
-	geoIPReadersMu   sync.RWMutex
-	geoIPReaders     map[string]*geoip2.Reader
-	geoIPCacheMu     sync.RWMutex
-	geoIPCache       map[string]geoIPLookupInfo
-	playbackAuthz    *edge.PlaybackAuthorizer
-	gatewayRedis     *redis.Client
-	gatewayPolicyMu  sync.RWMutex
-	gatewayPolicy    gatewayPolicyCache
-	xtreamAuthMu     sync.RWMutex
-	xtreamAuthCache  map[string]xtreamAuthSession
-	deliveryMu       sync.RWMutex
-	deliveryCache    []storage.DeliveryTarget
-	deliveryLoadedAt time.Time
-	liveRedirectMu   sync.RWMutex
+	cfg               config.Config
+	mux               *http.ServeMux
+	repo              *storage.Repository
+	provisionMu       sync.Mutex
+	provisionJobs     map[string]*ProvisionJob
+	ffmpegUpdateMu    sync.Mutex
+	ffmpegUpdateJobs  map[string]*ProvisionJob
+	provisionSSHKey   string
+	networkMu         sync.Mutex
+	networkPrevRx     uint64
+	networkPrevTx     uint64
+	networkPrevAt     time.Time
+	dnsRotateMu       sync.Mutex
+	geoIPUpdateMu     sync.Mutex
+	geoIPReadersMu    sync.RWMutex
+	geoIPReaders      map[string]*geoip2.Reader
+	geoIPCacheMu      sync.RWMutex
+	geoIPCache        map[string]geoIPLookupInfo
+	playbackAuthz     *edge.PlaybackAuthorizer
+	gatewayRedis      *redis.Client
+	gatewayPolicyMu   sync.RWMutex
+	gatewayPolicy     gatewayPolicyCache
+	xtreamAuthMu      sync.RWMutex
+	xtreamAuthCache   map[string]xtreamAuthSession
+	deliveryMu        sync.RWMutex
+	deliveryCache     []storage.DeliveryTarget
+	deliveryLoadedAt  time.Time
+	liveRedirectMu    sync.RWMutex
 	liveRedirectCache map[string]liveRedirectTargetCacheEntry
 }
 
@@ -85,7 +85,8 @@ type geoIPLookupInfo struct {
 }
 
 type xtreamAuthSession struct {
-	Line storage.Line
+	Line     storage.Line
+	LastSeen time.Time
 }
 
 type liveRedirectTargetCacheEntry struct {
@@ -124,17 +125,17 @@ const requestUserKey contextKey = "requestUser"
 func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	gatewayRedis := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
 	s := &Server{
-		cfg:              cfg,
-		mux:              http.NewServeMux(),
-		repo:             repo,
-		provisionJobs:    map[string]*ProvisionJob{},
-		ffmpegUpdateJobs: map[string]*ProvisionJob{},
-		provisionSSHKey:  "/app/deploy/ssh/main_lb_ed25519",
-		geoIPReaders:     map[string]*geoip2.Reader{},
-		geoIPCache:       map[string]geoIPLookupInfo{},
-		playbackAuthz:    edge.NewPlaybackAuthorizer(cfg.RedisAddr),
-		gatewayRedis:     gatewayRedis,
-		xtreamAuthCache:  map[string]xtreamAuthSession{},
+		cfg:               cfg,
+		mux:               http.NewServeMux(),
+		repo:              repo,
+		provisionJobs:     map[string]*ProvisionJob{},
+		ffmpegUpdateJobs:  map[string]*ProvisionJob{},
+		provisionSSHKey:   "/app/deploy/ssh/main_lb_ed25519",
+		geoIPReaders:      map[string]*geoip2.Reader{},
+		geoIPCache:        map[string]geoIPLookupInfo{},
+		playbackAuthz:     edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, time.Duration(cfg.PlaybackSessionIdleSec)*time.Second),
+		gatewayRedis:      gatewayRedis,
+		xtreamAuthCache:   map[string]xtreamAuthSession{},
 		liveRedirectCache: map[string]liveRedirectTargetCacheEntry{},
 	}
 	s.routes()
@@ -9381,6 +9382,7 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 		line.MaxConnections,
 		target.LBID,
 		lbBaseURL,
+		time.Duration(s.cfg.PlaybackJWTTTLSec)*time.Second,
 	)
 	if err != nil {
 		return "", err
@@ -9418,6 +9420,7 @@ func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Li
 		line.MaxConnections,
 		lbID,
 		lbBaseURL,
+		time.Duration(s.cfg.PlaybackJWTTTLSec)*time.Second,
 	)
 	if err != nil {
 		return "", err
@@ -9495,6 +9498,7 @@ func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (st
 
 const (
 	xtreamAuthCacheMaxSize   = 20000
+	xtreamAuthCacheTTL       = 12 * time.Hour
 	deliveryCacheTTL         = 4 * time.Second
 	liveRedirectCacheTTL     = 3 * time.Second
 	liveRedirectCacheMaxSize = 10000
@@ -9514,7 +9518,18 @@ func (s *Server) getOrValidateXtreamLine(ctx context.Context, username, password
 	session, ok := s.xtreamAuthCache[key]
 	s.xtreamAuthMu.RUnlock()
 	if ok {
-		return session.Line, geo, true, nil
+		if time.Since(session.LastSeen) <= xtreamAuthCacheTTL {
+			s.xtreamAuthMu.Lock()
+			if fresh, exists := s.xtreamAuthCache[key]; exists {
+				fresh.LastSeen = time.Now().UTC()
+				s.xtreamAuthCache[key] = fresh
+			}
+			s.xtreamAuthMu.Unlock()
+			return session.Line, geo, true, nil
+		}
+		s.xtreamAuthMu.Lock()
+		delete(s.xtreamAuthCache, key)
+		s.xtreamAuthMu.Unlock()
 	}
 
 	line, err := s.repo.ValidateLineCredentials(ctx, username, password, ip, geo.Country, geo.City, geo.ISP, lastChannel, userAgent, geo.ASN)
@@ -9527,7 +9542,8 @@ func (s *Server) getOrValidateXtreamLine(ctx context.Context, username, password
 		s.xtreamAuthCache = map[string]xtreamAuthSession{}
 	}
 	s.xtreamAuthCache[key] = xtreamAuthSession{
-		Line: line,
+		Line:     line,
+		LastSeen: time.Now().UTC(),
 	}
 	s.xtreamAuthMu.Unlock()
 

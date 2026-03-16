@@ -8,15 +8,18 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-func SignPlaybackJWT(signKey string, lineID int64, streamID string, maxConnections int, lbID string, lbBaseURL string) (string, error) {
+func SignPlaybackJWT(signKey string, lineID int64, streamID string, maxConnections int, lbID string, lbBaseURL string, ttl time.Duration) (string, error) {
 	if signKey == "" {
 		return "", fmt.Errorf("missing JWT signing key")
+	}
+	if ttl <= 0 {
+		ttl = 30 * time.Minute
 	}
 	claims := jwt.MapClaims{
 		"line_id":         lineID,
 		"stream_id":       streamID,
 		"max_connections": maxConnections,
-		"exp":             time.Now().Add(30 * time.Minute).Unix(),
+		"exp":             time.Now().Add(ttl).Unix(),
 		"iat":             time.Now().Unix(),
 	}
 	if lbID != "" {
