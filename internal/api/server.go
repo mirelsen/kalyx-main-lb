@@ -8225,6 +8225,10 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			lines[i].FirstIP = normalizeDisplayIP(lines[i].FirstIP)
 			lines[i].LastIP = normalizeDisplayIP(lines[i].LastIP)
 			lines[i].FirstISP = strings.TrimSpace(lines[i].FirstISP)
+			currentGeoIP := lines[i].LastIP
+			if currentGeoIP == "" {
+				currentGeoIP = lines[i].FirstIP
+			}
 			if lines[i].ActiveSessions > 0 {
 				ipCounts := ipCountsByLine[lines[i].ID]
 				if ipCounts == nil {
@@ -8249,6 +8253,16 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				}
 				if len(lines[i].ActiveIPs) > 0 {
 					lines[i].ActiveSessions = len(lines[i].ActiveIPs)
+					currentGeoIP = lines[i].ActiveIPs[0]
+				}
+			}
+			if currentGeoIP != "" {
+				geo := s.lookupGeoIPInfo(currentGeoIP)
+				if country := strings.TrimSpace(strings.ToUpper(geo.Country)); country != "" {
+					lines[i].FirstCountry = country
+				}
+				if city := strings.TrimSpace(geo.City); city != "" {
+					lines[i].FirstCity = city
 				}
 			}
 			raw := strings.TrimSpace(lines[i].LastChannel)
