@@ -72,6 +72,9 @@ type Server struct {
 	lbLineSessionsMu  sync.RWMutex
 	lbLineSessions    map[int64]int
 	lbLineLoadedAt    time.Time
+	streamViewersMu   sync.RWMutex
+	streamViewers     map[int64]int
+	streamViewersAt   time.Time
 }
 
 type gatewayPolicyCache struct {
@@ -141,6 +144,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		xtreamAuthCache:   map[string]xtreamAuthSession{},
 		liveRedirectCache: map[string]liveRedirectTargetCacheEntry{},
 		lbLineSessions:    map[int64]int{},
+		streamViewers:     map[int64]int{},
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
@@ -7256,6 +7260,75 @@ func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64
 	return out, nil
 }
 
+func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[int64]int, error) {
+	now := time.Now().UTC()
+	s.streamViewersMu.RLock()
+	if len(s.streamViewers) > 0 && now.Sub(s.streamViewersAt) <= streamViewersCacheTTL {
+		out := make(map[int64]int, len(s.streamViewers))
+		for k, v := range s.streamViewers {
+			out[k] = v
+		}
+		s.streamViewersMu.RUnlock()
+		return out, nil
+	}
+	s.streamViewersMu.RUnlock()
+
+	lines, err := s.repo.ListLines(ctx, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	perLine := map[int64]int{}
+	if s.playbackAuthz != nil {
+		cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		_, sessions, sessErr := s.playbackAuthz.ActiveSessionsMetrics(cctx, 100000)
+		cancel()
+		if sessErr == nil {
+			for lineID, count := range sessions {
+				perLine[lineID] = count
+			}
+		}
+	}
+	if lbPerLine, lbErr := s.getLBActiveSessionsByLineCached(ctx); lbErr == nil {
+		for lineID, count := range lbPerLine {
+			if count > perLine[lineID] {
+				perLine[lineID] = count
+			}
+		}
+	}
+
+	viewers := map[int64]int{}
+	const lineActivityOnlineWindow = 12 * time.Second
+	for _, line := range lines {
+		active := perLine[line.ID]
+		if active <= 0 && line.LastLoginAt != nil && now.Sub(line.LastLoginAt.UTC()) <= lineActivityOnlineWindow {
+			active = 1
+		}
+		if active <= 0 {
+			continue
+		}
+		streamID, convErr := strconv.ParseInt(strings.TrimSpace(line.LastChannel), 10, 64)
+		if convErr != nil || streamID <= 0 {
+			continue
+		}
+		viewers[streamID] += active
+	}
+
+	s.streamViewersMu.Lock()
+	s.streamViewers = make(map[int64]int, len(viewers))
+	for k, v := range viewers {
+		s.streamViewers[k] = v
+	}
+	s.streamViewersAt = now
+	s.streamViewersMu.Unlock()
+
+	out := make(map[int64]int, len(viewers))
+	for k, v := range viewers {
+		out[k] = v
+	}
+	return out, nil
+}
+
 func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok {
@@ -7269,6 +7342,15 @@ func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			http.Error(w, "failed to list streams", http.StatusInternalServerError)
 			return
+		}
+		if viewersByStream, viewersErr := s.getActiveViewerCountsByStreamCached(r.Context()); viewersErr == nil {
+			for i := range items {
+				if viewers := viewersByStream[items[i].ID]; viewers > 0 {
+					items[i].RuntimeViewers = viewers
+					items[i].Running = true
+					items[i].RuntimeStatus = "running"
+				}
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 	case http.MethodPost:
@@ -9693,6 +9775,7 @@ const (
 	liveRedirectCacheTTL     = 3 * time.Second
 	liveRedirectCacheMaxSize = 10000
 	lbLineSessionsCacheTTL   = 8 * time.Second
+	streamViewersCacheTTL    = 8 * time.Second
 )
 
 func xtreamAuthCacheKey(username, password string) string {
