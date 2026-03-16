@@ -349,12 +349,17 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
 }
 
 func (r *Repository) ListEPGChannelsBySource(ctx context.Context, sourceID int64) ([]EPGChannel, error) {
-	rows, err := r.db.QueryContext(ctx, `
+	query := `
 SELECT id, source_id, tvg_id, display_name, normalized_name, icon_url, created_at, updated_at
 FROM epg_channels
-WHERE source_id = $1
-ORDER BY tvg_id ASC
-`, sourceID)
+`
+	args := []any{}
+	if sourceID > 0 {
+		query += " WHERE source_id = $1"
+		args = append(args, sourceID)
+	}
+	query += " ORDER BY tvg_id ASC, source_id ASC"
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

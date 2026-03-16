@@ -283,8 +283,8 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if req.SourceID <= 0 || req.BouquetID <= 0 {
-		http.Error(w, "source_id and bouquet_id are required", http.StatusBadRequest)
+	if req.SourceID < 0 || req.BouquetID <= 0 {
+		http.Error(w, "invalid source_id or bouquet_id", http.StatusBadRequest)
 		return
 	}
 	channels, err := s.repo.ListEPGChannelsBySource(r.Context(), req.SourceID)
@@ -307,13 +307,19 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 		Alternatives   []epgMatchCandidate `json:"alternatives"`
 	}
 	channelRows := make([]epgMatchCandidate, 0, len(channels))
+	seenTVG := map[string]bool{}
 	for _, ch := range channels {
+		tvgID := strings.TrimSpace(ch.TVGID)
+		if tvgID == "" || seenTVG[tvgID] {
+			continue
+		}
+		seenTVG[tvgID] = true
 		name := strings.TrimSpace(ch.DisplayName)
 		if name == "" {
-			name = strings.TrimSpace(ch.TVGID)
+			name = tvgID
 		}
 		channelRows = append(channelRows, epgMatchCandidate{
-			TVGID:       strings.TrimSpace(ch.TVGID),
+			TVGID:       tvgID,
 			DisplayName: name,
 			Score:       0,
 		})
@@ -517,8 +523,8 @@ func (s *Server) handleAdminToolsEPGMatchApply(w http.ResponseWriter, r *http.Re
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if req.SourceID <= 0 {
-		http.Error(w, "source_id is required", http.StatusBadRequest)
+	if req.SourceID < 0 {
+		http.Error(w, "invalid source_id", http.StatusBadRequest)
 		return
 	}
 	channels, err := s.repo.ListEPGChannelsBySource(r.Context(), req.SourceID)

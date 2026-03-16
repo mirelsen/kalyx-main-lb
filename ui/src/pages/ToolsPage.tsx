@@ -311,7 +311,7 @@ export default function ToolsPage() {
     if (Array.isArray(resp.bouquets) && resp.bouquets.length > 0) {
       setStreamToolsBouquets(resp.bouquets);
     }
-    if (!epgMatchSourceID && sources.length > 0) {
+    if (epgMatchSourceID === "" && sources.length > 0) {
       setEPGMatchSourceID(Number(sources[0].id));
     }
   };
@@ -1014,7 +1014,7 @@ export default function ToolsPage() {
   };
 
   const onEPGPreviewMatches = async () => {
-    if (!epgMatchSourceID || !epgMatchBouquetID) {
+    if (epgMatchSourceID === "" || !epgMatchBouquetID) {
       setError("Select source and bouquet first.");
       return;
     }
@@ -1022,7 +1022,7 @@ export default function ToolsPage() {
       setBusy(true);
       setError("");
       const resp = await apiPost<{ items: EPGMatchPreviewItem[] }>("/api/admin/tools/epg/match/preview", {
-        source_id: epgMatchSourceID,
+        source_id: Number(epgMatchSourceID),
         bouquet_id: epgMatchBouquetID
       });
       const rows = Array.isArray(resp.items) ? resp.items : [];
@@ -1045,7 +1045,7 @@ export default function ToolsPage() {
       setBusy(true);
       setError("");
       await apiPost("/api/admin/tools/epg/match/apply", {
-        source_id: epgMatchSourceID,
+        source_id: Number(epgMatchSourceID),
         items: selected.map((x) => ({
           stream_id: x.stream_id,
           epg_id: (x.manual_epg_id || "").trim(),
@@ -1763,8 +1763,9 @@ export default function ToolsPage() {
           <div className="inline-form">
             <label className="field" style={{ minWidth: 250 }}>
               <span>EPG source</span>
-              <select value={epgMatchSourceID} onChange={(e) => setEPGMatchSourceID(Number(e.target.value) || "")}>
+              <select value={epgMatchSourceID} onChange={(e) => setEPGMatchSourceID(e.target.value === "" ? "" : Number(e.target.value))}>
                 <option value="">Select source</option>
+                <option value={0}>All imported sources</option>
                 {epgSources.map((src) => (
                   <option key={`match-src-${src.id}`} value={src.id}>{src.name}</option>
                 ))}
@@ -1779,7 +1780,7 @@ export default function ToolsPage() {
                 ))}
               </select>
             </label>
-            <button className="btn btn-secondary" onClick={() => void onEPGPreviewMatches()} disabled={busy || !epgMatchSourceID || !epgMatchBouquetID}>
+            <button className="btn btn-secondary" onClick={() => void onEPGPreviewMatches()} disabled={busy || epgMatchSourceID === "" || !epgMatchBouquetID}>
               Build matches
             </button>
             <input placeholder="Search match rows..." value={epgMatchSearch} onChange={(e) => setEPGMatchSearch(e.target.value)} />
