@@ -7187,6 +7187,35 @@ func parseTrailingInt64(raw string) int64 {
 	return 0
 }
 
+func (s *Server) killLineSessionsOnLBs(ctx context.Context, lineID int64) (int, error) {
+	if lineID <= 0 {
+		return 0, nil
+	}
+	nodes, err := s.repo.ListLBNodes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	var firstErr error
+	for _, node := range nodes {
+		if node.ID <= 0 {
+			continue
+		}
+		remoteCmd := fmt.Sprintf("bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml exec -T kalyx-redis sh -lc \"keys=$(redis-cli --raw --scan --pattern \\\"lease:%d:*\\\"); if [ -n \\\"$keys\\\" ]; then count=$(printf %%s\\\\n \\\"$keys\\\" | sed \\\"/^$/d\\\" | wc -l); printf %%s\\\\n \\\"$keys\\\" | xargs -r redis-cli DEL >/dev/null; echo $count; else echo 0; fi\"'", lineID)
+		cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		out, sshErr := s.runLBSSH(cctx, node.ID, remoteCmd, 8*time.Second)
+		cancel()
+		if sshErr != nil {
+			if firstErr == nil {
+				firstErr = sshErr
+			}
+			continue
+		}
+		total += int(parseTrailingInt64(out))
+	}
+	return total, firstErr
+}
+
 var lbActiveSessionsMetricRe = regexp.MustCompile(`kalyx_lb_active_sessions_per_line\{line_id="([0-9]+)"\}\s+([0-9]+)`)
 
 func parseLBActiveSessionsMetrics(raw string) map[int64]int {
@@ -8537,6 +8566,9 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to kill sessions", http.StatusInternalServerError)
 			return
 		}
+		ctxLB, cancelLB := context.WithTimeout(r.Context(), 12*time.Second)
+		lbDeleted, _ := s.killLineSessionsOnLBs(ctxLB, lineID)
+		cancelLB()
 		_ = s.repo.InsertAudit(
 			r.Context(),
 			user.ID,
@@ -8548,7 +8580,9 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"line_id":         lineID,
-			"killed_sessions": deleted,
+			"killed_sessions": deleted + lbDeleted,
+			"killed_main":     deleted,
+			"killed_lb":       lbDeleted,
 			"message":         "sessions cleared",
 		})
 		return

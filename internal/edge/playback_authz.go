@@ -142,19 +142,31 @@ func (a *PlaybackAuthorizer) RevokeToken(ctx context.Context, tokenString string
 func (a *PlaybackAuthorizer) countActiveSessions(ctx context.Context, lineID int64) (int, error) {
 	pattern := fmt.Sprintf("lease:%d:*", lineID)
 	var cursor uint64
-	total := 0
+	unique := map[string]struct{}{}
 	for {
 		keys, nextCursor, err := a.rdb.Scan(ctx, cursor, pattern, 200).Result()
 		if err != nil {
 			return 0, err
 		}
-		total += len(keys)
+		if len(keys) > 0 {
+			values, valErr := a.rdb.MGet(ctx, keys...).Result()
+			if valErr != nil {
+				return 0, valErr
+			}
+			for i, key := range keys {
+				identity := sessionIdentityFromLease(key, values[i])
+				if identity == "" {
+					continue
+				}
+				unique[identity] = struct{}{}
+			}
+		}
 		cursor = nextCursor
 		if cursor == 0 {
 			break
 		}
 	}
-	return total, nil
+	return len(unique), nil
 }
 
 func (a *PlaybackAuthorizer) ActiveSessionsMetrics(ctx context.Context, perLineLimit int) (int, map[int64]int, error) {
@@ -162,24 +174,46 @@ func (a *PlaybackAuthorizer) ActiveSessionsMetrics(ctx context.Context, perLineL
 		perLineLimit = 10
 	}
 	var cursor uint64
-	total := 0
-	perLine := map[int64]int{}
+	perLineIdentities := map[int64]map[string]struct{}{}
 	for {
 		keys, nextCursor, err := a.rdb.Scan(ctx, cursor, "lease:*", 500).Result()
 		if err != nil {
 			return 0, nil, err
 		}
-		for _, key := range keys {
-			total++
-			lineID, ok := parseLineIDFromLeaseKey(key)
-			if ok {
-				perLine[lineID]++
+		if len(keys) > 0 {
+			values, valErr := a.rdb.MGet(ctx, keys...).Result()
+			if valErr != nil {
+				return 0, nil, valErr
+			}
+			for i, key := range keys {
+				lineID, ok := parseLineIDFromLeaseKey(key)
+				if !ok || lineID <= 0 {
+					continue
+				}
+				identity := sessionIdentityFromLease(key, values[i])
+				if identity == "" {
+					continue
+				}
+				if perLineIdentities[lineID] == nil {
+					perLineIdentities[lineID] = map[string]struct{}{}
+				}
+				perLineIdentities[lineID][identity] = struct{}{}
 			}
 		}
 		cursor = nextCursor
 		if cursor == 0 {
 			break
 		}
+	}
+	perLine := map[int64]int{}
+	total := 0
+	for lineID, bucket := range perLineIdentities {
+		count := len(bucket)
+		if count <= 0 {
+			continue
+		}
+		perLine[lineID] = count
+		total += count
 	}
 
 	// Keep only top N lines by active sessions to limit metrics cardinality.
@@ -254,7 +288,8 @@ func (a *PlaybackAuthorizer) ActiveSessionIPCountsByLine(ctx context.Context, li
 				if ip == "" {
 					continue
 				}
-				counts[ip]++
+				// Keep one logical connection per IP.
+				counts[ip] = 1
 			}
 		}
 		cursor = nextCursor
@@ -293,7 +328,8 @@ func (a *PlaybackAuthorizer) ActiveSessionIPMetrics(ctx context.Context, ipLimit
 				if perLine[lineID] == nil {
 					perLine[lineID] = map[string]int{}
 				}
-				perLine[lineID][ip]++
+				// Keep one logical connection per IP.
+				perLine[lineID][ip] = 1
 			}
 		}
 		cursor = nextCursor
@@ -346,6 +382,16 @@ func extractIPFromLeaseValue(raw any) string {
 	default:
 		return ""
 	}
+}
+
+func sessionIdentityFromLease(key string, raw any) string {
+	if ip := extractIPFromLeaseValue(raw); ip != "" {
+		return "ip:" + ip
+	}
+	if ip := extractIPFromLeaseKey(key); ip != "" {
+		return "ip:" + ip
+	}
+	return "key:" + strings.TrimSpace(key)
 }
 
 func extractIPFromLeaseKey(key string) string {
