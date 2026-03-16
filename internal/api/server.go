@@ -7208,18 +7208,28 @@ func parseLBActiveSessionsMetrics(raw string) map[int64]int {
 func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64]int, error) {
 	now := time.Now().UTC()
 	s.lbLineSessionsMu.RLock()
-	if len(s.lbLineSessions) > 0 && now.Sub(s.lbLineLoadedAt) <= lbLineSessionsCacheTTL {
-		out := make(map[int64]int, len(s.lbLineSessions))
-		for k, v := range s.lbLineSessions {
-			out[k] = v
-		}
-		s.lbLineSessionsMu.RUnlock()
-		return out, nil
+	cached := make(map[int64]int, len(s.lbLineSessions))
+	for k, v := range s.lbLineSessions {
+		cached[k] = v
 	}
+	age := now.Sub(s.lbLineLoadedAt)
+	if len(cached) > 0 && age <= lbLineSessionsCacheTTL {
+		s.lbLineSessionsMu.RUnlock()
+		return cached, nil
+	}
+	allowStaleFallback := len(cached) > 0 && age <= lbLineSessionsStaleGrace
 	s.lbLineSessionsMu.RUnlock()
-
+	if allowStaleFallback {
+		// Keep UI responsive when LB SSH/metrics collection is temporarily slow.
+		ctx2, cancel2 := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel2()
+		ctx = ctx2
+	}
 	nodes, err := s.repo.ListLBNodes(ctx)
 	if err != nil {
+		if allowStaleFallback {
+			return cached, nil
+		}
 		return nil, err
 	}
 	agg := map[int64]int{}
@@ -7242,6 +7252,9 @@ func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64
 		}
 	}
 	if !success {
+		if allowStaleFallback {
+			return cached, nil
+		}
 		return nil, fmt.Errorf("no lb metrics available")
 	}
 
@@ -9990,6 +10003,7 @@ const (
 	liveRedirectCacheTTL     = 3 * time.Second
 	liveRedirectCacheMaxSize = 10000
 	lbLineSessionsCacheTTL   = 8 * time.Second
+	lbLineSessionsStaleGrace = 90 * time.Second
 	streamViewersCacheTTL    = 8 * time.Second
 )
 

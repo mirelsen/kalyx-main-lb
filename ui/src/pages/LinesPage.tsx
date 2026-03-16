@@ -112,6 +112,30 @@ const createPackageOptions: { code: CreatePackageCode; billingCode: string; labe
   { code: "full_1y_3conn", billingCode: "full_1y_3conn", label: "1 an -3conex/luni", months: 12, maxConnections: 3 }
 ];
 
+function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
+  const { rows } = props;
+  const [idx, setIdx] = useState(0);
+  useEffect(() => {
+    if (rows.length <= 1) {
+      setIdx(0);
+      return;
+    }
+    const timerID = window.setInterval(() => {
+      setIdx((prev) => (prev + 1) % rows.length);
+    }, 1000);
+    return () => window.clearInterval(timerID);
+  }, [rows.length]);
+  const current = rows[idx % rows.length] ?? rows[0] ?? { ip: "-", isp: "-" };
+  return (
+    <div className="line-isp-ip-list" title={rows.map((r) => `${r.isp} | ${r.ip}`).join("\n")}>
+      <div className="line-isp-ip-item">
+        <span>{current.isp}</span>
+        <small className="muted-row">{current.ip}</small>
+      </div>
+    </div>
+  );
+}
+
 export default function LinesPage() {
   const navigate = useNavigate();
   const role = getRole();
@@ -136,7 +160,6 @@ export default function LinesPage() {
   const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([]);
   const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict">("off");
   const [openActionId, setOpenActionId] = useState<number | null>(null);
-  const [ipRotateTick, setIpRotateTick] = useState(0);
   const openActionButtonRef = useRef<HTMLButtonElement | null>(null);
   const openActionMenuRef = useRef<HTMLDivElement | null>(null);
   const [extendLine, setExtendLine] = useState<Line | null>(null);
@@ -265,14 +288,6 @@ export default function LinesPage() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, isDialogOpen, showCreate, rowsPerPage]);
-
-  useEffect(() => {
-    if (activeTab !== "lines") return;
-    const intervalId = window.setInterval(() => {
-      setIpRotateTick((prev) => (prev + 1) % 1000000);
-    }, 1000);
-    return () => window.clearInterval(intervalId);
-  }, [activeTab]);
 
   useEffect(() => {
     if (openActionId === null) {
@@ -883,15 +898,7 @@ export default function LinesPage() {
                             const rows = ips.length
                               ? ips.map((ip, idx) => ({ ip, isp: String(isps[idx] || line.first_isp || "-") }))
                               : [{ ip: String(line.last_ip || line.first_ip || "-"), isp: String(line.first_isp || "-") }];
-                            const current = rows[ipRotateTick % rows.length] ?? rows[0];
-                            return (
-                              <div className="line-isp-ip-list" title={rows.map((r) => `${r.isp} | ${r.ip}`).join("\n")}>
-                                <div className="line-isp-ip-item">
-                                  <span>{current.isp}</span>
-                                  <small className="muted-row">{current.ip}</small>
-                                </div>
-                              </div>
-                            );
+                            return <RotatingISPIP rows={rows} />;
                           })()}
                           <div className="isp-lock-row">
                             <button
