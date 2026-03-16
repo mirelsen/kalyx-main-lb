@@ -7336,6 +7336,7 @@ func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[i
 	}
 
 	perLine := map[int64]int{}
+	perLineIPs := map[int64]map[string]int{}
 	if s.playbackAuthz != nil {
 		cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 		_, sessions, sessErr := s.playbackAuthz.ActiveSessionsMetrics(cctx, 100000)
@@ -7344,6 +7345,12 @@ func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[i
 			for lineID, count := range sessions {
 				perLine[lineID] = count
 			}
+		}
+		cctxIP, cancelIP := context.WithTimeout(ctx, 1800*time.Millisecond)
+		ips, ipErr := s.playbackAuthz.ActiveSessionIPMetrics(cctxIP, 12)
+		cancelIP()
+		if ipErr == nil {
+			perLineIPs = ips
 		}
 	}
 	if lbPerLine, lbErr := s.getLBActiveSessionsByLineCached(ctx); lbErr == nil {
@@ -7361,6 +7368,11 @@ func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[i
 		if !recent {
 			active = 0
 		} else if active <= 0 {
+			active = 1
+		}
+		if ips := perLineIPs[line.ID]; len(ips) > 0 {
+			active = len(ips)
+		} else if active > 0 {
 			active = 1
 		}
 		if line.MaxConnections > 0 && active > line.MaxConnections {
@@ -7833,7 +7845,7 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 					ip = normalizeDisplayIP(ln.FirstIP)
 				}
 				if ip != "" {
-					ipCounts[ip] = ln.ActiveSessions
+					ipCounts[ip] = 1
 				}
 			}
 			if len(ipCounts) == 0 {
@@ -8126,7 +8138,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 						fallbackIP = lines[i].FirstIP
 					}
 					if fallbackIP != "" {
-						ipCounts[fallbackIP] = lines[i].ActiveSessions
+						ipCounts[fallbackIP] = 1
 					}
 				}
 				for _, entry := range sortIPCountPairs(ipCounts) {
@@ -8136,6 +8148,9 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 						isp = lines[i].FirstISP
 					}
 					lines[i].ActiveISPs = append(lines[i].ActiveISPs, isp)
+				}
+				if len(lines[i].ActiveIPs) > 0 {
+					lines[i].ActiveSessions = len(lines[i].ActiveIPs)
 				}
 			}
 			raw := strings.TrimSpace(lines[i].LastChannel)
@@ -10069,7 +10084,7 @@ const (
 	deliveryCacheTTL         = 4 * time.Second
 	liveRedirectCacheTTL     = 3 * time.Second
 	liveRedirectCacheMaxSize = 10000
-	lineActivityOnlineWindow = 5 * time.Second
+	lineActivityOnlineWindow = 12 * time.Second
 	lbLineSessionsCacheTTL   = 8 * time.Second
 	lbLineSessionsStaleGrace = 90 * time.Second
 	streamViewersCacheTTL    = 8 * time.Second
