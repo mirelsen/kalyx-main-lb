@@ -291,14 +291,149 @@ func (s *Server) handleAdminToolsFFmpegLBLogs(w http.ResponseWriter, r *http.Req
 			tail = v
 		}
 	}
-	remoteCmd := fmt.Sprintf("bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml logs --tail=%d kalyx-lb-agent 2>&1 || true'", tail)
-	out, sshErr := s.runLBSSH(r.Context(), lbID, remoteCmd, 20*time.Second)
+	out, sshErr := s.fetchSystemLogs(r.Context(), "lb_ffmpeg", lbID, tail)
 	if sshErr != nil {
 		http.Error(w, "failed to fetch lb logs: "+sshErr.Error(), http.StatusBadGateway)
 		return
 	}
+	out = filterSystemLogOutput("lb_ffmpeg", out, true)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "ok",
 		"output": out,
 	})
+}
+
+func (s *Server) handleAdminLogsSystem(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	kind := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("kind")))
+	if kind == "" {
+		kind = "lb_ffmpeg"
+	}
+
+	tail := 300
+	if rawTail := strings.TrimSpace(r.URL.Query().Get("tail")); rawTail != "" {
+		if v, convErr := strconv.Atoi(rawTail); convErr == nil && v > 0 && v <= 5000 {
+			tail = v
+		}
+	}
+	errorsOnly := true
+	if raw := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("errors_only"))); raw != "" {
+		errorsOnly = raw == "1" || raw == "true" || raw == "yes" || raw == "y"
+	}
+
+	var lbID int64
+	if strings.HasPrefix(kind, "lb_") {
+		lbRaw := strings.TrimSpace(r.URL.Query().Get("lb_id"))
+		if lbRaw == "" {
+			http.Error(w, "lb_id is required for lb log kind", http.StatusBadRequest)
+			return
+		}
+		parsed, err := strconv.ParseInt(lbRaw, 10, 64)
+		if err != nil || parsed <= 0 {
+			http.Error(w, "invalid lb_id", http.StatusBadRequest)
+			return
+		}
+		lbID = parsed
+	}
+
+	out, err := s.fetchSystemLogs(r.Context(), kind, lbID, tail)
+	if err != nil {
+		http.Error(w, "failed to fetch system logs: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	out = filterSystemLogOutput(kind, out, errorsOnly)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"kind":   kind,
+		"output": out,
+	})
+}
+
+func (s *Server) fetchSystemLogs(ctx context.Context, kind string, lbID int64, tail int) (string, error) {
+	switch kind {
+	case "lb_ffmpeg", "lb_agent":
+		remoteCmd := fmt.Sprintf("bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml logs --tail=%d kalyx-lb-agent 2>&1 || true'", tail)
+		return s.runLBSSH(ctx, lbID, remoteCmd, 25*time.Second)
+	case "lb_nginx":
+		remoteCmd := fmt.Sprintf("bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml logs --tail=%d nginx 2>&1 || true'", tail)
+		return s.runLBSSH(ctx, lbID, remoteCmd, 25*time.Second)
+	case "main_api":
+		cmd := fmt.Sprintf("cd /app && docker compose logs --tail=%d kalyx-api 2>&1 || true", tail)
+		return s.runMainLocalApply(ctx, cmd, 20*time.Second)
+	case "main_nginx":
+		cmd := fmt.Sprintf("cd /app && docker compose logs --tail=%d nginx 2>&1 || true", tail)
+		return s.runMainLocalApply(ctx, cmd, 20*time.Second)
+	case "main_db":
+		cmd := fmt.Sprintf("cd /app && docker compose logs --tail=%d postgres 2>&1 || true", tail)
+		return s.runMainLocalApply(ctx, cmd, 20*time.Second)
+	default:
+		return "", fmt.Errorf("unsupported kind")
+	}
+}
+
+func filterSystemLogOutput(kind, raw string, ffmpegErrorsOnly bool) string {
+	lines := strings.Split(raw, "\n")
+	out := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		line := strings.TrimRight(strings.TrimSpace(ln), "\r")
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+
+		// Hide heartbeat spam everywhere.
+		if strings.Contains(lower, "lb-agent heartbeat sent") {
+			continue
+		}
+
+		if kind == "lb_ffmpeg" {
+			if !strings.Contains(lower, "ffmpeg") && !strings.Contains(lower, "stream process exited") {
+				continue
+			}
+			if ffmpegErrorsOnly && !isImportantFFmpegLogLine(lower) {
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+func isImportantFFmpegLogLine(lower string) bool {
+	// Drop known noisy transport warnings.
+	if strings.Contains(lower, "timestamp discontinuity") || strings.Contains(lower, "packet corrupt") || strings.Contains(lower, "corrupt input packet") {
+		return false
+	}
+	hints := []string{
+		"stream process exited",
+		" error",
+		"failed",
+		"unable",
+		"not found",
+		"forbidden",
+		"denied",
+		"invalid",
+		"timed out",
+		"connection refused",
+		"input/output error",
+		"i/o error",
+		"broken pipe",
+		"no such file",
+		"max connections",
+	}
+	for _, hint := range hints {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
 }

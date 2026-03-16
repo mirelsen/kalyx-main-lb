@@ -370,7 +370,6 @@ func main() {
 			streams.SetFFmpegConfig(desired.FFmpeg)
 			streams.SetDesiredCatalog(desired.Catalog)
 			streams.ReconcileDesired(desired.Streams)
-			log.Printf("lb-agent heartbeat sent")
 		case <-cleanupTicker.C:
 			streams.Cleanup()
 		}
@@ -713,6 +712,41 @@ func readDiskInfoGB(path string) (used int, total int) {
 	totalKB, _ := strconv.Atoi(fields[1])
 	usedKB, _ := strconv.Atoi(fields[2])
 	return usedKB / (1024 * 1024), totalKB / (1024 * 1024)
+}
+
+func shouldEmitFFmpegDebugLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+
+	// Very noisy transport warnings from unstable sources.
+	if strings.Contains(lower, "timestamp discontinuity") || strings.Contains(lower, "packet corrupt") || strings.Contains(lower, "corrupt input packet") {
+		return false
+	}
+
+	errorHints := []string{
+		" error",
+		"failed",
+		"unable",
+		"not found",
+		"forbidden",
+		"denied",
+		"invalid",
+		"timed out",
+		"connection refused",
+		"input/output error",
+		"i/o error",
+		"broken pipe",
+		"no such file",
+	}
+	for _, hint := range errorHints {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
 }
 
 type streamManager struct {
@@ -1079,7 +1113,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 			if line == "" {
 				continue
 			}
-			if m.ffmpegCfg.DebugLogs {
+			if m.ffmpegCfg.DebugLogs && shouldEmitFFmpegDebugLine(line) {
 				log.Printf("ffmpeg stderr stream_id=%s line=%s", stream, line)
 			}
 			stderrTailMu.Lock()

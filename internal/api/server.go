@@ -213,6 +213,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/logs/credits", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCredits)))
 	s.mux.Handle("/api/admin/logs/clients", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsClients)))
 	s.mux.Handle("/api/admin/logs/endusers", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsEndUsers)))
+	s.mux.Handle("/api/admin/logs/system", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsSystem)))
 	s.mux.Handle("/api/admin/logs/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsSettings)))
 	s.mux.Handle("/api/admin/logs/cleanup", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCleanup)))
 	s.mux.Handle("/api/admin/security/gateway/rules", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayRules)))

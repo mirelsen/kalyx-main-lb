@@ -30,6 +30,14 @@ type LogSettingsResponse = {
   last_cleanup_at?: string;
 };
 
+type SystemLogKind = "lb_ffmpeg" | "lb_agent" | "lb_nginx" | "main_api" | "main_nginx" | "main_db";
+
+type ServerNodeItem = {
+  id: string;
+  name: string;
+  role: string;
+};
+
 export default function LogsPage() {
   const [activeTab, setActiveTab] = useState<LogScope>("geoip");
   const [items, setItems] = useState<LogItem[]>([]);
@@ -37,6 +45,12 @@ export default function LogsPage() {
   const [error, setError] = useState("");
   const [retentionDays, setRetentionDays] = useState(30);
   const [neverDelete, setNeverDelete] = useState(false);
+  const [lbNodes, setLBNodes] = useState<Array<{ id: string; name: string }>>([]);
+  const [systemLBID, setSystemLBID] = useState("");
+  const [systemKind, setSystemKind] = useState<SystemLogKind>("lb_ffmpeg");
+  const [systemTail, setSystemTail] = useState(250);
+  const [systemErrorsOnly, setSystemErrorsOnly] = useState(true);
+  const [systemOutput, setSystemOutput] = useState("");
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadLogs = async (tab: LogScope, silent = false) => {
@@ -65,6 +79,23 @@ export default function LogsPage() {
   useEffect(() => {
     void loadLogs(activeTab);
   }, [activeTab]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const resp = await apiGet<{ items: ServerNodeItem[] }>("/api/admin/servers");
+        const items = Array.isArray(resp.items)
+          ? resp.items.filter((x) => String(x.id).startsWith("lb:")).map((x) => ({ id: String(x.id).replace("lb:", ""), name: String(x.name || x.id) }))
+          : [];
+        setLBNodes(items);
+        if (!systemLBID && items.length > 0) {
+          setSystemLBID(items[0].id);
+        }
+      } catch {
+        // keep defaults
+      }
+    })();
+  }, [systemLBID]);
 
   useEffect(() => {
     void (async () => {
@@ -149,6 +180,32 @@ export default function LogsPage() {
       await loadLogs(activeTab);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete logs");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onLoadSystemLogs = async () => {
+    if (systemKind.startsWith("lb_") && !systemLBID.trim()) {
+      setError("Select an LB node for LB logs.");
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      const params = new URLSearchParams();
+      params.set("kind", systemKind);
+      params.set("tail", String(Math.min(5000, Math.max(50, Number(systemTail || 250)))));
+      if (systemKind.startsWith("lb_")) {
+        params.set("lb_id", systemLBID.trim());
+      }
+      if (systemKind === "lb_ffmpeg") {
+        params.set("errors_only", systemErrorsOnly ? "1" : "0");
+      }
+      const resp = await apiGet<{ output: string }>(`/api/admin/logs/system?${params.toString()}`);
+      setSystemOutput(String(resp.output ?? ""));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load system logs");
     } finally {
       setBusy(false);
     }
@@ -424,6 +481,51 @@ export default function LogsPage() {
           </div>
         </section>
       ) : null}
+      <section className="card" style={{ marginTop: 12 }}>
+        <h3 style={{ marginTop: 0 }}>System Logs (MAIN/LB)</h3>
+        <div className="inline-form">
+          <label className="field" style={{ minWidth: 220 }}>
+            <span>Log type</span>
+            <select value={systemKind} onChange={(e) => setSystemKind(e.target.value as SystemLogKind)}>
+              <option value="lb_ffmpeg">LB FFmpeg</option>
+              <option value="lb_agent">LB Agent</option>
+              <option value="lb_nginx">LB Nginx</option>
+              <option value="main_api">MAIN API</option>
+              <option value="main_nginx">MAIN Nginx</option>
+              <option value="main_db">MAIN Postgres</option>
+            </select>
+          </label>
+          <label className="field" style={{ minWidth: 220 }}>
+            <span>LB Node</span>
+            <select value={systemLBID} onChange={(e) => setSystemLBID(e.target.value)} disabled={!systemKind.startsWith("lb_")}>
+              <option value="">Select LB</option>
+              {lbNodes.map((n) => (
+                <option key={`log-lb-${n.id}`} value={n.id}>
+                  {n.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field" style={{ width: 140 }}>
+            <span>Tail lines</span>
+            <input type="number" min={50} max={5000} value={systemTail} onChange={(e) => setSystemTail(Number(e.target.value || 250))} />
+          </label>
+          <label className="inline-check">
+            <input type="checkbox" checked={systemErrorsOnly} disabled={systemKind !== "lb_ffmpeg"} onChange={(e) => setSystemErrorsOnly(e.target.checked)} />
+            FFmpeg errors only
+          </label>
+          <button className="btn btn-secondary" onClick={() => void onLoadSystemLogs()} disabled={busy}>
+            Load logs
+          </button>
+        </div>
+        <textarea
+          value={systemOutput}
+          onChange={(e) => setSystemOutput(e.target.value)}
+          rows={16}
+          style={{ width: "100%", marginTop: 8 }}
+          placeholder="System logs output..."
+        />
+      </section>
       {dialogElement}
     </>
   );
