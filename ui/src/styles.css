@@ -950,10 +950,8 @@ select {
 
 .line-isp-ip-list {
   display: grid;
-  gap: 2px;
-  max-height: 42px;
-  overflow-y: auto;
-  padding-right: 2px;
+  gap: 0;
+  min-height: 28px;
 }
 
 .line-isp-ip-item {

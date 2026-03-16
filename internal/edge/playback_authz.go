@@ -58,8 +58,12 @@ func (a *PlaybackAuthorizer) Enforce(ctx context.Context, claims jwt.MapClaims, 
 	if err != nil {
 		return 0, err
 	}
+	leaseValue := strings.TrimSpace(clientIP)
+	if leaseValue == "" {
+		leaseValue = "1"
+	}
 	if exists > 0 {
-		if err := a.rdb.Expire(ctx, leaseKey, a.ttl).Err(); err != nil {
+		if err := a.rdb.Set(ctx, leaseKey, leaseValue, a.ttl).Err(); err != nil {
 			return 0, err
 		}
 		active, err := a.countActiveSessions(ctx, lineID)
@@ -74,12 +78,12 @@ func (a *PlaybackAuthorizer) Enforce(ctx context.Context, claims jwt.MapClaims, 
 		return active, fmt.Errorf("max connections exceeded")
 	}
 
-	ok, err := a.rdb.SetNX(ctx, leaseKey, "1", a.ttl).Result()
+	ok, err := a.rdb.SetNX(ctx, leaseKey, leaseValue, a.ttl).Result()
 	if err != nil {
 		return 0, err
 	}
 	if !ok {
-		if err := a.rdb.Expire(ctx, leaseKey, a.ttl).Err(); err != nil {
+		if err := a.rdb.Set(ctx, leaseKey, leaseValue, a.ttl).Err(); err != nil {
 			return 0, err
 		}
 	}
@@ -237,20 +241,77 @@ func (a *PlaybackAuthorizer) ActiveSessionIPCountsByLine(ctx context.Context, li
 		if err != nil {
 			return nil, err
 		}
-		for _, key := range keys {
-			ip := extractIPFromLeaseKey(key)
-			if ip == "" {
-				continue
+		if len(keys) > 0 {
+			values, valErr := a.rdb.MGet(ctx, keys...).Result()
+			if valErr != nil {
+				return nil, valErr
 			}
-			counts[ip]++
+			for i, key := range keys {
+				ip := extractIPFromLeaseValue(values[i])
+				if ip == "" {
+					ip = extractIPFromLeaseKey(key)
+				}
+				if ip == "" {
+					continue
+				}
+				counts[ip]++
+			}
 		}
 		cursor = nextCursor
 		if cursor == 0 {
 			break
 		}
 	}
+	return trimIPCounts(counts, limit), nil
+}
+
+func (a *PlaybackAuthorizer) ActiveSessionIPMetrics(ctx context.Context, ipLimitPerLine int) (map[int64]map[string]int, error) {
+	var cursor uint64
+	perLine := map[int64]map[string]int{}
+	for {
+		keys, nextCursor, err := a.rdb.Scan(ctx, cursor, "lease:*", 500).Result()
+		if err != nil {
+			return nil, err
+		}
+		if len(keys) > 0 {
+			values, valErr := a.rdb.MGet(ctx, keys...).Result()
+			if valErr != nil {
+				return nil, valErr
+			}
+			for i, key := range keys {
+				lineID, ok := parseLineIDFromLeaseKey(key)
+				if !ok || lineID <= 0 {
+					continue
+				}
+				ip := extractIPFromLeaseValue(values[i])
+				if ip == "" {
+					ip = extractIPFromLeaseKey(key)
+				}
+				if ip == "" {
+					continue
+				}
+				if perLine[lineID] == nil {
+					perLine[lineID] = map[string]int{}
+				}
+				perLine[lineID][ip]++
+			}
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+	if ipLimitPerLine > 0 {
+		for lineID, counts := range perLine {
+			perLine[lineID] = trimIPCounts(counts, ipLimitPerLine)
+		}
+	}
+	return perLine, nil
+}
+
+func trimIPCounts(counts map[string]int, limit int) map[string]int {
 	if limit <= 0 || len(counts) <= limit {
-		return counts, nil
+		return counts
 	}
 	type kv struct {
 		ip    string
@@ -270,7 +331,21 @@ func (a *PlaybackAuthorizer) ActiveSessionIPCountsByLine(ctx context.Context, li
 	for i := 0; i < len(pairs) && i < limit; i++ {
 		trimmed[pairs[i].ip] = pairs[i].count
 	}
-	return trimmed, nil
+	return trimmed
+}
+
+func extractIPFromLeaseValue(raw any) string {
+	if raw == nil {
+		return ""
+	}
+	switch v := raw.(type) {
+	case string:
+		return normalizeSessionIP(v)
+	case []byte:
+		return normalizeSessionIP(string(v))
+	default:
+		return ""
+	}
 }
 
 func extractIPFromLeaseKey(key string) string {

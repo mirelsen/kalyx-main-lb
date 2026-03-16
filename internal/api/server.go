@@ -7734,6 +7734,15 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 				lines[i].ActiveSessions = 1
 			}
 		}
+		ipCountsByLine := map[int64]map[string]int{}
+		if s.playbackAuthz != nil && len(lines) > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), 1800*time.Millisecond)
+			perLineIP, ipErr := s.playbackAuthz.ActiveSessionIPMetrics(ctx, 12)
+			cancel()
+			if ipErr == nil {
+				ipCountsByLine = perLineIP
+			}
+		}
 
 		items := make([]map[string]any, 0)
 		for _, ln := range lines {
@@ -7745,14 +7754,9 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			if convErr != nil || chID != streamID {
 				continue
 			}
-			ipCounts := map[string]int{}
-			if s.playbackAuthz != nil {
-				ctx, cancel := context.WithTimeout(r.Context(), 1200*time.Millisecond)
-				counts, countErr := s.playbackAuthz.ActiveSessionIPCountsByLine(ctx, ln.ID, 12)
-				cancel()
-				if countErr == nil {
-					ipCounts = counts
-				}
+			ipCounts := ipCountsByLine[ln.ID]
+			if ipCounts == nil {
+				ipCounts = map[string]int{}
 			}
 			if len(ipCounts) == 0 {
 				ip := normalizeDisplayIP(ln.LastIP)
@@ -8029,20 +8033,24 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				lines[i].ActiveSessions = 1
 			}
 		}
+		ipCountsByLine := map[int64]map[string]int{}
+		if s.playbackAuthz != nil && len(lines) > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), 1800*time.Millisecond)
+			perLineIP, ipErr := s.playbackAuthz.ActiveSessionIPMetrics(ctx, 8)
+			cancel()
+			if ipErr == nil {
+				ipCountsByLine = perLineIP
+			}
+		}
 		streamNameCache := map[int64]string{}
 		for i := range lines {
 			lines[i].FirstIP = normalizeDisplayIP(lines[i].FirstIP)
 			lines[i].LastIP = normalizeDisplayIP(lines[i].LastIP)
 			lines[i].FirstISP = strings.TrimSpace(lines[i].FirstISP)
 			if lines[i].ActiveSessions > 0 {
-				ipCounts := map[string]int{}
-				if s.playbackAuthz != nil {
-					ctx, cancel := context.WithTimeout(r.Context(), 1200*time.Millisecond)
-					counts, countErr := s.playbackAuthz.ActiveSessionIPCountsByLine(ctx, lines[i].ID, 8)
-					cancel()
-					if countErr == nil {
-						ipCounts = counts
-					}
+				ipCounts := ipCountsByLine[lines[i].ID]
+				if ipCounts == nil {
+					ipCounts = map[string]int{}
 				}
 				if len(ipCounts) == 0 {
 					fallbackIP := lines[i].LastIP
