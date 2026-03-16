@@ -69,6 +69,9 @@ type Server struct {
 	deliveryLoadedAt  time.Time
 	liveRedirectMu    sync.RWMutex
 	liveRedirectCache map[string]liveRedirectTargetCacheEntry
+	lbLineSessionsMu  sync.RWMutex
+	lbLineSessions    map[int64]int
+	lbLineLoadedAt    time.Time
 }
 
 type gatewayPolicyCache struct {
@@ -137,6 +140,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		gatewayRedis:      gatewayRedis,
 		xtreamAuthCache:   map[string]xtreamAuthSession{},
 		liveRedirectCache: map[string]liveRedirectTargetCacheEntry{},
+		lbLineSessions:    map[int64]int{},
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
@@ -7179,6 +7183,79 @@ func parseTrailingInt64(raw string) int64 {
 	return 0
 }
 
+var lbActiveSessionsMetricRe = regexp.MustCompile(`kalyx_lb_active_sessions_per_line\{line_id="([0-9]+)"\}\s+([0-9]+)`)
+
+func parseLBActiveSessionsMetrics(raw string) map[int64]int {
+	out := map[int64]int{}
+	for _, match := range lbActiveSessionsMetricRe.FindAllStringSubmatch(raw, -1) {
+		if len(match) < 3 {
+			continue
+		}
+		lineID, errID := strconv.ParseInt(strings.TrimSpace(match[1]), 10, 64)
+		count, errCount := strconv.Atoi(strings.TrimSpace(match[2]))
+		if errID != nil || errCount != nil || lineID <= 0 || count <= 0 {
+			continue
+		}
+		out[lineID] += count
+	}
+	return out
+}
+
+func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64]int, error) {
+	now := time.Now().UTC()
+	s.lbLineSessionsMu.RLock()
+	if len(s.lbLineSessions) > 0 && now.Sub(s.lbLineLoadedAt) <= lbLineSessionsCacheTTL {
+		out := make(map[int64]int, len(s.lbLineSessions))
+		for k, v := range s.lbLineSessions {
+			out[k] = v
+		}
+		s.lbLineSessionsMu.RUnlock()
+		return out, nil
+	}
+	s.lbLineSessionsMu.RUnlock()
+
+	nodes, err := s.repo.ListLBNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	agg := map[int64]int{}
+	success := false
+	for _, node := range nodes {
+		if node.ID <= 0 {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		remoteCmd := "bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc \"wget -q -O- http://127.0.0.1:8080/metrics 2>/dev/null || true\"'"
+		out, sshErr := s.runLBSSH(cctx, node.ID, remoteCmd, 8*time.Second)
+		cancel()
+		if sshErr != nil {
+			continue
+		}
+		success = true
+		perNode := parseLBActiveSessionsMetrics(out)
+		for lineID, count := range perNode {
+			agg[lineID] += count
+		}
+	}
+	if !success {
+		return nil, fmt.Errorf("no lb metrics available")
+	}
+
+	s.lbLineSessionsMu.Lock()
+	s.lbLineSessions = make(map[int64]int, len(agg))
+	for k, v := range agg {
+		s.lbLineSessions[k] = v
+	}
+	s.lbLineLoadedAt = now
+	s.lbLineSessionsMu.Unlock()
+
+	out := make(map[int64]int, len(agg))
+	for k, v := range agg {
+		out[k] = v
+	}
+	return out, nil
+}
+
 func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok {
@@ -7714,6 +7791,15 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if len(lines) > 0 {
+			if lbPerLine, err := s.getLBActiveSessionsByLineCached(r.Context()); err == nil {
+				for i := range lines {
+					if count := lbPerLine[lines[i].ID]; count > lines[i].ActiveSessions {
+						lines[i].ActiveSessions = count
+					}
+				}
+			}
+		}
 		now := time.Now().UTC()
 		const lineActivityOnlineWindow = 12 * time.Second
 		for i := range lines {
@@ -7722,11 +7808,6 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 
 			age := now.Sub(lines[i].LastLoginAt.UTC())
-			// If playback activity is stale, don't keep showing ONLINE just because
-			// a Redis lease hasn't expired yet.
-			if lines[i].ActiveSessions > 0 && age > lineActivityOnlineWindow {
-				lines[i].ActiveSessions = 0
-			}
 			if lines[i].ActiveSessions > 0 {
 				continue
 			}
@@ -9611,6 +9692,7 @@ const (
 	deliveryCacheTTL         = 4 * time.Second
 	liveRedirectCacheTTL     = 3 * time.Second
 	liveRedirectCacheMaxSize = 10000
+	lbLineSessionsCacheTTL   = 8 * time.Second
 )
 
 func xtreamAuthCacheKey(username, password string) string {
