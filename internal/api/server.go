@@ -4437,6 +4437,7 @@ type auditLogsSettings struct {
 	Credits  auditLogsTabSettings `json:"credits"`
 	Clients  auditLogsTabSettings `json:"clients"`
 	EndUsers auditLogsTabSettings `json:"endusers"`
+	System   auditLogsTabSettings `json:"system"`
 }
 
 type auditLogsTabSettings struct {
@@ -4452,6 +4453,7 @@ func defaultAuditLogsSettings() auditLogsSettings {
 		Credits:  auditLogsTabSettings{RetentionDays: 30},
 		Clients:  auditLogsTabSettings{RetentionDays: 30},
 		EndUsers: auditLogsTabSettings{RetentionDays: 30},
+		System:   auditLogsTabSettings{RetentionDays: 30},
 	}
 }
 
@@ -4480,6 +4482,8 @@ func (cfg auditLogsSettings) forScope(scope string) (auditLogsTabSettings, bool)
 		return cfg.Clients, true
 	case "endusers":
 		return cfg.EndUsers, true
+	case "system":
+		return cfg.System, true
 	default:
 		return auditLogsTabSettings{}, false
 	}
@@ -4502,6 +4506,9 @@ func (cfg *auditLogsSettings) setForScope(scope string, tab auditLogsTabSettings
 		return true
 	case "endusers":
 		cfg.EndUsers = tab
+		return true
+	case "system":
+		cfg.System = tab
 		return true
 	default:
 		return false
@@ -4658,6 +4665,13 @@ func (s *Server) handleAdminLogsCleanup(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		deleted = n
+	case "system":
+		n, err := s.cleanupSystemLogs(r.Context())
+		if err != nil && n == 0 {
+			http.Error(w, "failed to cleanup system logs", http.StatusInternalServerError)
+			return
+		}
+		deleted = n
 	case "all":
 		g, err := s.repo.DeleteAuditLogsByActionPrefix(r.Context(), "GEOIP_")
 		if err != nil {
@@ -4684,7 +4698,8 @@ func (s *Server) handleAdminLogsCleanup(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "failed to cleanup logs", http.StatusInternalServerError)
 			return
 		}
-		deleted = g + a + c + cl + eu
+		sys, _ := s.cleanupSystemLogs(r.Context())
+		deleted = g + a + c + cl + eu + sys
 	default:
 		http.Error(w, "invalid scope", http.StatusBadRequest)
 		return
@@ -5269,6 +5284,18 @@ func (s *Server) runAuditLogsRetentionPass(ctx context.Context) {
 		}
 		tab.LastCleanupAt = now.Format(time.RFC3339)
 		cfg.setForScope(scope, tab)
+	}
+	if tab, ok := cfg.forScope("system"); ok && !tab.NeverDelete {
+		shouldRun := true
+		if t, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(tab.LastCleanupAt)); parseErr == nil {
+			shouldRun = now.Sub(t.UTC()) >= time.Duration(tab.RetentionDays)*24*time.Hour
+		}
+		if shouldRun {
+			if _, err := s.cleanupSystemLogs(ctx); err == nil {
+				tab.LastCleanupAt = now.Format(time.RFC3339)
+				cfg.setForScope("system", tab)
+			}
+		}
 	}
 	_ = s.saveAuditLogsSettings(ctx, cfg)
 }
@@ -7069,6 +7096,87 @@ func (s *Server) runMainLocalApply(ctx context.Context, cmdLine string, timeout 
 		return "", fmt.Errorf("%s", msg)
 	}
 	return msg, nil
+}
+
+func (s *Server) cleanupSystemLogs(ctx context.Context) (int64, error) {
+	var total int64
+	var firstErr error
+
+	mainDeleted, err := s.cleanupMainDockerLogs(ctx)
+	if err != nil {
+		firstErr = err
+	} else {
+		total += mainDeleted
+	}
+
+	nodes, listErr := s.repo.ListLBNodes(ctx)
+	if listErr == nil {
+		for _, node := range nodes {
+			if node.ID <= 0 {
+				continue
+			}
+			n, lbErr := s.cleanupLBDockerLogs(ctx, node.ID)
+			if lbErr != nil {
+				if firstErr == nil {
+					firstErr = lbErr
+				}
+				continue
+			}
+			total += n
+		}
+	} else if firstErr == nil {
+		firstErr = listErr
+	}
+
+	return total, firstErr
+}
+
+func (s *Server) cleanupMainDockerLogs(ctx context.Context) (int64, error) {
+	cmd := "cd /app && " +
+		"count=0; " +
+		"for svc in kalyx-api nginx postgres kalyx-ui redis; do " +
+		"for cid in $(docker compose ps -q \"$svc\" 2>/dev/null); do " +
+		"lp=$(docker inspect --format='{{.LogPath}}' \"$cid\" 2>/dev/null || true); " +
+		"[ -n \"$lp\" ] || continue; " +
+		"dir=$(dirname \"$lp\"); base=$(basename \"$lp\"); " +
+		"docker run --rm -v \"$dir:/logdir\" alpine:3.20 sh -lc ': > \"/logdir/$base\"' >/dev/null 2>&1 && count=$((count+1)) || true; " +
+		"done; done; echo \"$count\""
+	out, err := s.runMainLocalApply(ctx, cmd, 40*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	return parseTrailingInt64(out), nil
+}
+
+func (s *Server) cleanupLBDockerLogs(ctx context.Context, lbID int64) (int64, error) {
+	remoteCmd := "bash -lc 'cd /root/kalyx && " +
+		"count=0; " +
+		"for svc in kalyx-lb-agent nginx redis ffmpeg-placeholder; do " +
+		"for cid in $(docker compose -f docker-compose.lb.yml ps -q \"$svc\" 2>/dev/null); do " +
+		"lp=$(docker inspect --format='{{.LogPath}}' \"$cid\" 2>/dev/null || true); " +
+		"[ -n \"$lp\" ] || continue; " +
+		"dir=$(dirname \"$lp\"); base=$(basename \"$lp\"); " +
+		"docker run --rm -v \"$dir:/logdir\" alpine:3.20 sh -lc ': > \"/logdir/$base\"' >/dev/null 2>&1 && count=$((count+1)) || true; " +
+		"done; done; echo \"$count\"'"
+	out, err := s.runLBSSH(ctx, lbID, remoteCmd, 45*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	return parseTrailingInt64(out), nil
+}
+
+func parseTrailingInt64(raw string) int64 {
+	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		if v, err := strconv.ParseInt(line, 10, 64); err == nil && v >= 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {

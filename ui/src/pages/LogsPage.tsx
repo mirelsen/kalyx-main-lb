@@ -21,7 +21,7 @@ type LogsResponse = {
   items: LogItem[];
 };
 
-type LogScope = "geoip" | "auth" | "credits" | "clients" | "endusers";
+type LogScope = "geoip" | "auth" | "credits" | "clients" | "endusers" | "system";
 
 type LogSettingsResponse = {
   scope: LogScope;
@@ -56,6 +56,22 @@ export default function LogsPage() {
   const loadLogs = async (tab: LogScope, silent = false) => {
     if (!silent) setBusy(true);
     try {
+      if (tab === "system") {
+        const params = new URLSearchParams();
+        params.set("kind", systemKind);
+        params.set("tail", String(Math.min(5000, Math.max(50, Number(systemTail || 250)))));
+        if (systemKind.startsWith("lb_")) {
+          params.set("lb_id", systemLBID.trim());
+        }
+        if (systemKind === "lb_ffmpeg") {
+          params.set("errors_only", systemErrorsOnly ? "1" : "0");
+        }
+        const resp = await apiGet<{ output: string }>(`/api/admin/logs/system?${params.toString()}`);
+        setSystemOutput(String(resp.output ?? ""));
+        setItems([]);
+        setError("");
+        return;
+      }
       const path =
         tab === "geoip"
           ? "/api/admin/logs/geoip?limit=300"
@@ -95,7 +111,7 @@ export default function LogsPage() {
         // keep defaults
       }
     })();
-  }, [systemLBID]);
+  }, []);
 
   useEffect(() => {
     void (async () => {
@@ -229,6 +245,9 @@ export default function LogsPage() {
         </button>
         <button className={`btn ${activeTab === "endusers" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("endusers")}>
           End-users
+        </button>
+        <button className={`btn ${activeTab === "system" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("system")}>
+          System
         </button>
         <button className="btn btn-secondary" onClick={() => void loadLogs(activeTab)} disabled={busy}>
           Refresh
@@ -481,6 +500,7 @@ export default function LogsPage() {
           </div>
         </section>
       ) : null}
+      {activeTab === "system" ? (
       <section className="card" style={{ marginTop: 12 }}>
         <h3 style={{ marginTop: 0 }}>System Logs (MAIN/LB)</h3>
         <div className="inline-form">
@@ -526,6 +546,7 @@ export default function LogsPage() {
           placeholder="System logs output..."
         />
       </section>
+      ) : null}
       {dialogElement}
     </>
   );
