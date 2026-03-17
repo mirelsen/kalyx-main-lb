@@ -276,8 +276,9 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 		return
 	}
 	var req struct {
-		SourceID  int64 `json:"source_id"`
-		BouquetID int64 `json:"bouquet_id"`
+		SourceID           int64 `json:"source_id"`
+		BouquetID          int64 `json:"bouquet_id"`
+		IncludeUnmappedOnly bool  `json:"include_unmapped_only"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -326,6 +327,9 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 	}
 	rows := make([]previewRow, 0, len(streams))
 	for _, st := range streams {
+		if req.IncludeUnmappedOnly && strings.TrimSpace(st.CurrentEPG) != "" {
+			continue
+		}
 		cands := rankEPGCandidates(st.StreamName, channelRows)
 		bestID := ""
 		bestScore := 0

@@ -250,6 +250,8 @@ export default function ToolsPage() {
   const [epgMatchRows, setEPGMatchRows] = useState<EPGMatchPreviewItem[]>([]);
   const [epgMatchSearch, setEPGMatchSearch] = useState("");
   const [epgAllChannels, setEPGAllChannels] = useState<EPGMatchCandidate[]>([]);
+  const [epgLoadUnmappedOnly, setEPGLoadUnmappedOnly] = useState(true);
+  const [epgHideMapped, setEPGHideMapped] = useState(true);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
@@ -422,11 +424,14 @@ export default function ToolsPage() {
   }, [ffmpegState]);
   const filteredEPGMatchRows = useMemo(() => {
     const q = epgMatchSearch.trim().toLowerCase();
-    if (!q) return epgMatchRows;
-    return epgMatchRows.filter((row) =>
+    const rows = epgHideMapped
+      ? epgMatchRows.filter((row) => String(row.current_epg_id || "").trim() === "")
+      : epgMatchRows;
+    if (!q) return rows;
+    return rows.filter((row) =>
       [row.stream_name, row.current_epg_id, row.suggested_epg_id, row.manual_epg_id].join(" ").toLowerCase().includes(q)
     );
-  }, [epgMatchRows, epgMatchSearch]);
+  }, [epgMatchRows, epgMatchSearch, epgHideMapped]);
   const getManualEPGOptions = (row: EPGMatchPreviewItem): EPGMatchCandidate[] => {
     const out: EPGMatchCandidate[] = [];
     const seen = new Set<string>();
@@ -1000,6 +1005,33 @@ export default function ToolsPage() {
     }
   };
 
+  const onEPGSaveSchedule = async () => {
+    if (!epgEditingID) {
+      setError("Select an existing EPG source (Edit) before saving schedule.");
+      return;
+    }
+    if (!epgSourceName.trim() || !epgSourceURL.trim()) {
+      setError("EPG source name and URL are required.");
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      await apiPut(`/api/admin/tools/epg/sources/${epgEditingID}`, {
+        name: epgSourceName.trim(),
+        source_url: epgSourceURL.trim(),
+        enabled: epgSourceEnabled,
+        schedule_times: epgScheduleTimes.trim(),
+        fetch_timeout_sec: Math.min(300, Math.max(5, Number(epgFetchTimeoutSec || 30)))
+      });
+      await loadEPGBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save EPG schedule");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onEPGEditSource = (src: EPGSourceItem) => {
     setEPGEditingID(Number(src.id));
     setEPGSourceName(String(src.name ?? ""));
@@ -1047,7 +1079,8 @@ export default function ToolsPage() {
       setError("");
       const resp = await apiPost<{ items: EPGMatchPreviewItem[]; all_channels: EPGMatchCandidate[] }>("/api/admin/tools/epg/match/preview", {
         source_id: Number(epgMatchSourceID),
-        bouquet_id: epgMatchBouquetID
+        bouquet_id: epgMatchBouquetID,
+        include_unmapped_only: epgLoadUnmappedOnly
       });
       const rows = Array.isArray(resp.items) ? resp.items : [];
       setEPGAllChannels(Array.isArray(resp.all_channels) ? resp.all_channels : []);
@@ -1745,6 +1778,9 @@ export default function ToolsPage() {
             <button className="btn btn-primary" onClick={() => void onEPGSaveSource()} disabled={busy}>
               {epgEditingID ? "Update source" : "Add source"}
             </button>
+            <button className="btn btn-secondary" onClick={() => void onEPGSaveSchedule()} disabled={busy || !epgEditingID}>
+              Save schedule
+            </button>
             <button className="btn btn-secondary" onClick={resetEPGForm} disabled={busy}>
               Clear
             </button>
@@ -1814,6 +1850,18 @@ export default function ToolsPage() {
             <button className="btn btn-secondary" onClick={() => void onEPGPreviewMatches()} disabled={busy || epgMatchSourceID === "" || !epgMatchBouquetID}>
               Build matches
             </button>
+            <label className="field">
+              <span className="checkbox-row">
+                <input type="checkbox" checked={epgLoadUnmappedOnly} onChange={(e) => setEPGLoadUnmappedOnly(e.target.checked)} />
+                Load only unmapped
+              </span>
+            </label>
+            <label className="field">
+              <span className="checkbox-row">
+                <input type="checkbox" checked={epgHideMapped} onChange={(e) => setEPGHideMapped(e.target.checked)} />
+                Hide already mapped
+              </span>
+            </label>
             <input placeholder="Search match rows..." value={epgMatchSearch} onChange={(e) => setEPGMatchSearch(e.target.value)} />
             <button className="btn btn-primary" onClick={() => void onEPGApplyMatches()} disabled={busy || epgMatchRows.filter((x) => x.selected).length <= 0}>
               Save selected
