@@ -289,6 +289,59 @@ VALUES ($1,$2,$3,$4,$5,NOW(),NOW())
 	return tx.Commit()
 }
 
+func (r *Repository) UpsertStreamSource(ctx context.Context, streamID int64, sourceURL string, sourceType string) error {
+	sourceURL = strings.TrimSpace(sourceURL)
+	sourceType = strings.TrimSpace(sourceType)
+	if streamID <= 0 || sourceURL == "" {
+		return fmt.Errorf("invalid stream source")
+	}
+	if sourceType == "" {
+		sourceType = "http"
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var existingID int64
+	err = tx.QueryRowContext(ctx, `
+SELECT id
+FROM stream_sources
+WHERE stream_id = $1
+  AND TRIM(source_url) = $2
+ORDER BY id DESC
+LIMIT 1
+`, streamID, sourceURL).Scan(&existingID)
+	if err == nil && existingID > 0 {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE stream_sources
+SET is_active = TRUE,
+    source_type = $2,
+    updated_at = NOW()
+WHERE id = $1
+`, existingID, sourceType); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	nextPriority := 1
+	_ = tx.QueryRowContext(ctx, `
+SELECT COALESCE(MAX(priority), 0) + 1
+FROM stream_sources
+WHERE stream_id = $1
+`, streamID).Scan(&nextPriority)
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO stream_sources (stream_id, source_url, priority, is_active, source_type, created_at, updated_at)
+VALUES ($1,$2,$3,TRUE,$4,NOW(),NOW())
+`, streamID, sourceURL, nextPriority, sourceType); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (r *Repository) ListStreamSources(ctx context.Context, streamID int64) ([]StreamSource, error) {
 	rows, err := r.db.QueryContext(ctx, `
 SELECT id, stream_id, source_url, priority, is_active, source_type, created_at, updated_at

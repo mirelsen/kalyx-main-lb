@@ -106,6 +106,11 @@ type StreamToolsPreviewItem = {
   epg_id?: string;
   group_title?: string;
   selected?: boolean;
+  matched_stream_id?: number;
+  matched_stream_name?: string;
+  match_score?: number;
+  import_mode?: "matched" | "new";
+  target_stream_id?: number;
 };
 
 type StreamToolsBootstrap = {
@@ -912,7 +917,8 @@ export default function ToolsPage() {
       setStreamToolsImportSummary(null);
       const payload = {
         m3u_url: streamToolsM3UURL.trim(),
-        m3u_text: streamToolsM3UText.trim()
+        m3u_text: streamToolsM3UText.trim(),
+        bouquet_id: Number(streamToolsBouquetID || 0)
       };
       const resp = await apiPost<{ items: StreamToolsPreviewItem[]; count: number }>("/api/admin/tools/stream-tools/m3u/preview", payload);
       const rows = Array.isArray(resp.items) ? resp.items : [];
@@ -931,6 +937,15 @@ export default function ToolsPage() {
   const onStreamToolsToggleOne = (id: string, selected: boolean) => {
     setStreamToolsItems((old) => old.map((row) => (row.id === id ? { ...row, selected } : row)));
   };
+
+  const streamToolsTargetOptions = useMemo(() => {
+    const bouquetFilter = Number(streamToolsBouquetID || 0);
+    const rows = bulkStreams.filter((row) => {
+      if (bouquetFilter > 0 && row.bouquet_id !== bouquetFilter) return false;
+      return true;
+    });
+    return rows.map((row) => ({ id: row.id, name: row.name, bouquet: row.bouquet_name }));
+  }, [bulkStreams, streamToolsBouquetID]);
 
   const onStreamToolsImport = async () => {
     if (!streamToolsItems.length) {
@@ -959,7 +974,7 @@ export default function ToolsPage() {
         }
       );
       setStreamToolsImportSummary(resp);
-      await loadStreamToolsBootstrap();
+      await Promise.all([loadStreamToolsBootstrap(), loadBulkStreams()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to import streams");
     } finally {
@@ -1508,6 +1523,7 @@ export default function ToolsPage() {
             <button className="btn btn-primary" onClick={() => void onStreamToolsPreview()} disabled={busy || (!streamToolsM3UURL.trim() && !streamToolsM3UText.trim())}>
               Preview
             </button>
+            <small className="page-note">Preview now includes smart match by stream name.</small>
           </div>
 
           <div className="inline-form" style={{ marginTop: 10 }}>
@@ -1519,7 +1535,7 @@ export default function ToolsPage() {
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
               <thead>
-                <tr><th>Select</th><th>Name</th><th>Source URL</th><th>Group</th><th>EPG</th></tr>
+                <tr><th>Select</th><th>Name</th><th>Source URL</th><th>Group</th><th>EPG</th><th>Smart match</th><th>Mode</th><th>Target stream</th></tr>
               </thead>
               <tbody>
                 {filteredStreamToolsItems.map((row) => (
@@ -1531,10 +1547,44 @@ export default function ToolsPage() {
                     <td><code>{row.source_url}</code></td>
                     <td>{row.group_title || "-"}</td>
                     <td>{row.epg_id || "-"}</td>
+                    <td>{row.matched_stream_name ? `${row.matched_stream_name} (${row.match_score || 0}%)` : "-"}</td>
+                    <td>
+                      <select
+                        value={row.import_mode || (row.matched_stream_id ? "matched" : "new")}
+                        onChange={(e) =>
+                          setStreamToolsItems((old) =>
+                            old.map((x) =>
+                              x.id === row.id ? { ...x, import_mode: e.target.value as "matched" | "new" } : x
+                            )
+                          )
+                        }
+                      >
+                        <option value="new">Create new</option>
+                        <option value="matched">Use existing</option>
+                      </select>
+                    </td>
+                    <td>
+                      <select
+                        value={Number(row.target_stream_id || row.matched_stream_id || 0)}
+                        onChange={(e) =>
+                          setStreamToolsItems((old) =>
+                            old.map((x) =>
+                              x.id === row.id ? { ...x, target_stream_id: Number(e.target.value || 0) } : x
+                            )
+                          )
+                        }
+                        disabled={(row.import_mode || (row.matched_stream_id ? "matched" : "new")) !== "matched"}
+                      >
+                        <option value={0}>Select stream</option>
+                        {streamToolsTargetOptions.map((opt) => (
+                          <option key={`st-target-${opt.id}`} value={opt.id}>{`${opt.name} [${opt.bouquet}]`}</option>
+                        ))}
+                      </select>
+                    </td>
                   </tr>
                 ))}
                 {filteredStreamToolsItems.length <= 0 ? (
-                  <tr><td colSpan={5} className="muted-row">No preview rows.</td></tr>
+                  <tr><td colSpan={8} className="muted-row">No preview rows.</td></tr>
                 ) : null}
               </tbody>
             </table>

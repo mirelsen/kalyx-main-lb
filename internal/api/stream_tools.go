@@ -16,12 +16,17 @@ import (
 )
 
 type streamToolsPreviewItem struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	SourceURL  string `json:"source_url"`
-	LogoURL    string `json:"logo_url,omitempty"`
-	EPGID      string `json:"epg_id,omitempty"`
-	GroupTitle string `json:"group_title,omitempty"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	SourceURL         string `json:"source_url"`
+	LogoURL           string `json:"logo_url,omitempty"`
+	EPGID             string `json:"epg_id,omitempty"`
+	GroupTitle        string `json:"group_title,omitempty"`
+	MatchedStreamID   int64  `json:"matched_stream_id,omitempty"`
+	MatchedStreamName string `json:"matched_stream_name,omitempty"`
+	MatchScore        int    `json:"match_score,omitempty"`
+	ImportMode        string `json:"import_mode,omitempty"` // matched | new
+	TargetStreamID    int64  `json:"target_stream_id,omitempty"`
 }
 
 func (s *Server) handleAdminToolsStreamToolsBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +70,7 @@ func (s *Server) handleAdminToolsStreamToolsM3UPreview(w http.ResponseWriter, r 
 	var req struct {
 		M3UText string `json:"m3u_text"`
 		M3UURL  string `json:"m3u_url"`
+		BouquetID int64 `json:"bouquet_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -84,6 +90,10 @@ func (s *Server) handleAdminToolsStreamToolsM3UPreview(w http.ResponseWriter, r 
 		raw = content
 	}
 	items := parseM3UItems(raw)
+	streams, listErr := s.repo.ListStreams(r.Context(), true)
+	if listErr == nil {
+		items = applySmartStreamMatches(items, streams, req.BouquetID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 		"count": len(items),
@@ -102,13 +112,16 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 	}
 	var req struct {
 		Items []struct {
-			ID         string `json:"id"`
-			Name       string `json:"name"`
-			SourceURL  string `json:"source_url"`
-			LogoURL    string `json:"logo_url"`
-			EPGID      string `json:"epg_id"`
-			GroupTitle string `json:"group_title"`
-			Selected   bool   `json:"selected"`
+			ID              string `json:"id"`
+			Name            string `json:"name"`
+			SourceURL       string `json:"source_url"`
+			LogoURL         string `json:"logo_url"`
+			EPGID           string `json:"epg_id"`
+			GroupTitle      string `json:"group_title"`
+			Selected        bool   `json:"selected"`
+			MatchedStreamID int64  `json:"matched_stream_id"`
+			ImportMode      string `json:"import_mode"`
+			TargetStreamID  int64  `json:"target_stream_id"`
 		} `json:"items"`
 		BouquetID             int64  `json:"bouquet_id"`
 		CreateBouquetName     string `json:"create_bouquet_name"`
@@ -191,6 +204,31 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 		if name == "" {
 			name = sourceURL
 		}
+		importMode := strings.ToLower(strings.TrimSpace(row.ImportMode))
+		if importMode == "" {
+			if row.MatchedStreamID > 0 {
+				importMode = "matched"
+			} else {
+				importMode = "new"
+			}
+		}
+		targetStreamID := row.TargetStreamID
+		if targetStreamID <= 0 {
+			targetStreamID = row.MatchedStreamID
+		}
+		if importMode == "matched" && targetStreamID > 0 {
+			if err := s.addSourceToExistingStream(r.Context(), targetStreamID, sourceURL); err != nil {
+				errorRows = append(errorRows, map[string]any{
+					"name":            name,
+					"source_url":      sourceURL,
+					"target_stream_id": targetStreamID,
+					"error":           err.Error(),
+				})
+				continue
+			}
+			updatedCount++
+			continue
+		}
 
 		err := s.importOrUpdateOneStream(r.Context(), importStreamInput{
 			Name:            name,
@@ -242,6 +280,52 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 		"skipped": skippedCount,
 		"errors":  errorRows,
 	})
+}
+
+func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.StreamListItem, bouquetID int64) []streamToolsPreviewItem {
+	candidates := make([]storage.StreamListItem, 0, len(streams))
+	for _, st := range streams {
+		if bouquetID > 0 && st.BouquetID != bouquetID {
+			continue
+		}
+		candidates = append(candidates, st)
+	}
+	for i := range items {
+		nameNorm := normalizeMatchName(items[i].Name)
+		if nameNorm == "" {
+			items[i].ImportMode = "new"
+			continue
+		}
+		bestID := int64(0)
+		bestName := ""
+		bestScore := 0
+		for _, st := range candidates {
+			score := scoreMatch(nameNorm, normalizeMatchName(st.Name))
+			if score > bestScore {
+				bestScore = score
+				bestID = st.ID
+				bestName = strings.TrimSpace(st.Name)
+			}
+		}
+		if bestID > 0 && bestScore >= 75 {
+			items[i].MatchedStreamID = bestID
+			items[i].MatchedStreamName = bestName
+			items[i].MatchScore = bestScore
+			items[i].TargetStreamID = bestID
+			items[i].ImportMode = "matched"
+		} else {
+			items[i].ImportMode = "new"
+		}
+	}
+	return items
+}
+
+func (s *Server) addSourceToExistingStream(ctx context.Context, streamID int64, sourceURL string) error {
+	sourceURL = strings.TrimSpace(sourceURL)
+	if streamID <= 0 || sourceURL == "" {
+		return fmt.Errorf("invalid target stream or source url")
+	}
+	return s.repo.UpsertStreamSource(ctx, streamID, sourceURL, inferSourceType(sourceURL))
 }
 
 type importStreamInput struct {
