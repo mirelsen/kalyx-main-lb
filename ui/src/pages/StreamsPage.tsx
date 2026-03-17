@@ -156,10 +156,10 @@ export default function StreamsPage() {
     return { total: streams.length, online, offline };
   }, [streams]);
   const renderRuntimeBadge = (row: StreamListItem) => {
-    if (Boolean(row.on_demand)) {
-      return <span style={{ color: "#f59e0b", fontWeight: 700 }}>ON DEMAND</span>;
-    }
     const running = String(row.runtime_status || "").toLowerCase() === "running";
+    if (Boolean(row.on_demand)) {
+      return <span style={{ color: "#f59e0b", fontWeight: 700 }}>{running ? "ONLINE" : "ON DEMAND"}</span>;
+    }
     return <span style={{ color: running ? "#22c55e" : "#ef4444", fontWeight: 700 }}>{running ? "ONLINE" : "OFFLINE"}</span>;
   };
 
