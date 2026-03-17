@@ -317,13 +317,16 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 		}
 		bestID := int64(0)
 		bestName := ""
+		bestNameNorm := ""
 		bestScore := 0
 		for _, st := range candidates {
-			score := scoreStreamNameMatch(nameNorm, normalizeMatchName(st.Name))
-			if score > bestScore {
+			candidateNorm := normalizeMatchName(st.Name)
+			score := scoreStreamNameMatch(nameNorm, candidateNorm)
+			if score > bestScore || (score == bestScore && score > 0 && isBetterNameMatch(nameNorm, candidateNorm, bestNameNorm)) {
 				bestScore = score
 				bestID = st.ID
 				bestName = strings.TrimSpace(st.Name)
+				bestNameNorm = candidateNorm
 			}
 		}
 		if bestID > 0 && bestScore >= 75 {
@@ -337,6 +340,63 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 		}
 	}
 	return items
+}
+
+func isBetterNameMatch(sourceNorm string, candidateNorm string, currentBestNorm string) bool {
+	if sourceNorm == "" {
+		return false
+	}
+	// Prefer exact normalized name when available.
+	candExact := candidateNorm == sourceNorm
+	bestExact := currentBestNorm == sourceNorm
+	if candExact != bestExact {
+		return candExact
+	}
+
+	sourceTier := detectQualityTier(sourceNorm)
+	candTier := detectQualityTier(candidateNorm)
+	bestTier := detectQualityTier(currentBestNorm)
+
+	// If source has no quality marker, prefer candidate without quality marker.
+	if sourceTier == "" {
+		candNoTier := candTier == ""
+		bestNoTier := bestTier == ""
+		if candNoTier != bestNoTier {
+			return candNoTier
+		}
+	} else {
+		// If source has quality marker, prefer same marker.
+		candSameTier := candTier == sourceTier
+		bestSameTier := bestTier == sourceTier
+		if candSameTier != bestSameTier {
+			return candSameTier
+		}
+	}
+
+	sourceCore := removeQualityTokens(sourceNorm)
+	candCore := removeQualityTokens(candidateNorm)
+	bestCore := removeQualityTokens(currentBestNorm)
+	candCoreExact := sourceCore != "" && candCore == sourceCore
+	bestCoreExact := sourceCore != "" && bestCore == sourceCore
+	if candCoreExact != bestCoreExact {
+		return candCoreExact
+	}
+
+	// Prefer closer token length (less extra words).
+	sourceTokens := len(strings.Fields(sourceNorm))
+	candDelta := absInt(len(strings.Fields(candidateNorm)) - sourceTokens)
+	bestDelta := absInt(len(strings.Fields(currentBestNorm)) - sourceTokens)
+	if candDelta != bestDelta {
+		return candDelta < bestDelta
+	}
+	return candidateNorm < currentBestNorm
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func scoreStreamNameMatch(sourceNorm string, candidateNorm string) int {
