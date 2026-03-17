@@ -173,6 +173,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
     }
     return <span style={{ color: running ? "#22c55e" : "#ef4444", fontWeight: 700 }}>{running ? "ONLINE" : "OFFLINE"}</span>;
   };
+  const isDirectBypassMode = streamType === "direct_source" || settings.delivery_mode === "direct";
 
   const filteredBouquets = useMemo(() => {
     if (lockedStreamType === "radio") {
@@ -237,6 +238,12 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
       setStreamType(lockedStreamType);
     }
   }, [lockedStreamType]);
+
+  useEffect(() => {
+    if (isDirectBypassMode && activeTab === "nodes") {
+      setActiveTab("overview");
+    }
+  }, [isDirectBypassMode, activeTab]);
 
   useEffect(() => {
     let cancelled = false;
@@ -372,7 +379,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         notes,
         sources,
         settings,
-        nodes: streamNodes
+        nodes: isDirectBypassMode ? [] : streamNodes
       };
       let streamID = selectedStreamID;
       if (selectedStreamID) {
@@ -548,7 +555,12 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         <button className={`btn ${activeTab === "delivery" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("delivery")}>
           Delivery
         </button>
-        <button className={`btn ${activeTab === "nodes" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("nodes")}>
+        <button
+          className={`btn ${activeTab === "nodes" ? "btn-primary" : "btn-secondary"}`}
+          onClick={() => setActiveTab("nodes")}
+          disabled={isDirectBypassMode}
+          title={isDirectBypassMode ? "Nodes disabled for direct mode streams" : undefined}
+        >
           Nodes
         </button>
         <button className={`btn ${activeTab === "runtime" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("runtime")}>
@@ -813,6 +825,13 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
       {activeTab === "nodes" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>Primary / Backup Nodes</h3>
+        {isDirectBypassMode ? (
+          <p className="page-note" style={{ marginTop: 0 }}>
+            Nodes are disabled for direct mode streams.
+          </p>
+        ) : null}
+        {!isDirectBypassMode ? (
+          <>
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-secondary" type="button" onClick={addNode} disabled={loading}>
             Add node
@@ -868,6 +887,8 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
             </tbody>
           </table>
         </div>
+          </>
+        ) : null}
         </section>
       ) : null}
 

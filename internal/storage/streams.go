@@ -386,7 +386,7 @@ INSERT INTO stream_settings (
     ffmpeg_profile_id, scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
     read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
 )
-VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7,NULLIF($8,''),$9,$10,NULLIF($11,''),NULLIF($12,''),$13::jsonb,NOW(),NOW())
+VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,NULLIF($11,''),NULLIF($12,''),$13::jsonb,NOW(),NOW())
 ON CONFLICT (stream_id) DO UPDATE
 SET delivery_mode = EXCLUDED.delivery_mode,
     on_demand = EXCLUDED.on_demand,
