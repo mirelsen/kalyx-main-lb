@@ -1208,7 +1208,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
+	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, buildXMLTVURLWithUserFromRequest(r, line.Username, password))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1248,7 +1248,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
+	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, buildXMLTVURLWithKeyFromRequest(r, key))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1408,7 +1408,7 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 	http.Redirect(w, r, playURL, http.StatusFound)
 }
 
-func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (string, error) {
+func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, epgURL string) (string, error) {
 	streams, err := s.repo.ListLinePlayableStreams(ctx, line.ID)
 	if err != nil {
 		return "", fmt.Errorf("failed to read line streams")
@@ -1432,7 +1432,12 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 		return "", fmt.Errorf("failed to resolve delivery targets")
 	}
 	builder := strings.Builder{}
-	builder.WriteString("#EXTM3U\n")
+	if strings.TrimSpace(epgURL) != "" {
+		safeEPGURL := sanitizeM3UAttr(epgURL)
+		builder.WriteString(fmt.Sprintf("#EXTM3U x-tvg-url=\"%s\" tvg-url=\"%s\"\n", safeEPGURL, safeEPGURL))
+	} else {
+		builder.WriteString("#EXTM3U\n")
+	}
 	for _, stream := range streams {
 		streamID := strconv.FormatInt(stream.ID, 10)
 		url, err := s.buildPlaylistPlaybackURL(ctx, line, streamID, targets)
@@ -8631,7 +8636,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "line not available for playlist", http.StatusBadRequest)
 			return
 		}
-		playlist, err := s.renderLinePlaylistM3U(r.Context(), line)
+		playlist, err := s.renderLinePlaylistM3U(r.Context(), line, buildXMLTVURLWithKeyFromRequest(r, keyPlain))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -9561,13 +9566,32 @@ func uniquePositiveInt64(input []int64) []int64 {
 }
 
 func buildPlaylistURLFromRequest(r *http.Request, key string) string {
+	return buildRequestBaseURL(r) + "/p/" + key
+}
+
+func buildXMLTVURLWithUserFromRequest(r *http.Request, username, password string) string {
+	base := buildRequestBaseURL(r) + "/xmltv.php"
+	q := neturl.Values{}
+	q.Set("username", strings.TrimSpace(username))
+	q.Set("password", strings.TrimSpace(password))
+	return base + "?" + q.Encode()
+}
+
+func buildXMLTVURLWithKeyFromRequest(r *http.Request, key string) string {
+	base := buildRequestBaseURL(r) + "/xmltv.php"
+	q := neturl.Values{}
+	q.Set("key", strings.TrimSpace(key))
+	return base + "?" + q.Encode()
+}
+
+func buildRequestBaseURL(r *http.Request) string {
 	scheme := "https"
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "http") {
 		scheme = "http"
 	} else if r.TLS == nil && strings.Contains(r.Host, ":8080") {
 		scheme = "http"
 	}
-	return fmt.Sprintf("%s://%s/p/%s", scheme, strings.TrimSpace(r.Host), key)
+	return fmt.Sprintf("%s://%s", scheme, strings.TrimSpace(r.Host))
 }
 
 func (s *Server) runDNSRotateScheduler() {

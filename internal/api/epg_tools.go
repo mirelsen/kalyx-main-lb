@@ -841,7 +841,17 @@ func (s *Server) renderXMLTVFromDB(w http.ResponseWriter, r *http.Request) {
 	lineID := int64(0)
 	username := strings.TrimSpace(r.URL.Query().Get("username"))
 	password := strings.TrimSpace(r.URL.Query().Get("password"))
-	if username != "" && password != "" {
+	key := strings.TrimSpace(r.URL.Query().Get("key"))
+	if key != "" {
+		ip := clientIP(r)
+		geo := s.lookupGeoIPInfo(ip)
+		line, err := s.repo.ValidatePlaylistKey(r.Context(), key, ip, geo.Country, geo.City, geo.ISP, "xmltv:key", r.UserAgent(), geo.ASN)
+		if err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		lineID = line.ID
+	} else if username != "" && password != "" {
 		ip := clientIP(r)
 		line, _, _, err := s.getOrValidateXtreamLine(r.Context(), username, password, ip, "", r.UserAgent(), "xmltv")
 		if err != nil {
