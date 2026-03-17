@@ -217,6 +217,25 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 			targetStreamID = row.MatchedStreamID
 		}
 		if importMode == "matched" && targetStreamID > 0 {
+			targetStream, getErr := s.repo.GetStreamByID(r.Context(), targetStreamID)
+			if getErr != nil {
+				errorRows = append(errorRows, map[string]any{
+					"name":            name,
+					"source_url":      sourceURL,
+					"target_stream_id": targetStreamID,
+					"error":           "target stream not found",
+				})
+				continue
+			}
+			if targetStream.BouquetID != bouquetID {
+				errorRows = append(errorRows, map[string]any{
+					"name":            name,
+					"source_url":      sourceURL,
+					"target_stream_id": targetStreamID,
+					"error":           "target stream is outside selected bouquet",
+				})
+				continue
+			}
 			if err := s.addSourceToExistingStream(r.Context(), targetStreamID, sourceURL); err != nil {
 				errorRows = append(errorRows, map[string]any{
 					"name":            name,

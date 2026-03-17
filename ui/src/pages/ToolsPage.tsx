@@ -911,6 +911,10 @@ export default function ToolsPage() {
   };
 
   const onStreamToolsPreview = async () => {
+    if (!streamToolsBouquetID) {
+      setError("Select bouquet first. Import is strict per bouquet.");
+      return;
+    }
     try {
       setBusy(true);
       setError("");
@@ -1521,6 +1525,17 @@ export default function ToolsPage() {
           <h3 style={{ marginTop: 0 }}>Stream Tools (M3U Import)</h3>
           {error ? <p className="error-text">{error}</p> : null}
           <div className="inline-form">
+            <label className="field" style={{ minWidth: 240 }}>
+              <span>Bouquet (target import)</span>
+              <select value={streamToolsBouquetID} onChange={(e) => setStreamToolsBouquetID(Number(e.target.value) || "")}>
+                <option value="">Select bouquet</option>
+                {streamToolsBouquets.map((bq) => (
+                  <option key={`st-bq-top-${bq.id}`} value={bq.id}>
+                    {bq.name}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="field" style={{ minWidth: 360 }}>
               <span>M3U URL</span>
               <input value={streamToolsM3UURL} onChange={(e) => { setStreamToolsM3UURL(e.target.value); if (e.target.value.trim()) setStreamToolsM3UText(""); }} placeholder="https://.../playlist.m3u" />
@@ -1529,7 +1544,7 @@ export default function ToolsPage() {
               <span>Upload .m3u</span>
               <input type="file" accept=".m3u,.m3u8,text/plain" onChange={(e) => void onStreamToolsPickFile(e.target.files?.[0] ?? null)} />
             </label>
-            <button className="btn btn-primary" onClick={() => void onStreamToolsPreview()} disabled={busy || (!streamToolsM3UURL.trim() && !streamToolsM3UText.trim())}>
+            <button className="btn btn-primary" onClick={() => void onStreamToolsPreview()} disabled={busy || !streamToolsBouquetID || (!streamToolsM3UURL.trim() && !streamToolsM3UText.trim())}>
               Preview
             </button>
             <small className="page-note">Preview now includes smart match by stream name.</small>
@@ -1602,17 +1617,6 @@ export default function ToolsPage() {
 
           <h4 style={{ marginTop: 14 }}>Import options</h4>
           <div className="inline-form">
-            <label className="field" style={{ minWidth: 220 }}>
-              <span>Bouquet existing</span>
-              <select value={streamToolsBouquetID} onChange={(e) => setStreamToolsBouquetID(Number(e.target.value) || "")}>
-                <option value="">Select bouquet</option>
-                {streamToolsBouquets.map((bq) => (
-                  <option key={`st-bq-${bq.id}`} value={bq.id}>
-                    {bq.name}
-                  </option>
-                ))}
-              </select>
-            </label>
             <label className="field" style={{ minWidth: 220 }}>
               <span>Or new bouquet</span>
               <input value={streamToolsNewBouquet} onChange={(e) => setStreamToolsNewBouquet(e.target.value)} placeholder="Create bouquet name" />
