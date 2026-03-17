@@ -235,30 +235,9 @@ func main() {
 			http.Error(w, "stream mismatch", http.StatusForbidden)
 			return
 		}
-		clientIP := requestClientIP(r)
-		revoked, revErr := authz.IsRevoked(r.Context(), claims, token)
-		if revErr != nil {
-			http.Error(w, "auth backend unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		if revoked {
-			http.Error(w, "token revoked", http.StatusForbidden)
-			return
-		}
-		active, activeErr := authz.HasActiveSession(r.Context(), claims, token, clientIP)
-		if activeErr != nil {
-			http.Error(w, "auth backend unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		if !active {
-			http.Error(w, "session expired", http.StatusUnauthorized)
-			return
-		}
-		if lineActivity != nil {
-			if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
-				lineActivity.Touch(lineID, streamIDClaim, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
-			}
-		}
+		// NOTE: /live is fronted by Nginx auth_request -> /auth, which already
+		// enforces gateway policy, revocation and active-session constraints for
+		// each request. Keep /live minimal to reduce per-request latency.
 
 		asset = strings.TrimSpace(filepath.Base(asset))
 		if asset == "" || asset == "." || asset == ".." {
@@ -280,7 +259,7 @@ func main() {
 					http.Error(w, "stream not ready", http.StatusNotFound)
 					return
 				}
-				time.Sleep(250 * time.Millisecond)
+				time.Sleep(50 * time.Millisecond)
 			}
 		} else if strings.HasSuffix(asset, ".ts") {
 			w.Header().Set("Content-Type", "video/mp2t")
