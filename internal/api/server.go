@@ -182,6 +182,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/live/", s.handleLiveRedirect)
 	s.mux.HandleFunc("/movie/", s.handleMovieRedirect)
 	s.mux.HandleFunc("/series/", s.handleSeriesRedirect)
+	s.mux.HandleFunc("/", s.handleRootPlaybackRedirect)
 	s.mux.HandleFunc("/api/internal/nodes/heartbeat", s.handleInternalNodeHeartbeat)
 	s.mux.HandleFunc("/api/internal/lines/activity", s.handleInternalLineActivity)
 	s.mux.HandleFunc("/api/internal/ip-pool/rotate", s.handleInternalIPPoolRotate)
@@ -1434,7 +1435,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 	builder.WriteString("#EXTM3U\n")
 	for _, stream := range streams {
 		streamID := strconv.FormatInt(stream.ID, 10)
-		url, err := s.buildPlaybackURL(ctx, line, streamID, targets)
+		url, err := s.buildPlaylistPlaybackURL(ctx, line, streamID, targets)
 		if err != nil {
 			continue
 		}
@@ -1446,32 +1447,14 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 		}
 		bouquetType := strings.TrimSpace(bouquetTypeByID[stream.BouquetID])
 		streamType := strings.ToLower(strings.TrimSpace(stream.Type))
-		tvgType := "live"
 		groupTitle := strings.TrimSpace(bouquetNameByID[stream.BouquetID])
-		extraAttrs := make([]string, 0, 6)
-		switch {
-		case bouquetType == "series":
-			tvgType = "serie"
-			if groupTitle == "" || strings.EqualFold(groupTitle, "Ungrouped") {
-				groupTitle = "Series"
-			}
-			serieTitle, season, episode := deriveSeriesM3UMeta(name)
-			extraAttrs = append(extraAttrs,
-				fmt.Sprintf(`tvg-serie="%s"`, sanitizeM3UAttr(serieTitle)),
-				fmt.Sprintf(`tvg-season="%s"`, sanitizeM3UAttr(season)),
-				fmt.Sprintf(`tvg-episode="%s"`, sanitizeM3UAttr(episode)),
-				fmt.Sprintf(`serie-title="%s"`, sanitizeM3UAttr(serieTitle)),
-			)
-		case bouquetType == "vod":
-			tvgType = "movie"
-		case bouquetType == "radio" || streamType == "radio":
-			tvgType = "radio"
+		extraAttrs := make([]string, 0, 2)
+		isRadio := bouquetType == "radio" || streamType == "radio"
+		if isRadio {
 			if groupTitle == "" || strings.EqualFold(groupTitle, "Ungrouped") {
 				groupTitle = "Radio"
 			}
-			extraAttrs = append(extraAttrs, `radio="true"`)
-		default:
-			tvgType = "live"
+			extraAttrs = append(extraAttrs, `tvg-type="radio"`, `radio="true"`)
 		}
 		if groupTitle == "" {
 			groupTitle = "Ungrouped"
@@ -1480,16 +1463,33 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 			fmt.Sprintf(`tvg-id="%s"`, sanitizeM3UAttr(epgID)),
 			fmt.Sprintf(`tvg-name="%s"`, sanitizeM3UAttr(name)),
 			fmt.Sprintf(`tvg-logo="%s"`, sanitizeM3UAttr(logo)),
-			fmt.Sprintf(`tvg-type="%s"`, sanitizeM3UAttr(tvgType)),
 			fmt.Sprintf(`group-title="%s"`, sanitizeM3UAttr(groupTitle)),
 		}
 		attrs = append(attrs, extraAttrs...)
 		builder.WriteString("#EXTINF:-1 " + strings.Join(attrs, " ") + "," + sanitizeM3UTitle(name) + "\n")
-		// Legacy compatibility: some apps also read group from EXTGRP line.
-		builder.WriteString("#EXTGRP:" + sanitizeM3UTitle(groupTitle) + "\n")
 		builder.WriteString(url + "\n")
 	}
 	return builder.String(), nil
+}
+
+func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
+	url, err := s.buildPlaybackURL(ctx, line, streamID, targets)
+	if err != nil {
+		return "", err
+	}
+	// Playlist apps that read Kalyx links prefer token path without /live/.
+	return strings.Replace(url, "/live/", "/", 1), nil
+}
+
+func (s *Server) handleRootPlaybackRedirect(w http.ResponseWriter, r *http.Request) {
+	token, streamID := extractJWTAndStreamIDFromLivePath(r.URL.Path)
+	if token == "" || streamID == "" {
+		http.NotFound(w, r)
+		return
+	}
+	clone := r.Clone(r.Context())
+	clone.URL.Path = "/live/" + token + "/" + streamID + ".m3u8"
+	s.handleLiveRedirect(w, clone)
 }
 
 func deriveSeriesM3UMeta(name string) (string, string, string) {
@@ -10236,6 +10236,12 @@ func extractJWTAndStreamIDFromLivePath(path string) (string, string) {
 	if len(parts) >= 3 && parts[0] == "live" {
 		token := strings.TrimSpace(parts[1])
 		streamID := strings.TrimSuffix(strings.TrimSpace(parts[2]), ".m3u8")
+		return token, streamID
+	}
+	// Also support token-first playlist style: {jwt}/{stream_id}.m3u8
+	if len(parts) >= 2 && strings.Contains(parts[0], ".") {
+		token := strings.TrimSpace(parts[0])
+		streamID := strings.TrimSuffix(strings.TrimSpace(parts[1]), ".m3u8")
 		return token, streamID
 	}
 	return "", ""
