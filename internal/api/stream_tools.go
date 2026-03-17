@@ -300,7 +300,7 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 		bestName := ""
 		bestScore := 0
 		for _, st := range candidates {
-			score := scoreMatch(nameNorm, normalizeMatchName(st.Name))
+			score := scoreStreamNameMatch(nameNorm, normalizeMatchName(st.Name))
 			if score > bestScore {
 				bestScore = score
 				bestID = st.ID
@@ -318,6 +318,96 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 		}
 	}
 	return items
+}
+
+func scoreStreamNameMatch(sourceNorm string, candidateNorm string) int {
+	base := scoreMatch(sourceNorm, candidateNorm)
+	if base <= 0 {
+		return 0
+	}
+	sourceTier := detectQualityTier(sourceNorm)
+	candidateTier := detectQualityTier(candidateNorm)
+	sourceCore := removeQualityTokens(sourceNorm)
+	candidateCore := removeQualityTokens(candidateNorm)
+	if sourceCore != "" && candidateCore != "" && sourceCore == candidateCore {
+		base += 12
+	}
+	if sourceTier != "" {
+		if candidateTier == "" {
+			base -= 22
+		} else if sourceTier == candidateTier {
+			base += 22
+		} else if isQualityFamilyClose(sourceTier, candidateTier) {
+			base += 14
+		} else {
+			base -= 10
+		}
+	}
+	if base < 0 {
+		return 0
+	}
+	if base > 100 {
+		return 100
+	}
+	return base
+}
+
+func detectQualityTier(normName string) string {
+	tokens := strings.Fields(normName)
+	contains := func(v string) bool {
+		for _, t := range tokens {
+			if t == v {
+				return true
+			}
+		}
+		return false
+	}
+	if contains("uhd") || contains("4k") || contains("2160p") {
+		return "uhd"
+	}
+	if contains("fhd") || contains("fullhd") || contains("1080p") {
+		return "fhd"
+	}
+	if contains("hd") || contains("720p") {
+		return "hd"
+	}
+	if contains("sd") || contains("576p") || contains("480p") {
+		return "sd"
+	}
+	return ""
+}
+
+func removeQualityTokens(normName string) string {
+	tokens := strings.Fields(normName)
+	out := make([]string, 0, len(tokens))
+	for _, t := range tokens {
+		switch t {
+		case "uhd", "4k", "2160p", "fhd", "fullhd", "1080p", "hd", "720p", "sd", "576p", "480p":
+			continue
+		default:
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func isQualityFamilyClose(sourceTier string, candidateTier string) bool {
+	if sourceTier == "" || candidateTier == "" {
+		return false
+	}
+	// Treat HD/FHD/UHD variants as closer alternatives than generic or SD.
+	switch sourceTier {
+	case "uhd":
+		return candidateTier == "fhd" || candidateTier == "hd"
+	case "fhd":
+		return candidateTier == "uhd" || candidateTier == "hd"
+	case "hd":
+		return candidateTier == "fhd" || candidateTier == "uhd"
+	case "sd":
+		return candidateTier == "hd"
+	default:
+		return false
+	}
 }
 
 func (s *Server) addSourceToExistingStream(ctx context.Context, streamID int64, sourceURL string) error {
