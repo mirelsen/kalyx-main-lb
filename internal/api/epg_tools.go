@@ -951,6 +951,7 @@ func (s *Server) renderXMLTVFromDB(w http.ResponseWriter, r *http.Request) {
 	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
+	b.WriteString(fmt.Sprintf(`<!-- kalyx_xmltv_shift_hours=%d -->`, settings.XMLTVShiftHours))
 	b.WriteString(`<tv generator-info-name="kalyx">`)
 	sort.Strings(tvgIDs)
 	for _, tvgID := range tvgIDs {
@@ -999,6 +1000,10 @@ func (s *Server) renderXMLTVFromDB(w http.ResponseWriter, r *http.Request) {
 	}
 	b.WriteString(`</tv>`)
 	w.Header().Set("Content-Type", "application/xml")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
+	w.Header().Set("X-Kalyx-EPG-Shift-Hours", strconv.Itoa(settings.XMLTVShiftHours))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(b.String()))
 }
