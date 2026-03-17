@@ -669,7 +669,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			out := make([]xtreamLiveStream, 0, len(streams))
-			for idx, ch := range streams {
+			for _, ch := range streams {
 				chType := normalizeStreamType(ch.Type)
 				if chType != "live" && chType != "radio" && chType != "tv" {
 					continue
@@ -694,25 +694,30 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				} else {
 					epgVal = nil
 				}
-				streamType := "live"
-				if chType == "radio" || bouquetTypeByID[ch.BouquetID] == "radio" {
-					streamType = "radio"
+				isRadio := chType == "radio" || bouquetTypeByID[ch.BouquetID] == "radio"
+				appendLive := func(streamType string) {
+					out = append(out, xtreamLiveStream{
+						Num:          len(out) + 1,
+						Name:         ch.Name,
+						StreamType:   streamType,
+						StreamID:     ch.ID,
+						StreamIcon:   ch.LogoURL,
+						EPGChannelID: epgVal,
+						Added:        strconv.FormatInt(time.Now().Unix(), 10),
+						CategoryID:   resolvedCategoryID,
+						CustomSID:    "",
+						TVArchive:    0,
+						// Keep Xtream behavior close to reference panels: direct_source is often blank.
+						DirectSource:      "",
+						TVArchiveDuration: 0,
+					})
 				}
-				out = append(out, xtreamLiveStream{
-					Num:          idx + 1,
-					Name:         ch.Name,
-					StreamType:   streamType,
-					StreamID:     ch.ID,
-					StreamIcon:   ch.LogoURL,
-					EPGChannelID: epgVal,
-					Added:        strconv.FormatInt(time.Now().Unix(), 10),
-					CategoryID:   resolvedCategoryID,
-					CustomSID:    "",
-					TVArchive:    0,
-					// Keep Xtream behavior close to reference panels: direct_source is often blank.
-					DirectSource:      "",
-					TVArchiveDuration: 0,
-				})
+				// Keep radio channels visible in LIVE while preserving the
+				// dedicated RADIO behavior in XCIPTV.
+				appendLive("live")
+				if isRadio {
+					appendLive("radio_streams")
+				}
 			}
 			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)

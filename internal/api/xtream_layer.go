@@ -302,29 +302,33 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				if categoryFilter != "" && categoryFilter != categoryID {
 					continue
 				}
-				streamType := "live"
-				if tt == "radio" || bt == "radio" {
-					// XCIPTV stores radio channels with "radio_streams" in liststreams.
-					streamType = "radio_streams"
-				}
+				isRadio := tt == "radio" || bt == "radio"
 				var epg any
 				if st.EPGID != "" {
 					epg = st.EPGID
 				}
-				out = append(out, xtreamLiveStream{
-					Num:               len(out) + 1,
-					Name:              xtreamDisplayText(st.Name),
-					StreamType:        streamType,
-					StreamID:          st.ID,
-					StreamIcon:        st.LogoURL,
-					EPGChannelID:      epg,
-					Added:             nowUnix,
-					CategoryID:        categoryID,
-					CustomSID:         "",
-					TVArchive:         0,
-					DirectSource:      "",
-					TVArchiveDuration: 0,
-				})
+				appendLive := func(streamType string) {
+					out = append(out, xtreamLiveStream{
+						Num:               len(out) + 1,
+						Name:              xtreamDisplayText(st.Name),
+						StreamType:        streamType,
+						StreamID:          st.ID,
+						StreamIcon:        st.LogoURL,
+						EPGChannelID:      epg,
+						Added:             nowUnix,
+						CategoryID:        categoryID,
+						CustomSID:         "",
+						TVArchive:         0,
+						DirectSource:      "",
+						TVArchiveDuration: 0,
+					})
+				}
+				// Keep radio channels visible in LIVE while still allowing
+				// XCIPTV's dedicated Radio tab to consume radio_streams entries.
+				appendLive("live")
+				if isRadio {
+					appendLive("radio_streams")
+				}
 			}
 			writeJSON(w, http.StatusOK, out)
 			return
