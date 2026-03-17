@@ -934,6 +934,15 @@ export default function ToolsPage() {
     setStreamToolsItems((old) => old.map((row) => ({ ...row, selected })));
   };
 
+  const onStreamToolsSelectMatchedOnly = () => {
+    setStreamToolsItems((old) =>
+      old.map((row) => ({
+        ...row,
+        selected: (row.import_mode || (row.matched_stream_id ? "matched" : "new")) === "matched"
+      }))
+    );
+  };
+
   const onStreamToolsToggleOne = (id: string, selected: boolean) => {
     setStreamToolsItems((old) => old.map((row) => (row.id === id ? { ...row, selected } : row)));
   };
@@ -1529,6 +1538,7 @@ export default function ToolsPage() {
           <div className="inline-form" style={{ marginTop: 10 }}>
             <input placeholder="Search in preview..." value={streamToolsSearch} onChange={(e) => setStreamToolsSearch(e.target.value)} />
             <button className="btn btn-secondary" onClick={() => onStreamToolsToggleAll(true)} disabled={busy || streamToolsItems.length <= 0}>Select all</button>
+            <button className="btn btn-secondary" onClick={onStreamToolsSelectMatchedOnly} disabled={busy || streamToolsItems.length <= 0}>Select matched only</button>
             <button className="btn btn-secondary" onClick={() => onStreamToolsToggleAll(false)} disabled={busy || streamToolsItems.length <= 0}>Unselect all</button>
           </div>
 
