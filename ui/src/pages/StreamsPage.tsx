@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
@@ -82,6 +83,11 @@ type FFmpegProfileRef = {
   name: string;
 };
 
+type StreamsPageProps = {
+  pageTitle?: string;
+  lockedStreamType?: StreamType | null;
+};
+
 const emptySource: StreamSource = {
   source_url: "",
   priority: 1,
@@ -104,7 +110,8 @@ const defaultSettings: StreamSettings = {
   custom_headers_json: {}
 };
 
-export default function StreamsPage() {
+export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = null }: StreamsPageProps) {
+  const navigate = useNavigate();
   const { showConfirmDialog, showInfoDialog, dialogElement } = usePanelDialogs();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -116,7 +123,7 @@ export default function StreamsPage() {
   const [searchTerm, setSearchTerm] = useState("");
 
   const [name, setName] = useState("");
-  const [streamType, setStreamType] = useState<StreamType>("live");
+  const [streamType, setStreamType] = useState<StreamType>(lockedStreamType ?? "live");
   const [bouquetID, setBouquetID] = useState<number | "">("");
   const [status, setStatus] = useState<EntityStatus>("active");
   const [logoURL, setLogoURL] = useState("");
@@ -150,11 +157,15 @@ export default function StreamsPage() {
   const [ffmpegProfiles, setFFmpegProfiles] = useState<FFmpegProfileRef[]>([]);
   const autoRefreshBusyRef = useRef(false);
 
+  const visibleStreams = useMemo(() => {
+    if (!lockedStreamType) return streams;
+    return streams.filter((row) => row.stream_type === lockedStreamType);
+  }, [streams, lockedStreamType]);
   const streamKpis = useMemo(() => {
-    const online = streams.filter((s) => String(s.runtime_status || "").toLowerCase() === "running").length;
-    const offline = streams.length - online;
-    return { total: streams.length, online, offline };
-  }, [streams]);
+    const online = visibleStreams.filter((s) => String(s.runtime_status || "").toLowerCase() === "running").length;
+    const offline = visibleStreams.length - online;
+    return { total: visibleStreams.length, online, offline };
+  }, [visibleStreams]);
   const renderRuntimeBadge = (row: StreamListItem) => {
     const running = String(row.runtime_status || "").toLowerCase() === "running";
     if (Boolean(row.on_demand)) {
@@ -164,16 +175,19 @@ export default function StreamsPage() {
   };
 
   const filteredBouquets = useMemo(() => {
+    if (lockedStreamType === "radio") {
+      return bouquets.filter((b) => b.content_type === "radio");
+    }
     if (streamType === "radio") {
       return bouquets.filter((b) => b.content_type === "radio");
     }
     return bouquets.filter((b) => b.content_type === "live");
-  }, [bouquets, streamType]);
+  }, [bouquets, streamType, lockedStreamType]);
 
   const filteredStreams = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return streams;
-    return streams.filter((row) => {
+    if (!q) return visibleStreams;
+    return visibleStreams.filter((row) => {
       const hay = [
         String(row.id),
         row.name,
@@ -185,7 +199,7 @@ export default function StreamsPage() {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [streams, searchTerm]);
+  }, [visibleStreams, searchTerm]);
 
   const load = async () => {
     try {
@@ -217,6 +231,12 @@ export default function StreamsPage() {
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (lockedStreamType) {
+      setStreamType(lockedStreamType);
+    }
+  }, [lockedStreamType]);
 
   useEffect(() => {
     let cancelled = false;
@@ -268,7 +288,7 @@ export default function StreamsPage() {
     setActiveTab("overview");
     setSelectedStreamID(null);
     setName("");
-    setStreamType("live");
+    setStreamType(lockedStreamType ?? "live");
     setBouquetID("");
     setStatus("active");
     setLogoURL("");
@@ -317,7 +337,7 @@ export default function StreamsPage() {
       setActiveTab("overview");
       setSelectedStreamID(resp.stream.id);
       setName(resp.stream.name);
-      setStreamType(resp.stream.stream_type);
+      setStreamType(lockedStreamType ?? resp.stream.stream_type);
       setBouquetID(resp.stream.bouquet_id);
       setStatus(resp.stream.status);
       setLogoURL(resp.stream.logo_url || "");
@@ -486,7 +506,7 @@ export default function StreamsPage() {
 
   return (
     <>
-      <PageHeader title="Streams" />
+      <PageHeader title={pageTitle} />
       {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
         <div className="kpi-grid compact">
@@ -509,7 +529,15 @@ export default function StreamsPage() {
           Refresh
         </button>
         <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
-          New stream
+          {lockedStreamType === "radio" ? "New radio channel" : "New stream"}
+        </button>
+        <button
+          className="btn btn-secondary"
+          type="button"
+          onClick={() => navigate(`/bouquets${lockedStreamType === "radio" ? "?content_type=radio" : ""}`)}
+          disabled={loading}
+        >
+          New bouquet
         </button>
         <button className={`btn ${activeTab === "overview" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("overview")}>
           Overview
@@ -550,15 +578,22 @@ export default function StreamsPage() {
             <span>Name</span>
             <input value={name} onChange={(e) => setName(e.target.value)} />
           </label>
-          <label className="field">
-            <span>Type</span>
-            <select value={streamType} onChange={(e) => setStreamType(e.target.value as StreamType)}>
-              <option value="live">LIVE</option>
-              <option value="radio">RADIO</option>
-              <option value="direct_source">DIRECT_SOURCE</option>
-              <option value="ts_source">TS_SOURCE</option>
-            </select>
-          </label>
+          {lockedStreamType ? (
+            <label className="field">
+              <span>Type</span>
+              <input value={lockedStreamType.toUpperCase()} disabled />
+            </label>
+          ) : (
+            <label className="field">
+              <span>Type</span>
+              <select value={streamType} onChange={(e) => setStreamType(e.target.value as StreamType)}>
+                <option value="live">LIVE</option>
+                <option value="radio">RADIO</option>
+                <option value="direct_source">DIRECT_SOURCE</option>
+                <option value="ts_source">TS_SOURCE</option>
+              </select>
+            </label>
+          )}
           <label className="field">
             <span>Bouquet</span>
             <select value={bouquetID} onChange={(e) => setBouquetID(e.target.value ? Number(e.target.value) : "")}>
@@ -935,7 +970,7 @@ export default function StreamsPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={9}>{streams.length ? "No streams match search." : "No streams configured yet."}</td>
+                  <td colSpan={9}>{visibleStreams.length ? "No streams match search." : "No streams configured yet."}</td>
                 </tr>
               )}
             </tbody>

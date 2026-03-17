@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 
@@ -22,6 +23,14 @@ type BouquetItem = {
 const emptyItem: BouquetItem = { content_type: "live", content_id: 0 };
 
 export default function BouquetsPage() {
+  const [searchParams] = useSearchParams();
+  const requestedContentType = useMemo<ContentType>(() => {
+    const raw = String(searchParams.get("content_type") || "").toLowerCase();
+    if (raw === "radio" || raw === "vod" || raw === "series" || raw === "live") {
+      return raw;
+    }
+    return "live";
+  }, [searchParams]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
@@ -29,7 +38,7 @@ export default function BouquetsPage() {
 
   const [name, setName] = useState("");
   const [urlName, setURLName] = useState("");
-  const [contentType, setContentType] = useState<ContentType>("live");
+  const [contentType, setContentType] = useState<ContentType>(requestedContentType);
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<EntityStatus>("active");
   const [items, setItems] = useState<BouquetItem[]>([]);
@@ -80,11 +89,17 @@ export default function BouquetsPage() {
     setSelectedBouquetID(null);
     setName("");
     setURLName("");
-    setContentType("live");
+    setContentType(requestedContentType);
     setDescription("");
     setStatus("active");
     setItems([]);
   };
+
+  useEffect(() => {
+    if (!selectedBouquetID) {
+      setContentType(requestedContentType);
+    }
+  }, [requestedContentType, selectedBouquetID]);
 
   const saveBouquet = async () => {
     try {

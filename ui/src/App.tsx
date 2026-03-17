@@ -63,6 +63,14 @@ function ProtectedApp() {
             </RequireRole>
           }
         />
+        <Route
+          path="/catalog/radio"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <StreamsPage pageTitle="Radio" lockedStreamType="radio" />
+            </RequireRole>
+          }
+        />
         <Route path="/catalog/:type" element={<CatalogPage />} />
         <Route path="/lines" element={<LinesPage />} />
         <Route
