@@ -974,12 +974,10 @@ func (s *Server) renderXMLTVFromDB(w http.ResponseWriter, r *http.Request) {
 		b.WriteString(`</channel>`)
 	}
 	for _, pr := range programmes {
-		startAt := pr.StartAt.Add(shift)
-		stopAt := pr.StopAt.Add(shift)
 		b.WriteString(`<programme start="`)
-		b.WriteString(formatXMLTVDateTime(startAt))
+		b.WriteString(formatXMLTVDateTimeWithShift(pr.StartAt, settings.XMLTVShiftHours))
 		b.WriteString(`" stop="`)
-		b.WriteString(formatXMLTVDateTime(stopAt))
+		b.WriteString(formatXMLTVDateTimeWithShift(pr.StopAt, settings.XMLTVShiftHours))
 		b.WriteString(`" channel="`)
 		b.WriteString(escapeXMLAttr(pr.TVGID))
 		b.WriteString(`">`)
@@ -1008,8 +1006,12 @@ func (s *Server) renderXMLTVFromDB(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(b.String()))
 }
 
-func formatXMLTVDateTime(t time.Time) string {
-	return t.UTC().Format("20060102150405 -0700")
+func formatXMLTVDateTimeWithShift(t time.Time, shiftHours int) string {
+	shift := time.Duration(shiftHours) * time.Hour
+	loc := time.FixedZone("kalyx-epg-shift", shiftHours*3600)
+	// Keep wall-clock values stable while changing XMLTV timezone offset.
+	// Example shift +1: 02:00 +0000 -> 02:00 +0100
+	return t.Add(-shift).In(loc).Format("20060102150405 -0700")
 }
 
 func escapeXMLText(v string) string {
