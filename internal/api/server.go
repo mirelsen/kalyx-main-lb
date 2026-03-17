@@ -1224,7 +1224,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		"last_stream": line.LastChannel,
 	})
 
-	w.Header().Set("Content-Type", "application/x-mpegURL; charset=utf-8")
+	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(playlist))
 }
@@ -1262,7 +1262,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		"last_stream": line.LastChannel,
 	})
 
-	w.Header().Set("Content-Type", "application/x-mpegURL; charset=utf-8")
+	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(playlist))
 }
