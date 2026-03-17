@@ -436,6 +436,14 @@ server {
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ {
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
     location /live/ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
@@ -537,6 +545,14 @@ server {
     }
     location /p/ {
         auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -738,6 +754,14 @@ server {
     }
     location /p/ {
         auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;

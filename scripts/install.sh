@@ -401,6 +401,7 @@ server {
     location = /get.php        { limit_req zone=api_auth burst=20 nodelay; proxy_pass http://kalyx-api:8080; }
     location = /xmltv.php      { limit_req zone=api_auth burst=20 nodelay; proxy_pass http://kalyx-api:8080; }
     location /p/               { limit_req zone=playlist_req burst=30 nodelay; proxy_pass http://kalyx-api:8080; }
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ { limit_req zone=playback_req burst=60 nodelay; limit_conn per_ip_conn 30; proxy_pass http://kalyx-api:8080; }
     location /live/            { limit_req zone=playback_req burst=60 nodelay; limit_conn per_ip_conn 30; proxy_pass http://kalyx-api:8080; }
     location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ { limit_req zone=playback_req burst=60 nodelay; limit_conn per_ip_conn 30; rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break; proxy_pass http://kalyx-api:8080; }
     location /movie/           { limit_req zone=playback_req burst=60 nodelay; limit_conn per_ip_conn 30; proxy_pass http://kalyx-api:8080; }
@@ -423,6 +424,7 @@ server {
     location = /get.php        { limit_req zone=api_auth burst=20 nodelay; proxy_pass http://kalyx-api:8080; }
     location = /xmltv.php      { limit_req zone=api_auth burst=20 nodelay; proxy_pass http://kalyx-api:8080; }
     location /p/               { limit_req zone=playlist_req burst=30 nodelay; proxy_pass http://kalyx-api:8080; }
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ { limit_req zone=playback_req burst=60 nodelay; limit_conn per_ip_conn 30; proxy_pass http://kalyx-api:8080; }
     location /live/            { limit_req zone=playback_req burst=60 nodelay; limit_conn per_ip_conn 30; proxy_pass http://kalyx-api:8080; }
     location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ { limit_req zone=playback_req burst=60 nodelay; limit_conn per_ip_conn 30; rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break; proxy_pass http://kalyx-api:8080; }
     location /movie/           { limit_req zone=playback_req burst=60 nodelay; limit_conn per_ip_conn 30; proxy_pass http://kalyx-api:8080; }
@@ -506,6 +508,17 @@ server {
 
     location /p/ {
         limit_req zone=playlist_req burst=30 nodelay;
+        proxy_pass http://kalyx-api:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ {
+        limit_req zone=playback_req burst=60 nodelay;
+        limit_conn per_ip_conn 30;
         proxy_pass http://kalyx-api:8080;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
