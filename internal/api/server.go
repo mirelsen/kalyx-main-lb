@@ -602,7 +602,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			raw := make([]map[string]any, 0)
 			for _, b := range allBouquets {
 				ct := normalizeBouquetType(b.ContentType)
-				if ct != "live" {
+				if ct != "live" && ct != "radio" {
 					continue
 				}
 				raw = append(raw, map[string]any{
@@ -653,13 +653,13 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			if raw := strings.TrimSpace(r.URL.Query().Get("category_id")); raw != "" {
 				categoryFilter, _ = strconv.ParseInt(raw, 10, 64)
 			}
-			// Build explicit bouquet_id -> category_id mapping for LIVE only.
+			// Build explicit bouquet_id -> category_id mapping for LIVE/RADIO.
 			// XCIPTV may send streams to Favorites when category_id is missing/0.
 			liveCategoryMap := map[int64]string{}
 			defaultLiveCategoryID := ""
 			for _, b := range allBouquets {
 				ct := normalizeBouquetType(b.ContentType)
-				if ct != "live" {
+				if ct != "live" && ct != "radio" {
 					continue
 				}
 				cid := strconv.FormatInt(b.ID, 10)
@@ -671,11 +671,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			out := make([]xtreamLiveStream, 0, len(streams))
 			for idx, ch := range streams {
 				chType := normalizeStreamType(ch.Type)
-				bType := normalizeBouquetType(bouquetTypeByID[ch.BouquetID])
-				if bType == "radio" {
-					continue
-				}
-				if chType != "live" && chType != "tv" && bType != "live" {
+				if chType != "live" && chType != "radio" && chType != "tv" {
 					continue
 				}
 				resolvedCategoryID := liveCategoryMap[ch.BouquetID]
@@ -699,6 +695,9 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					epgVal = nil
 				}
 				streamType := "live"
+				if chType == "radio" || bouquetTypeByID[ch.BouquetID] == "radio" {
+					streamType = "radio"
+				}
 				out = append(out, xtreamLiveStream{
 					Num:          idx + 1,
 					Name:         ch.Name,

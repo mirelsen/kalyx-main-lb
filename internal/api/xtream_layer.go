@@ -277,7 +277,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 	if action != "" {
 		switch action {
 		case "get_live_categories":
-			writeJSON(w, http.StatusOK, buildCategories("live"))
+			writeJSON(w, http.StatusOK, buildCategories("live", "radio"))
 			return
 		case "get_radio_categories":
 			writeJSON(w, http.StatusOK, buildCategories("radio"))
@@ -295,10 +295,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			for _, st := range lineStreams {
 				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
 				tt := normalizeXtreamType(st.Type)
-				if bt == "radio" {
-					continue
-				}
-				if !(tt == "live" || tt == "tv" || bt == "live") {
+				if !(tt == "live" || tt == "radio" || bt == "live" || bt == "radio") {
 					continue
 				}
 				categoryID := strconv.FormatInt(st.BouquetID, 10)
@@ -306,6 +303,10 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				streamType := "live"
+				if tt == "radio" || bt == "radio" {
+					// XCIPTV stores radio channels with "radio_streams" in liststreams.
+					streamType = "radio_streams"
+				}
 				var epg any
 				if st.EPGID != "" {
 					epg = st.EPGID
