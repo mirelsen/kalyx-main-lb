@@ -572,6 +572,16 @@ export default function StreamsPage() {
             </select>
           </label>
           <label className="field">
+            <span>Playback mode</span>
+            <select
+              value={settings.on_demand ? "on_demand" : "online"}
+              onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.value === "on_demand" }))}
+            >
+              <option value="online">online</option>
+              <option value="on_demand">on_demand</option>
+            </select>
+          </label>
+          <label className="field">
             <span>Logo URL</span>
             <input value={logoURL} onChange={(e) => setLogoURL(e.target.value)} placeholder="https://..." />
           </label>
