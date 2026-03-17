@@ -302,11 +302,9 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				if categoryFilter != "" && categoryFilter != categoryID {
 					continue
 				}
+				// Keep LIVE endpoint entries typed as "live" so XCIPTV shows them
+				// in LIVE, while get_radio_streams still powers the Radio tab.
 				streamType := "live"
-				if tt == "radio" || bt == "radio" {
-					// XCIPTV stores radio channels with "radio_streams" in liststreams.
-					streamType = "radio_streams"
-				}
 				var epg any
 				if st.EPGID != "" {
 					epg = st.EPGID

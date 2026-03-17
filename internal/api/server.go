@@ -694,10 +694,10 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				} else {
 					epgVal = nil
 				}
+				// XCIPTV hides entries from LIVE when stream_type is radio-like.
+				// Keep LIVE list strictly marked as "live"; radio tab is served
+				// separately by get_radio_streams.
 				streamType := "live"
-				if chType == "radio" || bouquetTypeByID[ch.BouquetID] == "radio" {
-					streamType = "radio"
-				}
 				out = append(out, xtreamLiveStream{
 					Num:          idx + 1,
 					Name:         ch.Name,
