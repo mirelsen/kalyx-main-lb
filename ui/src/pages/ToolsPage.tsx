@@ -157,6 +157,11 @@ type EPGRunItem = {
   finished_at?: string;
 };
 
+type EPGSettingsItem = {
+  xmltv_shift_hours: number;
+  updated_at?: string;
+};
+
 type EPGMatchCandidate = {
   tvg_id: string;
   display_name: string;
@@ -257,6 +262,7 @@ export default function ToolsPage() {
   const [epgAllChannels, setEPGAllChannels] = useState<EPGMatchCandidate[]>([]);
   const [epgLoadUnmappedOnly, setEPGLoadUnmappedOnly] = useState(true);
   const [epgHideMapped, setEPGHideMapped] = useState(true);
+  const [epgShiftHours, setEPGShiftHours] = useState(0);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
@@ -312,11 +318,12 @@ export default function ToolsPage() {
   };
 
   const loadEPGBootstrap = async () => {
-    const resp = await apiGet<{ sources: EPGSourceItem[]; runs: EPGRunItem[]; bouquets: Array<{ id: number; name: string; content_type: string; status: string }> }>("/api/admin/tools/epg/bootstrap");
+    const resp = await apiGet<{ sources: EPGSourceItem[]; runs: EPGRunItem[]; bouquets: Array<{ id: number; name: string; content_type: string; status: string }>; settings?: EPGSettingsItem }>("/api/admin/tools/epg/bootstrap");
     const sources = Array.isArray(resp.sources) ? resp.sources : [];
     const runs = Array.isArray(resp.runs) ? resp.runs : [];
     setEPGSources(sources);
     setEPGRuns(runs);
+    setEPGShiftHours(Math.min(24, Math.max(-24, Number(resp.settings?.xmltv_shift_hours ?? 0))));
     if (Array.isArray(resp.bouquets) && resp.bouquets.length > 0) {
       setStreamToolsBouquets(resp.bouquets);
     }
@@ -1097,6 +1104,21 @@ export default function ToolsPage() {
     }
   };
 
+  const onEPGSaveSettings = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      await apiPut("/api/admin/tools/epg/settings", {
+        xmltv_shift_hours: Math.min(24, Math.max(-24, Number(epgShiftHours || 0)))
+      });
+      await loadEPGBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save EPG settings");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onEPGPreviewMatches = async () => {
     if (epgMatchSourceID === "" || !epgMatchBouquetID) {
       setError("Select source and bouquet first.");
@@ -1814,6 +1836,23 @@ export default function ToolsPage() {
         <section className="card">
           <h3 style={{ marginTop: 0 }}>EPG Tools (XMLTV)</h3>
           {error ? <p className="error-text">{error}</p> : null}
+          <div className="inline-form" style={{ marginBottom: 10 }}>
+            <label className="field" style={{ minWidth: 260 }}>
+              <span>Global XMLTV time shift (hours UTC)</span>
+              <input
+                type="number"
+                min={-24}
+                max={24}
+                step={1}
+                value={epgShiftHours}
+                onChange={(e) => setEPGShiftHours(Math.min(24, Math.max(-24, Number(e.target.value || 0))))}
+              />
+            </label>
+            <button className="btn btn-secondary" onClick={() => void onEPGSaveSettings()} disabled={busy}>
+              Save EPG shift
+            </button>
+            <small className="page-note">Aplica start/stop la toate canalele in xmltv.php (ex: +2, -3).</small>
+          </div>
 
           <h4 style={{ marginTop: 8 }}>{epgEditingID ? "Edit source" : "Add source"}</h4>
           <div className="inline-form">

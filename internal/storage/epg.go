@@ -26,6 +26,11 @@ type EPGSource struct {
 	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
+type EPGSettings struct {
+	XMLTVShiftHours int       `json:"xmltv_shift_hours"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
 type EPGImportRun struct {
 	ID              int64      `json:"id"`
 	SourceID        int64      `json:"source_id"`
@@ -95,6 +100,42 @@ ORDER BY id DESC
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (r *Repository) GetEPGSettings(ctx context.Context) (EPGSettings, error) {
+	var out EPGSettings
+	if err := r.db.QueryRowContext(ctx, `
+INSERT INTO epg_settings (id, xmltv_shift_hours, updated_at)
+VALUES (1, 0, NOW())
+ON CONFLICT (id) DO NOTHING
+RETURNING xmltv_shift_hours, updated_at
+`).Scan(&out.XMLTVShiftHours, &out.UpdatedAt); err == nil {
+		return out, nil
+	}
+	if err := r.db.QueryRowContext(ctx, `
+SELECT xmltv_shift_hours, updated_at
+FROM epg_settings
+WHERE id = 1
+`).Scan(&out.XMLTVShiftHours, &out.UpdatedAt); err != nil {
+		return EPGSettings{}, err
+	}
+	return out, nil
+}
+
+func (r *Repository) UpsertEPGSettings(ctx context.Context, in EPGSettings) (EPGSettings, error) {
+	var out EPGSettings
+	err := r.db.QueryRowContext(ctx, `
+INSERT INTO epg_settings (id, xmltv_shift_hours, updated_at)
+VALUES (1, $1, NOW())
+ON CONFLICT (id) DO UPDATE
+SET xmltv_shift_hours = EXCLUDED.xmltv_shift_hours,
+    updated_at = NOW()
+RETURNING xmltv_shift_hours, updated_at
+`, in.XMLTVShiftHours).Scan(&out.XMLTVShiftHours, &out.UpdatedAt)
+	if err != nil {
+		return EPGSettings{}, err
+	}
+	return out, nil
 }
 
 func (r *Repository) GetEPGSourceByID(ctx context.Context, id int64) (EPGSource, error) {

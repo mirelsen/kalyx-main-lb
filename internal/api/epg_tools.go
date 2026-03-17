@@ -73,11 +73,60 @@ func (s *Server) handleAdminToolsEPGBootstrap(w http.ResponseWriter, r *http.Req
 		http.Error(w, "failed to list bouquets", http.StatusInternalServerError)
 		return
 	}
+	settings, err := s.repo.GetEPGSettings(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load epg settings", http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sources":  sources,
 		"runs":     runs,
 		"bouquets": bouquets,
+		"settings": settings,
 	})
+}
+
+func (s *Server) handleAdminToolsEPGSettings(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		settings, err := s.repo.GetEPGSettings(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load epg settings", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, settings)
+		return
+	case http.MethodPut:
+		var req struct {
+			XMLTVShiftHours int `json:"xmltv_shift_hours"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if req.XMLTVShiftHours < -24 || req.XMLTVShiftHours > 24 {
+			http.Error(w, "xmltv_shift_hours must be between -24 and 24", http.StatusBadRequest)
+			return
+		}
+		settings, err := s.repo.UpsertEPGSettings(r.Context(), storage.EPGSettings{XMLTVShiftHours: req.XMLTVShiftHours})
+		if err != nil {
+			http.Error(w, "failed to save epg settings", http.StatusInternalServerError)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "EPG_SETTINGS_UPDATE", "epg_settings", "1", clientIP(r), r.UserAgent(), map[string]any{
+			"xmltv_shift_hours": settings.XMLTVShiftHours,
+		})
+		writeJSON(w, http.StatusOK, settings)
+		return
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 }
 
 func (s *Server) handleAdminToolsEPGSources(w http.ResponseWriter, r *http.Request) {
@@ -865,6 +914,16 @@ func (s *Server) renderXMLTVFromDB(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load channels", http.StatusInternalServerError)
 		return
 	}
+	settings, err := s.repo.GetEPGSettings(r.Context())
+	if err != nil {
+		// Fail-open with neutral shift if settings can't be read.
+		settings.XMLTVShiftHours = 0
+	}
+	shift := time.Duration(settings.XMLTVShiftHours) * time.Hour
+	absShift := shift
+	if absShift < 0 {
+		absShift = -absShift
+	}
 	type channelRow struct {
 		Name string
 		Logo string
@@ -885,7 +944,7 @@ func (s *Server) renderXMLTVFromDB(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := time.Now().UTC()
-	programmes, err := s.repo.ListProgrammesByTVGIDs(r.Context(), tvgIDs, now.Add(-6*time.Hour), now.Add(72*time.Hour))
+	programmes, err := s.repo.ListProgrammesByTVGIDs(r.Context(), tvgIDs, now.Add(-6*time.Hour-absShift), now.Add(72*time.Hour+absShift))
 	if err != nil {
 		http.Error(w, "failed to load programmes", http.StatusInternalServerError)
 		return
@@ -914,10 +973,12 @@ func (s *Server) renderXMLTVFromDB(w http.ResponseWriter, r *http.Request) {
 		b.WriteString(`</channel>`)
 	}
 	for _, pr := range programmes {
+		startAt := pr.StartAt.Add(shift)
+		stopAt := pr.StopAt.Add(shift)
 		b.WriteString(`<programme start="`)
-		b.WriteString(formatXMLTVDateTime(pr.StartAt))
+		b.WriteString(formatXMLTVDateTime(startAt))
 		b.WriteString(`" stop="`)
-		b.WriteString(formatXMLTVDateTime(pr.StopAt))
+		b.WriteString(formatXMLTVDateTime(stopAt))
 		b.WriteString(`" channel="`)
 		b.WriteString(escapeXMLAttr(pr.TVGID))
 		b.WriteString(`">`)

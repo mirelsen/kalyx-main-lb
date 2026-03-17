@@ -223,6 +223,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/stream-tools/m3u/preview", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsM3UPreview)))
 	s.mux.Handle("/api/admin/tools/stream-tools/m3u/import", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsM3UImport)))
 	s.mux.Handle("/api/admin/tools/epg/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGBootstrap)))
+	s.mux.Handle("/api/admin/tools/epg/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSettings)))
 	s.mux.Handle("/api/admin/tools/epg/sources", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSources)))
 	s.mux.Handle("/api/admin/tools/epg/sources/", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSourceByID)))
 	s.mux.Handle("/api/admin/tools/epg/match/preview", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGMatchPreview)))
