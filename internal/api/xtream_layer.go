@@ -277,7 +277,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 	if action != "" {
 		switch action {
 		case "get_live_categories":
-			writeJSON(w, http.StatusOK, buildCategories("live", "radio"))
+			writeJSON(w, http.StatusOK, buildCategories("live"))
 			return
 		case "get_radio_categories":
 			writeJSON(w, http.StatusOK, buildCategories("radio"))
@@ -295,15 +295,16 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			for _, st := range lineStreams {
 				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
 				tt := normalizeXtreamType(st.Type)
-				if !(tt == "live" || tt == "radio" || bt == "live" || bt == "radio") {
+				if bt == "radio" {
+					continue
+				}
+				if !(tt == "live" || tt == "tv" || bt == "live") {
 					continue
 				}
 				categoryID := strconv.FormatInt(st.BouquetID, 10)
 				if categoryFilter != "" && categoryFilter != categoryID {
 					continue
 				}
-				// Keep LIVE endpoint entries typed as "live" so XCIPTV shows them
-				// in LIVE, while get_radio_streams still powers the Radio tab.
 				streamType := "live"
 				var epg any
 				if st.EPGID != "" {
