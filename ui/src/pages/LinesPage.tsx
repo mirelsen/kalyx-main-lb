@@ -660,6 +660,36 @@ export default function LinesPage() {
       await showInfoDialog(err instanceof Error ? err.message : "Failed to copy playlist URL");
     }
   };
+  const getLineXtreamCredentials = async (lineId: number) => {
+    const line = items.find((x) => x.id === lineId);
+    if (!line?.username?.trim()) throw new Error("Line username is missing");
+    const resp = await apiGet<{ password: string }>(`/api/lines/${lineId}/password`);
+    const password = String(resp.password ?? "").trim();
+    if (!password) throw new Error("Line password is missing");
+    return { username: line.username.trim(), password };
+  };
+  const onCopyXtreamLikeURL = async (lineId: number) => {
+    try {
+      const { username, password } = await getLineXtreamCredentials(lineId);
+      const base = window.location.origin;
+      const url = `${base}/get.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=ts`;
+      await navigator.clipboard.writeText(url);
+      await showInfoDialog("Xtream-like URL copied.");
+    } catch (err) {
+      await showInfoDialog(err instanceof Error ? err.message : "Failed to copy Xtream-like URL");
+    }
+  };
+  const onCopyEPGURL = async (lineId: number) => {
+    try {
+      const { username, password } = await getLineXtreamCredentials(lineId);
+      const base = window.location.origin;
+      const url = `${base}/xmltv.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
+      await navigator.clipboard.writeText(url);
+      await showInfoDialog("EPG URL copied.");
+    } catch (err) {
+      await showInfoDialog(err instanceof Error ? err.message : "Failed to copy EPG URL");
+    }
+  };
   const onRegeneratePlaylistKey = async (lineId: number) => {
     const ok = await showConfirmDialog("Regenerate playlist key? The old key will stop working.");
     if (!ok) return;
@@ -960,6 +990,8 @@ export default function LinesPage() {
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>Kill connection</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyPlaylistURL(line.id); }} disabled={busy}>Copy Playlist URL</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyXtreamLikeURL(line.id); }} disabled={busy}>Copy Xtream-like URL</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyEPGURL(line.id); }} disabled={busy}>Copy EPG URL</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3U(line); }} disabled={busy}>Download M3U</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>Regenerate Playlist Key</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>Notes</button>
