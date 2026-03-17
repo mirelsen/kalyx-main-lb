@@ -1413,12 +1413,14 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 		return "", fmt.Errorf("failed to read bouquets")
 	}
 	bouquetNameByID := make(map[int64]string, len(bouquets))
+	bouquetTypeByID := make(map[int64]string, len(bouquets))
 	for _, b := range bouquets {
 		name := strings.TrimSpace(b.Name)
 		if name == "" {
-			continue
+			name = "Ungrouped"
 		}
 		bouquetNameByID[b.ID] = name
+		bouquetTypeByID[b.ID] = normalizeContentType(b.ContentType)
 	}
 	targets, err := s.getActiveDeliveryTargetsCached(ctx)
 	if err != nil {
@@ -1438,26 +1440,73 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 		if name == "" {
 			name = "Channel " + streamID
 		}
+		bouquetType := strings.TrimSpace(bouquetTypeByID[stream.BouquetID])
+		streamType := strings.ToLower(strings.TrimSpace(stream.Type))
+		tvgType := "live"
 		groupTitle := strings.TrimSpace(bouquetNameByID[stream.BouquetID])
+		extraAttrs := make([]string, 0, 6)
+		switch {
+		case bouquetType == "series":
+			tvgType = "serie"
+			if groupTitle == "" || strings.EqualFold(groupTitle, "Ungrouped") {
+				groupTitle = "Series"
+			}
+			serieTitle, season, episode := deriveSeriesM3UMeta(name)
+			extraAttrs = append(extraAttrs,
+				fmt.Sprintf(`tvg-serie="%s"`, sanitizeM3UAttr(serieTitle)),
+				fmt.Sprintf(`tvg-season="%s"`, sanitizeM3UAttr(season)),
+				fmt.Sprintf(`tvg-episode="%s"`, sanitizeM3UAttr(episode)),
+				fmt.Sprintf(`serie-title="%s"`, sanitizeM3UAttr(serieTitle)),
+			)
+		case bouquetType == "vod":
+			tvgType = "movie"
+		case bouquetType == "radio" || streamType == "radio":
+			tvgType = "radio"
+			if groupTitle == "" || strings.EqualFold(groupTitle, "Ungrouped") {
+				groupTitle = "Radio"
+			}
+			extraAttrs = append(extraAttrs, `radio="true"`)
+		default:
+			tvgType = "live"
+		}
 		if groupTitle == "" {
 			groupTitle = "Ungrouped"
 		}
-		if strings.EqualFold(strings.TrimSpace(stream.Type), "radio") {
-			groupTitle = "Radio"
+		attrs := []string{
+			fmt.Sprintf(`tvg-id="%s"`, sanitizeM3UAttr(epgID)),
+			fmt.Sprintf(`tvg-name="%s"`, sanitizeM3UAttr(name)),
+			fmt.Sprintf(`tvg-logo="%s"`, sanitizeM3UAttr(logo)),
+			fmt.Sprintf(`tvg-type="%s"`, sanitizeM3UAttr(tvgType)),
+			fmt.Sprintf(`group-title="%s"`, sanitizeM3UAttr(groupTitle)),
 		}
-		builder.WriteString(fmt.Sprintf(
-			"#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n",
-			sanitizeM3UAttr(epgID),
-			sanitizeM3UAttr(name),
-			sanitizeM3UAttr(logo),
-			sanitizeM3UAttr(groupTitle),
-			sanitizeM3UTitle(name),
-		))
+		attrs = append(attrs, extraAttrs...)
+		builder.WriteString("#EXTINF:-1 " + strings.Join(attrs, " ") + "," + sanitizeM3UTitle(name) + "\n")
 		// Legacy compatibility: some apps also read group from EXTGRP line.
 		builder.WriteString("#EXTGRP:" + sanitizeM3UTitle(groupTitle) + "\n")
 		builder.WriteString(url + "\n")
 	}
 	return builder.String(), nil
+}
+
+func deriveSeriesM3UMeta(name string) (string, string, string) {
+	seriesTitle := strings.TrimSpace(name)
+	season := ""
+	episode := ""
+	re := regexp.MustCompile(`(?i)\bS(\d{1,2})E(\d{1,3})\b`)
+	match := re.FindStringSubmatch(seriesTitle)
+	if len(match) == 3 {
+		if n, err := strconv.Atoi(match[1]); err == nil && n >= 0 {
+			season = strconv.Itoa(n)
+		}
+		if n, err := strconv.Atoi(match[2]); err == nil && n >= 0 {
+			episode = strconv.Itoa(n)
+		}
+		seriesTitle = strings.TrimSpace(strings.Replace(seriesTitle, match[0], "", 1))
+	}
+	if seriesTitle == "" {
+		seriesTitle = strings.TrimSpace(name)
+	}
+	return seriesTitle, season, episode
 }
 
 func sanitizeM3UAttr(v string) string {
