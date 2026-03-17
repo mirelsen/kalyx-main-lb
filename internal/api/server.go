@@ -1225,7 +1225,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 	})
 
 	filename := fmt.Sprintf("tv_channels_%s_plus.m3u", sanitizeDownloadFilenamePart(line.Username))
-	w.Header().Set("Content-Type", "application/x-mpegURL")
+	w.Header().Set("Content-Type", "application/x-mpegURL; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(playlist))
@@ -1265,7 +1265,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 	})
 
 	filename := fmt.Sprintf("tv_channels_%s_plus.m3u", sanitizeDownloadFilenamePart(key))
-	w.Header().Set("Content-Type", "application/x-mpegURL")
+	w.Header().Set("Content-Type", "application/x-mpegURL; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(playlist))
@@ -1475,7 +1475,13 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, e
 		builder.WriteString("#EXTINF:-1 " + strings.Join(attrs, " ") + "," + sanitizeM3UTitle(name) + "\n")
 		builder.WriteString(url + "\n")
 	}
-	return builder.String(), nil
+	return normalizeM3ULineEndingsCRLF(builder.String()), nil
+}
+
+func normalizeM3ULineEndingsCRLF(content string) string {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	return strings.ReplaceAll(normalized, "\n", "\r\n")
 }
 
 func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
@@ -8642,7 +8648,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "application/x-mpegURL")
+		w.Header().Set("Content-Type", "application/x-mpegURL; charset=utf-8")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.m3u\"", line.Username))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(playlist))
