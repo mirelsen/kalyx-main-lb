@@ -1437,6 +1437,9 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line) (
 		if groupTitle == "" {
 			groupTitle = "Ungrouped"
 		}
+		if strings.EqualFold(strings.TrimSpace(stream.Type), "radio") {
+			groupTitle = "Radio"
+		}
 		builder.WriteString(fmt.Sprintf(
 			"#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n",
 			sanitizeM3UAttr(epgID),
