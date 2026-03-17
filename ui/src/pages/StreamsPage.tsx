@@ -21,6 +21,7 @@ type StreamListItem = {
   source_count: number;
   running: boolean;
   runtime_status?: string;
+  on_demand?: boolean;
   runtime_viewer_count: number;
   runtime_last_seen_at?: string;
   runtime_last_error?: string;
@@ -154,6 +155,13 @@ export default function StreamsPage() {
     const offline = streams.length - online;
     return { total: streams.length, online, offline };
   }, [streams]);
+  const renderRuntimeBadge = (row: StreamListItem) => {
+    if (Boolean(row.on_demand)) {
+      return <span style={{ color: "#f59e0b", fontWeight: 700 }}>ON DEMAND</span>;
+    }
+    const running = String(row.runtime_status || "").toLowerCase() === "running";
+    return <span style={{ color: running ? "#22c55e" : "#ef4444", fontWeight: 700 }}>{running ? "ONLINE" : "OFFLINE"}</span>;
+  };
 
   const filteredBouquets = useMemo(() => {
     if (streamType === "radio") {
@@ -903,11 +911,7 @@ export default function StreamsPage() {
                     <td>{row.bouquet_name}</td>
                     <td>{row.status}</td>
                     <td>{row.source_count}</td>
-                    <td>
-                      <span style={{ color: String(row.runtime_status || "").toLowerCase() === "running" ? "#22c55e" : "#ef4444", fontWeight: 700 }}>
-                        {String(row.runtime_status || "").toLowerCase() === "running" ? "ONLINE" : "OFFLINE"}
-                      </span>
-                    </td>
+                    <td>{renderRuntimeBadge(row)}</td>
                     <td>
                       {row.runtime_viewer_count > 0 ? (
                         <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(row)} disabled={loading}>

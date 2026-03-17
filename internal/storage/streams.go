@@ -104,6 +104,7 @@ type StreamListItem struct {
 	Stream
 	DeliveryMode    string     `json:"delivery_mode"`
 	FFmpegProfileID string     `json:"ffmpeg_profile_id,omitempty"`
+	OnDemand        bool       `json:"on_demand"`
 	SourceCount     int        `json:"source_count"`
 	Running         bool       `json:"running"`
 	RuntimeStatus   string     `json:"runtime_status,omitempty"`
@@ -117,6 +118,7 @@ func (r *Repository) ListStreams(ctx context.Context, includeDisabled bool) ([]S
 SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at,
        COALESCE(st.delivery_mode, 'direct') AS delivery_mode,
        COALESCE(st.ffmpeg_profile_id, '') AS ffmpeg_profile_id,
+       COALESCE(st.on_demand, FALSE) AS on_demand,
        (SELECT COUNT(*)::int FROM stream_sources ss WHERE ss.stream_id = s.id) AS source_count,
        COALESCE(rt.running, FALSE),
        COALESCE(rt.runtime_status, 'offline') AS runtime_status,
@@ -176,6 +178,7 @@ LEFT JOIN LATERAL (
 			&item.UpdatedAt,
 			&item.DeliveryMode,
 			&item.FFmpegProfileID,
+			&item.OnDemand,
 			&item.SourceCount,
 			&item.Running,
 			&item.RuntimeStatus,
