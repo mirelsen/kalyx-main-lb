@@ -1216,7 +1216,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 	if compatMode != "" {
 		opts.URLMode = compatMode
 		opts.PublicBaseURL = buildRequestBaseURL(r)
-		if compatMode == playlistURLModeXtreamTS || compatMode == playlistURLModeXtreamM3U8 {
+		if compatMode == playlistURLModeXtreamTS {
 			opts.XtreamUsername = line.Username
 			opts.XtreamPassword = password
 		}
@@ -1237,11 +1237,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 	})
 
 	filename := fmt.Sprintf("tv_channels_%s_plus.m3u", sanitizeDownloadFilenamePart(line.Username))
-	contentType := "application/octet-stream"
-	if isHotPlayerExoRequest(r) {
-		contentType = "application/x-mpegURL; charset=utf-8"
-	}
-	writeInlineM3UResponse(w, r, playlist, filename, contentType)
+	writeInlineM3UResponse(w, r, playlist, filename, "application/octet-stream")
 }
 
 func (s *Server) handleXMLTV(w http.ResponseWriter, r *http.Request) {
@@ -1269,7 +1265,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 	if compatMode != "" {
 		opts.URLMode = compatMode
 		opts.PublicBaseURL = buildRequestBaseURL(r)
-		if compatMode == playlistURLModeXtreamTS || compatMode == playlistURLModeXtreamM3U8 {
+		if compatMode == playlistURLModeXtreamTS {
 			pass, passErr := s.repo.GetLinePassword(r.Context(), line.ID, s.cfg.EncKey)
 			if passErr != nil {
 				http.Error(w, "playlist compatibility mode unavailable", http.StatusInternalServerError)
@@ -1295,30 +1291,13 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 	})
 
 	filename := fmt.Sprintf("tv_channels_%s_plus.m3u", sanitizeDownloadFilenamePart(key))
-	contentType := "application/octet-stream"
-	if isHotPlayerExoRequest(r) {
-		contentType = "application/x-mpegURL; charset=utf-8"
-	}
-	writeInlineM3UResponse(w, r, playlist, filename, contentType)
+	writeInlineM3UResponse(w, r, playlist, filename, "application/octet-stream")
 }
 
 func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	// Xtream-compatible path has priority: /live/{username}/{password}/{stream_id}.{ext}
 	xtreamUser, xtreamPass, xtreamStreamID := extractXtreamCredentialsAndStreamIDFromLivePath(r.URL.Path)
 	if xtreamUser != "" && xtreamPass != "" && xtreamStreamID != "" {
-		// Some clients request only .ts-style Xtream URLs and can fail on direct
-		// cross-domain redirect handling. First hop to same-host .m3u8 helps force
-		// HLS path selection before LB redirect logic runs.
-		pathLower := strings.ToLower(strings.TrimSpace(r.URL.Path))
-		if strings.HasSuffix(pathLower, ".ts") && shouldUseLocalM3U8FirstHop(r) {
-			localM3U8 := strings.TrimSuffix(strings.TrimSpace(r.URL.Path), ".ts") + ".m3u8"
-			if rawQuery := strings.TrimSpace(r.URL.RawQuery); rawQuery != "" {
-				localM3U8 += "?" + rawQuery
-			}
-			w.Header().Set("Cache-Control", "no-store")
-			http.Redirect(w, r, localM3U8, http.StatusFound)
-			return
-		}
 		ip := clientIP(r)
 		line, geo, _, err := s.getOrValidateXtreamLine(r.Context(), xtreamUser, xtreamPass, ip, "", r.UserAgent(), "playback:xtream-live-path")
 		if err != nil {
@@ -1334,11 +1313,6 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
-		}
-		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(r.URL.Path)), ".m3u8") && shouldInlineXtreamManifest(r) {
-			if err := writeHotPlayerInlineManifest(r.Context(), w, r, playURL); err == nil {
-				return
-			}
 		}
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 			"line_id":      line.ID,
@@ -1414,89 +1388,6 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, redirectURL, http.StatusFound)
 }
 
-func writeHotPlayerInlineManifest(ctx context.Context, w http.ResponseWriter, r *http.Request, manifestURL string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
-	if err != nil {
-		return err
-	}
-	if ua := strings.TrimSpace(r.UserAgent()); ua != "" {
-		req.Header.Set("User-Agent", ua)
-	}
-	client := &http.Client{Timeout: 12 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("upstream manifest status %d", resp.StatusCode)
-	}
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	baseURL := manifestURL
-	if idx := strings.LastIndex(baseURL, "/"); idx > 0 {
-		baseURL = baseURL[:idx+1]
-	}
-	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	lines := strings.Split(normalized, "\n")
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "/") {
-			if u, parseErr := neturl.Parse(manifestURL); parseErr == nil && u != nil {
-				lines[i] = u.Scheme + "://" + u.Host + trimmed
-			}
-			continue
-		}
-		lines[i] = baseURL + trimmed
-	}
-	rewritten := strings.Join(lines, "\n")
-	rewritten = normalizeM3ULineEndingsCRLF(rewritten)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, rewritten)
-	return nil
-}
-
-func shouldInlineXtreamManifest(r *http.Request) bool {
-	ua := strings.ToLower(strings.TrimSpace(r.UserAgent()))
-	// LUCTV/XCIPTV derivative is already stable with direct redirects and tends
-	// to start faster without MAIN-side manifest proxying.
-	if strings.Contains(ua, "luctv") {
-		return false
-	}
-	q := r.URL.Query()
-	for _, key := range []string{"client", "compat", "player"} {
-		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
-		if strings.Contains(v, "hotplayer") {
-			return true
-		}
-	}
-	if strings.Contains(ua, "hotplayer") {
-		return true
-	}
-	// HotPlayer often uses generic Dalvik UA on channel requests.
-	return strings.HasPrefix(ua, "dalvik/")
-}
-
-func shouldUseLocalM3U8FirstHop(r *http.Request) bool {
-	ua := strings.ToLower(strings.TrimSpace(r.UserAgent()))
-	// LUCTV starts faster when we skip the local ts->m3u8 detour.
-	if strings.Contains(ua, "luctv") {
-		return false
-	}
-	return true
-}
-
 func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
 	s.handleXtreamMediaRedirectByPath(w, r, "movie", "playback:xtream-movie-path")
 }
@@ -1542,10 +1433,7 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 }
 
 const (
-	playlistURLModeDefault      = "default"
-	playlistURLModeXtreamTS     = "xtream_ts"
-	playlistURLModeXtreamM3U8   = "xtream_m3u8"
-	playlistURLModeDirectLBM3U8 = "direct_lb_m3u8"
+	playlistURLModeXtreamTS = "xtream_ts"
 )
 
 type playlistRenderOptions struct {
@@ -1557,32 +1445,8 @@ type playlistRenderOptions struct {
 }
 
 func playlistCompatModeFromRequest(r *http.Request) string {
-	pathLower := strings.ToLower(strings.TrimSpace(r.URL.Path))
-	if strings.HasSuffix(pathLower, "/hotplayer.m3u") {
-		return playlistURLModeXtreamTS
-	}
-	q := r.URL.Query()
-	for _, key := range []string{"client", "compat", "player"} {
-		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
-		if strings.Contains(v, "hotplayer_exo") || strings.Contains(v, "hotplayer-exo") || strings.Contains(v, "hotplayer2") {
-			return playlistURLModeXtreamM3U8
-		}
-		if strings.Contains(v, "hotplayer") {
-			return playlistURLModeXtreamM3U8
-		}
-	}
+	_ = r
 	return ""
-}
-
-func isHotPlayerExoRequest(r *http.Request) bool {
-	q := r.URL.Query()
-	for _, key := range []string{"client", "compat", "player"} {
-		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
-		if strings.Contains(v, "hotplayer_exo") || strings.Contains(v, "hotplayer-exo") || strings.Contains(v, "hotplayer2") {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, opts playlistRenderOptions) (string, error) {
@@ -1682,10 +1546,6 @@ func writeInlineM3UResponse(w http.ResponseWriter, r *http.Request, playlist str
 }
 
 func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line, stream storage.PlayableStream, targets []storage.DeliveryTarget, opts playlistRenderOptions) (string, error) {
-	if opts.URLMode == playlistURLModeDirectLBM3U8 {
-		streamID := strconv.FormatInt(stream.ID, 10)
-		return s.buildPlaybackURLDirect(ctx, line, streamID, targets)
-	}
 	if opts.URLMode == playlistURLModeXtreamTS &&
 		strings.TrimSpace(opts.PublicBaseURL) != "" &&
 		strings.TrimSpace(opts.XtreamUsername) != "" &&
@@ -1702,24 +1562,6 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
 		default:
 			return fmt.Sprintf("%s/live/%s/%s/%s.ts", base, username, password, streamID), nil
-		}
-	}
-	if opts.URLMode == playlistURLModeXtreamM3U8 &&
-		strings.TrimSpace(opts.PublicBaseURL) != "" &&
-		strings.TrimSpace(opts.XtreamUsername) != "" &&
-		strings.TrimSpace(opts.XtreamPassword) != "" {
-		base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
-		username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
-		password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
-		streamID := strconv.FormatInt(stream.ID, 10)
-		streamType := normalizeContentType(stream.Type)
-		switch streamType {
-		case "vod", "movie":
-			return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, streamID), nil
-		case "series":
-			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
-		default:
-			return fmt.Sprintf("%s/live/%s/%s/%s.m3u8?client=hotplayer_exo", base, username, password, streamID), nil
 		}
 	}
 	streamID := strconv.FormatInt(stream.ID, 10)
@@ -10529,10 +10371,6 @@ func extractOpaquePlaylistKeyFromPath(path string) (string, bool) {
 	}
 	if strings.HasSuffix(rest, "/playlist.m3u") {
 		rest = strings.TrimSuffix(rest, "/playlist.m3u")
-		rest = strings.Trim(rest, "/")
-	}
-	if strings.HasSuffix(rest, "/hotplayer.m3u") {
-		rest = strings.TrimSuffix(rest, "/hotplayer.m3u")
 		rest = strings.Trim(rest, "/")
 	}
 	if rest == "" || strings.Contains(rest, "/") {
