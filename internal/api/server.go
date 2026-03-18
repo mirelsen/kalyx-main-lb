@@ -1335,7 +1335,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(r.URL.Path)), ".m3u8") {
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(r.URL.Path)), ".m3u8") && shouldInlineXtreamManifest(r) {
 			if err := writeHotPlayerInlineManifest(r.Context(), w, r, playURL); err == nil {
 				return
 			}
@@ -1465,6 +1465,27 @@ func writeHotPlayerInlineManifest(ctx context.Context, w http.ResponseWriter, r 
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, rewritten)
 	return nil
+}
+
+func shouldInlineXtreamManifest(r *http.Request) bool {
+	ua := strings.ToLower(strings.TrimSpace(r.UserAgent()))
+	// LUCTV/XCIPTV derivative is already stable with direct redirects and tends
+	// to start faster without MAIN-side manifest proxying.
+	if strings.Contains(ua, "luctv") {
+		return false
+	}
+	q := r.URL.Query()
+	for _, key := range []string{"client", "compat", "player"} {
+		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
+		if strings.Contains(v, "hotplayer") {
+			return true
+		}
+	}
+	if strings.Contains(ua, "hotplayer") {
+		return true
+	}
+	// HotPlayer often uses generic Dalvik UA on channel requests.
+	return strings.HasPrefix(ua, "dalvik/")
 }
 
 func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
