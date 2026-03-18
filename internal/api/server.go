@@ -1306,6 +1306,19 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	// Xtream-compatible path has priority: /live/{username}/{password}/{stream_id}.{ext}
 	xtreamUser, xtreamPass, xtreamStreamID := extractXtreamCredentialsAndStreamIDFromLivePath(r.URL.Path)
 	if xtreamUser != "" && xtreamPass != "" && xtreamStreamID != "" {
+		// Some clients request only .ts-style Xtream URLs and can fail on direct
+		// cross-domain redirect handling. First hop to same-host .m3u8 helps force
+		// HLS path selection before LB redirect logic runs.
+		pathLower := strings.ToLower(strings.TrimSpace(r.URL.Path))
+		if strings.HasSuffix(pathLower, ".ts") {
+			localM3U8 := strings.TrimSuffix(strings.TrimSpace(r.URL.Path), ".ts") + ".m3u8"
+			if rawQuery := strings.TrimSpace(r.URL.RawQuery); rawQuery != "" {
+				localM3U8 += "?" + rawQuery
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, localM3U8, http.StatusFound)
+			return
+		}
 		ip := clientIP(r)
 		line, geo, _, err := s.getOrValidateXtreamLine(r.Context(), xtreamUser, xtreamPass, ip, "", r.UserAgent(), "playback:xtream-live-path")
 		if err != nil {
