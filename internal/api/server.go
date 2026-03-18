@@ -1475,7 +1475,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 	builder := strings.Builder{}
 	if strings.TrimSpace(opts.EPGURL) != "" {
 		safeEPGURL := sanitizeM3UAttr(opts.EPGURL)
-		builder.WriteString(fmt.Sprintf("#EXTM3U tvg-url=\"%s\"\n", safeEPGURL))
+		builder.WriteString(fmt.Sprintf("#EXTM3U tvg-url=\"%s\" url-tvg=\"%s\" x-tvg-url=\"%s\"\n", safeEPGURL, safeEPGURL, safeEPGURL))
 	} else {
 		builder.WriteString("#EXTM3U\n")
 	}
