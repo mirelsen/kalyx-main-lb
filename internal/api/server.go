@@ -1224,19 +1224,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		"last_stream": line.LastChannel,
 	})
 
-	if r.Method == http.MethodHead {
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Length", "0")
-		if r.ProtoMajor == 1 {
-			w.Header().Set("Connection", "keep-alive")
-		}
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(playlist))
+	writeInlineM3UResponse(w, r, playlist)
 }
 
 func (s *Server) handleXMLTV(w http.ResponseWriter, r *http.Request) {
@@ -1244,8 +1232,8 @@ func (s *Server) handleXMLTV(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
-	key := strings.TrimPrefix(r.URL.Path, "/p/")
-	if key == "" {
+	key, ok := extractOpaquePlaylistKeyFromPath(r.URL.Path)
+	if !ok {
 		http.Error(w, "missing playlist key", http.StatusBadRequest)
 		return
 	}
@@ -1272,19 +1260,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		"last_stream": line.LastChannel,
 	})
 
-	if r.Method == http.MethodHead {
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Length", "0")
-		if r.ProtoMajor == 1 {
-			w.Header().Set("Connection", "keep-alive")
-		}
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(playlist))
+	writeInlineM3UResponse(w, r, playlist)
 }
 
 func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
@@ -1500,13 +1476,28 @@ func normalizeM3ULineEndingsCRLF(content string) string {
 	return strings.ReplaceAll(normalized, "\n", "\r\n")
 }
 
+func writeInlineM3UResponse(w http.ResponseWriter, r *http.Request, playlist string) {
+	w.Header().Set("Content-Type", "application/x-mpegURL; charset=utf-8")
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Length", "0")
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "keep-alive")
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(playlist))
+}
+
 func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
 	url, err := s.buildPlaybackURL(ctx, line, streamID, targets)
 	if err != nil {
 		return "", err
 	}
 	// Playlist apps that read Kalyx links prefer token path without /live/.
-	return strings.Replace(url, "/live/", "/", 1), nil
+	url = strings.Replace(url, "/live/", "/", 1)
+	return strings.TrimSuffix(url, ".m3u8"), nil
 }
 
 func (s *Server) handleRootPlaybackRedirect(w http.ResponseWriter, r *http.Request) {
@@ -10292,6 +10283,26 @@ func extractJWTAndStreamIDFromLivePath(path string) (string, string) {
 		return token, streamID
 	}
 	return "", ""
+}
+
+func extractOpaquePlaylistKeyFromPath(path string) (string, bool) {
+	trimmed := strings.TrimSpace(path)
+	if !strings.HasPrefix(trimmed, "/p/") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(trimmed, "/p/")
+	rest = strings.Trim(rest, "/")
+	if rest == "" {
+		return "", false
+	}
+	if strings.HasSuffix(rest, "/playlist.m3u") {
+		rest = strings.TrimSuffix(rest, "/playlist.m3u")
+		rest = strings.Trim(rest, "/")
+	}
+	if rest == "" || strings.Contains(rest, "/") {
+		return "", false
+	}
+	return rest, true
 }
 
 func extractXtreamCredentialsAndStreamIDFromLivePath(path string) (string, string, string) {
