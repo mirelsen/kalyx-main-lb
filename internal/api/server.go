@@ -1238,7 +1238,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 
 	filename := fmt.Sprintf("tv_channels_%s_plus.m3u", sanitizeDownloadFilenamePart(line.Username))
 	contentType := "application/octet-stream"
-	if playlistCompatModeFromRequest(r) == playlistURLModeDirectLBM3U8 {
+	if isHotPlayerExoRequest(r) {
 		contentType = "application/x-mpegURL; charset=utf-8"
 	}
 	writeInlineM3UResponse(w, r, playlist, filename, contentType)
@@ -1296,7 +1296,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 
 	filename := fmt.Sprintf("tv_channels_%s_plus.m3u", sanitizeDownloadFilenamePart(key))
 	contentType := "application/octet-stream"
-	if playlistCompatModeFromRequest(r) == playlistURLModeDirectLBM3U8 {
+	if isHotPlayerExoRequest(r) {
 		contentType = "application/x-mpegURL; charset=utf-8"
 	}
 	writeInlineM3UResponse(w, r, playlist, filename, contentType)
@@ -1463,13 +1463,24 @@ func playlistCompatModeFromRequest(r *http.Request) string {
 	for _, key := range []string{"client", "compat", "player"} {
 		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
 		if strings.Contains(v, "hotplayer_exo") || strings.Contains(v, "hotplayer-exo") || strings.Contains(v, "hotplayer2") {
-			return playlistURLModeDirectLBM3U8
+			return playlistURLModeDefault
 		}
 		if strings.Contains(v, "hotplayer") {
 			return playlistURLModeXtreamTS
 		}
 	}
 	return ""
+}
+
+func isHotPlayerExoRequest(r *http.Request) bool {
+	q := r.URL.Query()
+	for _, key := range []string{"client", "compat", "player"} {
+		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
+		if strings.Contains(v, "hotplayer_exo") || strings.Contains(v, "hotplayer-exo") || strings.Contains(v, "hotplayer2") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, opts playlistRenderOptions) (string, error) {
