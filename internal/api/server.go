@@ -1335,7 +1335,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		if shouldServeHotPlayerManifestInline(r) && strings.HasSuffix(strings.ToLower(strings.TrimSpace(r.URL.Path)), ".m3u8") {
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(r.URL.Path)), ".m3u8") {
 			if err := writeHotPlayerInlineManifest(r.Context(), w, r, playURL); err == nil {
 				return
 			}
@@ -1412,17 +1412,6 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, redirectURL, http.StatusFound)
-}
-
-func shouldServeHotPlayerManifestInline(r *http.Request) bool {
-	q := r.URL.Query()
-	for _, key := range []string{"client", "compat", "player"} {
-		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
-		if strings.Contains(v, "hotplayer_exo") || strings.Contains(v, "hotplayer-exo") || strings.Contains(v, "hotplayer2") {
-			return true
-		}
-	}
-	return false
 }
 
 func writeHotPlayerInlineManifest(ctx context.Context, w http.ResponseWriter, r *http.Request, manifestURL string) error {
