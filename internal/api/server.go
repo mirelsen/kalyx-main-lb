@@ -1216,7 +1216,7 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 	if compatMode != "" {
 		opts.URLMode = compatMode
 		opts.PublicBaseURL = buildRequestBaseURL(r)
-		if compatMode == playlistURLModeXtreamTS {
+		if compatMode == playlistURLModeXtreamTS || compatMode == playlistURLModeXtreamM3U8 {
 			opts.XtreamUsername = line.Username
 			opts.XtreamPassword = password
 		}
@@ -1269,7 +1269,7 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 	if compatMode != "" {
 		opts.URLMode = compatMode
 		opts.PublicBaseURL = buildRequestBaseURL(r)
-		if compatMode == playlistURLModeXtreamTS {
+		if compatMode == playlistURLModeXtreamTS || compatMode == playlistURLModeXtreamM3U8 {
 			pass, passErr := s.repo.GetLinePassword(r.Context(), line.ID, s.cfg.EncKey)
 			if passErr != nil {
 				http.Error(w, "playlist compatibility mode unavailable", http.StatusInternalServerError)
@@ -1467,7 +1467,7 @@ func playlistCompatModeFromRequest(r *http.Request) string {
 			return playlistURLModeXtreamM3U8
 		}
 		if strings.Contains(v, "hotplayer") {
-			return playlistURLModeXtreamTS
+			return playlistURLModeXtreamM3U8
 		}
 	}
 	return ""
