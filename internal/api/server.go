@@ -1335,6 +1335,11 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		if shouldServeHotPlayerManifestInline(r) && strings.HasSuffix(strings.ToLower(strings.TrimSpace(r.URL.Path)), ".m3u8") {
+			if err := writeHotPlayerInlineManifest(r.Context(), w, r, playURL); err == nil {
+				return
+			}
+		}
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 			"line_id":      line.ID,
 			"stream_id":    xtreamStreamID,
@@ -1407,6 +1412,70 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, redirectURL, http.StatusFound)
+}
+
+func shouldServeHotPlayerManifestInline(r *http.Request) bool {
+	q := r.URL.Query()
+	for _, key := range []string{"client", "compat", "player"} {
+		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
+		if strings.Contains(v, "hotplayer_exo") || strings.Contains(v, "hotplayer-exo") || strings.Contains(v, "hotplayer2") {
+			return true
+		}
+	}
+	return false
+}
+
+func writeHotPlayerInlineManifest(ctx context.Context, w http.ResponseWriter, r *http.Request, manifestURL string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return err
+	}
+	if ua := strings.TrimSpace(r.UserAgent()); ua != "" {
+		req.Header.Set("User-Agent", ua)
+	}
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("upstream manifest status %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	baseURL := manifestURL
+	if idx := strings.LastIndex(baseURL, "/"); idx > 0 {
+		baseURL = baseURL[:idx+1]
+	}
+	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	lines := strings.Split(normalized, "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "/") {
+			if u, parseErr := neturl.Parse(manifestURL); parseErr == nil && u != nil {
+				lines[i] = u.Scheme + "://" + u.Host + trimmed
+			}
+			continue
+		}
+		lines[i] = baseURL + trimmed
+	}
+	rewritten := strings.Join(lines, "\n")
+	rewritten = normalizeM3ULineEndingsCRLF(rewritten)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, rewritten)
+	return nil
 }
 
 func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
@@ -1631,7 +1700,7 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 		case "series":
 			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
 		default:
-			return fmt.Sprintf("%s/live/%s/%s/%s.m3u8", base, username, password, streamID), nil
+			return fmt.Sprintf("%s/live/%s/%s/%s.m3u8?client=hotplayer_exo", base, username, password, streamID), nil
 		}
 	}
 	streamID := strconv.FormatInt(stream.ID, 10)
