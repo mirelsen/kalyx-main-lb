@@ -1569,7 +1569,37 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 	if err != nil {
 		return "", err
 	}
+	// Kalyx-layer playlist compatibility: expose token-first live URLs
+	// (<host>/<jwt>/<stream>.m3u8) instead of /live/<jwt>/<stream>.m3u8.
+	// Playback routing still resolves through handleRootPlaybackRedirect.
+	streamType := normalizeContentType(stream.Type)
+	if streamType != "vod" && streamType != "movie" && streamType != "series" {
+		url = playlistTokenRootURL(url)
+	}
 	return url, nil
+}
+
+func playlistTokenRootURL(raw string) string {
+	u, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil {
+		return raw
+	}
+	path := strings.TrimSpace(u.Path)
+	if !strings.HasPrefix(path, "/live/") {
+		return raw
+	}
+	rest := strings.TrimPrefix(path, "/live/")
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 {
+		return raw
+	}
+	token := strings.TrimSpace(parts[0])
+	streamPart := strings.TrimSpace(parts[1])
+	if token == "" || streamPart == "" {
+		return raw
+	}
+	u.Path = "/" + token + "/" + streamPart
+	return u.String()
 }
 
 func (s *Server) handleRootPlaybackRedirect(w http.ResponseWriter, r *http.Request) {
