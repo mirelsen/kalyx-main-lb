@@ -1224,7 +1224,8 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		"last_stream": line.LastChannel,
 	})
 
-	writeInlineM3UResponse(w, r, playlist)
+	filename := fmt.Sprintf("tv_channels_%s_plus.m3u", sanitizeDownloadFilenamePart(line.Username))
+	writeInlineM3UResponse(w, r, playlist, filename)
 }
 
 func (s *Server) handleXMLTV(w http.ResponseWriter, r *http.Request) {
@@ -1260,7 +1261,8 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		"last_stream": line.LastChannel,
 	})
 
-	writeInlineM3UResponse(w, r, playlist)
+	filename := fmt.Sprintf("tv_channels_%s_plus.m3u", sanitizeDownloadFilenamePart(key))
+	writeInlineM3UResponse(w, r, playlist, filename)
 }
 
 func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
@@ -1476,8 +1478,11 @@ func normalizeM3ULineEndingsCRLF(content string) string {
 	return strings.ReplaceAll(normalized, "\n", "\r\n")
 }
 
-func writeInlineM3UResponse(w http.ResponseWriter, r *http.Request, playlist string) {
+func writeInlineM3UResponse(w http.ResponseWriter, r *http.Request, playlist string, filename string) {
 	w.Header().Set("Content-Type", "application/x-mpegURL; charset=utf-8")
+	if strings.TrimSpace(filename) != "" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"", filename))
+	}
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Length", "0")
 		if r.ProtoMajor == 1 {
