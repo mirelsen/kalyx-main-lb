@@ -1310,7 +1310,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		// cross-domain redirect handling. First hop to same-host .m3u8 helps force
 		// HLS path selection before LB redirect logic runs.
 		pathLower := strings.ToLower(strings.TrimSpace(r.URL.Path))
-		if strings.HasSuffix(pathLower, ".ts") {
+		if strings.HasSuffix(pathLower, ".ts") && shouldUseLocalM3U8FirstHop(r) {
 			localM3U8 := strings.TrimSuffix(strings.TrimSpace(r.URL.Path), ".ts") + ".m3u8"
 			if rawQuery := strings.TrimSpace(r.URL.RawQuery); rawQuery != "" {
 				localM3U8 += "?" + rawQuery
@@ -1486,6 +1486,15 @@ func shouldInlineXtreamManifest(r *http.Request) bool {
 	}
 	// HotPlayer often uses generic Dalvik UA on channel requests.
 	return strings.HasPrefix(ua, "dalvik/")
+}
+
+func shouldUseLocalM3U8FirstHop(r *http.Request) bool {
+	ua := strings.ToLower(strings.TrimSpace(r.UserAgent()))
+	// LUCTV starts faster when we skip the local ts->m3u8 detour.
+	if strings.Contains(ua, "luctv") {
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
