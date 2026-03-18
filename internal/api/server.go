@@ -1570,9 +1570,7 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 	if err != nil {
 		return "", err
 	}
-	// Keep /live/ prefix so common reverse-proxy configs route playback to API,
-	// while still hiding the .m3u8 suffix for client compatibility.
-	return strings.TrimSuffix(url, ".m3u8"), nil
+	return url, nil
 }
 
 func (s *Server) handleRootPlaybackRedirect(w http.ResponseWriter, r *http.Request) {
