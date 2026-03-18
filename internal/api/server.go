@@ -1212,11 +1212,14 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 	opts := playlistRenderOptions{
 		EPGURL: buildXMLTVURLWithUserFromRequest(r, line.Username, password),
 	}
-	if isHotPlayerCompatRequest(r) {
-		opts.URLMode = playlistURLModeXtreamTS
+	compatMode := playlistCompatModeFromRequest(r)
+	if compatMode != "" {
+		opts.URLMode = compatMode
 		opts.PublicBaseURL = buildRequestBaseURL(r)
-		opts.XtreamUsername = line.Username
-		opts.XtreamPassword = password
+		if compatMode == playlistURLModeXtreamTS {
+			opts.XtreamUsername = line.Username
+			opts.XtreamPassword = password
+		}
 	}
 	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, opts)
 	if err != nil {
@@ -1258,16 +1261,19 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 	opts := playlistRenderOptions{
 		EPGURL: buildXMLTVURLWithKeyFromRequest(r, key),
 	}
-	if isHotPlayerCompatRequest(r) {
-		pass, passErr := s.repo.GetLinePassword(r.Context(), line.ID, s.cfg.EncKey)
-		if passErr != nil {
-			http.Error(w, "playlist compatibility mode unavailable", http.StatusInternalServerError)
-			return
-		}
-		opts.URLMode = playlistURLModeXtreamTS
+	compatMode := playlistCompatModeFromRequest(r)
+	if compatMode != "" {
+		opts.URLMode = compatMode
 		opts.PublicBaseURL = buildRequestBaseURL(r)
-		opts.XtreamUsername = line.Username
-		opts.XtreamPassword = strings.TrimSpace(pass)
+		if compatMode == playlistURLModeXtreamTS {
+			pass, passErr := s.repo.GetLinePassword(r.Context(), line.ID, s.cfg.EncKey)
+			if passErr != nil {
+				http.Error(w, "playlist compatibility mode unavailable", http.StatusInternalServerError)
+				return
+			}
+			opts.XtreamUsername = line.Username
+			opts.XtreamPassword = strings.TrimSpace(pass)
+		}
 	}
 	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, opts)
 	if err != nil {
@@ -1427,8 +1433,9 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 }
 
 const (
-	playlistURLModeDefault  = "default"
-	playlistURLModeXtreamTS = "xtream_ts"
+	playlistURLModeDefault      = "default"
+	playlistURLModeXtreamTS     = "xtream_ts"
+	playlistURLModeDirectLBM3U8 = "direct_lb_m3u8"
 )
 
 type playlistRenderOptions struct {
@@ -1439,19 +1446,22 @@ type playlistRenderOptions struct {
 	XtreamPassword string
 }
 
-func isHotPlayerCompatRequest(r *http.Request) bool {
+func playlistCompatModeFromRequest(r *http.Request) string {
 	pathLower := strings.ToLower(strings.TrimSpace(r.URL.Path))
 	if strings.HasSuffix(pathLower, "/hotplayer.m3u") {
-		return true
+		return playlistURLModeXtreamTS
 	}
 	q := r.URL.Query()
 	for _, key := range []string{"client", "compat", "player"} {
 		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
+		if strings.Contains(v, "hotplayer_exo") || strings.Contains(v, "hotplayer-exo") || strings.Contains(v, "hotplayer2") {
+			return playlistURLModeDirectLBM3U8
+		}
 		if strings.Contains(v, "hotplayer") {
-			return true
+			return playlistURLModeXtreamTS
 		}
 	}
-	return false
+	return ""
 }
 
 func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, opts playlistRenderOptions) (string, error) {
@@ -1547,6 +1557,10 @@ func writeInlineM3UResponse(w http.ResponseWriter, r *http.Request, playlist str
 }
 
 func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line, stream storage.PlayableStream, targets []storage.DeliveryTarget, opts playlistRenderOptions) (string, error) {
+	if opts.URLMode == playlistURLModeDirectLBM3U8 {
+		streamID := strconv.FormatInt(stream.ID, 10)
+		return s.buildPlaybackURLDirect(ctx, line, streamID, targets)
+	}
 	if opts.URLMode == playlistURLModeXtreamTS &&
 		strings.TrimSpace(opts.PublicBaseURL) != "" &&
 		strings.TrimSpace(opts.XtreamUsername) != "" &&

@@ -692,7 +692,7 @@ export default function LinesPage() {
     try {
       const { username, password } = await getLineXtreamCredentials(lineId);
       const base = getPublicBaseURL();
-      const url = `${base}/get.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts&client=hotplayer`;
+      const url = `${base}/get.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts&client=hotplayer_exo`;
       await navigator.clipboard.writeText(url);
       await showInfoDialog("HotPlayer playlist URL copied.");
     } catch (err) {
