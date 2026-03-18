@@ -1443,13 +1443,14 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 const (
 	playlistURLModeDefault      = "default"
 	playlistURLModeXtreamTS     = "xtream_ts"
+	playlistURLModeXtreamM3U8   = "xtream_m3u8"
 	playlistURLModeDirectLBM3U8 = "direct_lb_m3u8"
 )
 
 type playlistRenderOptions struct {
-	EPGURL        string
-	URLMode       string
-	PublicBaseURL string
+	EPGURL         string
+	URLMode        string
+	PublicBaseURL  string
 	XtreamUsername string
 	XtreamPassword string
 }
@@ -1463,7 +1464,7 @@ func playlistCompatModeFromRequest(r *http.Request) string {
 	for _, key := range []string{"client", "compat", "player"} {
 		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
 		if strings.Contains(v, "hotplayer_exo") || strings.Contains(v, "hotplayer-exo") || strings.Contains(v, "hotplayer2") {
-			return playlistURLModeDefault
+			return playlistURLModeXtreamM3U8
 		}
 		if strings.Contains(v, "hotplayer") {
 			return playlistURLModeXtreamTS
@@ -1600,6 +1601,24 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
 		default:
 			return fmt.Sprintf("%s/live/%s/%s/%s.ts", base, username, password, streamID), nil
+		}
+	}
+	if opts.URLMode == playlistURLModeXtreamM3U8 &&
+		strings.TrimSpace(opts.PublicBaseURL) != "" &&
+		strings.TrimSpace(opts.XtreamUsername) != "" &&
+		strings.TrimSpace(opts.XtreamPassword) != "" {
+		base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
+		username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
+		password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
+		streamID := strconv.FormatInt(stream.ID, 10)
+		streamType := normalizeContentType(stream.Type)
+		switch streamType {
+		case "vod", "movie":
+			return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, streamID), nil
+		case "series":
+			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
+		default:
+			return fmt.Sprintf("%s/live/%s/%s/%s.m3u8", base, username, password, streamID), nil
 		}
 	}
 	streamID := strconv.FormatInt(stream.ID, 10)
@@ -10446,20 +10465,20 @@ func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (st
 }
 
 const (
-	xtreamAuthCacheMaxSize   = 20000
-	xtreamAuthCacheTTL       = 12 * time.Hour
-	deliveryCacheTTL         = 4 * time.Second
-	liveRedirectCacheTTL     = 3 * time.Second
-	liveRedirectCacheMaxSize = 10000
-	lineActivityOnlineWindow = 12 * time.Second
-	lbLineSessionsCacheTTL   = 8 * time.Second
-	lbLineSessionsStaleGrace = 90 * time.Second
-	lbLineRefreshTimeout     = 6 * time.Second
-	lineIPSessionsCacheTTL   = 20 * time.Second
-	lineIPSessionsStaleGrace = 2 * time.Minute
-	lineIPRefreshTimeout     = 2500 * time.Millisecond
+	xtreamAuthCacheMaxSize    = 20000
+	xtreamAuthCacheTTL        = 12 * time.Hour
+	deliveryCacheTTL          = 4 * time.Second
+	liveRedirectCacheTTL      = 3 * time.Second
+	liveRedirectCacheMaxSize  = 10000
+	lineActivityOnlineWindow  = 12 * time.Second
+	lbLineSessionsCacheTTL    = 8 * time.Second
+	lbLineSessionsStaleGrace  = 90 * time.Second
+	lbLineRefreshTimeout      = 6 * time.Second
+	lineIPSessionsCacheTTL    = 20 * time.Second
+	lineIPSessionsStaleGrace  = 2 * time.Minute
+	lineIPRefreshTimeout      = 2500 * time.Millisecond
 	lineIPSessionPerLineLimit = 12
-	streamViewersCacheTTL    = 8 * time.Second
+	streamViewersCacheTTL     = 8 * time.Second
 )
 
 func xtreamAuthCacheKey(username, password string) string {
