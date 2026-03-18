@@ -272,6 +272,34 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 		return out
 	}
 
+	var (
+		cachedTargets       []storage.DeliveryTarget
+		cachedTargetsLoaded bool
+		cachedTargetsErr    error
+		directSourceByID    = map[int64]string{}
+	)
+	resolveDirectSource := func(streamID int64) string {
+		if v, ok := directSourceByID[streamID]; ok {
+			return v
+		}
+		if !cachedTargetsLoaded {
+			cachedTargets, cachedTargetsErr = s.getActiveDeliveryTargetsCached(r.Context())
+			cachedTargetsLoaded = true
+		}
+		if cachedTargetsErr != nil || len(cachedTargets) == 0 {
+			directSourceByID[streamID] = ""
+			return ""
+		}
+		streamIDStr := strconv.FormatInt(streamID, 10)
+		playURL, playErr := s.buildPlaybackURL(r.Context(), line, streamIDStr, cachedTargets)
+		if playErr != nil {
+			directSourceByID[streamID] = ""
+			return ""
+		}
+		directSourceByID[streamID] = playURL
+		return playURL
+	}
+
 	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
 	nowUnix := strconv.FormatInt(time.Now().Unix(), 10)
 
@@ -329,7 +357,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 						CategoryID:        categoryID,
 						CustomSID:         "",
 						TVArchive:         tvArchive,
-						DirectSource:      "",
+						DirectSource:      resolveDirectSource(st.ID),
 						TVArchiveDuration: tvArchiveDuration,
 					})
 				}
@@ -371,7 +399,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					CategoryID:        categoryID,
 					CustomSID:         "",
 					TVArchive:         0,
-					DirectSource:      "",
+					DirectSource:      resolveDirectSource(st.ID),
 					TVArchiveDuration: 0,
 				})
 			}
