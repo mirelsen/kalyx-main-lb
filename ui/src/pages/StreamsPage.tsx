@@ -11,6 +11,8 @@ type DeliveryMode = "direct" | "hls" | "pts" | "ts";
 type SourceType = "http" | "https" | "udp" | "rtmp" | "rtp" | "ts";
 type NodeRole = "primary" | "backup";
 type StreamTab = "overview" | "sources" | "delivery" | "nodes" | "runtime";
+type StreamSortKey = "id" | "name" | "stream_type" | "bouquet_name" | "status" | "source_count" | "runtime_status" | "runtime_viewer_count";
+type SortDirection = "asc" | "desc";
 
 type StreamListItem = {
   id: number;
@@ -121,6 +123,9 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
   const [selectedStreamID, setSelectedStreamID] = useState<number | null>(null);
   const [activeTab, setActiveTab] = useState<StreamTab>("overview");
   const [searchTerm, setSearchTerm] = useState("");
+  const [listBouquetFilter, setListBouquetFilter] = useState<number | "all">("all");
+  const [sortKey, setSortKey] = useState<StreamSortKey>("id");
+  const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
 
   const [name, setName] = useState("");
   const [streamType, setStreamType] = useState<StreamType>(lockedStreamType ?? "live");
@@ -185,22 +190,89 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
     return bouquets.filter((b) => b.content_type === "live");
   }, [bouquets, streamType, lockedStreamType]);
 
+  const listFilterBouquets = useMemo(() => {
+    if (lockedStreamType === "radio") {
+      return bouquets.filter((b) => b.content_type === "radio");
+    }
+    return bouquets.filter((b) => b.content_type === "live" || b.content_type === "radio");
+  }, [bouquets, lockedStreamType]);
+
   const filteredStreams = useMemo(() => {
+    let rows = visibleStreams;
+    if (listBouquetFilter !== "all") {
+      rows = rows.filter((row) => row.bouquet_id === listBouquetFilter);
+    }
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return visibleStreams;
-    return visibleStreams.filter((row) => {
-      const hay = [
-        String(row.id),
-        row.name,
-        row.stream_type,
-        row.bouquet_name,
-        row.status
-      ]
-        .join(" ")
-        .toLowerCase();
-      return hay.includes(q);
+    if (q) {
+      rows = rows.filter((row) => {
+        const hay = [
+          String(row.id),
+          row.name,
+          row.stream_type,
+          row.bouquet_name,
+          row.status
+        ]
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    const sorted = [...rows].sort((a, b) => {
+      const runtimeA = String(a.runtime_status || (a.running ? "running" : "offline")).toLowerCase();
+      const runtimeB = String(b.runtime_status || (b.running ? "running" : "offline")).toLowerCase();
+      const values: Record<StreamSortKey, number | string> = {
+        id: a.id,
+        name: a.name,
+        stream_type: a.stream_type,
+        bouquet_name: a.bouquet_name,
+        status: a.status,
+        source_count: a.source_count,
+        runtime_status: runtimeA,
+        runtime_viewer_count: a.runtime_viewer_count
+      };
+      const compareValues: Record<StreamSortKey, number | string> = {
+        id: b.id,
+        name: b.name,
+        stream_type: b.stream_type,
+        bouquet_name: b.bouquet_name,
+        status: b.status,
+        source_count: b.source_count,
+        runtime_status: runtimeB,
+        runtime_viewer_count: b.runtime_viewer_count
+      };
+      const left = values[sortKey];
+      const right = compareValues[sortKey];
+      let result = 0;
+      if (typeof left === "number" && typeof right === "number") {
+        result = left - right;
+      } else {
+        result = String(left).localeCompare(String(right), undefined, { sensitivity: "base", numeric: true });
+      }
+      return sortDirection === "asc" ? result : -result;
     });
-  }, [visibleStreams, searchTerm]);
+    return sorted;
+  }, [visibleStreams, searchTerm, listBouquetFilter, sortKey, sortDirection]);
+
+  const toggleSort = (key: StreamSortKey) => {
+    if (sortKey === key) {
+      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+      return;
+    }
+    setSortKey(key);
+    setSortDirection("asc");
+  };
+
+  const sortArrow = (key: StreamSortKey) => {
+    if (sortKey !== key) return "↕";
+    return sortDirection === "asc" ? "↑" : "↓";
+  };
+
+  const hasAnyVisibleStreams = useMemo(() => visibleStreams.length > 0, [visibleStreams]);
+
+  const noDataMessage = useMemo(() => {
+    if (!hasAnyVisibleStreams) return "No streams configured yet.";
+    return "No streams match current filters.";
+  }, [hasAnyVisibleStreams]);
 
   const load = async () => {
     try {
@@ -942,18 +1014,31 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </section>
       ) : null}
       <section className="card">
+        <div className="inline-form" style={{ marginBottom: 10 }}>
+          <label className="field" style={{ minWidth: 240, maxWidth: 320 }}>
+            <span>List bouquet filter</span>
+            <select value={listBouquetFilter} onChange={(e) => setListBouquetFilter(e.target.value === "all" ? "all" : Number(e.target.value))}>
+              <option value="all">All streams</option>
+              {listFilterBouquets.map((bq) => (
+                <option key={`list-bq-${bq.id}`} value={bq.id}>
+                  {`${bq.name} [${bq.content_type.toUpperCase()}]`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>ID</th>
-                <th>Name</th>
-                <th>Type</th>
-                <th>Bouquet</th>
-                <th>Status</th>
-                <th>Sources</th>
-                <th>Runtime</th>
-                <th>Viewers</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("id")}>{`ID ${sortArrow("id")}`}</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("name")}>{`Name ${sortArrow("name")}`}</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("stream_type")}>{`Type ${sortArrow("stream_type")}`}</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("bouquet_name")}>{`Bouquet ${sortArrow("bouquet_name")}`}</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`Status ${sortArrow("status")}`}</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("source_count")}>{`Sources ${sortArrow("source_count")}`}</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_status")}>{`Runtime ${sortArrow("runtime_status")}`}</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_viewer_count")}>{`Viewers ${sortArrow("runtime_viewer_count")}`}</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -991,7 +1076,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                 ))
               ) : (
                 <tr>
-                  <td colSpan={9}>{visibleStreams.length ? "No streams match search." : "No streams configured yet."}</td>
+                  <td colSpan={9}>{noDataMessage}</td>
                 </tr>
               )}
             </tbody>
