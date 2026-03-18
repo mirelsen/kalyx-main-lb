@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net"
 	"net/http"
@@ -292,6 +293,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			loadLineData()
 			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
 			out := make([]xtreamLiveStream, 0)
+			const archiveDurationMinutes = 1440
 			for _, st := range lineStreams {
 				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
 				tt := normalizeXtreamType(st.Type)
@@ -303,6 +305,14 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				isRadio := tt == "radio" || bt == "radio"
+				hasEPG := strings.TrimSpace(st.EPGID) != ""
+				tvArchive := 0
+				tvArchiveDuration := 0
+				if hasEPG && !isRadio {
+					// Prepare clients for catchup capability once timeshift endpoint is enabled.
+					tvArchive = 1
+					tvArchiveDuration = archiveDurationMinutes
+				}
 				var epg any
 				if st.EPGID != "" {
 					epg = st.EPGID
@@ -318,9 +328,9 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 						Added:             nowUnix,
 						CategoryID:        categoryID,
 						CustomSID:         "",
-						TVArchive:         0,
+						TVArchive:         tvArchive,
 						DirectSource:      "",
-						TVArchiveDuration: 0,
+						TVArchiveDuration: tvArchiveDuration,
 					})
 				}
 				// Keep radio channels visible in LIVE while still allowing
@@ -540,9 +550,78 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		case "get_short_epg", "get_simple_data_table":
-			writeJSON(w, http.StatusOK, map[string]any{
-				"epg_listings": []any{},
-			})
+			loadLineData()
+			streamID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("stream_id")), 10, 64)
+			if streamID <= 0 {
+				writeJSON(w, http.StatusOK, map[string]any{"epg_listings": []any{}})
+				return
+			}
+			epgID := ""
+			for _, st := range lineStreams {
+				if st.ID == streamID {
+					epgID = strings.TrimSpace(st.EPGID)
+					break
+				}
+			}
+			if epgID == "" {
+				writeJSON(w, http.StatusOK, map[string]any{"epg_listings": []any{}})
+				return
+			}
+			limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
+			if limit <= 0 {
+				if action == "get_short_epg" {
+					limit = 6
+				} else {
+					limit = 24
+				}
+			}
+			if limit > 200 {
+				limit = 200
+			}
+			now := time.Now().UTC()
+			lookback := now.Add(-2 * time.Hour)
+			lookahead := now.Add(48 * time.Hour)
+			programmes, listErr := s.repo.ListProgrammesByTVGIDs(r.Context(), []string{epgID}, lookback, lookahead)
+			if listErr != nil {
+				writeJSON(w, http.StatusOK, map[string]any{"epg_listings": []any{}})
+				return
+			}
+			epgListings := make([]any, 0, limit)
+			for _, p := range programmes {
+				if strings.TrimSpace(p.TVGID) != epgID {
+					continue
+				}
+				if action == "get_short_epg" && p.StopAt.UTC().Before(now) {
+					continue
+				}
+				nowPlaying := 0
+				if !p.StartAt.UTC().After(now) && p.StopAt.UTC().After(now) {
+					nowPlaying = 1
+				}
+				title := strings.TrimSpace(p.Title)
+				description := strings.TrimSpace(p.Description)
+				epgListings = append(epgListings, map[string]any{
+					"id":                  strconv.FormatInt(p.ID, 10),
+					"epg_id":              strconv.FormatInt(p.ID, 10),
+					"channel_id":          strconv.FormatInt(streamID, 10),
+					"title":               base64.StdEncoding.EncodeToString([]byte(title)),
+					"description":         base64.StdEncoding.EncodeToString([]byte(description)),
+					"title_plain":         title,
+					"description_plain":   description,
+					"lang":                "",
+					"start":               p.StartAt.UTC().Format("2006-01-02 15:04:05"),
+					"end":                 p.StopAt.UTC().Format("2006-01-02 15:04:05"),
+					"start_timestamp":     strconv.FormatInt(p.StartAt.UTC().Unix(), 10),
+					"stop_timestamp":      strconv.FormatInt(p.StopAt.UTC().Unix(), 10),
+					"stop_timestamp_unix": strconv.FormatInt(p.StopAt.UTC().Unix(), 10),
+					"now_playing":         nowPlaying,
+					"has_archive":         1,
+				})
+				if len(epgListings) >= limit {
+					break
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"epg_listings": epgListings})
 			return
 		}
 	}

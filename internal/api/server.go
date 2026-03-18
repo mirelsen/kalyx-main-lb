@@ -1209,7 +1209,16 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, buildXMLTVURLWithUserFromRequest(r, line.Username, password))
+	opts := playlistRenderOptions{
+		EPGURL: buildXMLTVURLWithUserFromRequest(r, line.Username, password),
+	}
+	if isHotPlayerCompatRequest(r) {
+		opts.URLMode = playlistURLModeXtreamTS
+		opts.PublicBaseURL = buildRequestBaseURL(r)
+		opts.XtreamUsername = line.Username
+		opts.XtreamPassword = password
+	}
+	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, opts)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1245,7 +1254,21 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, buildXMLTVURLWithKeyFromRequest(r, key))
+	opts := playlistRenderOptions{
+		EPGURL: buildXMLTVURLWithKeyFromRequest(r, key),
+	}
+	if isHotPlayerCompatRequest(r) {
+		pass, passErr := s.repo.GetLinePassword(r.Context(), line.ID, s.cfg.EncKey)
+		if passErr != nil {
+			http.Error(w, "playlist compatibility mode unavailable", http.StatusInternalServerError)
+			return
+		}
+		opts.URLMode = playlistURLModeXtreamTS
+		opts.PublicBaseURL = buildRequestBaseURL(r)
+		opts.XtreamUsername = line.Username
+		opts.XtreamPassword = strings.TrimSpace(pass)
+	}
+	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, opts)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1401,7 +1424,36 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 	http.Redirect(w, r, playURL, http.StatusFound)
 }
 
-func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, epgURL string) (string, error) {
+const (
+	playlistURLModeDefault  = "default"
+	playlistURLModeXtreamTS = "xtream_ts"
+)
+
+type playlistRenderOptions struct {
+	EPGURL        string
+	URLMode       string
+	PublicBaseURL string
+	XtreamUsername string
+	XtreamPassword string
+}
+
+func isHotPlayerCompatRequest(r *http.Request) bool {
+	pathLower := strings.ToLower(strings.TrimSpace(r.URL.Path))
+	if strings.HasSuffix(pathLower, "/hotplayer.m3u") {
+		return true
+	}
+	q := r.URL.Query()
+	for _, key := range []string{"client", "compat", "player"} {
+		v := strings.ToLower(strings.TrimSpace(q.Get(key)))
+		if strings.Contains(v, "hotplayer") {
+			return true
+		}
+	}
+	ua := strings.ToLower(strings.TrimSpace(r.UserAgent()))
+	return strings.Contains(ua, "hotplayer")
+}
+
+func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, opts playlistRenderOptions) (string, error) {
 	streams, err := s.repo.ListLinePlayableStreams(ctx, line.ID)
 	if err != nil {
 		return "", fmt.Errorf("failed to read line streams")
@@ -1425,18 +1477,18 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, e
 		return "", fmt.Errorf("failed to resolve delivery targets")
 	}
 	builder := strings.Builder{}
-	if strings.TrimSpace(epgURL) != "" {
-		safeEPGURL := sanitizeM3UAttr(epgURL)
+	if strings.TrimSpace(opts.EPGURL) != "" {
+		safeEPGURL := sanitizeM3UAttr(opts.EPGURL)
 		builder.WriteString(fmt.Sprintf("#EXTM3U tvg-url=\"%s\"\n", safeEPGURL))
 	} else {
 		builder.WriteString("#EXTM3U\n")
 	}
 	for _, stream := range streams {
-		streamID := strconv.FormatInt(stream.ID, 10)
-		url, err := s.buildPlaylistPlaybackURL(ctx, line, streamID, targets)
+		url, err := s.buildPlaylistPlaybackURL(ctx, line, stream, targets, opts)
 		if err != nil {
 			continue
 		}
+		streamID := strconv.FormatInt(stream.ID, 10)
 		epgID := strings.TrimSpace(stream.EPGID)
 		logo := strings.TrimSpace(stream.LogoURL)
 		name := strings.TrimSpace(stream.Name)
@@ -1490,7 +1542,26 @@ func writeInlineM3UResponse(w http.ResponseWriter, r *http.Request, playlist str
 	_, _ = w.Write([]byte(playlist))
 }
 
-func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
+func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line, stream storage.PlayableStream, targets []storage.DeliveryTarget, opts playlistRenderOptions) (string, error) {
+	if opts.URLMode == playlistURLModeXtreamTS &&
+		strings.TrimSpace(opts.PublicBaseURL) != "" &&
+		strings.TrimSpace(opts.XtreamUsername) != "" &&
+		strings.TrimSpace(opts.XtreamPassword) != "" {
+		base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
+		username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
+		password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
+		streamID := strconv.FormatInt(stream.ID, 10)
+		streamType := normalizeContentType(stream.Type)
+		switch streamType {
+		case "vod", "movie":
+			return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, streamID), nil
+		case "series":
+			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
+		default:
+			return fmt.Sprintf("%s/live/%s/%s/%s.ts", base, username, password, streamID), nil
+		}
+	}
+	streamID := strconv.FormatInt(stream.ID, 10)
 	url, err := s.buildPlaybackURL(ctx, line, streamID, targets)
 	if err != nil {
 		return "", err
@@ -8650,7 +8721,9 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "line not available for playlist", http.StatusBadRequest)
 			return
 		}
-		playlist, err := s.renderLinePlaylistM3U(r.Context(), line, buildXMLTVURLWithKeyFromRequest(r, keyPlain))
+		playlist, err := s.renderLinePlaylistM3U(r.Context(), line, playlistRenderOptions{
+			EPGURL: buildXMLTVURLWithKeyFromRequest(r, keyPlain),
+		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -10297,6 +10370,10 @@ func extractOpaquePlaylistKeyFromPath(path string) (string, bool) {
 	}
 	if strings.HasSuffix(rest, "/playlist.m3u") {
 		rest = strings.TrimSuffix(rest, "/playlist.m3u")
+		rest = strings.Trim(rest, "/")
+	}
+	if strings.HasSuffix(rest, "/hotplayer.m3u") {
+		rest = strings.TrimSuffix(rest, "/hotplayer.m3u")
 		rest = strings.Trim(rest, "/")
 	}
 	if rest == "" || strings.Contains(rest, "/") {

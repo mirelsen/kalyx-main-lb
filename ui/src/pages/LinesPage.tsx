@@ -681,7 +681,7 @@ export default function LinesPage() {
     try {
       const { username, password } = await getLineXtreamCredentials(lineId);
       const base = getPublicBaseURL();
-      const url = `${base}/get.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts`;
+      const url = `${base}/get.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts&client=hotplayer`;
       await navigator.clipboard.writeText(url);
       await showInfoDialog("Xtream-like URL copied.");
     } catch (err) {
