@@ -12,6 +12,14 @@ type DNSEntry = {
   state: string;
 };
 
+type DNSEntryCertStatus = {
+  dns_entry_id: number;
+  hostname: string;
+  scope: string;
+  installed: boolean;
+  error?: string;
+};
+
 type Node = {
   id: number;
   name: string;
@@ -49,6 +57,7 @@ export default function DNSPoolPage() {
   const [uiDNSDirty, setUIDNSDirty] = useState(false);
   const [uiDNSBusy, setUIDNSBusy] = useState(false);
   const [certBusyID, setCertBusyID] = useState<number>(0);
+  const [certStatusByID, setCertStatusByID] = useState<Record<number, DNSEntryCertStatus>>({});
   const [uiPort, setUIPort] = useState("8443");
   const [streamDNS, setStreamDNS] = useState("");
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
@@ -76,6 +85,27 @@ export default function DNSPoolPage() {
       setUIDNSSaved(currentUIDNS);
       if (!uiDNSDirtyRef.current) {
         setUIDNSDraft(currentUIDNS);
+      }
+      if (!silent) {
+        const ids = (dnsResp.items ?? []).map((x) => Number(x.id)).filter((id) => Number.isFinite(id) && id > 0);
+        if (ids.length > 0) {
+          try {
+            const certResp = await apiPost<{ items?: DNSEntryCertStatus[] }>("/api/admin/dns-pool/cert-status", {
+              dns_entry_ids: ids
+            });
+            const map: Record<number, DNSEntryCertStatus> = {};
+            for (const row of certResp.items ?? []) {
+              const id = Number(row.dns_entry_id);
+              if (!Number.isFinite(id) || id <= 0) continue;
+              map[id] = row;
+            }
+            setCertStatusByID(map);
+          } catch {
+            // ignore cert status transient errors, DNS pool itself is still usable
+          }
+        } else {
+          setCertStatusByID({});
+        }
       }
     } catch (err) {
       if (!silent) {
@@ -304,6 +334,19 @@ export default function DNSPoolPage() {
     }
   };
 
+  const certLabel = (item: DNSEntry) => {
+    const status = certStatusByID[item.id];
+    if (!status) return "Unknown";
+    if (status.error) return "Check failed";
+    return status.installed ? "Installed" : "Missing";
+  };
+
+  const certClassName = (item: DNSEntry) => {
+    const status = certStatusByID[item.id];
+    if (!status || status.error) return "status status-disabled";
+    return status.installed ? "status status-active" : "status status-disabled";
+  };
+
   const onSaveUIDNS = async () => {
     try {
       setUIDNSBusy(true);
@@ -398,10 +441,10 @@ export default function DNSPoolPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th colSpan={4}>MAIN DNS Pool</th>
+                  <th colSpan={5}>MAIN DNS Pool</th>
                 </tr>
                 <tr>
-                  <th colSpan={4}>
+                  <th colSpan={5}>
                     <div className="pool-active-banner">
                       <span>{`Active DNS: ${mainPool.find((item) => item.state === "ACTIVE")?.hostname ?? "-"}`}</span>
                       <span>{`Node: MAIN`}</span>
@@ -484,6 +527,7 @@ export default function DNSPoolPage() {
                   <th>Hostname</th>
                   <th>State</th>
                   <th>Node</th>
+                  <th>Cert</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -498,6 +542,11 @@ export default function DNSPoolPage() {
                         </span>
                       </td>
                       <td>MAIN</td>
+                      <td>
+                        <span className={certClassName(item)} title={certStatusByID[item.id]?.error || ""}>
+                          {certLabel(item)}
+                        </span>
+                      </td>
                       <td className="actions">
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "ACTIVE")} disabled={busy || item.state === "ACTIVE"}>
                           Enable
@@ -505,7 +554,11 @@ export default function DNSPoolPage() {
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
                           Disable
                         </button>
-                        <button className="btn btn-secondary" onClick={() => void onInstallCert(item)} disabled={busy || certBusyID === item.id}>
+                        <button
+                          className="btn btn-secondary"
+                          onClick={() => void onInstallCert(item)}
+                          disabled={busy || certBusyID === item.id || certStatusByID[item.id]?.installed === true}
+                        >
                           {certBusyID === item.id ? "Installing cert..." : "Install cert"}
                         </button>
                         <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
@@ -516,7 +569,7 @@ export default function DNSPoolPage() {
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={4} className="muted-row">
+                    <td colSpan={5} className="muted-row">
                       No MAIN DNS entries.
                     </td>
                   </tr>
@@ -534,10 +587,10 @@ export default function DNSPoolPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th colSpan={4}>{`${group.node.name} DNS Pool`}</th>
+                      <th colSpan={5}>{`${group.node.name} DNS Pool`}</th>
                     </tr>
                     <tr>
-                      <th colSpan={4}>
+                      <th colSpan={5}>
                         <div className="pool-active-banner">
                           <span>{`Active DNS: ${active?.hostname ?? "-"}`}</span>
                           <span>{`Node: ${group.node.name}`}</span>
@@ -601,6 +654,7 @@ export default function DNSPoolPage() {
                       <th>Hostname</th>
                       <th>State</th>
                       <th>Node</th>
+                      <th>Cert</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
@@ -615,6 +669,11 @@ export default function DNSPoolPage() {
                             </span>
                           </td>
                           <td>{group.node.name}</td>
+                          <td>
+                            <span className={certClassName(item)} title={certStatusByID[item.id]?.error || ""}>
+                              {certLabel(item)}
+                            </span>
+                          </td>
                           <td className="actions">
                             <button className="btn btn-secondary" onClick={() => void onSetState(item, "ACTIVE")} disabled={busy || item.state === "ACTIVE"}>
                               Enable
@@ -622,7 +681,11 @@ export default function DNSPoolPage() {
                             <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
                               Disable
                             </button>
-                            <button className="btn btn-secondary" onClick={() => void onInstallCert(item)} disabled={busy || certBusyID === item.id}>
+                            <button
+                              className="btn btn-secondary"
+                              onClick={() => void onInstallCert(item)}
+                              disabled={busy || certBusyID === item.id || certStatusByID[item.id]?.installed === true}
+                            >
                               {certBusyID === item.id ? "Installing cert..." : "Install cert"}
                             </button>
                             <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
@@ -633,7 +696,7 @@ export default function DNSPoolPage() {
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={4} className="muted-row">
+                        <td colSpan={5} className="muted-row">
                           {`No DNS entries for ${group.node.name}.`}
                         </td>
                       </tr>

@@ -250,6 +250,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
 	s.mux.Handle("/api/admin/dns-pool/install-cert", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolInstallCert)))
+	s.mux.Handle("/api/admin/dns-pool/cert-status", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolCertStatus)))
 	s.mux.Handle("/api/admin/dns-pool/ui-dns", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolUIDNS)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/dns-pool/rotate-settings", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotateSettings)))
@@ -3213,6 +3214,154 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 		"scope":    "main",
 		"hostname": hostname,
 		"output":   output,
+	})
+}
+
+func (s *Server) handleAdminDNSPoolCertStatus(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		DNSEntryIDs []int64 `json:"dns_entry_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+
+	items, err := s.repo.ListDNSEntries(r.Context())
+	if err != nil {
+		http.Error(w, "failed to list dns pool", http.StatusInternalServerError)
+		return
+	}
+
+	filteredIDs := make(map[int64]struct{}, len(req.DNSEntryIDs))
+	for _, id := range req.DNSEntryIDs {
+		if id > 0 {
+			filteredIDs[id] = struct{}{}
+		}
+	}
+	entries := make([]storage.DNSEntry, 0, len(items))
+	for _, item := range items {
+		if len(filteredIDs) > 0 {
+			if _, ok := filteredIDs[item.ID]; !ok {
+				continue
+			}
+		}
+		entries = append(entries, item)
+	}
+
+	type certStatusItem struct {
+		DNSEntryID int64  `json:"dns_entry_id"`
+		Hostname   string `json:"hostname"`
+		Scope      string `json:"scope"`
+		Installed  bool   `json:"installed"`
+		Error      string `json:"error,omitempty"`
+	}
+	out := make([]certStatusItem, 0, len(entries))
+	lbGroups := make(map[int64][]storage.DNSEntry)
+
+	for _, item := range entries {
+		scope := "main"
+		if item.LBNodeID != nil && *item.LBNodeID > 0 {
+			scope = fmt.Sprintf("lb:%d", *item.LBNodeID)
+			lbGroups[*item.LBNodeID] = append(lbGroups[*item.LBNodeID], item)
+		}
+		out = append(out, certStatusItem{
+			DNSEntryID: item.ID,
+			Hostname:   item.Hostname,
+			Scope:      scope,
+			Installed:  false,
+		})
+	}
+
+	for idx := range out {
+		if out[idx].Scope != "main" {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSpace(out[idx].Hostname))
+		if host == "" {
+			continue
+		}
+		fullchain := filepath.Join("/app", "deploy", "letsencrypt", "live", host, "fullchain.pem")
+		privkey := filepath.Join("/app", "deploy", "letsencrypt", "live", host, "privkey.pem")
+		if statA, errA := os.Stat(fullchain); errA == nil && statA.Size() > 0 {
+			if statB, errB := os.Stat(privkey); errB == nil && statB.Size() > 0 {
+				out[idx].Installed = true
+			}
+		}
+	}
+
+	for lbID, group := range lbGroups {
+		hosts := make([]string, 0, len(group))
+		hostToIndexes := map[string][]int{}
+		for idx := range out {
+			if out[idx].Scope != fmt.Sprintf("lb:%d", lbID) {
+				continue
+			}
+			host := strings.ToLower(strings.TrimSpace(out[idx].Hostname))
+			if host == "" {
+				continue
+			}
+			hosts = append(hosts, host)
+			hostToIndexes[host] = append(hostToIndexes[host], idx)
+		}
+		if len(hosts) == 0 {
+			continue
+		}
+		quoted := make([]string, 0, len(hosts))
+		seen := map[string]struct{}{}
+		for _, h := range hosts {
+			if _, ok := seen[h]; ok {
+				continue
+			}
+			seen[h] = struct{}{}
+			quoted = append(quoted, shellSingleQuote(h))
+		}
+		remoteBody := "set -e; cd /root/kalyx; for h in " + strings.Join(quoted, " ") + "; do " +
+			"if [ -s \"deploy/letsencrypt/live/${h}/fullchain.pem\" ] && [ -s \"deploy/letsencrypt/live/${h}/privkey.pem\" ]; then echo \"${h}=1\"; else echo \"${h}=0\"; fi; " +
+			"done"
+		outText, runErr := s.runLBSSH(r.Context(), lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
+		if runErr != nil {
+			errText := runErr.Error()
+			if errText == "" {
+				errText = "failed to check cert"
+			}
+			for _, idx := range hostToIndexes {
+				for _, i := range idx {
+					out[i].Error = errText
+				}
+			}
+			continue
+		}
+		lines := strings.Split(outText, "\n")
+		for _, raw := range lines {
+			line := strings.TrimSpace(raw)
+			if line == "" {
+				continue
+			}
+			parts := strings.SplitN(line, "=", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			host := strings.ToLower(strings.TrimSpace(parts[0]))
+			has := strings.TrimSpace(parts[1]) == "1"
+			for _, i := range hostToIndexes[host] {
+				out[i].Installed = has
+				out[i].Error = ""
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":      out,
+		"checked_at": time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
