@@ -3169,14 +3169,14 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 
 	const certCommandBodyMain = "set -e; " +
 		"upsert() { k=\"$1\"; v=\"$2\"; f=.env; if grep -qE \"^${k}=\" \"$f\"; then sed -i \"s#^${k}=.*#${k}=${v}#\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-		"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN ${DNS_HOST}; " +
+		"upsert ENABLE_SSL true; " +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
 		"docker compose stop nginx >/dev/null 2>&1 || true; " +
 		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive; " +
 		"chmod +x scripts/*.sh; bash scripts/reconcile.sh"
 	const certCommandBodyLB = "set -e; " +
 		"upsert() { k=\"$1\"; v=\"$2\"; f=.env; if grep -qE \"^${k}=\" \"$f\"; then sed -i \"s#^${k}=.*#${k}=${v}#\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-		"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN ${DNS_HOST}; " +
+		"upsert ENABLE_SSL true; " +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
 		"docker compose -f docker-compose.lb.yml stop nginx >/dev/null 2>&1 || true; " +
 		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive; " +
