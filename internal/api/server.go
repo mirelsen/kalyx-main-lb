@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -1315,6 +1316,26 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		ext := strings.ToLower(strings.TrimSpace(extractXtreamLivePathExtension(r.URL.Path)))
+		if ext == "" || ext == "ts" {
+			s.insertAuditEventAsync(nil, "ENDUSER_STREAM_PROXY_TS", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+				"line_id":      line.ID,
+				"stream_id":    xtreamStreamID,
+				"upstream_url": playURL,
+				"source":       "xtream_live_path_ts_proxy",
+				"country":      geo.Country,
+				"city":         geo.City,
+				"isp":          geo.ISP,
+				"asn":          geo.ASN,
+			})
+			if err := s.proxyHLSAsMPEGTS(w, r, playURL); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("xtream ts proxy failed stream_id=%s err=%v", xtreamStreamID, err)
+				if r.Method != http.MethodHead {
+					http.Error(w, "stream unavailable", http.StatusBadGateway)
+				}
+			}
+			return
+		}
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 			"line_id":      line.ID,
 			"stream_id":    xtreamStreamID,
@@ -1387,6 +1408,188 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, redirectURL, http.StatusFound)
+}
+
+func (s *Server) proxyHLSAsMPEGTS(w http.ResponseWriter, r *http.Request, manifestURL string) error {
+	manifestURL = strings.TrimSpace(manifestURL)
+	if manifestURL == "" {
+		return fmt.Errorf("missing manifest URL")
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Length", "0")
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "keep-alive")
+		}
+		w.WriteHeader(http.StatusOK)
+		return nil
+	}
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	client := &http.Client{Timeout: 15 * time.Second}
+	currentManifestURL := manifestURL
+	lastSequence := int64(-1)
+	for {
+		select {
+		case <-r.Context().Done():
+			return r.Context().Err()
+		default:
+		}
+		playlist, err := fetchHLSPlaylist(r.Context(), client, currentManifestURL, r.UserAgent())
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(playlist.VariantManifestURL) != "" {
+			currentManifestURL = playlist.VariantManifestURL
+			continue
+		}
+		if len(playlist.Segments) == 0 {
+			time.Sleep(700 * time.Millisecond)
+			continue
+		}
+		if playlist.MediaSequence > lastSequence+1 {
+			lastSequence = playlist.MediaSequence - 1
+		}
+		streamedAny := false
+		for idx, segmentURL := range playlist.Segments {
+			seq := playlist.MediaSequence + int64(idx)
+			if seq <= lastSequence {
+				continue
+			}
+			if err := streamSingleHLSSegment(r.Context(), client, w, segmentURL, r.UserAgent()); err != nil {
+				return err
+			}
+			lastSequence = seq
+			streamedAny = true
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		sleepFor := 700 * time.Millisecond
+		if playlist.TargetDurationSec > 0 {
+			sleepFor = time.Duration(float64(playlist.TargetDurationSec) * 0.45 * float64(time.Second))
+			if sleepFor < 500*time.Millisecond {
+				sleepFor = 500 * time.Millisecond
+			}
+			if sleepFor > 3*time.Second {
+				sleepFor = 3 * time.Second
+			}
+		} else if streamedAny {
+			sleepFor = 500 * time.Millisecond
+		}
+		select {
+		case <-r.Context().Done():
+			return r.Context().Err()
+		case <-time.After(sleepFor):
+		}
+	}
+}
+
+type hlsPlaylist struct {
+	Segments           []string
+	MediaSequence      int64
+	TargetDurationSec  float64
+	VariantManifestURL string
+}
+
+func fetchHLSPlaylist(ctx context.Context, client *http.Client, manifestURL string, userAgent string) (hlsPlaylist, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return hlsPlaylist{}, err
+	}
+	if strings.TrimSpace(userAgent) != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	req.Header.Set("Accept", "*/*")
+	resp, err := client.Do(req)
+	if err != nil {
+		return hlsPlaylist{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return hlsPlaylist{}, fmt.Errorf("manifest status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return hlsPlaylist{}, err
+	}
+	return parseHLSPlaylist(manifestURL, string(body))
+}
+
+func parseHLSPlaylist(manifestURL string, body string) (hlsPlaylist, error) {
+	base, err := neturl.Parse(strings.TrimSpace(manifestURL))
+	if err != nil {
+		return hlsPlaylist{}, err
+	}
+	playlist := hlsPlaylist{
+		Segments:      make([]string, 0),
+		MediaSequence: 0,
+	}
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	nextLineIsVariantURI := false
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:") {
+			value := strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"))
+			if n, convErr := strconv.ParseInt(value, 10, 64); convErr == nil {
+				playlist.MediaSequence = n
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "#EXT-X-TARGETDURATION:") {
+			value := strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-TARGETDURATION:"))
+			if n, convErr := strconv.ParseFloat(value, 64); convErr == nil && n > 0 {
+				playlist.TargetDurationSec = n
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "#EXT-X-STREAM-INF:") {
+			nextLineIsVariantURI = true
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		ref, parseErr := neturl.Parse(line)
+		if parseErr != nil {
+			continue
+		}
+		abs := base.ResolveReference(ref).String()
+		if nextLineIsVariantURI {
+			playlist.VariantManifestURL = abs
+			return playlist, nil
+		}
+		playlist.Segments = append(playlist.Segments, abs)
+	}
+	if len(playlist.Segments) == 0 {
+		return playlist, fmt.Errorf("empty media playlist")
+	}
+	return playlist, nil
+}
+
+func streamSingleHLSSegment(ctx context.Context, client *http.Client, w http.ResponseWriter, segmentURL string, userAgent string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, segmentURL, nil)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(userAgent) != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	req.Header.Set("Accept", "*/*")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("segment status %d", resp.StatusCode)
+	}
+	_, err = io.Copy(w, resp.Body)
+	return err
 }
 
 func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
@@ -10440,6 +10643,21 @@ func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (st
 		}
 	}
 	return "", "", ""
+}
+
+func extractXtreamLivePathExtension(path string) string {
+	trimmed := strings.TrimSpace(path)
+	trimmed = strings.TrimPrefix(trimmed, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) < 4 || strings.TrimSpace(parts[0]) != "live" {
+		return ""
+	}
+	lastPart := strings.TrimSpace(parts[3])
+	dot := strings.LastIndex(lastPart, ".")
+	if dot <= 0 || dot >= len(lastPart)-1 {
+		return ""
+	}
+	return strings.TrimSpace(strings.ToLower(lastPart[dot+1:]))
 }
 
 const (
