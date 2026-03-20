@@ -2282,6 +2282,9 @@ func (s *Server) handleInternalDNSPoolRotate(w http.ResponseWriter, r *http.Requ
 		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
 		return
 	}
+	if syncErr := s.syncPublicDomainToDNSEntry(r.Context(), next); syncErr != nil {
+		log.Printf("warning: dns rotate sync failed scope=%s hostname=%s err=%v", scope, strings.TrimSpace(next.Hostname), syncErr)
+	}
 	_ = s.repo.TouchDNSRotateSetting(r.Context(), scope, time.Now().UTC())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":   "ok",
@@ -3019,6 +3022,11 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
 			_ = s.repo.ActivateDNSEntryUnique(r.Context(), item.ID)
+			if active, getErr := s.repo.GetDNSEntryByID(r.Context(), item.ID); getErr == nil {
+				if syncErr := s.syncPublicDomainToDNSEntry(r.Context(), active); syncErr != nil {
+					log.Printf("warning: dns create sync failed id=%d hostname=%s err=%v", item.ID, strings.TrimSpace(active.Hostname), syncErr)
+				}
+			}
 		}
 		writeJSON(w, http.StatusCreated, item)
 	default:
@@ -3070,6 +3078,12 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 				http.Error(w, "failed to activate dns pool entry", http.StatusInternalServerError)
 				return
 			}
+			if active, getErr := s.repo.GetDNSEntryByID(r.Context(), id); getErr == nil {
+				if syncErr := s.syncPublicDomainToDNSEntry(r.Context(), active); syncErr != nil {
+					http.Error(w, "dns activated but failed to sync target host: "+syncErr.Error(), http.StatusBadGateway)
+					return
+				}
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
 			return
 		}
@@ -3095,6 +3109,12 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 	}
 	if normalizedState == "ACTIVE" {
 		_ = s.repo.ActivateDNSEntryUnique(r.Context(), id)
+		if active, getErr := s.repo.GetDNSEntryByID(r.Context(), id); getErr == nil {
+			if syncErr := s.syncPublicDomainToDNSEntry(r.Context(), active); syncErr != nil {
+				http.Error(w, "dns activated but failed to sync target host: "+syncErr.Error(), http.StatusBadGateway)
+				return
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
 }
@@ -3124,6 +3144,10 @@ func (s *Server) handleAdminDNSPoolRotate(w http.ResponseWriter, r *http.Request
 	next, previous, rotateErr := s.repo.RotateNextDNSEntry(r.Context(), lbNodeID)
 	if rotateErr != nil {
 		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
+		return
+	}
+	if syncErr := s.syncPublicDomainToDNSEntry(r.Context(), next); syncErr != nil {
+		http.Error(w, "dns rotated but failed to sync target host: "+syncErr.Error(), http.StatusBadGateway)
 		return
 	}
 	_ = s.repo.TouchDNSRotateSetting(r.Context(), scope, time.Now().UTC())
@@ -10265,8 +10289,55 @@ func (s *Server) runDNSRotateSchedulerPass(ctx context.Context) {
 		if _, _, rotErr := s.repo.RotateNextDNSEntry(ctx, lbNodeID); rotErr != nil {
 			continue
 		}
+		var scopeActive *storage.DNSEntry
+		items, listErr := s.repo.ListDNSEntries(ctx)
+		if listErr == nil {
+			for i := range items {
+				item := items[i]
+				if !strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
+					continue
+				}
+				if lbNodeID == nil && item.LBNodeID == nil {
+					scopeActive = &item
+					break
+				}
+				if lbNodeID != nil && item.LBNodeID != nil && *item.LBNodeID == *lbNodeID {
+					scopeActive = &item
+					break
+				}
+			}
+		}
+		if scopeActive != nil {
+			if syncErr := s.syncPublicDomainToDNSEntry(ctx, *scopeActive); syncErr != nil {
+				log.Printf("warning: dns scheduler sync failed scope=%s hostname=%s err=%v", setting.NodeScope, strings.TrimSpace(scopeActive.Hostname), syncErr)
+			}
+		}
 		_ = s.repo.TouchDNSRotateSetting(ctx, setting.NodeScope, now)
 	}
+}
+
+func (s *Server) syncPublicDomainToDNSEntry(ctx context.Context, entry storage.DNSEntry) error {
+	hostname := strings.TrimSpace(strings.ToLower(entry.Hostname))
+	if hostname == "" {
+		return fmt.Errorf("empty hostname")
+	}
+	quotedHost := shellSingleQuote(hostname)
+	if entry.LBNodeID != nil && *entry.LBNodeID > 0 {
+		lbID := *entry.LBNodeID
+		remoteBody := "set -e; cd /root/kalyx; f=.env; " +
+			"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+			"upsert PUBLIC_DOMAIN ${DNS_HOST}; chmod +x scripts/*.sh; bash scripts/reconcile.sh"
+		remoteCmd := "bash -lc " + shellSingleQuote("DNS_HOST="+quotedHost+"; "+remoteBody)
+		_, err := s.runLBSSH(ctx, lbID, remoteCmd, 6*time.Minute)
+		return err
+	}
+
+	mainBody := "set -e; cd /app; f=.env; " +
+		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+		"upsert PUBLIC_DOMAIN ${DNS_HOST}; chmod +x scripts/*.sh; bash scripts/reconcile.sh"
+	mainCmd := "bash -lc " + shellSingleQuote("DNS_HOST="+quotedHost+"; "+mainBody)
+	_, err := s.runMainLocalApply(ctx, mainCmd, 6*time.Minute)
+	return err
 }
 
 func (s *Server) resolveDNSNodeScope(ctx context.Context, nodeScope string) (string, *int64, error) {
