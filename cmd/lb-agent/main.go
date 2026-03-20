@@ -262,6 +262,15 @@ func main() {
 				time.Sleep(50 * time.Millisecond)
 			}
 		} else if strings.HasSuffix(asset, ".ts") {
+			if strings.EqualFold(asset, streamIDClaim+".ts") {
+				if err := serveContinuousTSFromHLS(w, r, streamDir); err != nil && !errors.Is(err, context.Canceled) {
+					log.Printf("lb ts continuous serve failed stream_id=%s err=%v", streamIDClaim, err)
+					if r.Method != http.MethodHead {
+						http.Error(w, "stream unavailable", http.StatusBadGateway)
+					}
+				}
+				return
+			}
 			w.Header().Set("Content-Type", "video/mp2t")
 		}
 		if _, err := os.Stat(target); err != nil {
@@ -449,6 +458,149 @@ func extractPlaybackPathParts(uri string) (string, string, string) {
 		}
 	}
 	return "", "", ""
+}
+
+type localHLSPlaylist struct {
+	Segments          []string
+	MediaSequence     int64
+	TargetDurationSec float64
+}
+
+func parseLocalMediaPlaylist(path string) (localHLSPlaylist, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return localHLSPlaylist{}, err
+	}
+	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lines := strings.Split(content, "\n")
+	out := localHLSPlaylist{
+		Segments:      make([]string, 0, 8),
+		MediaSequence: 0,
+	}
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:") {
+			value := strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"))
+			if n, convErr := strconv.ParseInt(value, 10, 64); convErr == nil {
+				out.MediaSequence = n
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "#EXT-X-TARGETDURATION:") {
+			value := strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-TARGETDURATION:"))
+			if n, convErr := strconv.ParseFloat(value, 64); convErr == nil && n > 0 {
+				out.TargetDurationSec = n
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		out.Segments = append(out.Segments, line)
+	}
+	if len(out.Segments) == 0 {
+		return out, fmt.Errorf("empty media playlist")
+	}
+	return out, nil
+}
+
+func streamLocalSegmentFile(ctx context.Context, w http.ResponseWriter, segmentPath string) error {
+	file, err := os.Open(segmentPath)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	buf := make([]byte, 64*1024)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		n, readErr := file.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return writeErr
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			return readErr
+		}
+	}
+}
+
+func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir string) error {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Length", "0")
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "keep-alive")
+		}
+		w.WriteHeader(http.StatusOK)
+		return nil
+	}
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	playlistPath := filepath.Join(streamDir, "index.m3u8")
+	lastSequence := int64(-1)
+	for {
+		select {
+		case <-r.Context().Done():
+			return r.Context().Err()
+		default:
+		}
+		playlist, err := parseLocalMediaPlaylist(playlistPath)
+		if err != nil {
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		if playlist.MediaSequence > lastSequence+1 {
+			lastSequence = playlist.MediaSequence - 1
+		}
+		streamedAny := false
+		for idx, segmentName := range playlist.Segments {
+			seq := playlist.MediaSequence + int64(idx)
+			if seq <= lastSequence {
+				continue
+			}
+			segmentPath := filepath.Join(streamDir, filepath.Base(strings.TrimSpace(segmentName)))
+			if _, statErr := os.Stat(segmentPath); statErr != nil {
+				continue
+			}
+			if err := streamLocalSegmentFile(r.Context(), w, segmentPath); err != nil {
+				return err
+			}
+			lastSequence = seq
+			streamedAny = true
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		sleepFor := 600 * time.Millisecond
+		if playlist.TargetDurationSec > 0 {
+			sleepFor = time.Duration(float64(time.Second) * playlist.TargetDurationSec * 0.45)
+			if sleepFor < 400*time.Millisecond {
+				sleepFor = 400 * time.Millisecond
+			}
+			if sleepFor > 2*time.Second {
+				sleepFor = 2 * time.Second
+			}
+		} else if streamedAny {
+			sleepFor = 350 * time.Millisecond
+		}
+		select {
+		case <-r.Context().Done():
+			return r.Context().Err()
+		case <-time.After(sleepFor):
+		}
+	}
 }
 
 func extractJWTFromURI(uri string) string {

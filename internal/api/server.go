@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -1318,22 +1317,19 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		}
 		ext := strings.ToLower(strings.TrimSpace(extractXtreamLivePathExtension(r.URL.Path)))
 		if ext == "" || ext == "ts" {
-			s.insertAuditEventAsync(nil, "ENDUSER_STREAM_PROXY_TS", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+			redirectTS := playlistJWTLiveTSURL(playURL)
+			s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 				"line_id":      line.ID,
 				"stream_id":    xtreamStreamID,
-				"upstream_url": playURL,
-				"source":       "xtream_live_path_ts_proxy",
+				"redirect_url": redirectTS,
+				"source":       "xtream_live_path_ts_redirect_lb",
 				"country":      geo.Country,
 				"city":         geo.City,
 				"isp":          geo.ISP,
 				"asn":          geo.ASN,
 			})
-			if err := s.proxyHLSAsMPEGTS(w, r, playURL); err != nil && !errors.Is(err, context.Canceled) {
-				log.Printf("xtream ts proxy failed stream_id=%s err=%v", xtreamStreamID, err)
-				if r.Method != http.MethodHead {
-					http.Error(w, "stream unavailable", http.StatusBadGateway)
-				}
-			}
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, redirectTS, http.StatusFound)
 			return
 		}
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
@@ -1397,22 +1393,21 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	geo := s.lookupGeoIPInfo(ip)
 	tokenExt := strings.ToLower(strings.TrimSpace(extractJWTLivePathExtension(r.URL.Path)))
 	if tokenExt == "" || tokenExt == "ts" {
-		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_PROXY_TS", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
-			"line_id":      lineID,
-			"stream_id":    streamID,
-			"upstream_url": redirectURL,
-			"source":       "jwt_live_path_ts_proxy",
-			"country":      geo.Country,
-			"city":         geo.City,
-			"isp":          geo.ISP,
-			"asn":          geo.ASN,
+		redirectTS := target + "/live/" + token + "/" + streamID + ".ts"
+		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
+			"line_id":        lineID,
+			"stream_id":      streamID,
+			"redirect_url":   redirectTS,
+			"redirect_lb_id": strings.TrimSpace(lbClaim),
+			"redirect_base":  target,
+			"source":         "jwt_live_path_ts_redirect_lb",
+			"country":        geo.Country,
+			"city":           geo.City,
+			"isp":            geo.ISP,
+			"asn":            geo.ASN,
 		})
-		if err := s.proxyHLSAsMPEGTS(w, r, redirectURL); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("jwt ts proxy failed stream_id=%s err=%v", streamID, err)
-			if r.Method != http.MethodHead {
-				http.Error(w, "stream unavailable", http.StatusBadGateway)
-			}
-		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, redirectTS, http.StatusFound)
 		return
 	}
 	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
@@ -1864,6 +1859,34 @@ func playlistJWTLiveRootURL(raw string) string {
 		return raw
 	}
 	u.Path = "/live/" + token + "/" + streamPart
+	return u.String()
+}
+
+func playlistJWTLiveTSURL(raw string) string {
+	u, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil {
+		return raw
+	}
+	path := strings.TrimSpace(u.Path)
+	if !strings.HasPrefix(path, "/live/") {
+		return raw
+	}
+	rest := strings.TrimPrefix(path, "/live/")
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 {
+		return raw
+	}
+	token := strings.TrimSpace(parts[0])
+	streamPart := strings.TrimSpace(parts[1])
+	if token == "" || streamPart == "" {
+		return raw
+	}
+	streamPart = strings.TrimSuffix(streamPart, ".m3u8")
+	streamPart = strings.TrimSuffix(streamPart, ".ts")
+	if streamPart == "" {
+		return raw
+	}
+	u.Path = "/live/" + token + "/" + streamPart + ".ts"
 	return u.String()
 }
 
