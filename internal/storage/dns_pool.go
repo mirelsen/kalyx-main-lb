@@ -84,6 +84,48 @@ ORDER BY d.id DESC
 	return out, rows.Err()
 }
 
+func (r *Repository) GetDNSEntryByID(ctx context.Context, id int64) (DNSEntry, error) {
+	if id <= 0 {
+		return DNSEntry{}, fmt.Errorf("invalid dns entry id")
+	}
+	var item DNSEntry
+	var lbNodeID sql.NullInt64
+	var cooldown sql.NullTime
+	var lastOK sql.NullTime
+	err := r.db.QueryRowContext(ctx, `
+SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
+FROM dns_entries d
+LEFT JOIN lb_nodes n ON n.id = d.lb_node_id
+WHERE d.id = $1
+`, id).Scan(
+		&item.ID,
+		&item.Hostname,
+		&lbNodeID,
+		&item.LBNodeName,
+		&item.Weight,
+		&item.State,
+		&cooldown,
+		&lastOK,
+		&item.FailCount,
+	)
+	if err != nil {
+		return DNSEntry{}, err
+	}
+	if lbNodeID.Valid {
+		v := lbNodeID.Int64
+		item.LBNodeID = &v
+	}
+	if cooldown.Valid {
+		t := cooldown.Time
+		item.CooldownUntil = &t
+	}
+	if lastOK.Valid {
+		t := lastOK.Time
+		item.LastOKAt = &t
+	}
+	return item, nil
+}
+
 func (r *Repository) CreateDNSEntry(ctx context.Context, in UpsertDNSEntryInput) (DNSEntry, error) {
 	if strings.TrimSpace(in.Hostname) == "" {
 		return DNSEntry{}, fmt.Errorf("hostname is required")

@@ -48,6 +48,7 @@ export default function DNSPoolPage() {
   const [uiDNSDraft, setUIDNSDraft] = useState("");
   const [uiDNSDirty, setUIDNSDirty] = useState(false);
   const [uiDNSBusy, setUIDNSBusy] = useState(false);
+  const [certBusyID, setCertBusyID] = useState<number>(0);
   const [uiPort, setUIPort] = useState("8443");
   const [streamDNS, setStreamDNS] = useState("");
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
@@ -285,6 +286,24 @@ export default function DNSPoolPage() {
     }
   };
 
+  const onInstallCert = async (item: DNSEntry) => {
+    const targetLabel = item.lb_node_id ? `LB ${item.lb_node_name || item.lb_node_id}` : "MAIN";
+    const ok = await showConfirmDialog(
+      `Instalez certificat Let's Encrypt pentru ${item.hostname} pe ${targetLabel}? Operatiunea poate restarta nginx pentru scurt timp.`
+    );
+    if (!ok) return;
+    try {
+      setCertBusyID(item.id);
+      setError("");
+      await apiPost("/api/admin/dns-pool/install-cert", { dns_entry_id: item.id });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to install certificate");
+    } finally {
+      setCertBusyID(0);
+    }
+  };
+
   const onSaveUIDNS = async () => {
     try {
       setUIDNSBusy(true);
@@ -486,6 +505,9 @@ export default function DNSPoolPage() {
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
                           Disable
                         </button>
+                        <button className="btn btn-secondary" onClick={() => void onInstallCert(item)} disabled={busy || certBusyID === item.id}>
+                          {certBusyID === item.id ? "Installing cert..." : "Install cert"}
+                        </button>
                         <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
                           Delete
                         </button>
@@ -599,6 +621,9 @@ export default function DNSPoolPage() {
                             </button>
                             <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
                               Disable
+                            </button>
+                            <button className="btn btn-secondary" onClick={() => void onInstallCert(item)} disabled={busy || certBusyID === item.id}>
+                              {certBusyID === item.id ? "Installing cert..." : "Install cert"}
                             </button>
                             <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
                               Delete

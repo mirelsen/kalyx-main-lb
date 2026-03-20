@@ -249,6 +249,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/users/", s.authMiddleware(http.HandlerFunc(s.handleAdminUserByID)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
+	s.mux.Handle("/api/admin/dns-pool/install-cert", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolInstallCert)))
 	s.mux.Handle("/api/admin/dns-pool/ui-dns", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolUIDNS)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/dns-pool/rotate-settings", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotateSettings)))
@@ -3130,6 +3131,88 @@ func (s *Server) handleAdminDNSPoolRotate(w http.ResponseWriter, r *http.Request
 		"node":     scope,
 		"previous": previous,
 		"active":   next,
+	})
+}
+
+func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		DNSEntryID int64 `json:"dns_entry_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if req.DNSEntryID <= 0 {
+		http.Error(w, "dns_entry_id is required", http.StatusBadRequest)
+		return
+	}
+	entry, err := s.repo.GetDNSEntryByID(r.Context(), req.DNSEntryID)
+	if err != nil {
+		http.Error(w, "dns entry not found", http.StatusNotFound)
+		return
+	}
+	hostname := strings.TrimSpace(strings.ToLower(entry.Hostname))
+	if hostname == "" || strings.Contains(hostname, " ") {
+		http.Error(w, "invalid hostname", http.StatusBadRequest)
+		return
+	}
+
+	const certCommandBodyMain = "set -e; " +
+		"upsert() { k=\"$1\"; v=\"$2\"; f=.env; if grep -qE \"^${k}=\" \"$f\"; then sed -i \"s#^${k}=.*#${k}=${v}#\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+		"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN ${DNS_HOST}; " +
+		"mkdir -p deploy/letsencrypt deploy/acme; " +
+		"docker compose stop nginx >/dev/null 2>&1 || true; " +
+		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive; " +
+		"chmod +x scripts/*.sh; bash scripts/reconcile.sh"
+	const certCommandBodyLB = "set -e; " +
+		"upsert() { k=\"$1\"; v=\"$2\"; f=.env; if grep -qE \"^${k}=\" \"$f\"; then sed -i \"s#^${k}=.*#${k}=${v}#\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+		"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN ${DNS_HOST}; " +
+		"mkdir -p deploy/letsencrypt deploy/acme; " +
+		"docker compose -f docker-compose.lb.yml stop nginx >/dev/null 2>&1 || true; " +
+		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive; " +
+		"chmod +x scripts/*.sh; bash scripts/reconcile.sh"
+
+	dnsHostQuoted := shellSingleQuote(hostname)
+	output := ""
+	if entry.LBNodeID != nil && *entry.LBNodeID > 0 {
+		lbID := *entry.LBNodeID
+		remoteCmd := "bash -lc " + shellSingleQuote("cd /root/kalyx; DNS_HOST="+dnsHostQuoted+"; "+certCommandBodyLB)
+		out, runErr := s.runLBSSH(r.Context(), lbID, remoteCmd, 8*time.Minute)
+		if runErr != nil {
+			http.Error(w, "failed to install cert on lb: "+runErr.Error(), http.StatusBadGateway)
+			return
+		}
+		output = out
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "ok",
+			"scope":    fmt.Sprintf("lb:%d", lbID),
+			"hostname": hostname,
+			"output":   output,
+		})
+		return
+	}
+
+	mainCmd := "cd /app; DNS_HOST=" + dnsHostQuoted + "; " + certCommandBodyMain
+	out, runErr := s.runMainLocalApply(r.Context(), "bash -lc "+shellSingleQuote(mainCmd), 8*time.Minute)
+	if runErr != nil {
+		http.Error(w, "failed to install cert on main: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	output = out
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"scope":    "main",
+		"hostname": hostname,
+		"output":   output,
 	})
 }
 
@@ -11171,6 +11254,10 @@ func (s *Server) resolvePublicAddress(address string, sslEnabled bool) string {
 		return addr
 	}
 	return net.JoinHostPort(addr, port)
+}
+
+func shellSingleQuote(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'"
 }
 
 type serverMetadata struct {
