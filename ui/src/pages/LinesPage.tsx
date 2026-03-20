@@ -681,22 +681,11 @@ export default function LinesPage() {
     try {
       const { username, password } = await getLineXtreamCredentials(lineId);
       const base = getPublicBaseURL();
-      const url = `${base}/get.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts`;
+      const url = `${base}/get_xtream.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts`;
       await navigator.clipboard.writeText(url);
       await showInfoDialog("Xtream-like URL copied.");
     } catch (err) {
       await showInfoDialog(err instanceof Error ? err.message : "Failed to copy Xtream-like URL");
-    }
-  };
-  const onCopyHotPlayerPlaylistURL = async (lineId: number) => {
-    try {
-      const { username, password } = await getLineXtreamCredentials(lineId);
-      const base = getPublicBaseURL();
-      const url = `${base}/get.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts`;
-      await navigator.clipboard.writeText(url);
-      await showInfoDialog("HotPlayer playlist URL copied.");
-    } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : "Failed to copy HotPlayer playlist URL");
     }
   };
   const onCopyEPGURL = async (lineId: number) => {
@@ -1011,7 +1000,6 @@ export default function LinesPage() {
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>Kill connection</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyPlaylistURL(line.id); }} disabled={busy}>Copy Playlist URL</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyXtreamLikeURL(line.id); }} disabled={busy}>Copy Xtream-like URL</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyHotPlayerPlaylistURL(line.id); }} disabled={busy}>Copy HotPlayer Playlist URL</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyEPGURL(line.id); }} disabled={busy}>Copy EPG URL</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3U(line); }} disabled={busy}>Download M3U</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>Regenerate Playlist Key</button>

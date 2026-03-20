@@ -175,6 +175,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/player_api.php", s.handleXtreamPlayerAPI)
 	s.mux.HandleFunc("/panel_api.php", s.handleXtreamPlayerAPI)
 	s.mux.HandleFunc("/get.php", s.handleGetM3U)
+	s.mux.HandleFunc("/get_xtream.php", s.handleGetM3U)
 	s.mux.HandleFunc("/xmltv.php", s.handleXMLTV)
 
 	// Opaque playlist endpoint.
@@ -1445,7 +1446,14 @@ type playlistRenderOptions struct {
 }
 
 func playlistCompatModeFromRequest(r *http.Request) string {
-	_ = r
+	if r == nil || r.URL == nil {
+		return ""
+	}
+	path := strings.TrimSpace(strings.ToLower(r.URL.Path))
+	compat := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("compat")))
+	if path == "/get_xtream.php" || compat == "xtream_raw" {
+		return playlistURLModeXtreamTS
+	}
 	return ""
 }
 
