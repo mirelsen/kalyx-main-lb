@@ -10665,13 +10665,17 @@ func extractJWTAndStreamIDFromLivePath(path string) (string, string) {
 	// Expected: live/{jwt}/{stream_id}.m3u8
 	if len(parts) >= 3 && parts[0] == "live" {
 		token := strings.TrimSpace(parts[1])
-		streamID := strings.TrimSuffix(strings.TrimSpace(parts[2]), ".m3u8")
+		streamID := strings.TrimSpace(parts[2])
+		streamID = strings.TrimSuffix(streamID, ".m3u8")
+		streamID = strings.TrimSuffix(streamID, ".ts")
 		return token, streamID
 	}
 	// Also support token-first playlist style: {jwt}/{stream_id}.m3u8
 	if len(parts) >= 2 && strings.Contains(parts[0], ".") {
 		token := strings.TrimSpace(parts[0])
-		streamID := strings.TrimSuffix(strings.TrimSpace(parts[1]), ".m3u8")
+		streamID := strings.TrimSpace(parts[1])
+		streamID = strings.TrimSuffix(streamID, ".m3u8")
+		streamID = strings.TrimSuffix(streamID, ".ts")
 		return token, streamID
 	}
 	return "", ""
