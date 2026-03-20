@@ -1569,7 +1569,8 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 		case "series":
 			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
 		default:
-			return fmt.Sprintf("%s/live/%s/%s/%s.ts", base, username, password, streamID), nil
+			// Xtream panel compatibility: many players expect live paths without extension.
+			return fmt.Sprintf("%s/live/%s/%s/%s", base, username, password, streamID), nil
 		}
 	}
 	streamID := strconv.FormatInt(stream.ID, 10)
