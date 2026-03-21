@@ -86,6 +86,20 @@ type VodTMDBItem = {
   backdrop_url?: string;
 };
 
+type VodFileBrowserEntry = {
+  name: string;
+  path: string;
+  is_dir: boolean;
+};
+
+type VodFileBrowserResponse = {
+  scope: string;
+  path: string;
+  parent: string;
+  roots: string[];
+  entries: VodFileBrowserEntry[];
+};
+
 type VodMetadata = {
   schema?: string;
   category_type?: string;
@@ -252,6 +266,83 @@ function inferSourceType(url: string): "http" | "https" | "udp" | "rtmp" | "rtp"
   return "ts";
 }
 
+const VIDEO_FILE_EXTENSIONS = new Set([
+  "mp4",
+  "mkv",
+  "ts",
+  "m2ts",
+  "mov",
+  "avi",
+  "mpg",
+  "mpeg",
+  "wmv",
+  "flv",
+  "webm"
+]);
+
+function fileExtensionOf(name: string): string {
+  const v = String(name || "").trim().toLowerCase();
+  const idx = v.lastIndexOf(".");
+  if (idx <= 0 || idx === v.length - 1) return "";
+  return v.slice(idx + 1);
+}
+
+function isVideoFileName(name: string): boolean {
+  return VIDEO_FILE_EXTENSIONS.has(fileExtensionOf(name));
+}
+
+function normalizeMovieText(value: string): string {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/\.[a-z0-9]{2,5}$/i, "")
+    .replace(/[\[\]\(\)\{\}_\-\.]+/g, " ")
+    .replace(/\b(1080p|720p|2160p|4k|x264|x265|h264|h265|hevc|bluray|brrip|webrip|web-dl|hdrip|dvdrip|aac|dts|yify|rarbg)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function inferMovieTitleYearFromFilePath(pathValue: string): { title: string; year: number | null } {
+  const filename = String(pathValue || "").split("/").pop() || "";
+  const raw = filename.trim();
+  const yearMatch = raw.match(/\b(19\d{2}|20\d{2})\b/);
+  const year = yearMatch ? Number(yearMatch[1]) : null;
+  let title = normalizeMovieText(raw);
+  if (yearMatch) {
+    title = title.replace(new RegExp(`\\b${yearMatch[1]}\\b`, "g"), " ").replace(/\s+/g, " ").trim();
+  }
+  return { title, year };
+}
+
+function scoreTMDBCandidate(candidate: VodTMDBItem, expectedTitle: string, expectedYear: number | null): number {
+  const candidateTitle = normalizeMovieText(String(candidate.title || candidate.name || ""));
+  const q = normalizeMovieText(expectedTitle);
+  let score = 0;
+  if (!candidateTitle || !q) return score;
+
+  if (candidateTitle === q) score += 1000;
+  else if (candidateTitle.startsWith(q)) score += 700;
+  else if (candidateTitle.includes(q)) score += 500;
+
+  const qTokens = new Set(q.split(" ").filter(Boolean));
+  const cTokens = new Set(candidateTitle.split(" ").filter(Boolean));
+  let overlap = 0;
+  for (const token of qTokens) {
+    if (cTokens.has(token)) overlap += 1;
+  }
+  score += overlap * 80;
+
+  if (expectedYear != null) {
+    const d = String(candidate.release_date || candidate.first_air_date || "");
+    const y = Number(d.slice(0, 4));
+    if (Number.isFinite(y) && y > 1900) {
+      if (y === expectedYear) score += 600;
+      else if (Math.abs(y - expectedYear) === 1) score += 250;
+      else if (Math.abs(y - expectedYear) === 2) score += 120;
+    }
+  }
+  return score;
+}
+
 export default function VodPage() {
   const { showConfirmDialog } = usePanelDialogs();
   const [mode, setMode] = useState<"list" | "editor">("list");
@@ -272,6 +363,14 @@ export default function VodPage() {
   const [tmdbBusy, setTMDBBusy] = useState(false);
   const [tmdbItems, setTMDBItems] = useState<VodTMDBItem[]>([]);
   const [tmdbSelectedID, setTMDBSelectedID] = useState<number>(0);
+  const [fileBrowserOpen, setFileBrowserOpen] = useState(false);
+  const [fileBrowserBusy, setFileBrowserBusy] = useState(false);
+  const [fileBrowserError, setFileBrowserError] = useState("");
+  const [fileBrowserScope, setFileBrowserScope] = useState("main");
+  const [fileBrowserPath, setFileBrowserPath] = useState("");
+  const [fileBrowserParent, setFileBrowserParent] = useState("");
+  const [fileBrowserRoots, setFileBrowserRoots] = useState<string[]>([]);
+  const [fileBrowserEntries, setFileBrowserEntries] = useState<VodFileBrowserEntry[]>([]);
 
   const selectedMovie = useMemo(
     () => movies.find((movie) => movie.id === selectedMovieID) ?? null,
@@ -290,6 +389,14 @@ export default function VodPage() {
     [vodCategories, fallbackCategoryNames]
   );
   const bouquetOptions = useMemo(() => vodBouquets.map((item) => item.name), [vodBouquets]);
+  const fileBrowserScopeOptions = useMemo(
+    () => [{ id: "main", name: "MAIN" }, ...lbNodes.map((item) => ({ id: item.id, name: item.name }))],
+    [lbNodes]
+  );
+  const visibleFileBrowserEntries = useMemo(
+    () => fileBrowserEntries.filter((entry) => entry.is_dir || isVideoFileName(entry.name)),
+    [fileBrowserEntries]
+  );
 
   const filteredMovies = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -302,6 +409,51 @@ export default function VodPage() {
   }, [movies, search, categoryFilter, statusFilter]);
 
   const updateEditor = (patch: Partial<VodEditorState>) => setEditor((prev) => ({ ...prev, ...patch }));
+
+  const loadFileBrowser = async (scope: string, browsePath?: string) => {
+    try {
+      setFileBrowserBusy(true);
+      setFileBrowserError("");
+      const resp = await apiPost<VodFileBrowserResponse>("/api/admin/vod/file-browser", {
+        scope,
+        path: String(browsePath || "").trim()
+      });
+      setFileBrowserScope(String(resp.scope || scope || "main"));
+      setFileBrowserPath(String(resp.path || ""));
+      setFileBrowserParent(String(resp.parent || ""));
+      setFileBrowserRoots(Array.isArray(resp.roots) ? resp.roots : []);
+      setFileBrowserEntries(Array.isArray(resp.entries) ? resp.entries : []);
+    } catch (err) {
+      setFileBrowserError(err instanceof Error ? err.message : "Failed to list files.");
+    } finally {
+      setFileBrowserBusy(false);
+    }
+  };
+
+  const openFileBrowser = async () => {
+    const preferredScope = editor.selected_servers[0] ? String(editor.selected_servers[0]) : "main";
+    setFileBrowserOpen(true);
+    await loadFileBrowser(preferredScope, "");
+  };
+
+  const chooseFileFromBrowser = (entry: VodFileBrowserEntry) => {
+    const inferred = inferMovieTitleYearFromFilePath(entry.path);
+    updateEditor({
+      movie_path_url: entry.path,
+      movie_name: inferred.title || editor.movie_name,
+      tmdb_results: inferred.title || editor.tmdb_results
+    });
+    if (String(fileBrowserScope).startsWith("lb:")) {
+      const scopeID = String(fileBrowserScope);
+      if (!editor.selected_servers.includes(scopeID)) {
+        updateEditor({ selected_servers: [...editor.selected_servers, scopeID] });
+      }
+    }
+    setFileBrowserOpen(false);
+    if (inferred.title) {
+      void searchTMDB(inferred.title, inferred.year);
+    }
+  };
 
   const loadAll = async () => {
     try {
@@ -573,8 +725,8 @@ export default function VodPage() {
     }
   };
 
-  const searchTMDB = async () => {
-    const query = editor.tmdb_results.trim() || editor.movie_name.trim();
+  const searchTMDB = async (overrideQuery?: string, expectedYear?: number | null) => {
+    const query = String(overrideQuery || editor.tmdb_results || editor.movie_name || "").trim();
     if (!query) {
       setError("Write movie title in TMDB results or Movie Name first.");
       return;
@@ -587,7 +739,11 @@ export default function VodPage() {
         media_type: "movie",
         include_adult: false
       });
-      const items = Array.isArray(resp.items) ? resp.items : [];
+      const items = (Array.isArray(resp.items) ? resp.items : []).slice().sort((a, b) => {
+        const sa = scoreTMDBCandidate(a, query, expectedYear ?? null);
+        const sb = scoreTMDBCandidate(b, query, expectedYear ?? null);
+        return sb - sa;
+      });
       setTMDBItems(items);
       setTMDBSelectedID(items[0]?.tmdb_id ?? 0);
     } catch (err) {
@@ -768,7 +924,12 @@ export default function VodPage() {
                   </button>
                 </div>
                 <label className="field">
-                  <span>Movie Path / URL</span>
+                  <span className="vod-field-label-actions">
+                    Movie Path / URL
+                    <button className="btn btn-secondary btn-mini" type="button" onClick={() => void openFileBrowser()} disabled={loading || saving}>
+                      📁 Browse
+                    </button>
+                  </span>
                   <input value={editor.movie_path_url} onChange={(e) => updateEditor({ movie_path_url: e.target.value })} />
                 </label>
                 <label className="field">
@@ -967,6 +1128,117 @@ export default function VodPage() {
           </>
         )}
       </section>
+      {fileBrowserOpen ? (
+        <div className="modal-overlay" onClick={() => setFileBrowserOpen(false)}>
+          <section className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Select movie file</h3>
+            </div>
+            <div className="modal-body">
+              <div className="inline-form" style={{ marginBottom: 8 }}>
+                <label className="field" style={{ minWidth: 240 }}>
+                  <span>Server</span>
+                  <select
+                    value={fileBrowserScope}
+                    onChange={(e) => {
+                      const nextScope = e.target.value;
+                      setFileBrowserScope(nextScope);
+                      void loadFileBrowser(nextScope, "");
+                    }}
+                    disabled={fileBrowserBusy}
+                  >
+                    {fileBrowserScopeOptions.map((opt) => (
+                      <option key={`scope-opt-${opt.id}`} value={opt.id}>
+                        {opt.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field" style={{ minWidth: 420 }}>
+                  <span>Path</span>
+                  <input
+                    value={fileBrowserPath}
+                    onChange={(e) => setFileBrowserPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void loadFileBrowser(fileBrowserScope, fileBrowserPath);
+                      }
+                    }}
+                    disabled={fileBrowserBusy}
+                  />
+                </label>
+                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, fileBrowserPath)} disabled={fileBrowserBusy}>
+                  Open
+                </button>
+                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, fileBrowserParent)} disabled={fileBrowserBusy || !fileBrowserParent || fileBrowserParent === fileBrowserPath}>
+                  Up
+                </button>
+              </div>
+              {fileBrowserError ? <p className="error-text">{fileBrowserError}</p> : null}
+              <div className="inline-actions" style={{ marginBottom: 8 }}>
+                {fileBrowserRoots.map((root) => (
+                  <button key={`root-${root}`} className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, root)} disabled={fileBrowserBusy}>
+                    {root}
+                  </button>
+                ))}
+              </div>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th>Name</th>
+                      <th>Path</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleFileBrowserEntries.length ? (
+                      visibleFileBrowserEntries.map((entry) => (
+                        <tr key={`fb-${entry.path}`}>
+                          <td>{entry.is_dir ? "DIR" : "FILE"}</td>
+                          <td>{entry.name}</td>
+                          <td>
+                            <code>{entry.path}</code>
+                          </td>
+                          <td className="actions">
+                            {entry.is_dir ? (
+                              <button className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
+                                Open
+                              </button>
+                            ) : (
+                              <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                Use file
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={4} className="muted-row">
+                          {fileBrowserBusy ? "Loading..." : "No video files in this path."}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <div className="inline-actions" style={{ marginTop: 8 }}>
+                <small className="page-note">
+                  Tip: daca selectezi un fisier de pe LB, serverul LB este adaugat automat in tabul Server. Extensii video: mp4, mkv, ts, avi, mpg, mpeg.
+                </small>
+              </div>
+              <div className="actions" style={{ marginTop: 10 }}>
+                <button className="btn btn-secondary" type="button" onClick={() => setFileBrowserOpen(false)}>
+                  Close
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      ) : null}
     </>
   );
 }

@@ -890,6 +890,12 @@ select {
   color: #d7def3;
 }
 
+.vod-field-label-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .log-view {
   width: 100%;
   min-height: 220px;

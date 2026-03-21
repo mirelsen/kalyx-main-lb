@@ -254,6 +254,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/dns-pool/ui-dns", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolUIDNS)))
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/dns-pool/rotate-settings", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotateSettings)))
+	s.mux.Handle("/api/admin/vod/file-browser", s.authMiddleware(http.HandlerFunc(s.handleAdminVODFileBrowser)))
 	s.mux.Handle("/api/admin/ip-pool/system-discovery", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolSystemDiscovery)))
 	s.mux.Handle("/api/admin/ip-pool/import-system", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolImportSystem)))
 	s.mux.Handle("/api/admin/ip-pool/rotate-token", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolRotateToken)))
@@ -3386,6 +3387,116 @@ func (s *Server) handleAdminDNSPoolCertStatus(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":      out,
 		"checked_at": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) handleAdminVODFileBrowser(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || user.Role == RoleClient {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Scope string `json:"scope"` // main | lb:<id> | lb-name
+		Path  string `json:"path"`  // absolute path on selected node
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+
+	scope, lbNodeID, scopeErr := s.resolveDNSNodeScope(r.Context(), strings.TrimSpace(req.Scope))
+	if scopeErr != nil {
+		http.Error(w, "invalid scope", http.StatusBadRequest)
+		return
+	}
+	roots := defaultVODBrowseRoots()
+	targetPath, normalizeErr := normalizeVODBrowsePath(strings.TrimSpace(req.Path), roots)
+	if normalizeErr != nil {
+		http.Error(w, normalizeErr.Error(), http.StatusBadRequest)
+		return
+	}
+
+	type vodFileEntry struct {
+		Name  string `json:"name"`
+		Path  string `json:"path"`
+		IsDir bool   `json:"is_dir"`
+	}
+	entries := make([]vodFileEntry, 0)
+	addEntry := func(name, fullPath string, isDir bool) {
+		entries = append(entries, vodFileEntry{
+			Name:  name,
+			Path:  fullPath,
+			IsDir: isDir,
+		})
+	}
+
+	if lbNodeID == nil {
+		dirEntries, err := os.ReadDir(targetPath)
+		if err != nil {
+			http.Error(w, "failed to list path on main: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		for _, item := range dirEntries {
+			name := strings.TrimSpace(item.Name())
+			if name == "" || name == "." || name == ".." {
+				continue
+			}
+			addEntry(name, filepath.Join(targetPath, name), item.IsDir())
+		}
+	} else {
+		pathQuoted := shellSingleQuote(targetPath)
+		remoteBody := "set -e; p=" + pathQuoted + "; " +
+			"[ -d \"$p\" ] || { echo \"__ERR__not_dir\"; exit 6; }; " +
+			"cd \"$p\"; " +
+			"for n in .* *; do " +
+			"[ \"$n\" = \".\" ] && continue; [ \"$n\" = \"..\" ] && continue; [ -e \"$n\" ] || continue; " +
+			"if [ -d \"$n\" ]; then printf \"d\\t%s\\n\" \"$n\"; else printf \"f\\t%s\\n\" \"$n\"; fi; " +
+			"done"
+		out, err := s.runLBSSH(r.Context(), *lbNodeID, "bash -lc "+shellSingleQuote(remoteBody), 40*time.Second)
+		if err != nil {
+			http.Error(w, "failed to list path on lb: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		for _, raw := range strings.Split(out, "\n") {
+			line := strings.TrimSpace(raw)
+			if line == "" || strings.HasPrefix(line, "__ERR__") {
+				continue
+			}
+			parts := strings.SplitN(line, "\t", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			tp := strings.TrimSpace(parts[0])
+			name := strings.TrimSpace(parts[1])
+			if name == "" || name == "." || name == ".." {
+				continue
+			}
+			addEntry(name, filepath.Join(targetPath, name), tp == "d")
+		}
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+
+	parentPath := filepath.Dir(targetPath)
+	if !isAllowedVODBrowsePath(parentPath, roots) {
+		parentPath = targetPath
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scope":   scope,
+		"path":    targetPath,
+		"parent":  parentPath,
+		"roots":   roots,
+		"entries": entries,
 	})
 }
 
@@ -11474,6 +11585,48 @@ func (s *Server) resolvePublicAddress(address string, sslEnabled bool) string {
 		return addr
 	}
 	return net.JoinHostPort(addr, port)
+}
+
+func defaultVODBrowseRoots() []string {
+	return []string{"/root", "/home", "/mnt", "/media", "/srv", "/app"}
+}
+
+func isAllowedVODBrowsePath(p string, roots []string) bool {
+	p = strings.TrimSpace(filepath.Clean(strings.ReplaceAll(p, "\\", "/")))
+	if p == "" {
+		return false
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	for _, root := range roots {
+		r := strings.TrimSpace(filepath.Clean(strings.ReplaceAll(root, "\\", "/")))
+		if r == "" {
+			continue
+		}
+		if p == r || strings.HasPrefix(p, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeVODBrowsePath(raw string, roots []string) (string, error) {
+	path := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if path == "" {
+		if len(roots) == 0 {
+			return "", fmt.Errorf("no browse roots configured")
+		}
+		return roots[0], nil
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	path = filepath.Clean(path)
+	if !isAllowedVODBrowsePath(path, roots) {
+		return "", fmt.Errorf("path is outside allowed roots")
+	}
+	return path, nil
 }
 
 func shellSingleQuote(v string) string {
