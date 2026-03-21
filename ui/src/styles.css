@@ -896,6 +896,69 @@ select {
   gap: 8px;
 }
 
+.vod-tmdb-selected-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(119, 153, 255, 0.28);
+  border-radius: 8px;
+  background: rgba(12, 22, 48, 0.7);
+}
+
+.vod-tmdb-selected-poster {
+  width: 36px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.vod-tmdb-selected-title {
+  color: #e6edff;
+  font-weight: 600;
+}
+
+.vod-tmdb-results-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.vod-tmdb-result-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid rgba(119, 153, 255, 0.22);
+  border-radius: 8px;
+  background: rgba(10, 18, 42, 0.8);
+  color: #d7def3;
+  cursor: pointer;
+}
+
+.vod-tmdb-result-card:hover {
+  border-color: rgba(119, 153, 255, 0.45);
+}
+
+.vod-tmdb-result-card-active {
+  border-color: #6ea3ff;
+  box-shadow: 0 0 0 1px rgba(110, 163, 255, 0.25);
+}
+
+.vod-tmdb-result-poster {
+  width: 72px;
+  height: 108px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.vod-tmdb-result-name {
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .log-view {
   width: 100%;
   min-height: 220px;

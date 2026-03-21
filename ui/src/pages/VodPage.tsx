@@ -348,6 +348,16 @@ function scoreTMDBCandidate(candidate: VodTMDBItem, expectedTitle: string, expec
   return score;
 }
 
+function tmdbResultYear(item: VodTMDBItem): string {
+  const raw = String(item.release_date || item.first_air_date || "").trim();
+  if (raw.length >= 4) return raw.slice(0, 4);
+  return "";
+}
+
+function tmdbResultTitle(item: VodTMDBItem): string {
+  return String(item.title || item.name || item.tmdb_id || "").trim();
+}
+
 export default function VodPage() {
   const { showConfirmDialog } = usePanelDialogs();
   const [mode, setMode] = useState<"list" | "editor">("list");
@@ -401,6 +411,10 @@ export default function VodPage() {
   const visibleFileBrowserEntries = useMemo(
     () => fileBrowserEntries.filter((entry) => entry.is_dir || isVideoFileName(entry.name)),
     [fileBrowserEntries]
+  );
+  const selectedTMDBItem = useMemo(
+    () => tmdbItems.find((row) => Number(row.tmdb_id) === Number(tmdbSelectedID)) ?? null,
+    [tmdbItems, tmdbSelectedID]
   );
 
   const filteredMovies = useMemo(() => {
@@ -930,7 +944,7 @@ export default function VodPage() {
                     <option value={0}>Select TMDB result</option>
                     {tmdbItems.map((item) => (
                       <option key={`tmdb-${item.tmdb_id}`} value={item.tmdb_id}>
-                        {`${item.title || item.name || item.tmdb_id}`}
+                        {`${tmdbResultTitle(item)}${tmdbResultYear(item) ? ` (${tmdbResultYear(item)})` : ""}`}
                       </option>
                     ))}
                   </select>
@@ -938,6 +952,43 @@ export default function VodPage() {
                     Apply
                   </button>
                 </div>
+                {selectedTMDBItem ? (
+                  <div className="vod-tmdb-selected-preview">
+                    <img
+                      src={selectedTMDBItem.poster_url || "https://via.placeholder.com/56x84?text=No+Poster"}
+                      alt={tmdbResultTitle(selectedTMDBItem)}
+                      className="vod-tmdb-selected-poster"
+                    />
+                    <div>
+                      <small className="page-note">TMDB</small>
+                      <div className="vod-tmdb-selected-title">
+                        {tmdbResultTitle(selectedTMDBItem)}
+                        {tmdbResultYear(selectedTMDBItem) ? ` (${tmdbResultYear(selectedTMDBItem)})` : ""}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+                {tmdbItems.length ? (
+                  <div className="vod-tmdb-results-grid">
+                    {tmdbItems.slice(0, 8).map((item) => {
+                      const active = Number(item.tmdb_id) === Number(tmdbSelectedID);
+                      return (
+                        <button
+                          key={`tmdb-card-${item.tmdb_id}`}
+                          type="button"
+                          className={`vod-tmdb-result-card ${active ? "vod-tmdb-result-card-active" : ""}`}
+                          onClick={() => setTMDBSelectedID(Number(item.tmdb_id))}
+                        >
+                          <img src={item.poster_url || "https://via.placeholder.com/80x120?text=No+Poster"} alt={tmdbResultTitle(item)} className="vod-tmdb-result-poster" />
+                          <span className="vod-tmdb-result-name">
+                            {tmdbResultTitle(item)}
+                            {tmdbResultYear(item) ? ` (${tmdbResultYear(item)})` : ""}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
                 <label className="field">
                   <span className="vod-field-label-actions">
                     Movie Path / URL
