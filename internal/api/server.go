@@ -8361,6 +8361,48 @@ func (s *Server) killLineSessionsOnLBs(ctx context.Context, lineID int64) (int, 
 	return total, firstErr
 }
 
+func sanitizeIPv4List(in map[string]int) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for raw := range in {
+		ip := strings.TrimSpace(raw)
+		parsed := net.ParseIP(ip)
+		if parsed == nil || parsed.To4() == nil {
+			continue
+		}
+		clean := parsed.String()
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	return out
+}
+
+func (s *Server) terminateLineSocketsOnLBs(ctx context.Context, ips []string) {
+	if len(ips) == 0 {
+		return
+	}
+	nodes, err := s.repo.ListLBNodes(ctx)
+	if err != nil {
+		return
+	}
+	for _, node := range nodes {
+		if node.ID <= 0 {
+			continue
+		}
+		parts := make([]string, 0, len(ips))
+		for _, ip := range ips {
+			parts = append(parts, shellSingleQuote(ip))
+		}
+		remoteCmd := "bash -lc 'for ip in " + strings.Join(parts, " ") + "; do ss -K src \"$ip\" dport = :443 >/dev/null 2>&1 || true; ss -K src \"$ip\" dport = :80 >/dev/null 2>&1 || true; done; echo socket_kill_done'"
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, _ = s.runLBSSH(cctx, node.ID, remoteCmd, 6*time.Second)
+		cancel()
+	}
+}
+
 var lbActiveSessionsMetricRe = regexp.MustCompile(`kalyx_lb_active_sessions_per_line\{line_id="([0-9]+)"\}\s+([0-9]+)`)
 
 func parseLBActiveSessionsMetrics(raw string) map[int64]int {
@@ -9831,6 +9873,12 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "playback session manager unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		activeIPs := []string{}
+		ctxIPs, cancelIPs := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+		if ipCounts, ipErr := s.playbackAuthz.ActiveSessionIPCountsByLine(ctxIPs, lineID, 32); ipErr == nil {
+			activeIPs = sanitizeIPv4List(ipCounts)
+		}
+		cancelIPs()
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		deleted, err := s.playbackAuthz.KillLineSessions(ctx, lineID)
 		cancel()
@@ -9848,6 +9896,11 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		ctxLB, cancelLB := context.WithTimeout(r.Context(), 12*time.Second)
 		lbDeleted, _ := s.killLineSessionsOnLBs(ctxLB, lineID)
 		cancelLB()
+		if len(activeIPs) > 0 {
+			ctxSock, cancelSock := context.WithTimeout(r.Context(), 8*time.Second)
+			s.terminateLineSocketsOnLBs(ctxSock, activeIPs)
+			cancelSock()
+		}
 		_ = s.repo.InsertAudit(
 			r.Context(),
 			user.ID,
