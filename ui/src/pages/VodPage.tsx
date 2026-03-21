@@ -146,6 +146,7 @@ type VodMetadata = {
   selected_servers?: string[];
   process_movie?: boolean;
   tmdb_language?: string;
+  source_scope?: string;
 };
 
 type VodMovieRow = {
@@ -199,6 +200,7 @@ type VodEditorState = {
   process_movie: boolean;
   bouquet_id: number | "";
   tmdb_language: string;
+  source_scope: string;
 };
 
 const CONTENT_TYPE_OPTIONS = [
@@ -237,7 +239,8 @@ const emptyEditor: VodEditorState = {
   selected_servers: [],
   process_movie: true,
   bouquet_id: "",
-  tmdb_language: "ro-RO"
+  tmdb_language: "ro-RO",
+  source_scope: "main"
 };
 
 function parseVodMetadata(raw: string): VodMetadata {
@@ -280,7 +283,8 @@ function buildVodMetadata(editor: VodEditorState): string {
     remove_existing_subtitles: editor.remove_existing_subtitles,
     selected_servers: editor.selected_servers || [],
     process_movie: editor.process_movie,
-    tmdb_language: editor.tmdb_language || "ro-RO"
+    tmdb_language: editor.tmdb_language || "ro-RO",
+    source_scope: editor.source_scope || "main"
   };
   return JSON.stringify(payload);
 }
@@ -468,6 +472,10 @@ export default function VodPage() {
     if (v === "live" || v === "vod" || v === "series" || v === "radio") return v;
     return "vod";
   };
+  const scopeLabelByID = useMemo(
+    () => Object.fromEntries(fileBrowserScopeOptions.map((opt) => [opt.id, opt.name])),
+    [fileBrowserScopeOptions]
+  );
 
 
   const filteredMovies = useMemo(() => {
@@ -503,7 +511,7 @@ export default function VodPage() {
   };
 
   const openFileBrowser = async () => {
-    const preferredScope = editor.selected_servers[0] ? String(editor.selected_servers[0]) : "main";
+    const preferredScope = String(editor.source_scope || editor.selected_servers[0] || "main");
     setFileBrowserOpen(true);
     await loadFileBrowser(preferredScope, "");
   };
@@ -513,7 +521,8 @@ export default function VodPage() {
     updateEditor({
       movie_path_url: entry.path,
       movie_name: inferred.title || editor.movie_name,
-      tmdb_results: inferred.title || editor.tmdb_results
+      tmdb_results: inferred.title || editor.tmdb_results,
+      source_scope: String(fileBrowserScope || "main")
     });
     if (String(fileBrowserScope).startsWith("lb:")) {
       const scopeID = String(fileBrowserScope);
@@ -666,7 +675,8 @@ export default function VodPage() {
         selected_servers: selectedServers,
         process_movie: Boolean(meta.process_movie ?? true),
         bouquet_id: Number(details.stream.bouquet_id || 0) || "",
-        tmdb_language: String(meta.tmdb_language || "ro-RO")
+        tmdb_language: String(meta.tmdb_language || "ro-RO"),
+        source_scope: String(meta.source_scope || selectedServers[0] || "main")
       });
       setTMDBItems([]);
       setTMDBSelectedID(0);
@@ -719,10 +729,20 @@ export default function VodPage() {
     const parsedNodes = (editor.selected_servers || [])
       .map((id) => Number(String(id).replace("lb:", "").trim()))
       .filter((id) => Number.isFinite(id) && id > 0);
-    const uniqueNodes = Array.from(new Set(parsedNodes));
-    if (isLocalFilesystemPath(editor.movie_path_url) && uniqueNodes.length === 0) {
-      setError("Pentru fisier local trebuie selectat cel putin un LB in tabul Server (nodul care vede acel path).");
-      return;
+    let uniqueNodes = Array.from(new Set(parsedNodes));
+    if (isLocalFilesystemPath(editor.movie_path_url)) {
+      const sourceScope = String(editor.source_scope || "").trim();
+      if (!sourceScope.startsWith("lb:")) {
+        setError("Pentru fisier local trebuie ales serverul LB unde exista fisierul (Path server).");
+        return;
+      }
+      const sourceNodeID = Number(sourceScope.replace("lb:", "").trim());
+      if (!Number.isFinite(sourceNodeID) || sourceNodeID <= 0) {
+        setError("Path server invalid. Alege LB-ul din care ai selectat fisierul.");
+        return;
+      }
+      // For local filesystem sources, force a single execution node to avoid random fails.
+      uniqueNodes = [sourceNodeID];
     }
     const payload = {
       name: editor.movie_name.trim(),
@@ -1098,6 +1118,17 @@ export default function VodPage() {
                     </button>
                   </span>
                   <input value={editor.movie_path_url} onChange={(e) => updateEditor({ movie_path_url: e.target.value })} />
+                  <small className="page-note">{`Path server: ${scopeLabelByID[editor.source_scope] || editor.source_scope || "MAIN"}`}</small>
+                </label>
+                <label className="field">
+                  <span>Path server</span>
+                  <select value={editor.source_scope} onChange={(e) => updateEditor({ source_scope: e.target.value })}>
+                    {fileBrowserScopeOptions.map((opt) => (
+                      <option key={`path-scope-${opt.id}`} value={opt.id}>
+                        {opt.name}
+                      </option>
+                    ))}
+                  </select>
                 </label>
                 <label className="field">
                   <span>Bouquet (VOD)</span>
