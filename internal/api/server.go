@@ -9064,11 +9064,11 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			if !recent {
+			if !recent && lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 0
 				continue
 			}
-			if lines[i].ActiveSessions <= 0 {
+			if recent && lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 1
 			}
 			if lines[i].MaxConnections > 0 && lines[i].ActiveSessions > lines[i].MaxConnections {
@@ -9361,12 +9361,12 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			if !recent {
+			if !recent && lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 0
 				continue
 			}
 			// Fallback for LB-local sessions not visible in MAIN Redis.
-			if lines[i].ActiveSessions <= 0 {
+			if recent && lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 1
 			}
 			if lines[i].MaxConnections > 0 && lines[i].ActiveSessions > lines[i].MaxConnections {
