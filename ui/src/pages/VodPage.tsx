@@ -1206,6 +1206,9 @@ export default function VodPage() {
                     <option value="mp4">mp4</option>
                     <option value="mkv">mkv</option>
                     <option value="ts">ts</option>
+                    <option value="avi">avi</option>
+                    <option value="mpg">mpg</option>
+                    <option value="mpeg">mpeg</option>
                   </select>
                 </label>
                 <label className="field">
