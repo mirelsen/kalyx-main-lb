@@ -940,29 +940,9 @@ export default function VodPage() {
       </FilterBar>
       {error ? <p className="error-text">{error}</p> : null}
 
-      {selectedMovie ? (
-        <section className="card vod-preview-card">
-          <div className="vod-preview-left">
-            <img src={selectedMovie.poster_url || "https://via.placeholder.com/120x170?text=Poster"} alt={selectedMovie.name} className="vod-poster" />
-            <div className="vod-meta-list">
-              <small>{`Rating: ${selectedMovie.rating || "No info"}`}</small>
-              <small>{`Duration: ${selectedMovie.runtime || "No info"}`}</small>
-              <small>{`Release: ${selectedMovie.release_date || "No info"}`}</small>
-              <small>{`Genre: ${selectedMovie.genres || "No info"}`}</small>
-              <small>{`Director: ${selectedMovie.director || "No info"}`}</small>
-            </div>
-          </div>
-          <div className="vod-preview-right">
-            <img src={selectedMovie.backdrop_url || "https://via.placeholder.com/1000x260?text=Backdrop"} alt={`${selectedMovie.name} backdrop`} className="vod-backdrop" />
-            <small>{`Description: ${selectedMovie.description || "No info"}`}</small>
-            <small>{`Actors: ${selectedMovie.actors || "No info"}`}</small>
-          </div>
-        </section>
-      ) : null}
-
       <section className="card">
         <div className="row-between">
-          <h3 style={{ margin: 0 }}>{selectedMovie ? selectedMovie.name : "Movies"}</h3>
+          <h3 style={{ margin: 0 }}>{mode === "editor" && selectedMovie ? selectedMovie.name : "Movies"}</h3>
           <div className="inline-actions">
             <span className="page-note">{`Total: ${movies.length}`}</span>
             <span className="page-note">{`Filtered: ${filteredMovies.length}`}</span>
