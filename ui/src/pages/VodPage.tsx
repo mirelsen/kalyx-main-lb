@@ -408,6 +408,12 @@ const TMDB_LANGUAGE_OPTIONS = [
   { value: "tr-TR", label: "Turkce (tr-TR)" }
 ];
 
+const FILE_BROWSER_LOCATIONS = [
+  { path: "/home", label: "/home" },
+  { path: "/mnt", label: "/mnt" },
+  { path: "/media", label: "/media" }
+];
+
 export default function VodPage() {
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const [mode, setMode] = useState<"list" | "editor">("list");
@@ -474,6 +480,18 @@ export default function VodPage() {
     () => Object.fromEntries(fileBrowserScopeOptions.map((opt) => [opt.id, opt.name])),
     [fileBrowserScopeOptions]
   );
+  const fileBrowserBreadcrumbs = useMemo(() => {
+    const normalized = String(fileBrowserPath || "").trim();
+    if (!normalized.startsWith("/")) return [];
+    const parts = normalized.split("/").filter(Boolean);
+    const out: Array<{ label: string; path: string }> = [{ label: "/", path: "/" }];
+    let current = "";
+    for (const part of parts) {
+      current += `/${part}`;
+      out.push({ label: part, path: current });
+    }
+    return out;
+  }, [fileBrowserPath]);
 
 
   const filteredMovies = useMemo(() => {
@@ -1351,26 +1369,33 @@ export default function VodPage() {
                     ))}
                   </select>
                 </label>
-                <label className="field" style={{ minWidth: 420 }}>
-                  <span>Path</span>
-                  <input
-                    value={fileBrowserPath}
-                    onChange={(e) => setFileBrowserPath(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        void loadFileBrowser(fileBrowserScope, fileBrowserPath);
-                      }
-                    }}
-                    disabled={fileBrowserBusy}
-                  />
-                </label>
-                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, fileBrowserPath)} disabled={fileBrowserBusy}>
-                  Open
+                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, "/home")} disabled={fileBrowserBusy}>
+                  Home
                 </button>
                 <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, fileBrowserParent)} disabled={fileBrowserBusy || !fileBrowserParent || fileBrowserParent === fileBrowserPath}>
                   Up
                 </button>
+              </div>
+              <div className="inline-actions" style={{ marginBottom: 8 }}>
+                {FILE_BROWSER_LOCATIONS.map((loc) => (
+                  <button key={`loc-${loc.path}`} className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, loc.path)} disabled={fileBrowserBusy}>
+                    {loc.label}
+                  </button>
+                ))}
+              </div>
+              <div className="inline-actions" style={{ marginBottom: 8 }}>
+                <small className="page-note">Current path:</small>
+                {fileBrowserBreadcrumbs.map((crumb) => (
+                  <button
+                    key={`crumb-${crumb.path}`}
+                    className="btn btn-secondary btn-mini"
+                    type="button"
+                    onClick={() => void loadFileBrowser(fileBrowserScope, crumb.path)}
+                    disabled={fileBrowserBusy}
+                  >
+                    {crumb.label}
+                  </button>
+                ))}
               </div>
               {fileBrowserError ? <p className="error-text">{fileBrowserError}</p> : null}
               <div className="table-wrap">
@@ -1388,7 +1413,15 @@ export default function VodPage() {
                       visibleFileBrowserEntries.map((entry) => (
                         <tr key={`fb-${entry.path}`}>
                           <td>{entry.is_dir ? "DIR" : "FILE"}</td>
-                          <td>{entry.name}</td>
+                          <td>
+                            {entry.is_dir ? (
+                              <button className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
+                                {entry.name}
+                              </button>
+                            ) : (
+                              entry.name
+                            )}
+                          </td>
                           <td>
                             <code>{entry.path}</code>
                           </td>
