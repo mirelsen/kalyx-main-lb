@@ -1,10 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"encoding/base64"
 	"fmt"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -217,6 +219,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 	bouquets := make([]storage.Bouquet, 0)
 	bouquetByID := map[int64]storage.Bouquet{}
 	lineStreams := make([]xtreamLineStream, 0)
+	lineStreamByID := map[int64]xtreamLineStream{}
 	lineDataLoaded := false
 	loadLineData := func() {
 		if lineDataLoaded {
@@ -238,14 +241,16 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 
 		streamsAll, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
 		for _, it := range streamsAll {
-			lineStreams = append(lineStreams, xtreamLineStream{
+			row := xtreamLineStream{
 				ID:        it.ID,
 				Name:      strings.TrimSpace(it.Name),
 				Type:      strings.TrimSpace(it.Type),
 				LogoURL:   strings.TrimSpace(it.LogoURL),
 				EPGID:     strings.TrimSpace(it.EPGID),
 				BouquetID: it.BouquetID,
-			})
+			}
+			lineStreams = append(lineStreams, row)
+			lineStreamByID[row.ID] = row
 		}
 	}
 
@@ -518,35 +523,98 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 		case "get_vod_info":
 			loadLineData()
 			vodID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("vod_id")), 10, 64)
+			st := lineStreamByID[vodID]
 			categoryID := ""
-			for _, st := range lineStreams {
-				if st.ID == vodID {
-					categoryID = strconv.FormatInt(st.BouquetID, 10)
-					break
-				}
+			if st.ID > 0 {
+				categoryID = strconv.FormatInt(st.BouquetID, 10)
 			}
 			if categoryID == "" && vodID >= 9000000 {
 				categoryID = strconv.FormatInt(vodID-9000000, 10)
 			}
+			name := strings.TrimSpace(st.Name)
+			if name == "" {
+				name = fmt.Sprintf("VOD #%d", vodID)
+			}
+			streamIcon := strings.TrimSpace(st.LogoURL)
+			containerExt := "mp4"
+			plot := ""
+			director := ""
+			genre := ""
+			cast := ""
+			releaseDate := ""
+			backdrop := []string{}
+			youtubeTrailer := ""
+			duration := "00:00:00"
+			rating := "0"
+			rating5 := 0.0
+
+			if full, err := s.repo.GetStreamByID(r.Context(), vodID); err == nil {
+				if streamIcon == "" {
+					streamIcon = strings.TrimSpace(full.LogoURL)
+				}
+				var meta map[string]any
+				if strings.TrimSpace(full.Notes) != "" && json.Unmarshal([]byte(full.Notes), &meta) == nil {
+					str := func(k string) string {
+						if v, ok := meta[k]; ok {
+							return strings.TrimSpace(fmt.Sprintf("%v", v))
+						}
+						return ""
+					}
+					plot = str("plot")
+					director = str("director")
+					genre = str("genres")
+					cast = str("cast")
+					releaseDate = str("release_date")
+					youtubeTrailer = str("youtube_trailer")
+					if bd := str("backdrop_url"); bd != "" {
+						backdrop = append(backdrop, bd)
+					}
+					if rt := str("runtime"); rt != "" {
+						if strings.Count(rt, ":") >= 2 {
+							duration = rt
+						}
+					}
+					if rv := str("rating"); rv != "" {
+						rating = rv
+						if f, err := strconv.ParseFloat(rv, 64); err == nil {
+							rating5 = f
+						}
+					}
+				}
+			}
+			if src, err := s.repo.ListStreamSources(r.Context(), vodID); err == nil && len(src) > 0 {
+				first := strings.TrimSpace(src[0].SourceURL)
+				if first != "" {
+					ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(first)), ".")
+					if ext != "" && len(ext) <= 5 {
+						containerExt = ext
+					}
+				}
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"info": map[string]any{
-					"name":          fmt.Sprintf("VOD #%d", vodID),
-					"plot":          "",
-					"cast":          "",
-					"director":      "",
-					"genre":         "",
-					"duration":      "00:00:00",
-					"releaseDate":   "",
-					"backdrop_path": []string{},
+					"name":           xtreamDisplayText(name),
+					"o_name":         xtreamDisplayText(name),
+					"movie_image":    streamIcon,
+					"cover_big":      streamIcon,
+					"plot":           plot,
+					"description":    plot,
+					"cast":           cast,
+					"director":       director,
+					"genre":          genre,
+					"duration":       duration,
+					"releaseDate":    releaseDate,
+					"backdrop_path":  backdrop,
+					"youtube_trailer": youtubeTrailer,
 				},
 				"movie_data": map[string]any{
 					"stream_id":           vodID,
-					"name":                fmt.Sprintf("VOD #%d", vodID),
-					"stream_icon":         "",
-					"rating":              "0",
-					"rating_5based":       0.0,
+					"name":                xtreamDisplayText(name),
+					"stream_icon":         streamIcon,
+					"rating":              rating,
+					"rating_5based":       rating5,
 					"category_id":         categoryID,
-					"container_extension": "mp4",
+					"container_extension": containerExt,
 				},
 			})
 			return
