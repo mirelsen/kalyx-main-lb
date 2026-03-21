@@ -1213,6 +1213,8 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	if err != nil {
 		return nil, err
 	}
+	usesHTTPInputOptions := strings.HasPrefix(strings.ToLower(strings.TrimSpace(ffmpegSource)), "http://") ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(ffmpegSource)), "https://")
 
 	outDir := filepath.Join(m.cfg.FFMPEGOutputRoot, streamID)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
@@ -1223,7 +1225,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 
 	ctx, cancel := context.WithCancel(context.Background())
 	activeCfg := resolveEffectiveFFmpegConfig(m.ffmpegCfg, strings.TrimSpace(ffmpegProfileID))
-	args := buildFFmpegPreInputArgs(activeCfg, strings.TrimSpace(userAgent))
+	args := buildFFmpegPreInputArgs(activeCfg, strings.TrimSpace(userAgent), usesHTTPInputOptions)
 	headerLines := []string{}
 	if hostHeader != "" {
 		headerLines = append(headerLines, "Host: "+hostHeader)
@@ -1243,7 +1245,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		}
 		headerLines = append(headerLines, key+": "+val)
 	}
-	if len(headerLines) > 0 {
+	if usesHTTPInputOptions && len(headerLines) > 0 {
 		args = append(args, "-headers", strings.Join(headerLines, "\r\n")+"\r\n")
 	}
 	args = append(args, "-i", ffmpegSource)
@@ -1360,7 +1362,7 @@ func buildFFmpegConfigHash(cfg desiredFFmpegConfig) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func buildFFmpegPreInputArgs(cfg desiredFFmpegConfig, streamUserAgent string) []string {
+func buildFFmpegPreInputArgs(cfg desiredFFmpegConfig, streamUserAgent string, usesHTTPInputOptions bool) []string {
 	options := cfg.Options
 	if len(options) == 0 {
 		options = defaultFFmpegProfileOptions()
@@ -1384,6 +1386,9 @@ func buildFFmpegPreInputArgs(cfg desiredFFmpegConfig, streamUserAgent string) []
 			val = strings.TrimSpace(streamUserAgent)
 		}
 		if opt.ID == "user_agent" || strings.EqualFold(arg, "-user_agent") {
+			if !usesHTTPInputOptions {
+				continue
+			}
 			hasUserAgent = true
 		}
 		out = append(out, arg)
@@ -1393,7 +1398,7 @@ func buildFFmpegPreInputArgs(cfg desiredFFmpegConfig, streamUserAgent string) []
 	}
 	// Safety net: some origins (e.g. Cloudflare-protected) reject empty/default UA.
 	// Always send a sane UA even if profile accidentally removed/disabled user_agent.
-	if !hasUserAgent {
+	if usesHTTPInputOptions && !hasUserAgent {
 		out = append(out, "-user_agent", effectiveUserAgent)
 	}
 	return out
