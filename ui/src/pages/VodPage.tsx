@@ -295,6 +295,14 @@ function inferSourceType(url: string): "http" | "https" | "udp" | "rtmp" | "rtp"
   return "ts";
 }
 
+function isLocalFilesystemPath(value: string): boolean {
+  const v = String(value || "").trim();
+  if (!v) return false;
+  if (v.startsWith("/")) return true;
+  if (/^[a-zA-Z]:[\\/]/.test(v)) return true;
+  return false;
+}
+
 const VIDEO_FILE_EXTENSIONS = new Set([
   "mp4",
   "mkv",
@@ -712,6 +720,10 @@ export default function VodPage() {
       .map((id) => Number(String(id).replace("lb:", "").trim()))
       .filter((id) => Number.isFinite(id) && id > 0);
     const uniqueNodes = Array.from(new Set(parsedNodes));
+    if (isLocalFilesystemPath(editor.movie_path_url) && uniqueNodes.length === 0) {
+      setError("Pentru fisier local trebuie selectat cel putin un LB in tabul Server (nodul care vede acel path).");
+      return;
+    }
     const payload = {
       name: editor.movie_name.trim(),
       stream_type: "direct_source",
