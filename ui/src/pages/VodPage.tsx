@@ -280,6 +280,15 @@ export default function VodPage() {
 
   const vodBouquets = useMemo(() => bouquets.filter((item) => item.content_type === "vod"), [bouquets]);
   const vodCategories = useMemo(() => categories.filter((item) => item.type === "vod"), [categories]);
+  const fallbackCategoryNames = useMemo(() => {
+    const fromMovies = movies.map((item) => String(item.category || "").trim()).filter(Boolean);
+    const fromBouquets = vodBouquets.map((item) => String(item.name || "").trim()).filter(Boolean);
+    return Array.from(new Set([...fromMovies, ...fromBouquets]));
+  }, [movies, vodBouquets]);
+  const effectiveCategoryOptions = useMemo(
+    () => (vodCategories.length ? vodCategories.map((item) => item.name) : fallbackCategoryNames),
+    [vodCategories, fallbackCategoryNames]
+  );
   const bouquetOptions = useMemo(() => vodBouquets.map((item) => item.name), [vodBouquets]);
 
   const filteredMovies = useMemo(() => {
@@ -298,14 +307,20 @@ export default function VodPage() {
     try {
       setLoading(true);
       setError("");
-      const [streamsResp, bouquetsResp, categoriesResp] = await Promise.all([
+      const [streamsResp, bouquetsResp] = await Promise.all([
         apiGet<{ items: StreamListItem[] }>("/api/streams?include_disabled=1"),
-        apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1"),
-        apiGet<{ items: Category[] }>("/api/categories?include_disabled=1")
+        apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1")
       ]);
+      let categoriesItems: Category[] = [];
+      try {
+        const categoriesResp = await apiGet<{ items: Category[] }>("/api/categories?include_disabled=1");
+        categoriesItems = Array.isArray(categoriesResp.items) ? categoriesResp.items : [];
+      } catch {
+        categoriesItems = [];
+      }
 
       const allBouquets = Array.isArray(bouquetsResp.items) ? bouquetsResp.items : [];
-      const allCategories = Array.isArray(categoriesResp.items) ? categoriesResp.items : [];
+      const allCategories = categoriesItems;
       const vodBouquetByID = new Map<number, Bouquet>();
       for (const item of allBouquets) {
         if (item.content_type === "vod") vodBouquetByID.set(item.id, item);
@@ -649,9 +664,9 @@ export default function VodPage() {
               <input placeholder="Search by id, title, category..." value={search} onChange={(e) => setSearch(e.target.value)} />
               <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
                 <option value="all">All categories</option>
-                {vodCategories.map((category) => (
-                  <option key={`cat-filter-${category.id}`} value={category.name}>
-                    {category.name}
+                {effectiveCategoryOptions.map((categoryName) => (
+                  <option key={`cat-filter-${categoryName}`} value={categoryName}>
+                    {categoryName}
                   </option>
                 ))}
               </select>
@@ -771,9 +786,9 @@ export default function VodPage() {
                   <span>Category Type</span>
                   <select value={editor.category_type} onChange={(e) => updateEditor({ category_type: e.target.value })}>
                     <option value="">Select category</option>
-                    {vodCategories.map((category) => (
-                      <option key={`cat-details-${category.id}`} value={category.name}>
-                        {category.name}
+                    {effectiveCategoryOptions.map((categoryName) => (
+                      <option key={`cat-details-${categoryName}`} value={categoryName}>
+                        {categoryName}
                       </option>
                     ))}
                   </select>
