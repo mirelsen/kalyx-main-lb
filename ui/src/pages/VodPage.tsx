@@ -201,12 +201,19 @@ type VodEditorState = {
   tmdb_language: string;
 };
 
+const CONTENT_TYPE_OPTIONS = [
+  { value: "live", label: "Live" },
+  { value: "vod", label: "VOD" },
+  { value: "series", label: "Series" },
+  { value: "radio", label: "Radio" }
+];
+
 const emptyEditor: VodEditorState = {
   tmdb_id: "",
   movie_name: "",
   tmdb_results: "",
   movie_path_url: "",
-  category_type: "",
+  category_type: "vod",
   add_to_bouquets: "",
   notes: "",
   poster_url: "",
@@ -448,6 +455,12 @@ export default function VodPage() {
     () => tmdbItems.find((row) => Number(row.tmdb_id) === Number(tmdbSelectedID)) ?? null,
     [tmdbItems, tmdbSelectedID]
   );
+  const normalizeContentType = (value: string): string => {
+    const v = String(value || "").trim().toLowerCase();
+    if (v === "live" || v === "vod" || v === "series" || v === "radio") return v;
+    return "vod";
+  };
+
 
   const filteredMovies = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -621,7 +634,7 @@ export default function VodPage() {
         movie_name: String(details.stream.name || ""),
         tmdb_results: String(meta.tmdb_results || details.stream.name || ""),
         movie_path_url: String(firstSource?.source_url || ""),
-        category_type: categoryType || String(matchedCategory?.name || ""),
+        category_type: normalizeContentType(categoryType || String(matchedCategory?.name || "vod")),
         add_to_bouquets: String(meta.add_to_bouquets || matchedBouquet?.name || ""),
         notes: String(meta.notes_text || ""),
         poster_url: String(details.stream.logo_url || ""),
@@ -1088,10 +1101,9 @@ export default function VodPage() {
                 <label className="field">
                   <span>Category Type</span>
                   <select value={editor.category_type} onChange={(e) => updateEditor({ category_type: e.target.value })}>
-                    <option value="">Select category</option>
-                    {effectiveCategoryOptions.map((categoryName) => (
-                      <option key={`cat-details-${categoryName}`} value={categoryName}>
-                        {categoryName}
+                    {CONTENT_TYPE_OPTIONS.map((item) => (
+                      <option key={`cat-details-${item.value}`} value={item.value}>
+                        {item.label}
                       </option>
                     ))}
                   </select>
