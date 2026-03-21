@@ -9102,24 +9102,29 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		ipCountsByLine := map[int64]map[string]int{}
+		if len(lines) > 0 {
+			if perLineIP, ipErr := s.getActiveSessionIPMetricsCached(r.Context()); ipErr == nil {
+				ipCountsByLine = perLineIP
+			}
+		}
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			if !recent && lines[i].ActiveSessions <= 0 {
+			ipCounts := ipCountsByLine[lines[i].ID]
+			if !recent && len(ipCounts) == 0 {
+				// Strict rule: no recent activity + no active IP evidence => offline.
 				lines[i].ActiveSessions = 0
 				continue
 			}
 			if recent && lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 1
 			}
+			if len(ipCounts) > 0 {
+				lines[i].ActiveSessions = len(ipCounts)
+			}
 			if lines[i].MaxConnections > 0 && lines[i].ActiveSessions > lines[i].MaxConnections {
 				lines[i].ActiveSessions = lines[i].MaxConnections
-			}
-		}
-		ipCountsByLine := map[int64]map[string]int{}
-		if len(lines) > 0 {
-			if perLineIP, ipErr := s.getActiveSessionIPMetricsCached(r.Context()); ipErr == nil {
-				ipCountsByLine = perLineIP
 			}
 		}
 
@@ -9140,7 +9145,8 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			if ipCounts == nil {
 				ipCounts = map[string]int{}
 			}
-			if len(ipCounts) == 0 {
+			recent := isLineRecentlyActive(ln.LastLoginAt, now)
+			if len(ipCounts) == 0 && recent {
 				ip := normalizeDisplayIP(ln.LastIP)
 				if ip == "" {
 					ip = normalizeDisplayIP(ln.FirstIP)
@@ -9399,25 +9405,30 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		now := time.Now().UTC()
-		for i := range lines {
-			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			if !recent && lines[i].ActiveSessions <= 0 {
-				lines[i].ActiveSessions = 0
-				continue
-			}
-			// Fallback for LB-local sessions not visible in MAIN Redis.
-			if recent && lines[i].ActiveSessions <= 0 {
-				lines[i].ActiveSessions = 1
-			}
-			if lines[i].MaxConnections > 0 && lines[i].ActiveSessions > lines[i].MaxConnections {
-				lines[i].ActiveSessions = lines[i].MaxConnections
-			}
-		}
 		ipCountsByLine := map[int64]map[string]int{}
 		if len(lines) > 0 {
 			if perLineIP, ipErr := s.getActiveSessionIPMetricsCached(r.Context()); ipErr == nil {
 				ipCountsByLine = perLineIP
+			}
+		}
+		now := time.Now().UTC()
+		for i := range lines {
+			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
+			ipCounts := ipCountsByLine[lines[i].ID]
+			if !recent && len(ipCounts) == 0 {
+				// Strict rule: no recent activity + no active IP evidence => offline.
+				lines[i].ActiveSessions = 0
+				continue
+			}
+			// Fallback for very fresh sessions where IP metrics may still lag.
+			if recent && lines[i].ActiveSessions <= 0 {
+				lines[i].ActiveSessions = 1
+			}
+			if len(ipCounts) > 0 {
+				lines[i].ActiveSessions = len(ipCounts)
+			}
+			if lines[i].MaxConnections > 0 && lines[i].ActiveSessions > lines[i].MaxConnections {
+				lines[i].ActiveSessions = lines[i].MaxConnections
 			}
 		}
 		streamNameCache := map[int64]string{}
@@ -9434,7 +9445,8 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				if ipCounts == nil {
 					ipCounts = map[string]int{}
 				}
-				if len(ipCounts) == 0 {
+				recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
+				if len(ipCounts) == 0 && recent {
 					fallbackIP := lines[i].LastIP
 					if fallbackIP == "" {
 						fallbackIP = lines[i].FirstIP
