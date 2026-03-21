@@ -410,7 +410,7 @@ const TMDB_LANGUAGE_OPTIONS = [
 ];
 
 export default function VodPage() {
-  const { showConfirmDialog } = usePanelDialogs();
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const [mode, setMode] = useState<"list" | "editor">("list");
   const [wizardTab, setWizardTab] = useState<VodWizardTab>("details");
   const [search, setSearch] = useState("");
@@ -1439,6 +1439,7 @@ export default function VodPage() {
           </section>
         </div>
       ) : null}
+      {dialogElement}
     </>
   );
 }
