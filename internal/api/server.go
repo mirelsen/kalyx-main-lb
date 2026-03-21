@@ -11801,7 +11801,7 @@ func (s *Server) resolvePublicAddress(address string, sslEnabled bool) string {
 }
 
 func defaultVODBrowseRoots() []string {
-	return []string{"/root", "/home", "/mnt", "/media", "/srv", "/app"}
+	return []string{"/home", "/mnt", "/media"}
 }
 
 func isAllowedVODBrowsePath(p string, roots []string) bool {

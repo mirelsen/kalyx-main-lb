@@ -96,7 +96,6 @@ type VodFileBrowserResponse = {
   scope: string;
   path: string;
   parent: string;
-  roots: string[];
   entries: VodFileBrowserEntry[];
 };
 
@@ -435,7 +434,6 @@ export default function VodPage() {
   const [fileBrowserScope, setFileBrowserScope] = useState("main");
   const [fileBrowserPath, setFileBrowserPath] = useState("");
   const [fileBrowserParent, setFileBrowserParent] = useState("");
-  const [fileBrowserRoots, setFileBrowserRoots] = useState<string[]>([]);
   const [fileBrowserEntries, setFileBrowserEntries] = useState<VodFileBrowserEntry[]>([]);
 
   const selectedMovie = useMemo(
@@ -501,7 +499,6 @@ export default function VodPage() {
       setFileBrowserScope(String(resp.scope || scope || "main"));
       setFileBrowserPath(String(resp.path || ""));
       setFileBrowserParent(String(resp.parent || ""));
-      setFileBrowserRoots(Array.isArray(resp.roots) ? resp.roots : []);
       setFileBrowserEntries(Array.isArray(resp.entries) ? resp.entries : []);
     } catch (err) {
       setFileBrowserError(err instanceof Error ? err.message : "Failed to list files.");
@@ -1376,13 +1373,6 @@ export default function VodPage() {
                 </button>
               </div>
               {fileBrowserError ? <p className="error-text">{fileBrowserError}</p> : null}
-              <div className="inline-actions" style={{ marginBottom: 8 }}>
-                {fileBrowserRoots.map((root) => (
-                  <button key={`root-${root}`} className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, root)} disabled={fileBrowserBusy}>
-                    {root}
-                  </button>
-                ))}
-              </div>
               <div className="table-wrap">
                 <table className="table">
                   <thead>
