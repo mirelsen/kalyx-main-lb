@@ -250,8 +250,13 @@ func main() {
 		}
 		if directSource, ok := streams.ResolveDirectPlaybackSource(streamIDClaim); ok {
 			clientIP := requestClientIP(r)
+			lineID, _ := lineIDFromClaims(claims)
+			claimStreamID := streamIDFromClaims(claims)
 			enforceLease := func() error {
 				_, enforceErr := authz.Enforce(r.Context(), claims, token, clientIP)
+				if enforceErr == nil && lineActivity != nil && lineID > 0 {
+					lineActivity.Touch(lineID, claimStreamID, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
+				}
 				return enforceErr
 			}
 			if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
