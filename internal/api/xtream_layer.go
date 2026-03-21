@@ -545,8 +545,10 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			backdrop := []string{}
 			youtubeTrailer := ""
 			duration := "00:00:00"
+			durationSecs := 0
 			rating := "0"
 			rating5 := 0.0
+			tmdbID := ""
 
 			if full, err := s.repo.GetStreamByID(r.Context(), vodID); err == nil {
 				if streamIcon == "" {
@@ -566,20 +568,38 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					cast = str("cast")
 					releaseDate = str("release_date")
 					youtubeTrailer = str("youtube_trailer")
+					tmdbID = str("tmdb_id")
+					if streamIcon == "" {
+						streamIcon = str("poster_url")
+					}
 					if bd := str("backdrop_url"); bd != "" {
 						backdrop = append(backdrop, bd)
 					}
 					if rt := str("runtime"); rt != "" {
 						if strings.Count(rt, ":") >= 2 {
 							duration = rt
+							durationSecs = parseDurationToSeconds(rt)
+						} else if mins, convErr := strconv.Atoi(rt); convErr == nil && mins > 0 {
+							durationSecs = mins * 60
+							h := mins / 60
+							m := mins % 60
+							duration = fmt.Sprintf("%02d:%02d:00", h, m)
 						}
 					}
 					if rv := str("rating"); rv != "" {
 						rating = rv
 						if f, err := strconv.ParseFloat(rv, 64); err == nil {
-							rating5 = f
+							rating5 = f / 2
 						}
 					}
+				}
+			}
+			if durationSecs <= 0 {
+				durationSecs = parseDurationToSeconds(duration)
+			}
+			if rating5 <= 0 {
+				if f, err := strconv.ParseFloat(rating, 64); err == nil && f > 0 {
+					rating5 = f / 2
 				}
 			}
 			if src, err := s.repo.ListStreamSources(r.Context(), vodID); err == nil && len(src) > 0 {
@@ -595,6 +615,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				"info": map[string]any{
 					"name":           xtreamDisplayText(name),
 					"o_name":         xtreamDisplayText(name),
+					"cover":          streamIcon,
 					"movie_image":    streamIcon,
 					"cover_big":      streamIcon,
 					"plot":           plot,
@@ -602,10 +623,16 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					"cast":           cast,
 					"director":       director,
 					"genre":          genre,
+					"rating":         rating,
 					"duration":       duration,
+					"duration_secs":  strconv.Itoa(durationSecs),
+					"release_date":   releaseDate,
+					"releasedate":    releaseDate,
 					"releaseDate":    releaseDate,
 					"backdrop_path":  backdrop,
 					"youtube_trailer": youtubeTrailer,
+					"tmdb_id":        tmdbID,
+					"kinopoisk_url":  "",
 				},
 				"movie_data": map[string]any{
 					"stream_id":           vodID,
@@ -796,4 +823,27 @@ func (s *Server) xtreamServerInfoFromRequest(r *http.Request) (host, port, https
 	}
 	// Classic Xtream style keeps protocol/port as HTTP defaults for broad compatibility.
 	return host, "80", httpsPort, "http"
+}
+
+func parseDurationToSeconds(raw string) int {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return 0
+	}
+	if strings.Count(value, ":") >= 2 {
+		parts := strings.Split(value, ":")
+		if len(parts) >= 3 {
+			h, errH := strconv.Atoi(strings.TrimSpace(parts[0]))
+			m, errM := strconv.Atoi(strings.TrimSpace(parts[1]))
+			s, errS := strconv.Atoi(strings.TrimSpace(parts[2]))
+			if errH == nil && errM == nil && errS == nil {
+				return (h * 3600) + (m * 60) + s
+			}
+		}
+	}
+	if n, err := strconv.Atoi(value); err == nil && n > 0 {
+		// Legacy runtime values are often in minutes.
+		return n * 60
+	}
+	return 0
 }
