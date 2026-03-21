@@ -282,6 +282,28 @@ func (a *PlaybackAuthorizer) MarkLineSessionsKilled(ctx context.Context, lineID 
 	return a.rdb.Set(ctx, key, strconv.FormatInt(time.Now().UTC().Unix(), 10), ttl).Err()
 }
 
+func (a *PlaybackAuthorizer) IsLineKilledRecently(ctx context.Context, lineID int64, window time.Duration) (bool, error) {
+	if lineID <= 0 {
+		return false, nil
+	}
+	if window <= 0 {
+		window = 60 * time.Second
+	}
+	key := fmt.Sprintf("linekill:%d", lineID)
+	raw, err := a.rdb.Get(ctx, key).Result()
+	if err == redis.Nil {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	killedAfter, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if parseErr != nil || killedAfter <= 0 {
+		return false, nil
+	}
+	return time.Since(time.Unix(killedAfter, 0).UTC()) <= window, nil
+}
+
 var leaseIPv4Re = regexp.MustCompile(`(?:^|[^0-9])((?:\d{1,3}\.){3}\d{1,3})(?:/\d{1,2})?(?:$|[^0-9])`)
 
 func (a *PlaybackAuthorizer) ActiveSessionIPCountsByLine(ctx context.Context, lineID int64, limit int) (map[string]int, error) {

@@ -9901,6 +9901,13 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			s.terminateLineSocketsOnLBs(ctxSock, activeIPs)
 			cancelSock()
 		}
+		s.xtreamAuthMu.Lock()
+		for cacheKey, cached := range s.xtreamAuthCache {
+			if cached.Line.ID == lineID {
+				delete(s.xtreamAuthCache, cacheKey)
+			}
+		}
+		s.xtreamAuthMu.Unlock()
 		_ = s.repo.InsertAudit(
 			r.Context(),
 			user.ID,
@@ -11526,6 +11533,14 @@ func (s *Server) getOrValidateXtreamLine(ctx context.Context, username, password
 	s.xtreamAuthMu.RUnlock()
 	if ok {
 		if time.Since(session.LastSeen) <= xtreamAuthCacheTTL {
+			if s.playbackAuthz != nil && session.Line.ID > 0 {
+				checkCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+				blocked, blockErr := s.playbackAuthz.IsLineKilledRecently(checkCtx, session.Line.ID, 90*time.Second)
+				cancel()
+				if blockErr == nil && blocked {
+					return storage.Line{}, geo, false, fmt.Errorf("line temporarily blocked after kill")
+				}
+			}
 			s.xtreamAuthMu.Lock()
 			if fresh, exists := s.xtreamAuthCache[key]; exists {
 				fresh.LastSeen = time.Now().UTC()
@@ -11542,6 +11557,14 @@ func (s *Server) getOrValidateXtreamLine(ctx context.Context, username, password
 	line, err := s.repo.ValidateLineCredentials(ctx, username, password, ip, geo.Country, geo.City, geo.ISP, lastChannel, userAgent, geo.ASN)
 	if err != nil {
 		return storage.Line{}, geo, false, err
+	}
+	if s.playbackAuthz != nil && line.ID > 0 {
+		checkCtx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
+		blocked, blockErr := s.playbackAuthz.IsLineKilledRecently(checkCtx, line.ID, 90*time.Second)
+		cancel()
+		if blockErr == nil && blocked {
+			return storage.Line{}, geo, false, fmt.Errorf("line temporarily blocked after kill")
+		}
 	}
 
 	s.xtreamAuthMu.Lock()
