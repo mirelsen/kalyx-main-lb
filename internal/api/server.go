@@ -1641,6 +1641,9 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if prefix == "/movie/" || prefix == "/series/" {
+		playURL = strings.TrimSuffix(playURL, ".m3u8") + ".mp4"
+	}
 	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 		"line_id":      line.ID,
 		"stream_id":    streamID,
@@ -2079,6 +2082,19 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			httpReferrer := ""
 			customHeaders := map[string]string{}
 			ffmpegProfileID := ""
+			streamType := ""
+			bouquetType := ""
+
+			if stream, streamErr := s.repo.GetStreamByID(r.Context(), id); streamErr != nil {
+				log.Printf("warning: failed to read stream for stream_id=%d err=%v", id, streamErr)
+			} else {
+				streamType = normalizeContentType(stream.StreamType)
+				if stream.BouquetID > 0 {
+					if bq, bqErr := s.repo.GetBouquetByID(r.Context(), stream.BouquetID); bqErr == nil {
+						bouquetType = normalizeContentType(bq.ContentType)
+					}
+				}
+			}
 
 			sources, srcErr := s.repo.ListStreamSources(r.Context(), id)
 			if srcErr != nil {
@@ -2122,6 +2138,8 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 				"http_referrer":       httpReferrer,
 				"custom_headers_json": customHeaders,
 				"ffmpeg_profile_id":   ffmpegProfileID,
+				"stream_type":         streamType,
+				"bouquet_type":        bouquetType,
 			})
 		}
 		return out

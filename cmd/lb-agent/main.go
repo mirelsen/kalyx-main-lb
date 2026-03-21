@@ -47,6 +47,8 @@ type desiredAutoStartStream struct {
 	HTTPReferrer    string                `json:"http_referrer"`
 	CustomHeaders   map[string]string     `json:"custom_headers_json"`
 	FFmpegProfileID string                `json:"ffmpeg_profile_id"`
+	StreamType      string                `json:"stream_type"`
+	BouquetType     string                `json:"bouquet_type"`
 }
 
 type desiredStreamSource struct {
@@ -170,9 +172,11 @@ func main() {
 			return
 		}
 		if streamID != "" {
-			if err := streams.Touch(streamID, claims); err != nil {
-				http.Error(w, "stream backend unavailable", http.StatusServiceUnavailable)
-				return
+			if !streams.IsDirectPlaybackStream(streamID) {
+				if err := streams.Touch(streamID, claims); err != nil {
+					http.Error(w, "stream backend unavailable", http.StatusServiceUnavailable)
+					return
+				}
 			}
 		}
 		if lineActivity != nil {
@@ -243,6 +247,21 @@ func main() {
 		if asset == "" || asset == "." || asset == ".." {
 			http.Error(w, "invalid asset", http.StatusBadRequest)
 			return
+		}
+		if directSource, ok := streams.ResolveDirectPlaybackSource(streamIDClaim); ok {
+			if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
+				ext := preferredDirectAssetExt(directSource)
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, "/live/"+token+"/"+streamIDClaim+ext, http.StatusFound)
+				return
+			}
+			if isDirectMediaAsset(asset) {
+				if serveDirectPlaybackSource(w, r, directSource) {
+					return
+				}
+				http.Error(w, "stream unavailable", http.StatusBadGateway)
+				return
+			}
 		}
 		streamDir := filepath.Join(cfg.FFMPEGOutputRoot, streamIDClaim)
 		target := filepath.Join(streamDir, asset)
@@ -1100,6 +1119,30 @@ func (m *streamManager) SetDesiredCatalog(catalog []desiredAutoStartStream) {
 	m.desiredMeta = next
 }
 
+func (m *streamManager) ResolveDirectPlaybackSource(streamID string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.desiredMeta[strings.TrimSpace(streamID)]
+	if !ok {
+		return "", false
+	}
+	if !isVODLikeStreamType(item.StreamType, item.BouquetType) {
+		return "", false
+	}
+	sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
+	sourceURL, _, _ := pickDesiredSource(sources, 0)
+	sourceURL = strings.TrimSpace(sourceURL)
+	if sourceURL == "" {
+		return "", false
+	}
+	return sourceURL, true
+}
+
+func (m *streamManager) IsDirectPlaybackStream(streamID string) bool {
+	_, ok := m.ResolveDirectPlaybackSource(streamID)
+	return ok
+}
+
 func (m *streamManager) Cleanup() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1808,6 +1851,84 @@ func normalizeDesiredSources(in []desiredStreamSource, fallback string) []desire
 		}
 	}
 	return out
+}
+
+func isVODLikeStreamType(streamType string, bouquetType string) bool {
+	st := strings.ToLower(strings.TrimSpace(streamType))
+	bt := strings.ToLower(strings.TrimSpace(bouquetType))
+	switch st {
+	case "vod", "movie", "series":
+		return true
+	}
+	switch bt {
+	case "vod", "movie", "series":
+		return true
+	}
+	return false
+}
+
+func isHTTPSourceURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+func isDirectMediaAsset(asset string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(asset))) {
+	case ".mp4", ".mkv", ".avi", ".mpg", ".mpeg", ".mov", ".m4v", ".webm":
+		return true
+	default:
+		return false
+	}
+}
+
+func preferredDirectAssetExt(source string) string {
+	trimmed := strings.TrimSpace(source)
+	if isHTTPSourceURL(trimmed) {
+		if parsed, err := neturl.Parse(trimmed); err == nil {
+			ext := strings.ToLower(strings.TrimSpace(filepath.Ext(parsed.Path)))
+			if ext != "" && ext != "." {
+				return ext
+			}
+		}
+	} else {
+		ext := strings.ToLower(strings.TrimSpace(filepath.Ext(trimmed)))
+		if ext != "" && ext != "." {
+			return ext
+		}
+	}
+	return ".mp4"
+}
+
+func serveDirectPlaybackSource(w http.ResponseWriter, r *http.Request, source string) bool {
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return false
+	}
+	if isHTTPSourceURL(source) {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, source, http.StatusFound)
+		return true
+	}
+	if !filepath.IsAbs(source) {
+		return false
+	}
+	if info, err := os.Stat(source); err != nil || info.IsDir() {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(source)) {
+	case ".mp4", ".m4v":
+		w.Header().Set("Content-Type", "video/mp4")
+	case ".mkv":
+		w.Header().Set("Content-Type", "video/x-matroska")
+	case ".avi":
+		w.Header().Set("Content-Type", "video/x-msvideo")
+	case ".mpg", ".mpeg":
+		w.Header().Set("Content-Type", "video/mpeg")
+	case ".webm":
+		w.Header().Set("Content-Type", "video/webm")
+	}
+	http.ServeFile(w, r, source)
+	return true
 }
 
 func pickDesiredSource(sources []desiredStreamSource, preferredIndex int) (string, int64, int) {
