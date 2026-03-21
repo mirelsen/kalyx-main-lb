@@ -100,6 +100,24 @@ type VodFileBrowserResponse = {
   entries: VodFileBrowserEntry[];
 };
 
+type VodTMDBDetailsResponse = {
+  status: string;
+  tmdb_id: number;
+  media_type: string;
+  title: string;
+  overview: string;
+  release_date: string;
+  runtime: number;
+  vote_average: number;
+  poster_url: string;
+  backdrop_url: string;
+  genres: string;
+  country: string;
+  director: string;
+  youtube_trailer: string;
+  language?: string;
+};
+
 type VodMetadata = {
   schema?: string;
   category_type?: string;
@@ -127,6 +145,7 @@ type VodMetadata = {
   remove_existing_subtitles?: boolean;
   selected_servers?: string[];
   process_movie?: boolean;
+  tmdb_language?: string;
 };
 
 type VodMovieRow = {
@@ -179,6 +198,7 @@ type VodEditorState = {
   selected_servers: string[];
   process_movie: boolean;
   bouquet_id: number | "";
+  tmdb_language: string;
 };
 
 const emptyEditor: VodEditorState = {
@@ -209,7 +229,8 @@ const emptyEditor: VodEditorState = {
   remove_existing_subtitles: false,
   selected_servers: [],
   process_movie: true,
-  bouquet_id: ""
+  bouquet_id: "",
+  tmdb_language: "ro-RO"
 };
 
 function parseVodMetadata(raw: string): VodMetadata {
@@ -251,7 +272,8 @@ function buildVodMetadata(editor: VodEditorState): string {
     target_container: editor.target_container || "mp4",
     remove_existing_subtitles: editor.remove_existing_subtitles,
     selected_servers: editor.selected_servers || [],
-    process_movie: editor.process_movie
+    process_movie: editor.process_movie,
+    tmdb_language: editor.tmdb_language || "ro-RO"
   };
   return JSON.stringify(payload);
 }
@@ -357,6 +379,16 @@ function tmdbResultYear(item: VodTMDBItem): string {
 function tmdbResultTitle(item: VodTMDBItem): string {
   return String(item.title || item.name || item.tmdb_id || "").trim();
 }
+
+const TMDB_LANGUAGE_OPTIONS = [
+  { value: "ro-RO", label: "Romana (ro-RO)" },
+  { value: "en-US", label: "English (en-US)" },
+  { value: "it-IT", label: "Italiano (it-IT)" },
+  { value: "es-ES", label: "Espanol (es-ES)" },
+  { value: "de-DE", label: "Deutsch (de-DE)" },
+  { value: "fr-FR", label: "Francais (fr-FR)" },
+  { value: "tr-TR", label: "Turkce (tr-TR)" }
+];
 
 export default function VodPage() {
   const { showConfirmDialog } = usePanelDialogs();
@@ -612,7 +644,8 @@ export default function VodPage() {
         remove_existing_subtitles: Boolean(meta.remove_existing_subtitles),
         selected_servers: selectedServers,
         process_movie: Boolean(meta.process_movie ?? true),
-        bouquet_id: Number(details.stream.bouquet_id || 0) || ""
+        bouquet_id: Number(details.stream.bouquet_id || 0) || "",
+        tmdb_language: String(meta.tmdb_language || "ro-RO")
       });
       setTMDBItems([]);
       setTMDBSelectedID(0);
@@ -756,6 +789,7 @@ export default function VodPage() {
       const primaryResp = await apiPost<{ items: VodTMDBItem[] }>("/api/admin/tools/tmdb/search", {
         query,
         media_type: "movie",
+        language: editor.tmdb_language || "ro-RO",
         year: Number.isFinite(Number(expectedYear)) && Number(expectedYear) > 1900 ? Number(expectedYear) : undefined,
         include_adult: false
       });
@@ -764,6 +798,7 @@ export default function VodPage() {
         const fallbackResp = await apiPost<{ items: VodTMDBItem[] }>("/api/admin/tools/tmdb/search", {
           query,
           media_type: "movie",
+          language: editor.tmdb_language || "ro-RO",
           include_adult: false
         });
         items = Array.isArray(fallbackResp.items) ? fallbackResp.items : [];
@@ -782,19 +817,50 @@ export default function VodPage() {
     }
   };
 
-  const applyTMDBSelection = () => {
+  const applyTMDBSelection = async () => {
     const item = tmdbItems.find((row) => Number(row.tmdb_id) === Number(tmdbSelectedID));
     if (!item) return;
-    updateEditor({
-      tmdb_id: String(item.tmdb_id || ""),
-      movie_name: String(item.title || item.name || editor.movie_name || ""),
-      tmdb_results: String(item.title || item.name || editor.tmdb_results || ""),
-      plot: String(item.overview || editor.plot || ""),
-      poster_url: String(item.poster_url || editor.poster_url || ""),
-      backdrop_url: String(item.backdrop_url || editor.backdrop_url || ""),
-      release_date: String(item.release_date || item.first_air_date || editor.release_date || ""),
-      rating: Number.isFinite(Number(item.vote_average)) ? String(item.vote_average) : editor.rating
-    });
+    try {
+      setTMDBBusy(true);
+      setError("");
+      const details = await apiPost<VodTMDBDetailsResponse>("/api/admin/tools/tmdb/details", {
+        tmdb_id: Number(item.tmdb_id),
+        media_type: "movie",
+        language: editor.tmdb_language || "ro-RO"
+      });
+      updateEditor({
+        tmdb_id: String(details.tmdb_id || item.tmdb_id || ""),
+        movie_name: String(details.title || item.title || item.name || editor.movie_name || ""),
+        tmdb_results: String(details.title || item.title || item.name || editor.tmdb_results || ""),
+        plot: String(details.overview || item.overview || editor.plot || ""),
+        poster_url: String(details.poster_url || item.poster_url || editor.poster_url || ""),
+        backdrop_url: String(details.backdrop_url || item.backdrop_url || editor.backdrop_url || ""),
+        release_date: String(details.release_date || item.release_date || item.first_air_date || editor.release_date || ""),
+        rating: Number.isFinite(Number(details.vote_average))
+          ? String(details.vote_average)
+          : Number.isFinite(Number(item.vote_average))
+            ? String(item.vote_average)
+            : editor.rating,
+        runtime: Number.isFinite(Number(details.runtime)) && Number(details.runtime) > 0 ? String(details.runtime) : editor.runtime,
+        genres: String(details.genres || editor.genres || ""),
+        director: String(details.director || editor.director || ""),
+        country: String(details.country || editor.country || ""),
+        youtube_trailer: String(details.youtube_trailer || editor.youtube_trailer || "")
+      });
+    } catch {
+      updateEditor({
+        tmdb_id: String(item.tmdb_id || ""),
+        movie_name: String(item.title || item.name || editor.movie_name || ""),
+        tmdb_results: String(item.title || item.name || editor.tmdb_results || ""),
+        plot: String(item.overview || editor.plot || ""),
+        poster_url: String(item.poster_url || editor.poster_url || ""),
+        backdrop_url: String(item.backdrop_url || editor.backdrop_url || ""),
+        release_date: String(item.release_date || item.first_air_date || editor.release_date || ""),
+        rating: Number.isFinite(Number(item.vote_average)) ? String(item.vote_average) : editor.rating
+      });
+    } finally {
+      setTMDBBusy(false);
+    }
   };
 
   return (
@@ -948,10 +1014,20 @@ export default function VodPage() {
                       </option>
                     ))}
                   </select>
-                  <button className="btn btn-secondary" onClick={applyTMDBSelection} disabled={!tmdbSelectedID}>
+                  <button className="btn btn-secondary" onClick={() => void applyTMDBSelection()} disabled={!tmdbSelectedID || tmdbBusy}>
                     Apply
                   </button>
                 </div>
+                <label className="field">
+                  <span>Plot language</span>
+                  <select value={editor.tmdb_language} onChange={(e) => updateEditor({ tmdb_language: e.target.value })}>
+                    {TMDB_LANGUAGE_OPTIONS.map((lang) => (
+                      <option key={`tmdb-lang-${lang.value}`} value={lang.value}>
+                        {lang.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 {selectedTMDBItem ? (
                   <div className="vod-tmdb-selected-preview">
                     <img

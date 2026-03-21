@@ -232,6 +232,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/tmdb/credentials", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBCredentials)))
 	s.mux.Handle("/api/admin/tools/tmdb/test", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBTest)))
 	s.mux.Handle("/api/admin/tools/tmdb/search", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBSearch)))
+	s.mux.Handle("/api/admin/tools/tmdb/details", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsTMDBDetails)))
 	s.mux.Handle("/api/admin/tools/xtream/shape-debug", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsXtreamShapeDebug)))
 	s.mux.Handle("/api/admin/profile", s.authMiddleware(http.HandlerFunc(s.handleAdminProfile)))
 	s.mux.Handle("/api/admin/logs/geoip", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsGeoIP)))
@@ -4436,6 +4437,188 @@ func (s *Server) handleAdminToolsTMDBSearch(w http.ResponseWriter, r *http.Reque
 		"total_pages":   raw.TotalPages,
 		"total_results": raw.TotalResults,
 		"items":         items,
+	})
+}
+
+func (s *Server) handleAdminToolsTMDBDetails(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		APIKey   string `json:"api_key"`
+		TMDBID   int64  `json:"tmdb_id"`
+		Media    string `json:"media_type"`
+		Language string `json:"language"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if req.TMDBID <= 0 {
+		http.Error(w, "tmdb_id is required", http.StatusBadRequest)
+		return
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(req.Media))
+	switch mediaType {
+	case "", "movie":
+		mediaType = "movie"
+	case "tv":
+	default:
+		http.Error(w, "invalid media_type (allowed: movie, tv)", http.StatusBadRequest)
+		return
+	}
+	key := strings.TrimSpace(req.APIKey)
+	if key == "" {
+		cfg, err := s.loadTMDBConfig(r.Context())
+		if err == nil {
+			key = strings.TrimSpace(cfg.APIKey)
+		}
+	}
+	if err := validateTMDBAPIKey(key); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	values := neturl.Values{}
+	values.Set("append_to_response", "credits,videos")
+	if strings.TrimSpace(req.Language) != "" {
+		values.Set("language", strings.TrimSpace(req.Language))
+	}
+
+	body, status, err := callTMDB(r.Context(), key, fmt.Sprintf("/%s/%d", mediaType, req.TMDBID), values)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	if status < 200 || status >= 300 {
+		snippet := strings.TrimSpace(string(body))
+		if len(snippet) > 300 {
+			snippet = snippet[:300]
+		}
+		if snippet != "" {
+			http.Error(w, fmt.Sprintf("tmdb details failed: http %d - %s", status, snippet), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, fmt.Sprintf("tmdb details failed: http %d", status), http.StatusBadRequest)
+		return
+	}
+
+	var raw struct {
+		ID                 int64 `json:"id"`
+		Title              string `json:"title"`
+		Name               string `json:"name"`
+		Overview           string `json:"overview"`
+		ReleaseDate        string `json:"release_date"`
+		FirstAirDate       string `json:"first_air_date"`
+		Runtime            int    `json:"runtime"`
+		VoteAverage        float64 `json:"vote_average"`
+		PosterPath         string `json:"poster_path"`
+		BackdropPath       string `json:"backdrop_path"`
+		Genres             []struct {
+			Name string `json:"name"`
+		} `json:"genres"`
+		ProductionCountries []struct {
+			Name string `json:"name"`
+		} `json:"production_countries"`
+		Credits struct {
+			Crew []struct {
+				Job  string `json:"job"`
+				Name string `json:"name"`
+			} `json:"crew"`
+		} `json:"credits"`
+		Videos struct {
+			Results []struct {
+				Site     string `json:"site"`
+				Type     string `json:"type"`
+				Key      string `json:"key"`
+				Official bool   `json:"official"`
+			} `json:"results"`
+		} `json:"videos"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		http.Error(w, "invalid tmdb details response", http.StatusBadGateway)
+		return
+	}
+
+	directors := make([]string, 0)
+	for _, c := range raw.Credits.Crew {
+		if strings.EqualFold(strings.TrimSpace(c.Job), "Director") {
+			n := strings.TrimSpace(c.Name)
+			if n != "" {
+				directors = append(directors, n)
+			}
+		}
+	}
+	if len(directors) > 3 {
+		directors = directors[:3]
+	}
+	director := strings.Join(directors, ", ")
+
+	genres := make([]string, 0, len(raw.Genres))
+	for _, g := range raw.Genres {
+		n := strings.TrimSpace(g.Name)
+		if n != "" {
+			genres = append(genres, n)
+		}
+	}
+	countries := make([]string, 0, len(raw.ProductionCountries))
+	for _, c := range raw.ProductionCountries {
+		n := strings.TrimSpace(c.Name)
+		if n != "" {
+			countries = append(countries, n)
+		}
+	}
+	releaseDate := strings.TrimSpace(raw.ReleaseDate)
+	if releaseDate == "" {
+		releaseDate = strings.TrimSpace(raw.FirstAirDate)
+	}
+	title := strings.TrimSpace(raw.Title)
+	if title == "" {
+		title = strings.TrimSpace(raw.Name)
+	}
+
+	youtubeTrailer := ""
+	for _, v := range raw.Videos.Results {
+		if strings.EqualFold(strings.TrimSpace(v.Site), "YouTube") &&
+			strings.EqualFold(strings.TrimSpace(v.Type), "Trailer") &&
+			strings.TrimSpace(v.Key) != "" {
+			youtubeTrailer = "https://www.youtube.com/watch?v=" + strings.TrimSpace(v.Key)
+			if v.Official {
+				break
+			}
+		}
+	}
+
+	posterURL := ""
+	if strings.TrimSpace(raw.PosterPath) != "" {
+		posterURL = fmt.Sprintf("https://image.tmdb.org/t/p/w500%s", strings.TrimSpace(raw.PosterPath))
+	}
+	backdropURL := ""
+	if strings.TrimSpace(raw.BackdropPath) != "" {
+		backdropURL = fmt.Sprintf("https://image.tmdb.org/t/p/w780%s", strings.TrimSpace(raw.BackdropPath))
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":         "ok",
+		"tmdb_id":        raw.ID,
+		"media_type":     mediaType,
+		"title":          title,
+		"overview":       strings.TrimSpace(raw.Overview),
+		"release_date":   releaseDate,
+		"runtime":        raw.Runtime,
+		"vote_average":   raw.VoteAverage,
+		"poster_url":     posterURL,
+		"backdrop_url":   backdropURL,
+		"genres":         strings.Join(genres, ", "),
+		"country":        strings.Join(countries, ", "),
+		"director":       director,
+		"youtube_trailer": youtubeTrailer,
+		"language":       strings.TrimSpace(req.Language),
 	})
 }
 
