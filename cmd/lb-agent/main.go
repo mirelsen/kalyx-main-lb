@@ -249,6 +249,11 @@ func main() {
 			return
 		}
 		if directSource, ok := streams.ResolveDirectPlaybackSource(streamIDClaim); ok {
+			clientIP := requestClientIP(r)
+			enforceLease := func() error {
+				_, enforceErr := authz.Enforce(r.Context(), claims, token, clientIP)
+				return enforceErr
+			}
 			if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
 				ext := preferredDirectAssetExt(directSource)
 				w.Header().Set("Cache-Control", "no-store")
@@ -256,7 +261,7 @@ func main() {
 				return
 			}
 			if isDirectMediaAsset(asset) {
-				if serveDirectPlaybackSource(w, r, directSource) {
+				if serveDirectPlaybackSource(w, r, directSource, enforceLease) {
 					return
 				}
 				http.Error(w, "stream unavailable", http.StatusBadGateway)
@@ -1902,7 +1907,31 @@ func preferredDirectAssetExt(source string) string {
 	return ".mp4"
 }
 
-func serveDirectPlaybackSource(w http.ResponseWriter, r *http.Request, source string) bool {
+type authzReadSeeker struct {
+	base      *os.File
+	check     func() error
+	nextCheck time.Time
+	interval  time.Duration
+}
+
+func (r *authzReadSeeker) Read(p []byte) (int, error) {
+	if r.check != nil {
+		now := time.Now()
+		if r.nextCheck.IsZero() || now.After(r.nextCheck) {
+			if err := r.check(); err != nil {
+				return 0, context.Canceled
+			}
+			r.nextCheck = now.Add(r.interval)
+		}
+	}
+	return r.base.Read(p)
+}
+
+func (r *authzReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	return r.base.Seek(offset, whence)
+}
+
+func serveDirectPlaybackSource(w http.ResponseWriter, r *http.Request, source string, checkAccess func() error) bool {
 	source = strings.TrimSpace(source)
 	if source == "" {
 		return false
@@ -1915,8 +1944,14 @@ func serveDirectPlaybackSource(w http.ResponseWriter, r *http.Request, source st
 	if !filepath.IsAbs(source) {
 		return false
 	}
-	if info, err := os.Stat(source); err != nil || info.IsDir() {
+	info, err := os.Stat(source)
+	if err != nil || info.IsDir() {
 		return false
+	}
+	if checkAccess != nil {
+		if err := checkAccess(); err != nil {
+			return false
+		}
 	}
 	switch strings.ToLower(filepath.Ext(source)) {
 	case ".mp4", ".m4v":
@@ -1930,7 +1965,18 @@ func serveDirectPlaybackSource(w http.ResponseWriter, r *http.Request, source st
 	case ".webm":
 		w.Header().Set("Content-Type", "video/webm")
 	}
-	http.ServeFile(w, r, source)
+	f, openErr := os.Open(source)
+	if openErr != nil {
+		return false
+	}
+	defer f.Close()
+	reader := &authzReadSeeker{
+		base:      f,
+		check:     checkAccess,
+		interval:  2 * time.Second,
+		nextCheck: time.Time{},
+	}
+	http.ServeContent(w, r, filepath.Base(source), info.ModTime(), reader)
 	return true
 }
 
