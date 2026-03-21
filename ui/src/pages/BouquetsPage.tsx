@@ -21,6 +21,10 @@ type BouquetItem = {
   content_id: number;
 };
 
+type StreamRef = {
+  bouquet_id: number;
+};
+
 const emptyItem: BouquetItem = { content_type: "live", content_id: 0 };
 
 export default function BouquetsPage() {
@@ -36,6 +40,7 @@ export default function BouquetsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
+  const [streamCountByBouquet, setStreamCountByBouquet] = useState<Record<number, number>>({});
   const [selectedBouquetID, setSelectedBouquetID] = useState<number | null>(null);
 
   const [name, setName] = useState("");
@@ -54,8 +59,18 @@ export default function BouquetsPage() {
     try {
       setLoading(true);
       setError("");
-      const bouquetResp = await apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1");
+      const [bouquetResp, streamResp] = await Promise.all([
+        apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1"),
+        apiGet<{ items: StreamRef[] }>("/api/streams?include_disabled=1")
+      ]);
       setBouquets(Array.isArray(bouquetResp.items) ? bouquetResp.items : []);
+      const counts: Record<number, number> = {};
+      for (const row of Array.isArray(streamResp.items) ? streamResp.items : []) {
+        const bid = Number(row.bouquet_id || 0);
+        if (!Number.isFinite(bid) || bid <= 0) continue;
+        counts[bid] = (counts[bid] || 0) + 1;
+      }
+      setStreamCountByBouquet(counts);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load bouquets data");
     } finally {
@@ -136,7 +151,16 @@ export default function BouquetsPage() {
   const deleteBouquet = async (id: number) => {
     const target = bouquets.find((item) => item.id === id);
     const label = target?.name ? `"${target.name}"` : `#${id}`;
-    if (!(await showConfirmDialog(`Delete bouquet ${label}?`))) return;
+    const linkedCount = Number(streamCountByBouquet[id] || 0);
+    if (linkedCount > 0) {
+      const bucketType = String(target?.content_type || "live").toLowerCase();
+      const resourceLabel =
+        bucketType === "vod" ? "filme" : bucketType === "series" ? "seriale" : bucketType === "radio" ? "posturi radio" : "streamuri";
+      const warningText = `Buchetul ${label} contine ${linkedCount} ${resourceLabel}. Daca il stergi, acele elemente raman fara buchet.\n\nContinui stergerea?`;
+      if (!(await showConfirmDialog(warningText, "Atentie: buchet ne-gol"))) return;
+    } else {
+      if (!(await showConfirmDialog(`Delete bouquet ${label}?`))) return;
+    }
     try {
       setLoading(true);
       setError("");
