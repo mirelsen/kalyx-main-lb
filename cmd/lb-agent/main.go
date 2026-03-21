@@ -239,6 +239,16 @@ func main() {
 			http.Error(w, "stream mismatch", http.StatusForbidden)
 			return
 		}
+		clientIP := requestClientIP(r)
+		lineID, _ := lineIDFromClaims(claims)
+		claimStreamID := streamIDFromClaims(claims)
+		enforceLease := func() error {
+			_, enforceErr := authz.Enforce(r.Context(), claims, token, clientIP)
+			if enforceErr == nil && lineActivity != nil && lineID > 0 {
+				lineActivity.Touch(lineID, claimStreamID, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
+			}
+			return enforceErr
+		}
 		// NOTE: /live is fronted by Nginx auth_request -> /auth, which already
 		// enforces gateway policy, revocation and active-session constraints for
 		// each request. Keep /live minimal to reduce per-request latency.
@@ -249,16 +259,6 @@ func main() {
 			return
 		}
 		if directSource, ok := streams.ResolveDirectPlaybackSource(streamIDClaim); ok {
-			clientIP := requestClientIP(r)
-			lineID, _ := lineIDFromClaims(claims)
-			claimStreamID := streamIDFromClaims(claims)
-			enforceLease := func() error {
-				_, enforceErr := authz.Enforce(r.Context(), claims, token, clientIP)
-				if enforceErr == nil && lineActivity != nil && lineID > 0 {
-					lineActivity.Touch(lineID, claimStreamID, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
-				}
-				return enforceErr
-			}
 			if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
 				ext := preferredDirectAssetExt(directSource)
 				w.Header().Set("Cache-Control", "no-store")
@@ -292,7 +292,7 @@ func main() {
 			}
 		} else if strings.HasSuffix(asset, ".ts") {
 			if strings.EqualFold(asset, streamIDClaim+".ts") {
-				if err := serveContinuousTSFromHLS(w, r, streamDir); err != nil && !errors.Is(err, context.Canceled) {
+				if err := serveContinuousTSFromHLS(w, r, streamDir, enforceLease); err != nil && !errors.Is(err, context.Canceled) {
 					log.Printf("lb ts continuous serve failed stream_id=%s err=%v", streamIDClaim, err)
 					if r.Method != http.MethodHead {
 						http.Error(w, "stream unavailable", http.StatusBadGateway)
@@ -564,7 +564,7 @@ func streamLocalSegmentFile(ctx context.Context, w http.ResponseWriter, segmentP
 	}
 }
 
-func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir string) error {
+func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir string, checkAccess func() error) error {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodHead {
@@ -579,11 +579,22 @@ func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir 
 	flusher, _ := w.(http.Flusher)
 	playlistPath := filepath.Join(streamDir, "index.m3u8")
 	lastSequence := int64(-1)
+	nextAccessCheck := time.Time{}
+	shouldCheckAccess := func(now time.Time) bool {
+		return checkAccess != nil && (nextAccessCheck.IsZero() || now.After(nextAccessCheck))
+	}
 	for {
 		select {
 		case <-r.Context().Done():
 			return r.Context().Err()
 		default:
+		}
+		now := time.Now()
+		if shouldCheckAccess(now) {
+			if err := checkAccess(); err != nil {
+				return context.Canceled
+			}
+			nextAccessCheck = now.Add(2 * time.Second)
 		}
 		playlist, err := parseLocalMediaPlaylist(playlistPath)
 		if err != nil {
