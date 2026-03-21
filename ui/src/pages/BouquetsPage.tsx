@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 
 type ContentType = "live" | "vod" | "series" | "radio";
@@ -23,6 +24,7 @@ type BouquetItem = {
 const emptyItem: BouquetItem = { content_type: "live", content_id: 0 };
 
 export default function BouquetsPage() {
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const [searchParams] = useSearchParams();
   const requestedContentType = useMemo<ContentType>(() => {
     const raw = String(searchParams.get("content_type") || "").toLowerCase();
@@ -132,6 +134,9 @@ export default function BouquetsPage() {
   };
 
   const deleteBouquet = async (id: number) => {
+    const target = bouquets.find((item) => item.id === id);
+    const label = target?.name ? `"${target.name}"` : `#${id}`;
+    if (!(await showConfirmDialog(`Delete bouquet ${label}?`))) return;
     try {
       setLoading(true);
       setError("");
@@ -304,6 +309,7 @@ export default function BouquetsPage() {
         </div>
       </section>
 
+      {dialogElement}
     </>
   );
 }
