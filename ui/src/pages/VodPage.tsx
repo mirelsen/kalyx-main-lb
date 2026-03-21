@@ -306,7 +306,12 @@ function inferMovieTitleYearFromFilePath(pathValue: string): { title: string; ye
   const raw = filename.trim();
   const yearMatch = raw.match(/\b(19\d{2}|20\d{2})\b/);
   const year = yearMatch ? Number(yearMatch[1]) : null;
-  let title = normalizeMovieText(raw);
+  let title = raw
+    .replace(/\.[a-z0-9]{2,5}$/i, "")
+    .replace(/[\[\]\(\)\{\}_\-\.]+/g, " ")
+    .replace(/\b(1080p|720p|2160p|4k|x264|x265|h264|h265|hevc|bluray|brrip|webrip|web-dl|hdrip|dvdrip|aac|dts|yify|rarbg)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   if (yearMatch) {
     title = title.replace(new RegExp(`\\b${yearMatch[1]}\\b`, "g"), " ").replace(/\s+/g, " ").trim();
   }
@@ -734,12 +739,22 @@ export default function VodPage() {
     try {
       setTMDBBusy(true);
       setError("");
-      const resp = await apiPost<{ items: VodTMDBItem[] }>("/api/admin/tools/tmdb/search", {
+      const primaryResp = await apiPost<{ items: VodTMDBItem[] }>("/api/admin/tools/tmdb/search", {
         query,
         media_type: "movie",
+        year: Number.isFinite(Number(expectedYear)) && Number(expectedYear) > 1900 ? Number(expectedYear) : undefined,
         include_adult: false
       });
-      const items = (Array.isArray(resp.items) ? resp.items : []).slice().sort((a, b) => {
+      let items = Array.isArray(primaryResp.items) ? primaryResp.items : [];
+      if (!items.length && Number.isFinite(Number(expectedYear)) && Number(expectedYear) > 1900) {
+        const fallbackResp = await apiPost<{ items: VodTMDBItem[] }>("/api/admin/tools/tmdb/search", {
+          query,
+          media_type: "movie",
+          include_adult: false
+        });
+        items = Array.isArray(fallbackResp.items) ? fallbackResp.items : [];
+      }
+      items = items.slice().sort((a, b) => {
         const sa = scoreTMDBCandidate(a, query, expectedYear ?? null);
         const sb = scoreTMDBCandidate(b, query, expectedYear ?? null);
         return sb - sa;
