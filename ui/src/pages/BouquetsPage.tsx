@@ -174,6 +174,25 @@ export default function BouquetsPage() {
     }
   };
 
+  const toggleBouquetStatus = async (item: Bouquet) => {
+    const nextStatus: EntityStatus = item.status === "active" ? "disabled" : "active";
+    const actionLabel = nextStatus === "disabled" ? "dezactivezi" : "activezi";
+    if (!(await showConfirmDialog(`Confirmi ca ${actionLabel} buchetul "${item.name}"?`))) return;
+    try {
+      setLoading(true);
+      setError("");
+      await apiPatch(`/api/bouquets/${item.id}`, { status: nextStatus });
+      await load();
+      if (selectedBouquetID === item.id) {
+        await loadBouquetDetails(item.id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update bouquet status");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const updateItem = (idx: number, patch: Partial<BouquetItem>) =>
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
 
@@ -217,6 +236,9 @@ export default function BouquetsPage() {
                       <div className="actions">
                         <button className="btn btn-secondary" type="button" onClick={() => void loadBouquetDetails(item.id)} disabled={loading}>
                           Open
+                        </button>
+                        <button className="btn btn-secondary" type="button" onClick={() => void toggleBouquetStatus(item)} disabled={loading}>
+                          {item.status === "active" ? "Disable" : "Enable"}
                         </button>
                         <button className="btn btn-danger" type="button" onClick={() => void deleteBouquet(item.id)} disabled={loading}>
                           Delete

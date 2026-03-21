@@ -267,6 +267,30 @@ WHERE id = $1
 	return err
 }
 
+func (r *Repository) UpdateStreamsStatusByBouquet(ctx context.Context, bouquetID int64, status string) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx, `
+UPDATE streams
+SET status = $2,
+    updated_at = NOW()
+WHERE bouquet_id = $1
+  AND status <> $2
+RETURNING id
+`, bouquetID, strings.ToLower(strings.TrimSpace(status)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	updated := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		updated = append(updated, id)
+	}
+	return updated, rows.Err()
+}
+
 func (r *Repository) DeleteStream(ctx context.Context, id int64) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM streams WHERE id = $1`, id)
 	return err

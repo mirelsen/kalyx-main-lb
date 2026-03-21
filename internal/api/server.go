@@ -8545,8 +8545,16 @@ func (s *Server) getActiveSessionIPMetricsCached(ctx context.Context) (map[int64
 		}
 		if !refreshing && age <= lineIPSessionsStaleGrace {
 			s.triggerLineIPMetricsRefresh()
+			return cached, nil
 		}
-		return cached, nil
+		// Cache is too old; force a synchronous refresh to avoid ghost online users.
+		ctxRefresh, cancel := context.WithTimeout(ctx, lineIPRefreshTimeout)
+		defer cancel()
+		metrics, err := s.refreshActiveSessionIPMetrics(ctxRefresh)
+		if err != nil {
+			return map[int64]map[string]int{}, nil
+		}
+		return cloneLineIPMap(metrics), nil
 	}
 	ctxRefresh, cancel := context.WithTimeout(ctx, lineIPRefreshTimeout)
 	defer cancel()
@@ -8571,8 +8579,16 @@ func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64
 	if len(cached) > 0 {
 		if !refreshing && age <= lbLineSessionsStaleGrace {
 			s.triggerLBLineRefresh()
+			return cached, nil
 		}
-		return cached, nil
+		// Cache is too old; force a synchronous refresh to avoid stale online counts.
+		ctxRefresh, cancel := context.WithTimeout(ctx, lbLineRefreshTimeout)
+		defer cancel()
+		agg, err := s.refreshLBActiveSessionsByLine(ctxRefresh)
+		if err != nil {
+			return map[int64]int{}, nil
+		}
+		return cloneIntMap(agg), nil
 	}
 	ctxRefresh, cancel := context.WithTimeout(ctx, lbLineRefreshTimeout)
 	defer cancel()
@@ -10225,6 +10241,18 @@ func (s *Server) handleBouquetByID(w http.ResponseWriter, r *http.Request) {
 		if err := s.repo.UpdateBouquet(r.Context(), normalized); err != nil {
 			http.Error(w, "failed to update bouquet", http.StatusInternalServerError)
 			return
+		}
+		if !strings.EqualFold(strings.TrimSpace(item.Status), strings.TrimSpace(normalized.Status)) {
+			updatedStreamIDs, streamStatusErr := s.repo.UpdateStreamsStatusByBouquet(r.Context(), id, normalized.Status)
+			if streamStatusErr != nil {
+				http.Error(w, "failed to update bouquet streams status", http.StatusInternalServerError)
+				return
+			}
+			for _, streamID := range updatedStreamIDs {
+				if _, rtErr := s.reconcileStreamRuntime(r.Context(), streamID, false); rtErr != nil {
+					log.Printf("warning: failed to reconcile stream runtime after bouquet status change bouquet_id=%d stream_id=%d err=%v", id, streamID, rtErr)
+				}
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	case http.MethodDelete:
