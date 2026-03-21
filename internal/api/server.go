@@ -1642,7 +1642,15 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 		return
 	}
 	if prefix == "/movie/" || prefix == "/series/" {
-		playURL = strings.TrimSuffix(playURL, ".m3u8") + ".mp4"
+		useDirectAsset := true
+		if sid, convErr := strconv.ParseInt(strings.TrimSpace(streamID), 10, 64); convErr == nil && sid > 0 {
+			if full, streamErr := s.repo.GetStreamByID(r.Context(), sid); streamErr == nil {
+				useDirectAsset = vodMetaDirectPlaybackEnabled(full.Notes)
+			}
+		}
+		if useDirectAsset {
+			playURL = strings.TrimSuffix(playURL, ".m3u8") + ".mp4"
+		}
 	}
 	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 		"line_id":      line.ID,
@@ -1656,6 +1664,33 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, playURL, http.StatusFound)
+}
+
+func vodMetaDirectPlaybackEnabled(rawNotes string) bool {
+	input := strings.TrimSpace(rawNotes)
+	if input == "" {
+		return true
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(input), &meta); err != nil {
+		return true
+	}
+	profileID := strings.TrimSpace(fmt.Sprintf("%v", meta["transcoding_profile"]))
+	if profileID != "" && !strings.EqualFold(profileID, "Transcoding Disabled") {
+		return false
+	}
+	if v, ok := meta["direct_source"]; ok {
+		switch t := v.(type) {
+		case bool:
+			return t
+		case string:
+			normalized := strings.ToLower(strings.TrimSpace(t))
+			if normalized == "false" || normalized == "0" || normalized == "no" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 const (

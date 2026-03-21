@@ -72,6 +72,14 @@ type ServerNode = {
 type FFmpegProfileRef = {
   id: string;
   name: string;
+  options?: {
+    id?: string;
+    label?: string;
+    arg?: string;
+    value?: string;
+    enabled?: boolean;
+    phase?: string;
+  }[];
 };
 
 type VodTMDBItem = {
@@ -136,12 +144,9 @@ type VodMetadata = {
   runtime?: string;
   rating?: string;
   direct_source?: boolean;
-  create_symlink?: boolean;
-  custom_channel_sid?: string;
   subtitle_location?: string;
   transcoding_profile?: string;
   target_container?: string;
-  remove_existing_subtitles?: boolean;
   selected_servers?: string[];
   process_movie?: boolean;
   tmdb_language?: string;
@@ -189,12 +194,9 @@ type VodEditorState = {
   runtime: string;
   rating: string;
   direct_source: boolean;
-  create_symlink: boolean;
-  custom_channel_sid: string;
   subtitle_location: string;
   transcoding_profile: string;
   target_container: string;
-  remove_existing_subtitles: boolean;
   selected_servers: string[];
   process_movie: boolean;
   bouquet_id: number | "";
@@ -228,13 +230,10 @@ const emptyEditor: VodEditorState = {
   genres: "",
   runtime: "",
   rating: "",
-  direct_source: false,
-  create_symlink: false,
-  custom_channel_sid: "",
+  direct_source: true,
   subtitle_location: "",
   transcoding_profile: "Transcoding Disabled",
   target_container: "mp4",
-  remove_existing_subtitles: false,
   selected_servers: [],
   process_movie: true,
   bouquet_id: "",
@@ -274,12 +273,9 @@ function buildVodMetadata(editor: VodEditorState): string {
     runtime: editor.runtime || "",
     rating: editor.rating || "",
     direct_source: editor.direct_source,
-    create_symlink: editor.create_symlink,
-    custom_channel_sid: editor.custom_channel_sid || "",
     subtitle_location: editor.subtitle_location || "",
     transcoding_profile: editor.transcoding_profile || "",
     target_container: editor.target_container || "mp4",
-    remove_existing_subtitles: editor.remove_existing_subtitles,
     selected_servers: editor.selected_servers || [],
     process_movie: editor.process_movie,
     tmdb_language: editor.tmdb_language || "ro-RO",
@@ -413,6 +409,20 @@ const FILE_BROWSER_LOCATIONS = [
   { path: "/mnt", label: "/mnt" },
   { path: "/media", label: "/media" }
 ];
+const TRANSCODING_DISABLED = "Transcoding Disabled";
+
+function profileHasSubtitleOption(profile?: FFmpegProfileRef): boolean {
+  const options = Array.isArray(profile?.options) ? profile.options : [];
+  for (const opt of options) {
+    if (opt?.enabled === false) continue;
+    const hay = [opt?.id, opt?.label, opt?.arg, opt?.value]
+      .map((v) => String(v || "").toLowerCase())
+      .join(" ");
+    if (!hay) continue;
+    if (hay.includes("subtitles") || hay.includes("vf")) return true;
+  }
+  return false;
+}
 
 export default function VodPage() {
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
@@ -471,6 +481,15 @@ export default function VodPage() {
     () => tmdbItems.find((row) => Number(row.tmdb_id) === Number(tmdbSelectedID)) ?? null,
     [tmdbItems, tmdbSelectedID]
   );
+  const ffmpegProfileByID = useMemo(
+    () => new Map(ffmpegProfiles.map((profile) => [String(profile.id), profile])),
+    [ffmpegProfiles]
+  );
+  const selectedTranscodingProfileSupportsSubtitles = useMemo(() => {
+    const profileID = String(editor.transcoding_profile || "");
+    if (!profileID || profileID === TRANSCODING_DISABLED) return false;
+    return profileHasSubtitleOption(ffmpegProfileByID.get(profileID));
+  }, [editor.transcoding_profile, ffmpegProfileByID]);
   const normalizeContentType = (value: string): string => {
     const v = String(value || "").trim().toLowerCase();
     if (v === "live" || v === "vod" || v === "series" || v === "radio") return v;
@@ -660,6 +679,8 @@ export default function VodPage() {
       const categoryType = String(meta.category_type || movie.category || "").trim();
       const matchedCategory = vodCategories.find((item) => item.name === categoryType);
       const matchedBouquet = vodBouquets.find((item) => item.id === details.stream.bouquet_id);
+      const profileID = String(meta.transcoding_profile || details.settings?.ffmpeg_profile_id || TRANSCODING_DISABLED);
+      const hasTranscodingProfile = Boolean(profileID && profileID !== TRANSCODING_DISABLED);
       setEditor({
         ...emptyEditor,
         tmdb_id: String(meta.tmdb_id || details.stream.epg_id || ""),
@@ -680,13 +701,10 @@ export default function VodPage() {
         genres: String(meta.genres || ""),
         runtime: String(meta.runtime || ""),
         rating: String(meta.rating || ""),
-        direct_source: Boolean(meta.direct_source ?? true),
-        create_symlink: Boolean(meta.create_symlink),
-        custom_channel_sid: String(meta.custom_channel_sid || ""),
+        direct_source: !hasTranscodingProfile && Boolean(meta.direct_source ?? true),
         subtitle_location: String(meta.subtitle_location || ""),
-        transcoding_profile: String(meta.transcoding_profile || details.settings?.ffmpeg_profile_id || "Transcoding Disabled"),
+        transcoding_profile: profileID,
         target_container: String(meta.target_container || "mp4"),
-        remove_existing_subtitles: Boolean(meta.remove_existing_subtitles),
         selected_servers: selectedServers,
         process_movie: Boolean(meta.process_movie ?? true),
         bouquet_id: Number(details.stream.bouquet_id || 0) || "",
@@ -759,14 +777,22 @@ export default function VodPage() {
       // For local filesystem sources, force a single execution node to avoid random fails.
       uniqueNodes = [sourceNodeID];
     }
+    const transcodingProfile = String(editor.transcoding_profile || TRANSCODING_DISABLED);
+    const directSource = transcodingProfile === TRANSCODING_DISABLED;
+    const subtitleLocation = selectedTranscodingProfileSupportsSubtitles ? String(editor.subtitle_location || "").trim() : "";
     const payload = {
       name: editor.movie_name.trim(),
-      stream_type: "direct_source",
+      stream_type: directSource ? "direct_source" : "ts_source",
       bouquet_id: Number(editor.bouquet_id),
       status: "active",
       logo_url: editor.poster_url.trim(),
       epg_id: editor.tmdb_id.trim(),
-      notes: buildVodMetadata(editor),
+      notes: buildVodMetadata({
+        ...editor,
+        direct_source: directSource,
+        subtitle_location: subtitleLocation,
+        transcoding_profile: transcodingProfile
+      }),
       sources: [
         {
           source_url: editor.movie_path_url.trim(),
@@ -776,10 +802,10 @@ export default function VodPage() {
         }
       ],
       settings: {
-        delivery_mode: "direct",
+        delivery_mode: directSource ? "direct" : "hls",
         ffmpeg_profile_id:
-          editor.transcoding_profile && editor.transcoding_profile !== "Transcoding Disabled"
-            ? editor.transcoding_profile
+          transcodingProfile && transcodingProfile !== TRANSCODING_DISABLED
+            ? transcodingProfile
             : "",
         on_demand: true,
         use_cache: false,
@@ -817,6 +843,29 @@ export default function VodPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDirectSourceToggle = (checked: boolean) => {
+    if (checked) {
+      updateEditor({
+        direct_source: true,
+        transcoding_profile: TRANSCODING_DISABLED,
+        subtitle_location: ""
+      });
+      return;
+    }
+    updateEditor({ direct_source: false });
+  };
+
+  const handleTranscodingProfileChange = (profileID: string) => {
+    const normalized = String(profileID || TRANSCODING_DISABLED);
+    const hasProfile = normalized !== TRANSCODING_DISABLED;
+    const supportsSubtitles = hasProfile ? profileHasSubtitleOption(ffmpegProfileByID.get(normalized)) : false;
+    updateEditor({
+      transcoding_profile: normalized,
+      direct_source: !hasProfile,
+      subtitle_location: supportsSubtitles ? editor.subtitle_location : ""
+    });
   };
 
   const deleteMovie = async (movie: VodMovieRow) => {
@@ -1241,28 +1290,23 @@ export default function VodPage() {
               <div className="vod-form-grid">
                 <label className="field">
                   <span className="checkbox-row">
-                    <input type="checkbox" checked={editor.direct_source} onChange={(e) => updateEditor({ direct_source: e.target.checked })} />
+                    <input type="checkbox" checked={editor.direct_source} onChange={(e) => handleDirectSourceToggle(e.target.checked)} />
                     Direct Source
                   </span>
                 </label>
                 <label className="field">
-                  <span className="checkbox-row">
-                    <input type="checkbox" checked={editor.create_symlink} onChange={(e) => updateEditor({ create_symlink: e.target.checked })} />
-                    Create Symlink
-                  </span>
-                </label>
-                <label className="field vod-form-span-2">
-                  <span>Custom Channel SID</span>
-                  <input value={editor.custom_channel_sid} onChange={(e) => updateEditor({ custom_channel_sid: e.target.value })} />
-                </label>
-                <label className="field">
                   <span>Subtitle Location</span>
-                  <input value={editor.subtitle_location} onChange={(e) => updateEditor({ subtitle_location: e.target.value })} />
+                  <input
+                    value={editor.subtitle_location}
+                    onChange={(e) => updateEditor({ subtitle_location: e.target.value })}
+                    disabled={!selectedTranscodingProfileSupportsSubtitles}
+                    placeholder={selectedTranscodingProfileSupportsSubtitles ? "" : "Enable a subtitle-capable transcoding profile"}
+                  />
                 </label>
                 <label className="field">
                   <span>Transcoding Profile</span>
-                  <select value={editor.transcoding_profile} onChange={(e) => updateEditor({ transcoding_profile: e.target.value })}>
-                    <option value="Transcoding Disabled">Transcoding Disabled</option>
+                  <select value={editor.transcoding_profile} onChange={(e) => handleTranscodingProfileChange(e.target.value)}>
+                    <option value={TRANSCODING_DISABLED}>{TRANSCODING_DISABLED}</option>
                     {ffmpegProfiles.map((profile) => (
                       <option key={`ff-${profile.id}`} value={profile.id}>
                         {profile.name}
@@ -1280,16 +1324,6 @@ export default function VodPage() {
                     <option value="mpg">mpg</option>
                     <option value="mpeg">mpeg</option>
                   </select>
-                </label>
-                <label className="field">
-                  <span className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={editor.remove_existing_subtitles}
-                      onChange={(e) => updateEditor({ remove_existing_subtitles: e.target.checked })}
-                    />
-                    Remove Existing Subtitles
-                  </span>
                 </label>
               </div>
             ) : null}

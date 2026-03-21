@@ -1126,6 +1126,9 @@ func (m *streamManager) ResolveDirectPlaybackSource(streamID string) (string, bo
 	if !ok {
 		return "", false
 	}
+	if strings.TrimSpace(item.FFmpegProfileID) != "" {
+		return "", false
+	}
 	if !isVODLikeStreamType(item.StreamType, item.BouquetType) {
 		return "", false
 	}
