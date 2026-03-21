@@ -817,6 +817,79 @@ select {
   color: #9bb0d4;
 }
 
+.vod-preview-card {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: 12px;
+}
+
+.vod-preview-left {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.vod-preview-right {
+  display: grid;
+  gap: 8px;
+}
+
+.vod-poster {
+  width: 120px;
+  max-width: 100%;
+  border-radius: 8px;
+  border: 1px solid #2a3858;
+  background: #0c1423;
+}
+
+.vod-backdrop {
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid #2a3858;
+  background: #0c1423;
+}
+
+.vod-meta-list {
+  display: grid;
+  gap: 4px;
+  color: #9bb0d4;
+}
+
+.vod-wizard-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.vod-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.vod-form-span-2 {
+  grid-column: 1 / -1;
+}
+
+.vod-server-tree {
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  background: #0c1423;
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+}
+
+.vod-server-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #d7def3;
+}
+
 .log-view {
   width: 100%;
   min-height: 220px;
@@ -1250,6 +1323,14 @@ select {
   .field select {
     width: 100%;
     min-width: 0;
+  }
+
+  .vod-preview-card {
+    grid-template-columns: 1fr;
+  }
+
+  .vod-form-grid {
+    grid-template-columns: 1fr;
   }
 
   .row-between {
