@@ -159,11 +159,22 @@ func (a *PlaybackAuthorizer) countActiveSessions(ctx context.Context, lineID int
 			return 0, err
 		}
 		if len(keys) > 0 {
-			values, valErr := a.rdb.MGet(ctx, keys...).Result()
+			liveKeys, ttlErr := a.filterLiveLeaseKeys(ctx, keys)
+			if ttlErr != nil {
+				return 0, ttlErr
+			}
+			if len(liveKeys) == 0 {
+				cursor = nextCursor
+				if cursor == 0 {
+					break
+				}
+				continue
+			}
+			values, valErr := a.rdb.MGet(ctx, liveKeys...).Result()
 			if valErr != nil {
 				return 0, valErr
 			}
-			for i, key := range keys {
+			for i, key := range liveKeys {
 				identity := sessionIdentityFromLease(key, values[i])
 				if identity == "" {
 					continue
@@ -191,11 +202,22 @@ func (a *PlaybackAuthorizer) ActiveSessionsMetrics(ctx context.Context, perLineL
 			return 0, nil, err
 		}
 		if len(keys) > 0 {
-			values, valErr := a.rdb.MGet(ctx, keys...).Result()
+			liveKeys, ttlErr := a.filterLiveLeaseKeys(ctx, keys)
+			if ttlErr != nil {
+				return 0, nil, ttlErr
+			}
+			if len(liveKeys) == 0 {
+				cursor = nextCursor
+				if cursor == 0 {
+					break
+				}
+				continue
+			}
+			values, valErr := a.rdb.MGet(ctx, liveKeys...).Result()
 			if valErr != nil {
 				return 0, nil, valErr
 			}
-			for i, key := range keys {
+			for i, key := range liveKeys {
 				lineID, ok := parseLineIDFromLeaseKey(key)
 				if !ok || lineID <= 0 {
 					continue
@@ -319,11 +341,22 @@ func (a *PlaybackAuthorizer) ActiveSessionIPCountsByLine(ctx context.Context, li
 			return nil, err
 		}
 		if len(keys) > 0 {
-			values, valErr := a.rdb.MGet(ctx, keys...).Result()
+			liveKeys, ttlErr := a.filterLiveLeaseKeys(ctx, keys)
+			if ttlErr != nil {
+				return nil, ttlErr
+			}
+			if len(liveKeys) == 0 {
+				cursor = nextCursor
+				if cursor == 0 {
+					break
+				}
+				continue
+			}
+			values, valErr := a.rdb.MGet(ctx, liveKeys...).Result()
 			if valErr != nil {
 				return nil, valErr
 			}
-			for i, key := range keys {
+			for i, key := range liveKeys {
 				ip := extractIPFromLeaseValue(values[i])
 				if ip == "" {
 					ip = extractIPFromLeaseKey(key)
@@ -352,11 +385,22 @@ func (a *PlaybackAuthorizer) ActiveSessionIPMetrics(ctx context.Context, ipLimit
 			return nil, err
 		}
 		if len(keys) > 0 {
-			values, valErr := a.rdb.MGet(ctx, keys...).Result()
+			liveKeys, ttlErr := a.filterLiveLeaseKeys(ctx, keys)
+			if ttlErr != nil {
+				return nil, ttlErr
+			}
+			if len(liveKeys) == 0 {
+				cursor = nextCursor
+				if cursor == 0 {
+					break
+				}
+				continue
+			}
+			values, valErr := a.rdb.MGet(ctx, liveKeys...).Result()
 			if valErr != nil {
 				return nil, valErr
 			}
-			for i, key := range keys {
+			for i, key := range liveKeys {
 				lineID, ok := parseLineIDFromLeaseKey(key)
 				if !ok || lineID <= 0 {
 					continue
@@ -386,6 +430,92 @@ func (a *PlaybackAuthorizer) ActiveSessionIPMetrics(ctx context.Context, ipLimit
 		}
 	}
 	return perLine, nil
+}
+
+func (a *PlaybackAuthorizer) CleanupDeadLeases(ctx context.Context, scanCount int) (deleted int, scanned int, err error) {
+	if scanCount <= 0 {
+		scanCount = 500
+	}
+	var cursor uint64
+	for {
+		keys, nextCursor, scanErr := a.rdb.Scan(ctx, cursor, "lease:*", int64(scanCount)).Result()
+		if scanErr != nil {
+			return deleted, scanned, scanErr
+		}
+		scanned += len(keys)
+		if len(keys) > 0 {
+			pipe := a.rdb.Pipeline()
+			ttlCmds := make([]*redis.DurationCmd, len(keys))
+			for i, key := range keys {
+				ttlCmds[i] = pipe.PTTL(ctx, key)
+			}
+			if _, execErr := pipe.Exec(ctx); execErr != nil && execErr != redis.Nil {
+				return deleted, scanned, execErr
+			}
+			stale := make([]string, 0)
+			for i, cmd := range ttlCmds {
+				ttl, ttlErr := cmd.Result()
+				if ttlErr == redis.Nil {
+					continue
+				}
+				if ttlErr != nil {
+					return deleted, scanned, ttlErr
+				}
+				if ttl <= 0 {
+					stale = append(stale, keys[i])
+				}
+			}
+			if len(stale) > 0 {
+				n, delErr := a.rdb.Del(ctx, stale...).Result()
+				if delErr != nil {
+					return deleted, scanned, delErr
+				}
+				deleted += int(n)
+			}
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+	return deleted, scanned, nil
+}
+
+func (a *PlaybackAuthorizer) filterLiveLeaseKeys(ctx context.Context, keys []string) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	pipe := a.rdb.Pipeline()
+	ttlCmds := make([]*redis.DurationCmd, len(keys))
+	for i, key := range keys {
+		ttlCmds[i] = pipe.PTTL(ctx, key)
+	}
+	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
+		return nil, err
+	}
+	live := make([]string, 0, len(keys))
+	noTTL := make([]string, 0)
+	for i, cmd := range ttlCmds {
+		ttl, err := cmd.Result()
+		if err == redis.Nil {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ttl > 0 {
+			live = append(live, keys[i])
+			continue
+		}
+		// Legacy or malformed lease key without TTL can keep users "online" forever.
+		if ttl == -1 {
+			noTTL = append(noTTL, keys[i])
+		}
+	}
+	if len(noTTL) > 0 {
+		_ = a.rdb.Del(ctx, noTTL...).Err()
+	}
+	return live, nil
 }
 
 func trimIPCounts(counts map[string]int, limit int) map[string]int {

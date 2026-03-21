@@ -160,6 +160,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	go s.runGeoIPUpdateScheduler()
 	go s.runAuditLogsRetentionScheduler()
 	go s.runEPGImportScheduler()
+	go s.runPlaybackLeaseCleanupScheduler()
 	return s
 }
 
@@ -6386,6 +6387,30 @@ func (s *Server) runAuditLogsRetentionScheduler() {
 	defer ticker.Stop()
 	for range ticker.C {
 		s.runAuditLogsRetentionPass(context.Background())
+	}
+}
+
+func (s *Server) runPlaybackLeaseCleanupScheduler() {
+	if s.playbackAuthz == nil {
+		return
+	}
+	runPass := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		deleted, scanned, err := s.playbackAuthz.CleanupDeadLeases(ctx, 500)
+		if err != nil {
+			return
+		}
+		if deleted > 0 {
+			log.Printf("playback lease cleanup: deleted=%d scanned=%d", deleted, scanned)
+		}
+	}
+	// Startup pass to clean legacy/stale sessions quickly after deploy.
+	runPass()
+	ticker := time.NewTicker(3 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		runPass()
 	}
 }
 
