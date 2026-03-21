@@ -23,6 +23,11 @@ services:
       - ndots:1
     volumes:
       - ./deploy/letsencrypt:/etc/letsencrypt:ro
+      # Host VOD libraries exposed read-only inside ffmpeg runtime container.
+      - /home:/home:ro
+      - /media:/media:ro
+      - /mnt:/mnt:ro
+      - /srv:/srv:ro
 
   ffmpeg-placeholder:
     image: nginx:1.27-alpine
