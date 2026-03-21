@@ -174,6 +174,15 @@ type VodMovieRow = {
   notes_raw: string;
 };
 
+type VodViewerItem = {
+  line_id: number;
+  username: string;
+  ip: string;
+  isp?: string;
+  asn: number;
+  active_sessions: number;
+};
+
 type VodEditorState = {
   tmdb_id: string;
   movie_name: string;
@@ -444,6 +453,11 @@ export default function VodPage() {
   const [tmdbBusy, setTMDBBusy] = useState(false);
   const [tmdbItems, setTMDBItems] = useState<VodTMDBItem[]>([]);
   const [tmdbSelectedID, setTMDBSelectedID] = useState<number>(0);
+  const [viewerDialog, setViewerDialog] = useState<{
+    streamId: number;
+    streamName: string;
+    items: VodViewerItem[];
+  } | null>(null);
   const [fileBrowserOpen, setFileBrowserOpen] = useState(false);
   const [fileBrowserBusy, setFileBrowserBusy] = useState(false);
   const [fileBrowserError, setFileBrowserError] = useState("");
@@ -886,6 +900,45 @@ export default function VodPage() {
     }
   };
 
+  const openViewersDialog = async (movie: VodMovieRow) => {
+    try {
+      setLoading(true);
+      setError("");
+      const resp = await apiGet<{ items: VodViewerItem[] }>(`/api/streams/${movie.stream_id}/viewers`);
+      setViewerDialog({
+        streamId: movie.stream_id,
+        streamName: movie.name,
+        items: Array.isArray(resp.items) ? resp.items : []
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load VOD viewers.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const killViewerConnections = async (lineID: number) => {
+    const ok = await showConfirmDialog("Kill this user connection?", "Kill Connection");
+    if (!ok) return;
+    try {
+      setLoading(true);
+      setError("");
+      await apiPost(`/api/lines/${lineID}/kill`, {});
+      await loadAll();
+      if (viewerDialog) {
+        const resp = await apiGet<{ items: VodViewerItem[] }>(`/api/streams/${viewerDialog.streamId}/viewers`);
+        setViewerDialog({
+          ...viewerDialog,
+          items: Array.isArray(resp.items) ? resp.items : []
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to kill connection.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const searchTMDB = async (overrideQuery?: string, expectedYear?: number | null) => {
     const query = String(overrideQuery || editor.tmdb_results || editor.movie_name || "").trim();
     if (!query) {
@@ -1055,7 +1108,15 @@ export default function VodPage() {
                         <td>{movie.id}</td>
                         <td>{movie.name}</td>
                         <td>{movie.category}</td>
-                        <td>{movie.clients}</td>
+                        <td>
+                          {movie.clients > 0 ? (
+                            <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(movie)} disabled={loading || saving}>
+                              {movie.clients}
+                            </button>
+                          ) : (
+                            0
+                          )}
+                        </td>
                         <td>
                           <span className={`status ${movie.status === "ACTIVE" ? "status-active" : "status-disabled"}`}>{movie.status}</span>
                         </td>
@@ -1489,6 +1550,67 @@ export default function VodPage() {
               </div>
               <div className="actions" style={{ marginTop: 10 }}>
                 <button className="btn btn-secondary" type="button" onClick={() => setFileBrowserOpen(false)}>
+                  Close
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      ) : null}
+      {viewerDialog ? (
+        <div className="modal-overlay" onClick={() => setViewerDialog(null)}>
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{`Viewers for: ${viewerDialog.streamName} (#${viewerDialog.streamId})`}</h3>
+            </div>
+            <div className="modal-body">
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>User</th>
+                      <th>IP</th>
+                      <th>ISP</th>
+                      <th>ASN</th>
+                      <th>Connections</th>
+                      <th>Kill</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {viewerDialog.items.length ? (
+                      viewerDialog.items.map((row) => (
+                        <tr key={`vod-viewer-${row.line_id}-${row.ip || "noip"}`}>
+                          <td>{row.username}</td>
+                          <td>{row.ip || "-"}</td>
+                          <td>{row.isp || "-"}</td>
+                          <td>{row.asn || "-"}</td>
+                          <td>{row.active_sessions}</td>
+                          <td>
+                            <button
+                              className="btn btn-danger"
+                              type="button"
+                              onClick={() => void killViewerConnections(row.line_id)}
+                              disabled={loading}
+                              title="Kill connection"
+                              aria-label="Kill connection"
+                            >
+                              🔨
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={6} className="muted-row">
+                          No active viewers found.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <div className="actions" style={{ marginTop: 10 }}>
+                <button className="btn btn-secondary" type="button" onClick={() => setViewerDialog(null)}>
                   Close
                 </button>
               </div>
