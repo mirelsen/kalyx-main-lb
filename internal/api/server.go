@@ -9112,8 +9112,8 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
 			ipCounts := ipCountsByLine[lines[i].ID]
-			if !recent && len(ipCounts) == 0 {
-				// Strict rule: no recent activity + no active IP evidence => offline.
+			if !recent && len(ipCounts) == 0 && lines[i].ActiveSessions <= 0 {
+				// Offline only when we have no recent activity and no session evidence at all.
 				lines[i].ActiveSessions = 0
 				continue
 			}
@@ -9415,8 +9415,8 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
 			ipCounts := ipCountsByLine[lines[i].ID]
-			if !recent && len(ipCounts) == 0 {
-				// Strict rule: no recent activity + no active IP evidence => offline.
+			if !recent && len(ipCounts) == 0 && lines[i].ActiveSessions <= 0 {
+				// Offline only when we have no recent activity and no session evidence at all.
 				lines[i].ActiveSessions = 0
 				continue
 			}
