@@ -3451,13 +3451,27 @@ func (s *Server) handleAdminVODFileBrowser(w http.ResponseWriter, r *http.Reques
 		}
 	} else {
 		pathQuoted := shellSingleQuote(targetPath)
-		remoteBody := "set -e; p=" + pathQuoted + "; " +
+		innerListBody := "set -e; p=" + pathQuoted + "; " +
 			"[ -d \"$p\" ] || { echo \"__ERR__not_dir\"; exit 6; }; " +
 			"cd \"$p\"; " +
 			"for n in .* *; do " +
 			"[ \"$n\" = \".\" ] && continue; [ \"$n\" = \"..\" ] && continue; [ -e \"$n\" ] || continue; " +
 			"if [ -d \"$n\" ]; then printf \"d\\t%s\\n\" \"$n\"; else printf \"f\\t%s\\n\" \"$n\"; fi; " +
 			"done"
+		innerQuoted := shellSingleQuote(innerListBody)
+		remoteBody := "set -e; " +
+			"if [ -f /root/kalyx/docker-compose.lb.yml ] && command -v docker >/dev/null 2>&1; then " +
+			"cd /root/kalyx; " +
+			"if docker compose -f docker-compose.lb.yml ps --services 2>/dev/null | while read -r s; do [ \"$s\" = \"kalyx-lb-agent\" ] && exit 0; done; then " +
+			"docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc " + innerQuoted + "; " +
+			"exit 0; " +
+			"fi; " +
+			"fi; " +
+			"if command -v docker >/dev/null 2>&1; then " +
+			"docker exec kalyx-lb-agent sh -lc " + innerQuoted + "; " +
+			"exit 0; " +
+			"fi; " +
+			"echo __ERR__lb_agent_container_unavailable; exit 7"
 		out, err := s.runLBSSH(r.Context(), *lbNodeID, "bash -lc "+shellSingleQuote(remoteBody), 40*time.Second)
 		if err != nil {
 			http.Error(w, "failed to list path on lb: "+err.Error(), http.StatusBadGateway)
