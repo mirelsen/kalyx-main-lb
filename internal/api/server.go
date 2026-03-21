@@ -4544,6 +4544,22 @@ func (s *Server) handleAdminToolsTMDBDetails(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "invalid tmdb details response", http.StatusBadGateway)
 		return
 	}
+	// Fallback requested by product flow: when Romanian plot is missing,
+	// fetch English overview and use it only for plot text.
+	requestedLang := strings.ToLower(strings.TrimSpace(req.Language))
+	if (requestedLang == "ro" || strings.HasPrefix(requestedLang, "ro-")) && strings.TrimSpace(raw.Overview) == "" {
+		fallbackValues := neturl.Values{}
+		fallbackValues.Set("language", "en-US")
+		fallbackBody, fallbackStatus, fallbackErr := callTMDB(r.Context(), key, fmt.Sprintf("/%s/%d", mediaType, req.TMDBID), fallbackValues)
+		if fallbackErr == nil && fallbackStatus >= 200 && fallbackStatus < 300 {
+			var fallback struct {
+				Overview string `json:"overview"`
+			}
+			if json.Unmarshal(fallbackBody, &fallback) == nil && strings.TrimSpace(fallback.Overview) != "" {
+				raw.Overview = strings.TrimSpace(fallback.Overview)
+			}
+		}
+	}
 
 	directors := make([]string, 0)
 	for _, c := range raw.Credits.Crew {
