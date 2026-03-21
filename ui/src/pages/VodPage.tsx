@@ -157,7 +157,7 @@ type VodMovieRow = {
   id: number;
   stream_id: number;
   name: string;
-  category: string;
+  bouquet: string;
   clients: number;
   status: VodMovieStatus;
   source_url: string;
@@ -173,6 +173,8 @@ type VodMovieRow = {
   director: string;
   notes_raw: string;
 };
+type VodSortKey = "id" | "name" | "bouquet" | "clients" | "status";
+type VodSortDirection = "asc" | "desc";
 
 type VodViewerItem = {
   line_id: number;
@@ -440,6 +442,8 @@ export default function VodPage() {
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<"all" | VodMovieStatus>("all");
+  const [sortKey, setSortKey] = useState<VodSortKey>("id");
+  const [sortDirection, setSortDirection] = useState<VodSortDirection>("desc");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -474,7 +478,7 @@ export default function VodPage() {
   const vodBouquets = useMemo(() => bouquets.filter((item) => item.content_type === "vod"), [bouquets]);
   const vodCategories = useMemo(() => categories.filter((item) => item.type === "vod"), [categories]);
   const fallbackCategoryNames = useMemo(() => {
-    const fromMovies = movies.map((item) => String(item.category || "").trim()).filter(Boolean);
+    const fromMovies = movies.map((item) => String(item.bouquet || "").trim()).filter(Boolean);
     const fromBouquets = vodBouquets.map((item) => String(item.name || "").trim()).filter(Boolean);
     return Array.from(new Set([...fromMovies, ...fromBouquets]));
   }, [movies, vodBouquets]);
@@ -529,13 +533,52 @@ export default function VodPage() {
 
   const filteredMovies = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return movies.filter((movie) => {
-      if (categoryFilter !== "all" && movie.category !== categoryFilter) return false;
+    const rows = movies.filter((movie) => {
+      if (categoryFilter !== "all" && movie.bouquet !== categoryFilter) return false;
       if (statusFilter !== "all" && movie.status !== statusFilter) return false;
       if (!q) return true;
-      return [movie.name, movie.category, String(movie.id)].join(" ").toLowerCase().includes(q);
+      return [movie.name, movie.bouquet, String(movie.id)].join(" ").toLowerCase().includes(q);
     });
-  }, [movies, search, categoryFilter, statusFilter]);
+    return rows.sort((a, b) => {
+      const left: Record<VodSortKey, number | string> = {
+        id: a.id,
+        name: a.name,
+        bouquet: a.bouquet,
+        clients: a.clients,
+        status: a.status
+      };
+      const right: Record<VodSortKey, number | string> = {
+        id: b.id,
+        name: b.name,
+        bouquet: b.bouquet,
+        clients: b.clients,
+        status: b.status
+      };
+      const lv = left[sortKey];
+      const rv = right[sortKey];
+      let cmp = 0;
+      if (typeof lv === "number" && typeof rv === "number") {
+        cmp = lv - rv;
+      } else {
+        cmp = String(lv).localeCompare(String(rv), undefined, { sensitivity: "base", numeric: true });
+      }
+      return sortDirection === "asc" ? cmp : -cmp;
+    });
+  }, [movies, search, categoryFilter, statusFilter, sortKey, sortDirection]);
+
+  const toggleSort = (key: VodSortKey) => {
+    if (sortKey === key) {
+      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+      return;
+    }
+    setSortKey(key);
+    setSortDirection("asc");
+  };
+
+  const sortArrow = (key: VodSortKey) => {
+    if (sortKey !== key) return "↕";
+    return sortDirection === "asc" ? "↑" : "↓";
+  };
 
   const updateEditor = (patch: Partial<VodEditorState>) => setEditor((prev) => ({ ...prev, ...patch }));
 
@@ -616,12 +659,11 @@ export default function VodPage() {
         })
         .map((row) => {
           const meta = parseVodMetadata(row.notes);
-          const categoryName = String(meta.category_type || vodBouquetByID.get(row.bouquet_id)?.name || row.bouquet_name || "VOD").trim();
           return {
             id: row.id,
             stream_id: row.id,
             name: row.name,
-            category: categoryName || "VOD",
+            bouquet: String(vodBouquetByID.get(row.bouquet_id)?.name || row.bouquet_name || "VOD").trim(),
             clients: Number(row.runtime_viewer_count || 0),
             status: String(row.status).toLowerCase() === "active" ? "ACTIVE" : "DISABLED",
             source_url: "",
@@ -690,7 +732,7 @@ export default function VodPage() {
       const meta = parseVodMetadata(details.stream.notes);
       const firstSource = (details.sources || []).find((item) => item.is_active) ?? details.sources?.[0];
       const selectedServers = (details.nodes || []).map((item) => `lb:${item.node_id}`);
-      const categoryType = String(meta.category_type || movie.category || "").trim();
+      const categoryType = String(meta.category_type || "vod").trim();
       const matchedCategory = vodCategories.find((item) => item.name === categoryType);
       const matchedBouquet = vodBouquets.find((item) => item.id === details.stream.bouquet_id);
       const profileID = String(meta.transcoding_profile || details.settings?.ffmpeg_profile_id || TRANSCODING_DISABLED);
@@ -794,11 +836,15 @@ export default function VodPage() {
     const transcodingProfile = String(editor.transcoding_profile || TRANSCODING_DISABLED);
     const directSource = transcodingProfile === TRANSCODING_DISABLED;
     const subtitleLocation = selectedTranscodingProfileSupportsSubtitles ? String(editor.subtitle_location || "").trim() : "";
+    const existingStatus =
+      selectedMovieID != null
+        ? (movies.find((item) => item.id === selectedMovieID)?.status === "DISABLED" ? "disabled" : "active")
+        : "active";
     const payload = {
       name: editor.movie_name.trim(),
       stream_type: directSource ? "direct_source" : "ts_source",
       bouquet_id: Number(editor.bouquet_id),
-      status: "active",
+      status: existingStatus,
       logo_url: editor.poster_url.trim(),
       epg_id: editor.tmdb_id.trim(),
       notes: buildVodMetadata({
@@ -895,6 +941,22 @@ export default function VodPage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete VOD.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleMovieStatus = async (movie: VodMovieRow) => {
+    const next = movie.status === "ACTIVE" ? "disabled" : "active";
+    const label = next === "disabled" ? "Disable" : "Enable";
+    if (!(await showConfirmDialog(`${label} filmul "${movie.name}"?`))) return;
+    try {
+      setSaving(true);
+      setError("");
+      await apiPatch(`/api/streams/${movie.stream_id}`, { status: next });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to ${label.toLowerCase()} movie.`);
     } finally {
       setSaving(false);
     }
@@ -1074,9 +1136,9 @@ export default function VodPage() {
         {mode === "list" ? (
           <>
             <FilterBar>
-              <input placeholder="Search by id, title, category..." value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input placeholder="Search by id, title, bouquet..." value={search} onChange={(e) => setSearch(e.target.value)} />
               <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
-                <option value="all">All categories</option>
+                <option value="all">All bouquets</option>
                 {effectiveCategoryOptions.map((categoryName) => (
                   <option key={`cat-filter-${categoryName}`} value={categoryName}>
                     {categoryName}
@@ -1093,11 +1155,11 @@ export default function VodPage() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>ID</th>
-                    <th>Name</th>
-                    <th>Category</th>
-                    <th>Clients</th>
-                    <th>Status</th>
+                    <th style={{ cursor: "pointer" }} onClick={() => toggleSort("id")}>{`ID ${sortArrow("id")}`}</th>
+                    <th style={{ cursor: "pointer" }} onClick={() => toggleSort("name")}>{`Name ${sortArrow("name")}`}</th>
+                    <th style={{ cursor: "pointer" }} onClick={() => toggleSort("bouquet")}>{`Bouquet ${sortArrow("bouquet")}`}</th>
+                    <th style={{ cursor: "pointer" }} onClick={() => toggleSort("clients")}>{`Clients ${sortArrow("clients")}`}</th>
+                    <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`Status ${sortArrow("status")}`}</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -1107,7 +1169,7 @@ export default function VodPage() {
                       <tr key={`vod-row-${movie.id}`}>
                         <td>{movie.id}</td>
                         <td>{movie.name}</td>
-                        <td>{movie.category}</td>
+                        <td>{movie.bouquet}</td>
                         <td>
                           {movie.clients > 0 ? (
                             <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(movie)} disabled={loading || saving}>
@@ -1123,6 +1185,9 @@ export default function VodPage() {
                         <td className="actions">
                           <button className="btn btn-secondary" onClick={() => void openMovie(movie)} disabled={loading || saving}>
                             Edit
+                          </button>
+                          <button className="btn btn-secondary" onClick={() => void toggleMovieStatus(movie)} disabled={loading || saving}>
+                            {movie.status === "ACTIVE" ? "Disable" : "Enable"}
                           </button>
                           <button className="btn btn-danger" onClick={() => void deleteMovie(movie)} disabled={loading || saving}>
                             Delete
