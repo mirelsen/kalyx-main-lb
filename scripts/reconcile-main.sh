@@ -644,6 +644,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/${ui_cert_domain}/privkey.pem;
 
     client_max_body_size 10m;
+    if (\$host != ${ui_domain}) { return 421; }
 ${allowlist}
 
     location = /_gateway_auth {
@@ -859,6 +860,7 @@ server {
     set \$ui_upstream http://kalyx-ui:80;
 
     client_max_body_size 10m;
+    if (\$host != ${ui_domain}) { return 421; }
 ${allowlist}
 
     location = /_gateway_auth {
