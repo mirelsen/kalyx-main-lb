@@ -179,6 +179,16 @@ export default function DNSPoolPage() {
     [filtered]
   );
 
+  const uiDNSOptions = useMemo(
+    () =>
+      mainPool
+        .filter((entry) => certStatusByID[entry.id]?.installed === true)
+        .map((entry) => entry.hostname)
+        .filter((host, idx, arr) => arr.indexOf(host) === idx)
+        .sort((a, b) => a.localeCompare(b)),
+    [mainPool, certStatusByID]
+  );
+
   const lbGroups = useMemo(() => {
     const out = new Map<number, DNSEntry[]>();
     for (const entry of filtered) {
@@ -348,13 +358,22 @@ export default function DNSPoolPage() {
   };
 
   const onSaveUIDNS = async () => {
+    const nextUIDNS = uiDNSDraft.trim();
+    if (!nextUIDNS) {
+      setError("Select MAIN UI DNS from certified DNS pool entries.");
+      return;
+    }
+    if (!uiDNSOptions.includes(nextUIDNS)) {
+      setError("Selected UI DNS must exist in MAIN DNS pool and have installed certificate.");
+      return;
+    }
     try {
       setUIDNSBusy(true);
       setError("");
       const resp = await apiPost<{ ui_dns?: string }>("/api/admin/dns-pool/ui-dns", {
-        ui_dns: uiDNSDraft.trim()
+        ui_dns: nextUIDNS
       });
-      const saved = String(resp.ui_dns ?? uiDNSDraft.trim());
+      const saved = String(resp.ui_dns ?? nextUIDNS);
       setUIDNSSaved(saved);
       setUIDNSDraft(saved);
       setUIDNSDirty(false);
@@ -463,8 +482,7 @@ export default function DNSPoolPage() {
                     <div className="pool-ui-dns-wrap">
                       <span className="pool-cmd-label">MAIN UI DNS (separat, fara rotatie):</span>
                       <div className="inline-actions">
-                        <input
-                          placeholder="UI DNS MAIN (ex: panel.kalyx.click)"
+                        <select
                           value={uiDNSDraft}
                           onChange={(e) => {
                             setUIDNSDraft(e.target.value);
@@ -472,8 +490,22 @@ export default function DNSPoolPage() {
                             uiDNSDirtyRef.current = true;
                           }}
                           disabled={uiDNSBusy}
-                        />
-                        <button className="btn btn-secondary" onClick={() => void onSaveUIDNS()} disabled={uiDNSBusy || !uiDNSDirty}>
+                        >
+                          {uiDNSOptions.length <= 0 ? <option value="">No certified MAIN DNS available</option> : null}
+                          {uiDNSOptions.length > 0 && !uiDNSOptions.includes(uiDNSDraft) && uiDNSDraft ? (
+                            <option value={uiDNSDraft}>{`${uiDNSDraft} (invalid selection)`}</option>
+                          ) : null}
+                          {uiDNSOptions.map((host) => (
+                            <option key={`ui-dns-option-${host}`} value={host}>
+                              {host}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          className="btn btn-secondary"
+                          onClick={() => void onSaveUIDNS()}
+                          disabled={uiDNSBusy || !uiDNSDirty || !uiDNSDraft.trim() || !uiDNSOptions.includes(uiDNSDraft.trim())}
+                        >
                           {uiDNSBusy ? "Saving..." : "Save UI DNS"}
                         </button>
                       </div>

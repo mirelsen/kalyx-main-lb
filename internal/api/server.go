@@ -3621,6 +3621,36 @@ func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "invalid ui_dns", http.StatusBadRequest)
 			return
 		}
+		if value == "" {
+			http.Error(w, "ui_dns is required", http.StatusBadRequest)
+			return
+		}
+		entries, listErr := s.repo.ListDNSEntries(r.Context())
+		if listErr != nil {
+			http.Error(w, "failed to validate ui dns", http.StatusInternalServerError)
+			return
+		}
+		allowed := false
+		for _, entry := range entries {
+			if entry.LBNodeID != nil {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(entry.Hostname), value) {
+				continue
+			}
+			fullchain := filepath.Join("/app", "deploy", "letsencrypt", "live", value, "fullchain.pem")
+			privkey := filepath.Join("/app", "deploy", "letsencrypt", "live", value, "privkey.pem")
+			if statA, errA := os.Stat(fullchain); errA == nil && statA.Size() > 0 {
+				if statB, errB := os.Stat(privkey); errB == nil && statB.Size() > 0 {
+					allowed = true
+					break
+				}
+			}
+		}
+		if !allowed {
+			http.Error(w, "ui_dns must be a MAIN DNS pool entry with installed certificate", http.StatusBadRequest)
+			return
+		}
 		if err := s.repo.UpsertRuntimeSecret(r.Context(), key, value); err != nil {
 			http.Error(w, "failed to save ui dns", http.StatusInternalServerError)
 			return
