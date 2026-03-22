@@ -796,17 +796,10 @@ func (s *Server) xtreamServerInfoFromRequest(r *http.Request) (host, port, https
 	if strings.EqualFold(forwardedProto, "https") || r.TLS != nil {
 		protocol = "https"
 	}
+	// Keep Xtream server_info ports fixed to stream ingress ports (80/443),
+	// independent of UI ingress (8443), so UI DNS changes cannot affect players.
 	port = "80"
-	mainCfg := s.readMainSettingsSnapshot()
-	httpsPort = firstNonEmpty(strings.TrimSpace(mainCfg.StreamHTTPSPort), "443")
-	if fp := strings.TrimSpace(strings.Split(strings.TrimSpace(r.Header.Get("X-Forwarded-Port")), ",")[0]); fp != "" {
-		if protocol == "https" {
-			httpsPort = firstNonEmpty(strings.TrimSpace(mainCfg.StreamHTTPSPort), fp, "443")
-		} else {
-			port = fp
-		}
-	}
-	// Classic Xtream style keeps protocol/port as HTTP defaults for broad compatibility.
+	httpsPort = "443"
 	return host, "80", httpsPort, "http"
 }
 
