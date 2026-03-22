@@ -5213,8 +5213,18 @@ func (s *Server) handleInternalSecurityAuthz(w http.ResponseWriter, r *http.Requ
 	}
 	pathLower := strings.ToLower(path)
 	// Keep panel UI and panel API reachable even if gateway security rules/temporary bans trigger.
-	// Apply gateway policy only to public non-API routes (live/player/get/movie/series/etc).
-	if pathLower == "" || strings.HasPrefix(pathLower, "/api/") {
+	// Apply gateway policy only to public delivery routes.
+	requiresGatewayCheck := strings.HasPrefix(pathLower, "/live/") ||
+		strings.HasPrefix(pathLower, "/movie/") ||
+		strings.HasPrefix(pathLower, "/series/") ||
+		strings.HasPrefix(pathLower, "/p/") ||
+		pathLower == "/player_api.php" ||
+		pathLower == "/panel_api.php" ||
+		pathLower == "/get.php" ||
+		pathLower == "/get_xtream.php" ||
+		pathLower == "/xmltv.php" ||
+		(strings.HasPrefix(pathLower, "/") && strings.HasSuffix(pathLower, ".m3u8"))
+	if !requiresGatewayCheck {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
 		return
 	}
