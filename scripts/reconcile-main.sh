@@ -8,6 +8,7 @@ CERTS_DIR="${ROOT_DIR}/deploy/letsencrypt"
 ACME_DIR="${ROOT_DIR}/deploy/acme"
 ENABLE_SSL=""
 PUBLIC_DOMAIN=""
+MAIN_UI_DNS=""
 UI_WHITELIST=""
 DB_PASSWORD=""
 DEPLOY_MODE=""
@@ -44,6 +45,7 @@ read_env_value() {
 load_env_values() {
   DEPLOY_MODE="$(to_lower "$(read_env_value "DEPLOY_MODE")")"
   PUBLIC_DOMAIN="$(read_env_value "PUBLIC_DOMAIN")"
+  MAIN_UI_DNS="$(read_env_value "MAIN_UI_DNS")"
   ENABLE_SSL="$(read_env_value "ENABLE_SSL")"
   UI_WHITELIST="$(read_env_value "UI_WHITELIST")"
   DB_PASSWORD="$(read_env_value "DB_PASSWORD")"
@@ -365,7 +367,9 @@ EOF
 }
 
 render_main_conf_ssl() {
-  local domain="$1"
+  local stream_domain="$1"
+  local ui_domain="$2"
+  local ui_cert_domain="$3"
   local allowlist
   allowlist="$(nginx_allowlist_lines)"
   cat > "${CONF_FILE}" <<EOF
@@ -384,7 +388,7 @@ map \$http_x_forwarded_for \$kalyx_forwarded_for {
 
 server {
     listen 80;
-    server_name ${domain};
+    server_name ${stream_domain};
     resolver 127.0.0.11 ipv6=off valid=10s;
     set \$api_upstream http://kalyx-api:8080;
 
@@ -506,12 +510,12 @@ server {
 server {
     listen 443 ssl;
     http2 on;
-    server_name ${domain};
+    server_name ${stream_domain};
     resolver 127.0.0.11 ipv6=off valid=10s;
     set \$api_upstream http://kalyx-api:8080;
 
-    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
+    ssl_certificate /etc/letsencrypt/live/${stream_domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${stream_domain}/privkey.pem;
 
     client_max_body_size 10m;
     location = /_gateway_auth {
@@ -631,13 +635,13 @@ server {
 server {
     listen 8443 ssl;
     http2 on;
-    server_name ${domain};
+    server_name ${ui_domain};
     resolver 127.0.0.11 ipv6=off valid=10s;
     set \$api_upstream http://kalyx-api:8080;
     set \$ui_upstream http://kalyx-ui:80;
 
-    ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
+    ssl_certificate /etc/letsencrypt/live/${ui_cert_domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${ui_cert_domain}/privkey.pem;
 
     client_max_body_size 10m;
 ${allowlist}
@@ -708,7 +712,8 @@ EOF
 }
 
 render_main_conf_http() {
-  local domain="$1"
+  local stream_domain="$1"
+  local ui_domain="$2"
   local allowlist
   allowlist="$(nginx_allowlist_lines)"
   cat > "${CONF_FILE}" <<EOF
@@ -727,7 +732,7 @@ map \$http_x_forwarded_for \$kalyx_forwarded_for {
 
 server {
     listen 80;
-    server_name ${domain};
+    server_name ${stream_domain};
     resolver 127.0.0.11 ipv6=off valid=10s;
     set \$api_upstream http://kalyx-api:8080;
 
@@ -848,7 +853,7 @@ server {
 
 server {
     listen 8443;
-    server_name ${domain};
+    server_name ${ui_domain};
     resolver 127.0.0.11 ipv6=off valid=10s;
     set \$api_upstream http://kalyx-api:8080;
     set \$ui_upstream http://kalyx-ui:80;
@@ -951,21 +956,32 @@ main() {
     return 0
   fi
 
-  local domain="${PUBLIC_DOMAIN}"
-  if [[ -z "${domain}" ]]; then
-    domain="_"
+  local stream_domain="${PUBLIC_DOMAIN}"
+  if [[ -z "${stream_domain}" ]]; then
+    stream_domain="_"
+  fi
+  local ui_domain="${MAIN_UI_DNS}"
+  if [[ -z "${ui_domain}" ]]; then
+    ui_domain="${stream_domain}"
   fi
 
   if is_ssl_enabled; then
-    restore_certs_if_missing "${domain}"
-    if ssl_cert_available "${domain}"; then
-      render_main_conf_ssl "${domain}"
+    restore_certs_if_missing "${stream_domain}"
+    if [[ "${ui_domain}" != "${stream_domain}" ]]; then
+      restore_certs_if_missing "${ui_domain}"
+    fi
+    if ssl_cert_available "${stream_domain}"; then
+      local ui_cert_domain="${stream_domain}"
+      if ssl_cert_available "${ui_domain}"; then
+        ui_cert_domain="${ui_domain}"
+      fi
+      render_main_conf_ssl "${stream_domain}" "${ui_domain}" "${ui_cert_domain}"
     else
-      echo "MAIN SSL enabled but certificate missing for ${domain}; falling back to HTTP nginx config." >&2
-      render_main_conf_http "${domain}"
+      echo "MAIN SSL enabled but certificate missing for ${stream_domain}; falling back to HTTP nginx config." >&2
+      render_main_conf_http "${stream_domain}" "${ui_domain}"
     fi
   else
-    render_main_conf_http "${domain}"
+    render_main_conf_http "${stream_domain}" "${ui_domain}"
   fi
 
   compose_run up -d --build --force-recreate postgres redis kalyx-api kalyx-ui nginx

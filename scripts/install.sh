@@ -797,6 +797,7 @@ STREAM_HTTPS_BIND=0.0.0.0
 UI_PORT=${ui_port}
 UI_WHITELIST=${ui_whitelist}
 PUBLIC_DOMAIN=${public_domain}
+MAIN_UI_DNS=${public_domain}
 ENABLE_SSL=${ssl_enabled}
 EOF
 }

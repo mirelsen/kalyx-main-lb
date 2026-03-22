@@ -3621,6 +3621,19 @@ func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		value := strings.TrimSpace(req.UIDNS)
+		if value != "" && strings.Contains(value, " ") {
+			http.Error(w, "invalid ui_dns", http.StatusBadRequest)
+			return
+		}
+		upsertBody := "set -e; cd /app; f=.env; " +
+			"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+			"upsert MAIN_UI_DNS ${UI_DNS}; chmod +x scripts/*.sh; bash scripts/reconcile.sh"
+		uiDNSQuoted := shellSingleQuote(value)
+		cmd := "bash -lc " + shellSingleQuote("UI_DNS="+uiDNSQuoted+"; "+upsertBody)
+		if _, runErr := s.runMainLocalApply(r.Context(), cmd, 6*time.Minute); runErr != nil {
+			http.Error(w, "failed to apply ui dns: "+runErr.Error(), http.StatusBadGateway)
+			return
+		}
 		if err := s.repo.UpsertRuntimeSecret(r.Context(), key, value); err != nil {
 			http.Error(w, "failed to save ui dns", http.StatusInternalServerError)
 			return
