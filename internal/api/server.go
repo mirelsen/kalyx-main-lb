@@ -3269,8 +3269,10 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 	}
 
 	const certCommandBodyMain = "set -e; " +
-		"mkdir -p deploy/letsencrypt deploy/acme; " +
-		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive"
+		"repo_dir=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination \"/app\"}}{{.Source}}{{end}}{{end}}' kalyx-api 2>/dev/null || true); " +
+		"if [ -z \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; " +
+		"mkdir -p \"$repo_dir/deploy/letsencrypt\" \"$repo_dir/deploy/acme\"; " +
+		"docker run --rm -v \"$repo_dir/deploy/letsencrypt:/etc/letsencrypt\" -v \"$repo_dir/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive"
 	const certCommandBodyLB = "set -e; " +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
 		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive"
