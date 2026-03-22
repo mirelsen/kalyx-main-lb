@@ -220,7 +220,7 @@ restore_certs_if_missing() {
   fi
 }
 
-lb_ssl_cert_available() {
+ssl_cert_available() {
   local domain="$1"
   local fullchain="${CERTS_DIR}/live/${domain}/fullchain.pem"
   local privkey="${CERTS_DIR}/live/${domain}/privkey.pem"
@@ -935,7 +935,7 @@ main() {
     fi
     if is_ssl_enabled; then
       restore_certs_if_missing "${lb_domain}"
-      if lb_ssl_cert_available "${lb_domain}"; then
+      if ssl_cert_available "${lb_domain}"; then
         render_lb_conf_ssl "${lb_domain}"
       else
         echo "LB SSL enabled but certificate missing for ${lb_domain}; falling back to HTTP nginx config." >&2
@@ -958,7 +958,12 @@ main() {
 
   if is_ssl_enabled; then
     restore_certs_if_missing "${domain}"
-    render_main_conf_ssl "${domain}"
+    if ssl_cert_available "${domain}"; then
+      render_main_conf_ssl "${domain}"
+    else
+      echo "MAIN SSL enabled but certificate missing for ${domain}; falling back to HTTP nginx config." >&2
+      render_main_conf_http "${domain}"
+    fi
   else
     render_main_conf_http "${domain}"
   fi
