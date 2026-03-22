@@ -5212,9 +5212,9 @@ func (s *Server) handleInternalSecurityAuthz(w http.ResponseWriter, r *http.Requ
 		path = strings.TrimSpace(r.URL.Query().Get("path"))
 	}
 	pathLower := strings.ToLower(path)
-	// Keep panel UI reachable even if gateway security rules/temporary bans trigger.
-	// Apply gateway policy only to non-admin API traffic (delivery/API surface), not UI routes.
-	if pathLower == "" || !strings.HasPrefix(pathLower, "/api/") || strings.HasPrefix(pathLower, "/api/admin/") {
+	// Keep panel UI and panel API reachable even if gateway security rules/temporary bans trigger.
+	// Apply gateway policy only to public non-API routes (live/player/get/movie/series/etc).
+	if pathLower == "" || strings.HasPrefix(pathLower, "/api/") {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
 		return
 	}
