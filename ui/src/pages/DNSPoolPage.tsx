@@ -364,9 +364,10 @@ export default function DNSPoolPage() {
       if (targetHost && currentHost && targetHost.toLowerCase() !== currentHost.toLowerCase()) {
         const targetPort = String(window.location.port || uiPort || "8443").trim() || "8443";
         const targetURL = `${window.location.protocol}//${targetHost}:${targetPort}${window.location.pathname}${window.location.search}${window.location.hash}`;
+        // Give nginx enough time to reload/recreate after UI DNS apply.
         window.setTimeout(() => {
           window.location.assign(targetURL);
-        }, 1200);
+        }, 8000);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save MAIN UI DNS");
