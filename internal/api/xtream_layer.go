@@ -802,7 +802,7 @@ func (s *Server) xtreamServerInfoFromRequest(r *http.Request) (host, port, https
 		}
 	}
 	if host == "" {
-		host = strings.TrimSpace(s.cfg.PublicDomain)
+		host = s.resolveStreamHostFromRequest(r)
 	}
 	if host == "" {
 		host = "localhost"
@@ -813,10 +813,11 @@ func (s *Server) xtreamServerInfoFromRequest(r *http.Request) (host, port, https
 		protocol = "https"
 	}
 	port = "80"
-	httpsPort = "443"
+	mainCfg := s.readMainSettingsSnapshot()
+	httpsPort = firstNonEmpty(strings.TrimSpace(mainCfg.StreamHTTPSPort), "443")
 	if fp := strings.TrimSpace(strings.Split(strings.TrimSpace(r.Header.Get("X-Forwarded-Port")), ",")[0]); fp != "" {
 		if protocol == "https" {
-			httpsPort = fp
+			httpsPort = firstNonEmpty(strings.TrimSpace(mainCfg.StreamHTTPSPort), fp, "443")
 		} else {
 			port = fp
 		}

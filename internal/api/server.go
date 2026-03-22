@@ -1237,12 +1237,12 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := playlistRenderOptions{
-		EPGURL: buildXMLTVURLWithUserFromRequest(r, line.Username, password),
+		EPGURL: s.buildXMLTVURLWithUserFromRequest(r, line.Username, password),
 	}
 	compatMode := playlistCompatModeFromRequest(r)
 	if compatMode != "" {
 		opts.URLMode = compatMode
-		opts.PublicBaseURL = buildRequestBaseURL(r)
+		opts.PublicBaseURL = s.buildRequestBaseURL(r)
 		if compatMode == playlistURLModeXtreamTS {
 			opts.XtreamUsername = line.Username
 			opts.XtreamPassword = password
@@ -1286,12 +1286,12 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := playlistRenderOptions{
-		EPGURL: buildXMLTVURLWithKeyFromRequest(r, key),
+		EPGURL: s.buildXMLTVURLWithKeyFromRequest(r, key),
 	}
 	compatMode := playlistCompatModeFromRequest(r)
 	if compatMode != "" {
 		opts.URLMode = compatMode
-		opts.PublicBaseURL = buildRequestBaseURL(r)
+		opts.PublicBaseURL = s.buildRequestBaseURL(r)
 		if compatMode == playlistURLModeXtreamTS {
 			pass, passErr := s.repo.GetLinePassword(r.Context(), line.ID, s.cfg.EncKey)
 			if passErr != nil {
@@ -9556,7 +9556,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		playlist, err := s.renderLinePlaylistM3U(r.Context(), line, playlistRenderOptions{
-			EPGURL: buildXMLTVURLWithKeyFromRequest(r, keyPlain),
+			EPGURL: s.buildXMLTVURLWithKeyFromRequest(r, keyPlain),
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -9577,7 +9577,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"line_id":      lineID,
 			"playlist_key": keyPlain,
-			"playlist_url": buildPlaylistURLFromRequest(r, keyPlain),
+			"playlist_url": s.buildPlaylistURLFromRequest(r, keyPlain),
 		})
 		return
 	}
@@ -9594,7 +9594,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"line_id":      lineID,
 			"playlist_key": keyPlain,
-			"playlist_url": buildPlaylistURLFromRequest(r, keyPlain),
+			"playlist_url": s.buildPlaylistURLFromRequest(r, keyPlain),
 		})
 		return
 	}
@@ -10516,33 +10516,122 @@ func uniquePositiveInt64(input []int64) []int64 {
 	return out
 }
 
-func buildPlaylistURLFromRequest(r *http.Request, key string) string {
-	return buildRequestBaseURL(r) + "/p/" + key
+func normalizeHostFromRequest(raw string) string {
+	host := strings.TrimSpace(strings.Split(strings.TrimSpace(raw), ",")[0])
+	if host == "" {
+		return ""
+	}
+	if parsedHost, _, err := net.SplitHostPort(host); err == nil && strings.TrimSpace(parsedHost) != "" {
+		return strings.Trim(strings.TrimSpace(parsedHost), "[]")
+	}
+	return strings.Trim(strings.TrimSpace(host), "[]")
 }
 
-func buildXMLTVURLWithUserFromRequest(r *http.Request, username, password string) string {
-	base := buildRequestBaseURL(r) + "/xmltv.php"
+func hasLocalCertForHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return false
+	}
+	fullchain := filepath.Join("/app", "deploy", "letsencrypt", "live", h, "fullchain.pem")
+	privkey := filepath.Join("/app", "deploy", "letsencrypt", "live", h, "privkey.pem")
+	if a, err := os.Stat(fullchain); err == nil && a.Size() > 0 {
+		if b, err := os.Stat(privkey); err == nil && b.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) resolveStreamHostFromRequest(r *http.Request) string {
+	mainCfg := s.readMainSettingsSnapshot()
+	streamHost := strings.TrimSpace(mainCfg.PublicDomain)
+	if streamHost == "" {
+		streamHost = strings.TrimSpace(s.cfg.PublicDomain)
+	}
+	uiHost := strings.TrimSpace(mainCfg.MainUIDNS)
+	if uiHost == "" {
+		if secret, err := s.repo.GetRuntimeSecret(r.Context(), "main_ui_dns"); err == nil {
+			uiHost = strings.TrimSpace(secret)
+		}
+	}
+	requestHost := normalizeHostFromRequest(r.Header.Get("X-Forwarded-Host"))
+	if requestHost == "" {
+		requestHost = normalizeHostFromRequest(r.Host)
+	}
+	allowedStreamHosts := map[string]bool{}
+	if streamHost != "" {
+		allowedStreamHosts[strings.ToLower(streamHost)] = true
+	}
+	if entries, err := s.repo.ListDNSEntries(r.Context()); err == nil {
+		for _, entry := range entries {
+			if entry.LBNodeID != nil || !strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+				continue
+			}
+			host := strings.TrimSpace(entry.Hostname)
+			if host == "" {
+				continue
+			}
+			if mainCfg.EnableSSL && !hasLocalCertForHost(host) {
+				continue
+			}
+			allowedStreamHosts[strings.ToLower(host)] = true
+		}
+	}
+	requestHostLower := strings.ToLower(strings.TrimSpace(requestHost))
+	if requestHostLower != "" && requestHostLower != strings.ToLower(uiHost) && allowedStreamHosts[requestHostLower] {
+		return requestHost
+	}
+	if streamHost != "" {
+		return streamHost
+	}
+	if requestHost != "" {
+		return requestHost
+	}
+	return "localhost"
+}
+
+func (s *Server) buildRequestBaseURL(r *http.Request) string {
+	mainCfg := s.readMainSettingsSnapshot()
+	scheme := "http"
+	if mainCfg.EnableSSL {
+		scheme = "https"
+	}
+	if strings.EqualFold(strings.TrimSpace(strings.Split(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), ",")[0]), "http") {
+		scheme = "http"
+	}
+	host := s.resolveStreamHostFromRequest(r)
+	port := strings.TrimSpace(mainCfg.StreamHTTPPort)
+	defaultPort := "80"
+	if scheme == "https" {
+		port = strings.TrimSpace(mainCfg.StreamHTTPSPort)
+		defaultPort = "443"
+	}
+	if port == "" {
+		port = defaultPort
+	}
+	if port == defaultPort {
+		return fmt.Sprintf("%s://%s", scheme, host)
+	}
+	return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(host, port))
+}
+
+func (s *Server) buildPlaylistURLFromRequest(r *http.Request, key string) string {
+	return s.buildRequestBaseURL(r) + "/p/" + key
+}
+
+func (s *Server) buildXMLTVURLWithUserFromRequest(r *http.Request, username, password string) string {
+	base := s.buildRequestBaseURL(r) + "/xmltv.php"
 	q := neturl.Values{}
 	q.Set("username", strings.TrimSpace(username))
 	q.Set("password", strings.TrimSpace(password))
 	return base + "?" + q.Encode()
 }
 
-func buildXMLTVURLWithKeyFromRequest(r *http.Request, key string) string {
-	base := buildRequestBaseURL(r) + "/xmltv.php"
+func (s *Server) buildXMLTVURLWithKeyFromRequest(r *http.Request, key string) string {
+	base := s.buildRequestBaseURL(r) + "/xmltv.php"
 	q := neturl.Values{}
 	q.Set("key", strings.TrimSpace(key))
 	return base + "?" + q.Encode()
-}
-
-func buildRequestBaseURL(r *http.Request) string {
-	scheme := "https"
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "http") {
-		scheme = "http"
-	} else if r.TLS == nil && strings.Contains(r.Host, ":8080") {
-		scheme = "http"
-	}
-	return fmt.Sprintf("%s://%s", scheme, strings.TrimSpace(r.Host))
 }
 
 func (s *Server) runDNSRotateScheduler() {
