@@ -348,6 +348,63 @@ function isVideoFileName(name: string): boolean {
   return VIDEO_FILE_EXTENSIONS.has(fileExtensionOf(name));
 }
 
+function normalizeTitleText(value: string): string {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/\.[a-z0-9]{2,5}$/i, "")
+    .replace(/[\[\]\(\)\{\}_\-\.]+/g, " ")
+    .replace(/\b(1080p|720p|2160p|4k|x264|x265|h264|h265|hevc|bluray|brrip|webrip|web-dl|hdrip|dvdrip|aac|dts|yify|rarbg)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function inferSeriesTitleYearFromPath(pathValue: string, isDir: boolean): { title: string; year: number | null } {
+  const leaf = isDir ? String(pathValue || "").split("/").filter(Boolean).pop() || "" : String(pathValue || "").split("/").pop() || "";
+  const raw = leaf.trim();
+  const yearMatch = raw.match(/\b(19\d{2}|20\d{2})\b/);
+  const year = yearMatch ? Number(yearMatch[1]) : null;
+  let title = raw
+    .replace(/\.[a-z0-9]{2,5}$/i, "")
+    .replace(/[\[\]\(\)\{\}_\-\.]+/g, " ")
+    .replace(/\b(1080p|720p|2160p|4k|x264|x265|h264|h265|hevc|bluray|brrip|webrip|web-dl|hdrip|dvdrip|aac|dts|yify|rarbg)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (yearMatch) {
+    title = title.replace(new RegExp(`\\b${yearMatch[1]}\\b`, "g"), " ").replace(/\s+/g, " ").trim();
+  }
+  return { title, year };
+}
+
+function scoreTMDBCandidate(candidate: TMDBItem, expectedTitle: string, expectedYear: number | null): number {
+  const candidateTitle = normalizeTitleText(String(candidate.title || candidate.name || ""));
+  const q = normalizeTitleText(expectedTitle);
+  let score = 0;
+  if (!candidateTitle || !q) return score;
+
+  if (candidateTitle === q) score += 1000;
+  else if (candidateTitle.startsWith(q)) score += 700;
+  else if (candidateTitle.includes(q)) score += 500;
+
+  const qTokens = new Set(q.split(" ").filter(Boolean));
+  const cTokens = new Set(candidateTitle.split(" ").filter(Boolean));
+  let overlap = 0;
+  for (const token of qTokens) {
+    if (cTokens.has(token)) overlap += 1;
+  }
+  score += overlap * 80;
+
+  if (expectedYear != null) {
+    const d = String(candidate.first_air_date || candidate.release_date || "");
+    const y = Number(d.slice(0, 4));
+    if (Number.isFinite(y) && y > 1900) {
+      if (y === expectedYear) score += 600;
+      else if (Math.abs(y - expectedYear) === 1) score += 250;
+      else if (Math.abs(y - expectedYear) === 2) score += 120;
+    }
+  }
+  return score;
+}
+
 function tmdbResultYear(item: TMDBItem): string {
   const raw = String(item.release_date || item.first_air_date || "").trim();
   if (raw.length >= 4) return raw.slice(0, 4);
@@ -499,6 +556,7 @@ export default function SeriesPage() {
       return;
     }
     if (entry.is_dir) {
+      const inferred = inferSeriesTitleYearFromPath(entry.path, true);
       updateEditor({ series_path_url: entry.path, source_scope: String(fileBrowserScope || "main") });
       if (String(fileBrowserScope).startsWith("lb:")) {
         const scopeID = String(fileBrowserScope);
@@ -507,6 +565,13 @@ export default function SeriesPage() {
         }
       }
       setFileBrowserOpen(false);
+      if (inferred.title) {
+        updateEditor({
+          series_name: inferred.title || editor.series_name,
+          tmdb_results: inferred.title || editor.tmdb_results
+        });
+        void searchTMDB(inferred.title, inferred.year);
+      }
       return;
     }
     if (episodePickTarget) {
@@ -523,7 +588,15 @@ export default function SeriesPage() {
       }));
       setEpisodePickTarget(null);
     } else {
+      const inferred = inferSeriesTitleYearFromPath(entry.path, false);
       updateEditor({ series_path_url: entry.path, source_scope: String(fileBrowserScope || "main") });
+      if (inferred.title) {
+        updateEditor({
+          series_name: inferred.title || editor.series_name,
+          tmdb_results: inferred.title || editor.tmdb_results
+        });
+        void searchTMDB(inferred.title, inferred.year);
+      }
     }
     if (String(fileBrowserScope).startsWith("lb:")) {
       const scopeID = String(fileBrowserScope);
@@ -680,8 +753,8 @@ export default function SeriesPage() {
     if (!importRootPath) setImportRootPath("/media");
   };
 
-  const searchTMDB = async () => {
-    const query = String(editor.tmdb_results || editor.series_name || "").trim();
+  const searchTMDB = async (overrideQuery?: string, expectedYear?: number | null) => {
+    const query = String(overrideQuery || editor.tmdb_results || editor.series_name || "").trim();
     if (!query) {
       setError("Write series title first.");
       return;
@@ -693,9 +766,22 @@ export default function SeriesPage() {
         query,
         media_type: "tv",
         language: editor.tmdb_language || "ro-RO",
+        first_air_date_year: Number.isFinite(Number(expectedYear)) && Number(expectedYear) > 1900 ? Number(expectedYear) : undefined,
         include_adult: false
       });
-      const items = Array.isArray(resp.items) ? resp.items : [];
+      let items = Array.isArray(resp.items) ? resp.items : [];
+      if (!items.length && Number.isFinite(Number(expectedYear)) && Number(expectedYear) > 1900) {
+        const fallback = await apiPost<{ items: TMDBItem[] }>("/api/admin/tools/tmdb/search", {
+          query,
+          media_type: "tv",
+          language: editor.tmdb_language || "ro-RO",
+          include_adult: false
+        });
+        items = Array.isArray(fallback.items) ? fallback.items : [];
+      }
+      items = items
+        .slice()
+        .sort((a, b) => scoreTMDBCandidate(b, query, expectedYear ?? null) - scoreTMDBCandidate(a, query, expectedYear ?? null));
       setTMDBItems(items);
       setTMDBSelectedID(items[0]?.tmdb_id ?? 0);
     } catch (err) {
@@ -705,19 +791,61 @@ export default function SeriesPage() {
     }
   };
 
-  const applyTMDBSelection = () => {
+  const applyTMDBSelection = async () => {
     const item = tmdbItems.find((it) => Number(it.tmdb_id) === Number(tmdbSelectedID));
     if (!item) return;
-    updateEditor({
-      tmdb_id: String(item.tmdb_id || ""),
-      series_name: String(item.title || item.name || editor.series_name || ""),
-      tmdb_results: String(item.title || item.name || editor.tmdb_results || ""),
-      plot: String(item.overview || editor.plot || ""),
-      poster_url: String(item.poster_url || editor.poster_url || ""),
-      backdrop_url: String(item.backdrop_url || editor.backdrop_url || ""),
-      release_date: String(item.release_date || item.first_air_date || editor.release_date || ""),
-      rating: Number.isFinite(Number(item.vote_average)) ? String(item.vote_average) : editor.rating
-    });
+    try {
+      setTMDBBusy(true);
+      setError("");
+      const details = await apiPost<{
+        tmdb_id: number;
+        title?: string;
+        overview?: string;
+        release_date?: string;
+        vote_average?: number;
+        poster_url?: string;
+        backdrop_url?: string;
+        genres?: string;
+        country?: string;
+        director?: string;
+        youtube_trailer?: string;
+      }>("/api/admin/tools/tmdb/details", {
+        tmdb_id: Number(item.tmdb_id),
+        media_type: "tv",
+        language: editor.tmdb_language || "ro-RO"
+      });
+      updateEditor({
+        tmdb_id: String(details.tmdb_id || item.tmdb_id || ""),
+        series_name: String(details.title || item.title || item.name || editor.series_name || ""),
+        tmdb_results: String(details.title || item.title || item.name || editor.tmdb_results || ""),
+        plot: String(details.overview || item.overview || editor.plot || ""),
+        poster_url: String(details.poster_url || item.poster_url || editor.poster_url || ""),
+        backdrop_url: String(details.backdrop_url || item.backdrop_url || editor.backdrop_url || ""),
+        release_date: String(details.release_date || item.first_air_date || item.release_date || editor.release_date || ""),
+        rating: Number.isFinite(Number(details.vote_average))
+          ? String(details.vote_average)
+          : Number.isFinite(Number(item.vote_average))
+            ? String(item.vote_average)
+            : editor.rating,
+        genres: String(details.genres || editor.genres || ""),
+        director: String(details.director || editor.director || ""),
+        country: String(details.country || editor.country || ""),
+        youtube_trailer: String(details.youtube_trailer || editor.youtube_trailer || "")
+      });
+    } catch {
+      updateEditor({
+        tmdb_id: String(item.tmdb_id || ""),
+        series_name: String(item.title || item.name || editor.series_name || ""),
+        tmdb_results: String(item.title || item.name || editor.tmdb_results || ""),
+        plot: String(item.overview || editor.plot || ""),
+        poster_url: String(item.poster_url || editor.poster_url || ""),
+        backdrop_url: String(item.backdrop_url || editor.backdrop_url || ""),
+        release_date: String(item.first_air_date || item.release_date || editor.release_date || ""),
+        rating: Number.isFinite(Number(item.vote_average)) ? String(item.vote_average) : editor.rating
+      });
+    } finally {
+      setTMDBBusy(false);
+    }
   };
 
   const scanImportMultiple = async () => {
@@ -1119,7 +1247,7 @@ export default function SeriesPage() {
                   </option>
                 ))}
               </select>
-              <button className="btn btn-secondary" onClick={applyTMDBSelection} disabled={!tmdbSelectedID || tmdbBusy}>
+              <button className="btn btn-secondary" onClick={() => void applyTMDBSelection()} disabled={!tmdbSelectedID || tmdbBusy}>
                 Apply
               </button>
             </div>
