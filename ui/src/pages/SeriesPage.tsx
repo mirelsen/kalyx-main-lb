@@ -935,6 +935,20 @@ export default function SeriesPage() {
     }
   };
 
+  const goNext = () => {
+    if (wizardTab === "details") setWizardTab("information");
+    else if (wizardTab === "information") setWizardTab("advanced");
+    else if (wizardTab === "advanced") setWizardTab("server");
+    else if (wizardTab === "server") setWizardTab("seasons");
+  };
+
+  const goPrevious = () => {
+    if (wizardTab === "seasons") setWizardTab("server");
+    else if (wizardTab === "server") setWizardTab("advanced");
+    else if (wizardTab === "advanced") setWizardTab("information");
+    else if (wizardTab === "information") setWizardTab("details");
+  };
+
   const saveSeries = async () => {
     if (!editor.series_name.trim()) {
       setError("Series name is required.");
@@ -1557,8 +1571,14 @@ export default function SeriesPage() {
         ) : null}
 
         <div className="inline-actions" style={{ marginTop: 10 }}>
+          <button className="btn btn-secondary" onClick={goPrevious} disabled={wizardTab === "details"}>
+            Previous
+          </button>
+          <button className="btn btn-secondary" onClick={goNext} disabled={wizardTab === "seasons"}>
+            Next
+          </button>
           <button className="btn btn-primary" onClick={() => void saveSeries()} disabled={saving || loading}>
-            {saving ? "Saving..." : "Save Series"}
+            {saving ? "Saving..." : "Save"}
           </button>
         </div>
       </section>
