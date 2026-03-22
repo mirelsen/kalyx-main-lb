@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"encoding/base64"
 	"fmt"
-	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -788,22 +787,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) xtreamServerInfoFromRequest(r *http.Request) (host, port, httpsPort, protocol string) {
-	host = strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-	if host == "" {
-		host = strings.TrimSpace(r.Host)
-	}
-	host = strings.TrimSpace(strings.Split(host, ",")[0])
-	if h, p, err := net.SplitHostPort(host); err == nil {
-		if strings.TrimSpace(h) != "" {
-			host = strings.TrimSpace(h)
-		}
-		if strings.TrimSpace(p) != "" {
-			port = strings.TrimSpace(p)
-		}
-	}
-	if host == "" {
-		host = s.resolveStreamHostFromRequest(r)
-	}
+	host = s.resolveStreamHostFromRequest(r)
 	if host == "" {
 		host = "localhost"
 	}
