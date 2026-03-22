@@ -3269,11 +3269,9 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 	}
 
 	const certCommandBodyMain = "set -e; " +
-		"trap 'chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true' EXIT; " +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
 		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive"
 	const certCommandBodyLB = "set -e; " +
-		"trap 'chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true' EXIT; " +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
 		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive"
 
