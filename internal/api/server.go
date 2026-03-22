@@ -9069,7 +9069,7 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			if lines[i].ActiveSessions <= 0 && !recent {
+			if !recent {
 				lines[i].ActiveSessions = 0
 				continue
 			}
@@ -9340,7 +9340,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			if lines[i].ActiveSessions <= 0 && !recent {
+			if !recent {
 				lines[i].ActiveSessions = 0
 				continue
 			}
@@ -11477,7 +11477,7 @@ const (
 	deliveryCacheTTL          = 4 * time.Second
 	liveRedirectCacheTTL      = 3 * time.Second
 	liveRedirectCacheMaxSize  = 10000
-	lineActivityOnlineWindow  = 12 * time.Second
+	lineActivityOnlineWindow  = 3 * time.Second
 	lbLineSessionsCacheTTL    = 2 * time.Second
 	lbLineSessionsStaleGrace  = 5 * time.Second
 	lbLineRefreshTimeout      = 3 * time.Second
