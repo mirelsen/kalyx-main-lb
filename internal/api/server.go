@@ -9069,7 +9069,7 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			if !recent {
+			if lines[i].ActiveSessions <= 0 && !recent {
 				lines[i].ActiveSessions = 0
 				continue
 			}
@@ -9340,7 +9340,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			if !recent {
+			if lines[i].ActiveSessions <= 0 && !recent {
 				lines[i].ActiveSessions = 0
 				continue
 			}
