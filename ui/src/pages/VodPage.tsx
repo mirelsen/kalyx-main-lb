@@ -7,6 +7,7 @@ import { usePanelDialogs } from "../hooks/usePanelDialogs";
 type VodWizardTab = "details" | "information" | "advanced" | "server";
 type VodMovieStatus = "ACTIVE" | "DISABLED";
 type VodPageMode = "list" | "editor" | "import_multiple";
+type VodFileBrowserPurpose = "movie_file" | "import_root";
 
 type Bouquet = {
   id: number;
@@ -488,6 +489,7 @@ export default function VodPage() {
     items: VodViewerItem[];
   } | null>(null);
   const [fileBrowserOpen, setFileBrowserOpen] = useState(false);
+  const [fileBrowserPurpose, setFileBrowserPurpose] = useState<VodFileBrowserPurpose>("movie_file");
   const [fileBrowserBusy, setFileBrowserBusy] = useState(false);
   const [fileBrowserError, setFileBrowserError] = useState("");
   const [fileBrowserScope, setFileBrowserScope] = useState("main");
@@ -644,10 +646,16 @@ export default function VodPage() {
     }
   };
 
-  const openFileBrowser = async () => {
-    const preferredScope = String(editor.source_scope || editor.selected_servers[0] || "main");
+  const openFileBrowser = async (purpose: VodFileBrowserPurpose, preferredScope?: string, preferredPath?: string) => {
+    const scope =
+      String(
+        preferredScope ||
+          (purpose === "import_root" ? importScope : editor.source_scope || editor.selected_servers[0]) ||
+          "main"
+      );
     setFileBrowserOpen(true);
-    await loadFileBrowser(preferredScope, "");
+    setFileBrowserPurpose(purpose);
+    await loadFileBrowser(scope, String(preferredPath || "").trim());
   };
 
   const chooseFileFromBrowser = (entry: VodFileBrowserEntry) => {
@@ -668,6 +676,14 @@ export default function VodPage() {
     if (inferred.title) {
       void searchTMDB(inferred.title, inferred.year);
     }
+  };
+
+  const chooseImportRootFromBrowser = (entry: VodFileBrowserEntry) => {
+    const folderPath = entry.is_dir ? entry.path : fileBrowserPath;
+    if (!folderPath) return;
+    setImportRootPath(folderPath);
+    setImportScope(String(fileBrowserScope || "main"));
+    setFileBrowserOpen(false);
   };
 
   const loadAll = async () => {
@@ -1416,7 +1432,12 @@ export default function VodPage() {
                 <label className="field">
                   <span className="vod-field-label-actions">
                     Movie Path / URL
-                    <button className="btn btn-secondary btn-mini" type="button" onClick={() => void openFileBrowser()} disabled={loading || saving}>
+                    <button
+                      className="btn btn-secondary btn-mini"
+                      type="button"
+                      onClick={() => void openFileBrowser("movie_file", editor.source_scope || editor.selected_servers[0] || "main")}
+                      disabled={loading || saving}
+                    >
                       📁 Browse
                     </button>
                   </span>
@@ -1635,7 +1656,17 @@ export default function VodPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 340, flex: 1 }}>
-              <span>Root folder</span>
+              <span className="vod-field-label-actions">
+                Root folder
+                <button
+                  className="btn btn-secondary btn-mini"
+                  type="button"
+                  onClick={() => void openFileBrowser("import_root", importScope, importRootPath)}
+                  disabled={importBusy}
+                >
+                  📁 Browse
+                </button>
+              </span>
               <input value={importRootPath} onChange={(e) => setImportRootPath(e.target.value)} placeholder="/media/movies" />
             </label>
             <label className="field" style={{ minWidth: 220 }}>
@@ -1731,7 +1762,7 @@ export default function VodPage() {
         <div className="modal-overlay" onClick={() => setFileBrowserOpen(false)}>
           <section className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Select movie file</h3>
+              <h3>{fileBrowserPurpose === "import_root" ? "Select import root folder" : "Select movie file"}</h3>
             </div>
             <div className="modal-body">
               <div className="inline-form" style={{ marginBottom: 8 }}>
@@ -1811,13 +1842,22 @@ export default function VodPage() {
                           </td>
                           <td className="actions">
                             {entry.is_dir ? (
-                              <button className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
-                                Open
-                              </button>
+                              <div className="actions">
+                                <button className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
+                                  Open
+                                </button>
+                                {fileBrowserPurpose === "import_root" ? (
+                                  <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseImportRootFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                    Use folder
+                                  </button>
+                                ) : null}
+                              </div>
                             ) : (
-                              <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
-                                Use file
-                              </button>
+                              fileBrowserPurpose === "movie_file" ? (
+                                <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                  Use file
+                                </button>
+                              ) : <span className="muted-row">-</span>
                             )}
                           </td>
                         </tr>
@@ -1834,7 +1874,9 @@ export default function VodPage() {
               </div>
               <div className="inline-actions" style={{ marginTop: 8 }}>
                 <small className="page-note">
-                  Tip: daca selectezi un fisier de pe LB, serverul LB este adaugat automat in tabul Server. Extensii video: mp4, mkv, ts, avi, mpg, mpeg.
+                  {fileBrowserPurpose === "movie_file"
+                    ? "Tip: daca selectezi un fisier de pe LB, serverul LB este adaugat automat in tabul Server. Extensii video: mp4, mkv, ts, avi, mpg, mpeg."
+                    : "Tip: pentru import multiple, alege folderul radacina (ex: /media, /home/xxx) si apoi ruleaza Scan + Preview."}
                 </small>
               </div>
               <div className="actions" style={{ marginTop: 10 }}>
