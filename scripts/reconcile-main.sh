@@ -999,7 +999,11 @@ main() {
 
   if is_quick_reconcile; then
     if docker ps -a --format '{{.Names}}' | grep -qx 'kalyx-nginx'; then
-      docker restart kalyx-nginx >/dev/null 2>&1 || compose_run up -d nginx
+      if [[ "$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false)" == "true" ]]; then
+        docker exec kalyx-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || compose_run up -d nginx
+      else
+        compose_run up -d nginx
+      fi
     else
       compose_run up -d nginx
     fi
