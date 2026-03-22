@@ -19,6 +19,12 @@ to_lower() {
   echo "${1:-}" | tr '[:upper:]' '[:lower:]'
 }
 
+is_quick_reconcile() {
+  local v
+  v="$(to_lower "${KALYX_RECONCILE_QUICK:-}")"
+  [[ "${v}" == "1" || "${v}" == "true" || "${v}" == "yes" || "${v}" == "y" ]]
+}
+
 require_env_file() {
   if [[ ! -f "${ENV_FILE}" ]]; then
     echo "Missing ${ENV_FILE}" >&2
@@ -951,8 +957,13 @@ main() {
     else
       render_lb_conf_http "${lb_domain}"
     fi
-    compose_run -f docker-compose.lb.yml up -d --build redis kalyx-lb-agent ffmpeg-placeholder
-    compose_run -f docker-compose.lb.yml up -d --build --force-recreate nginx
+    if is_quick_reconcile; then
+      compose_run -f docker-compose.lb.yml up -d redis kalyx-lb-agent ffmpeg-placeholder
+      compose_run -f docker-compose.lb.yml up -d --force-recreate nginx
+    else
+      compose_run -f docker-compose.lb.yml up -d --build redis kalyx-lb-agent ffmpeg-placeholder
+      compose_run -f docker-compose.lb.yml up -d --build --force-recreate nginx
+    fi
     ensure_lb_ffmpeg_executable
     wait_for_lb_upstreams
     echo "LB reconcile complete"
@@ -987,8 +998,13 @@ main() {
     render_main_conf_http "${stream_domain}" "${ui_domain}"
   fi
 
-  compose_run up -d --build postgres redis kalyx-api kalyx-ui
-  compose_run up -d --build --force-recreate nginx
+  if is_quick_reconcile; then
+    compose_run up -d postgres redis kalyx-api kalyx-ui
+    compose_run up -d --force-recreate nginx
+  else
+    compose_run up -d --build postgres redis kalyx-api kalyx-ui
+    compose_run up -d --build --force-recreate nginx
+  fi
   wait_for_postgres_healthy
   wait_for_upstreams
   cleanup_stale_recreated_main_containers

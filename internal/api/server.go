@@ -3631,7 +3631,7 @@ func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request)
 		}
 		upsertBody := "set -e; cd /app; f=.env; " +
 			"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-			"upsert MAIN_UI_DNS ${UI_DNS}; chmod +x scripts/*.sh; bash scripts/reconcile.sh"
+			"upsert MAIN_UI_DNS ${UI_DNS}; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
 		uiDNSQuoted := shellSingleQuote(value)
 		cmd := "bash -lc " + shellSingleQuote("UI_DNS="+uiDNSQuoted+"; "+upsertBody)
 		go func(selectedUIDNS string, applyCmd string) {
