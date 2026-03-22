@@ -3270,48 +3270,43 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 
 	const certCommandBodyMain = "set -e; " +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
-		"issue_webroot(){ docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive; }; " +
-		"issue_standalone(){ docker compose stop nginx >/dev/null 2>&1 || true; docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive; }; " +
-		"if ! issue_webroot; then issue_standalone; fi; " +
-		"chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
+		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive"
 	const certCommandBodyLB = "set -e; " +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
-		"issue_webroot(){ docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive; }; " +
-		"issue_standalone(){ docker compose -f docker-compose.lb.yml stop nginx >/dev/null 2>&1 || true; docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive; }; " +
-		"if ! issue_webroot; then issue_standalone; fi; " +
-		"chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
+		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive"
 
 	dnsHostQuoted := shellSingleQuote(hostname)
+	output := ""
 	if entry.LBNodeID != nil && *entry.LBNodeID > 0 {
 		lbID := *entry.LBNodeID
 		remoteCmd := "bash -lc " + shellSingleQuote("cd /root/kalyx; DNS_HOST="+dnsHostQuoted+"; "+certCommandBodyLB)
-		go func(targetLBID int64, targetHost string, cmd string) {
-			if out, runErr := s.runLBSSH(context.Background(), targetLBID, cmd, 8*time.Minute); runErr != nil {
-				log.Printf("warning: failed to install cert on lb:%d host=%q err=%v", targetLBID, targetHost, runErr)
-			} else {
-				log.Printf("info: cert install completed on lb:%d host=%q output=%s", targetLBID, targetHost, strings.TrimSpace(out))
-			}
-		}(lbID, hostname, remoteCmd)
-		writeJSON(w, http.StatusAccepted, map[string]any{
-			"status":   "started",
+		out, runErr := s.runLBSSH(r.Context(), lbID, remoteCmd, 8*time.Minute)
+		if runErr != nil {
+			http.Error(w, "failed to install cert on lb: "+runErr.Error(), http.StatusBadGateway)
+			return
+		}
+		output = out
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "ok",
 			"scope":    fmt.Sprintf("lb:%d", lbID),
 			"hostname": hostname,
+			"output":   output,
 		})
 		return
 	}
 
 	mainCmd := "cd /app; DNS_HOST=" + dnsHostQuoted + "; " + certCommandBodyMain
-	go func(targetHost string, cmd string) {
-		if out, runErr := s.runMainLocalApply(context.Background(), "bash -lc "+shellSingleQuote(cmd), 8*time.Minute); runErr != nil {
-			log.Printf("warning: failed to install cert on main host=%q err=%v", targetHost, runErr)
-		} else {
-			log.Printf("info: cert install completed on main host=%q output=%s", targetHost, strings.TrimSpace(out))
-		}
-	}(hostname, mainCmd)
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"status":   "started",
+	out, runErr := s.runMainLocalApply(r.Context(), "bash -lc "+shellSingleQuote(mainCmd), 8*time.Minute)
+	if runErr != nil {
+		http.Error(w, "failed to install cert on main: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	output = out
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
 		"scope":    "main",
 		"hostname": hostname,
+		"output":   output,
 	})
 }
 
