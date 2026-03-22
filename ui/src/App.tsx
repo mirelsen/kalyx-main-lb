@@ -23,6 +23,7 @@ import ToolsPage from "./pages/ToolsPage";
 import UserEditPage from "./pages/UserEditPage";
 import VodPage from "./pages/VodPage";
 import AdminSettingsPage from "./pages/AdminSettingsPage";
+import SeriesPage from "./pages/SeriesPage";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const location = useLocation();
@@ -55,6 +56,7 @@ function ProtectedApp() {
           }
         />
         <Route path="/vod" element={<VodPage />} />
+        <Route path="/series" element={<SeriesPage />} />
         <Route
           path="/bouquets"
           element={
@@ -71,6 +73,7 @@ function ProtectedApp() {
             </RequireRole>
           }
         />
+        <Route path="/catalog/series" element={<Navigate to="/series" replace />} />
         <Route path="/catalog/:type" element={<CatalogPage />} />
         <Route path="/lines" element={<LinesPage />} />
         <Route

@@ -168,7 +168,7 @@ export default function DashboardPage() {
       { label: "Lines", value: String(lines.length), hint: `${activeLines} active`, to: "/lines" },
       { label: "Channels", value: String(streams.length), to: "/catalog/channels" },
       { label: "Movies", value: "0", to: "/catalog/movies" },
-      { label: "Series", value: "0", to: "/catalog/series" },
+      { label: "Series", value: "0", to: "/series" },
       { label: "Episodes", value: "0", to: "/catalog/episodes" },
       { label: "Radio Stations", value: "0", to: "/catalog/radio" },
       { label: "Servers", value: String(servers.length), hint: `${onlineServers} online / ${offlineServers} offline`, to: "/infrastructure/servers" },

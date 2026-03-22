@@ -1,0 +1,1634 @@
+import { useEffect, useMemo, useState } from "react";
+import FilterBar from "../components/FilterBar";
+import PageHeader from "../components/PageHeader";
+import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
+
+type SeriesWizardTab = "details" | "information" | "advanced" | "server" | "seasons";
+type SeriesStatus = "ACTIVE" | "DISABLED";
+type SeriesFileBrowserPurpose = "series_file" | "import_root";
+
+type Bouquet = {
+  id: number;
+  name: string;
+  content_type: "live" | "vod" | "series" | "radio";
+  status: "active" | "disabled";
+};
+
+type StreamListItem = {
+  id: number;
+  name: string;
+  stream_type: string;
+  bouquet_id: number;
+  bouquet_name: string;
+  status: "active" | "disabled";
+  logo_url: string;
+  epg_id: string;
+  notes: string;
+  source_count: number;
+  runtime_viewer_count: number;
+};
+
+type StreamSource = {
+  source_url: string;
+  priority: number;
+  is_active: boolean;
+  source_type: "http" | "https" | "udp" | "rtmp" | "rtp" | "ts";
+};
+
+type StreamSettings = {
+  delivery_mode: "direct" | "hls" | "pts" | "ts";
+  ffmpeg_profile_id?: string;
+  on_demand: boolean;
+  use_cache: boolean;
+  restart_on_fail: boolean;
+  scheduled_restart_enabled: boolean;
+  scheduled_restart_time?: string;
+  probe_timeout_sec: number;
+  read_timeout_sec: number;
+  user_agent?: string;
+  http_referrer?: string;
+  custom_headers_json?: Record<string, string>;
+};
+
+type StreamNode = {
+  node_id: number;
+  role: "primary" | "backup";
+  is_enabled: boolean;
+};
+
+type ServerNode = {
+  id: string;
+  name: string;
+  role: "MAIN" | "LB";
+};
+
+type FFmpegProfileRef = {
+  id: string;
+  name: string;
+  options?: {
+    id?: string;
+    label?: string;
+    arg?: string;
+    value?: string;
+    enabled?: boolean;
+    phase?: string;
+  }[];
+};
+
+type TMDBItem = {
+  tmdb_id: number;
+  title?: string;
+  name?: string;
+  overview?: string;
+  vote_average?: number;
+  release_date?: string;
+  first_air_date?: string;
+  poster_url?: string;
+  backdrop_url?: string;
+};
+
+type FileBrowserEntry = {
+  name: string;
+  path: string;
+  is_dir: boolean;
+};
+
+type FileBrowserResponse = {
+  scope: string;
+  path: string;
+  parent: string;
+  entries: FileBrowserEntry[];
+};
+
+type SeasonEpisode = {
+  id: string;
+  episode_number: number;
+  title: string;
+  source_url: string;
+  runtime: string;
+  release_date: string;
+  plot: string;
+  tmdb_id: string;
+  poster_url: string;
+};
+
+type SeriesSeason = {
+  id: string;
+  season_number: number;
+  name: string;
+  release_date: string;
+  plot: string;
+  episodes: SeasonEpisode[];
+};
+
+type SeriesMetadata = {
+  schema?: string;
+  tmdb_id?: string;
+  tmdb_results?: string;
+  backdrop_url?: string;
+  plot?: string;
+  director?: string;
+  cast?: string;
+  release_date?: string;
+  youtube_trailer?: string;
+  country?: string;
+  genres?: string;
+  rating?: string;
+  direct_source?: boolean;
+  subtitle_location?: string;
+  transcoding_profile?: string;
+  target_container?: string;
+  selected_servers?: string[];
+  process_movie?: boolean;
+  tmdb_language?: string;
+  source_scope?: string;
+  notes_text?: string;
+  seasons?: SeriesSeason[];
+};
+
+type SeriesRow = {
+  id: number;
+  stream_id: number;
+  name: string;
+  bouquet: string;
+  clients: number;
+  status: SeriesStatus;
+  poster_url: string;
+  backdrop_url: string;
+  description: string;
+  tmdb_id: string;
+  release_date: string;
+  rating: string;
+  genres: string;
+  director: string;
+  notes_raw: string;
+  seasons_count: number;
+  episodes_count: number;
+};
+
+type SeriesEditorState = {
+  tmdb_id: string;
+  series_name: string;
+  tmdb_results: string;
+  series_path_url: string;
+  notes: string;
+  poster_url: string;
+  backdrop_url: string;
+  plot: string;
+  director: string;
+  cast: string;
+  release_date: string;
+  youtube_trailer: string;
+  country: string;
+  genres: string;
+  rating: string;
+  direct_source: boolean;
+  subtitle_location: string;
+  transcoding_profile: string;
+  target_container: string;
+  selected_servers: string[];
+  process_movie: boolean;
+  bouquet_id: number | "";
+  tmdb_language: string;
+  source_scope: string;
+  seasons: SeriesSeason[];
+};
+
+type ViewerItem = {
+  line_id: number;
+  username: string;
+  ip: string;
+  isp?: string;
+  asn: number;
+  active_sessions: number;
+};
+
+type SeriesImportTMDBCandidate = {
+  tmdb_id: number;
+  title: string;
+  release_date: string;
+  year: number;
+  score: number;
+  poster_url?: string;
+};
+
+type SeriesImportPreviewItem = {
+  id: string;
+  series_name: string;
+  series_path: string;
+  season_number: number;
+  episode_number: number;
+  episode_title: string;
+  file_name: string;
+  file_path: string;
+  inferred_title: string;
+  inferred_year: number;
+  selected: boolean;
+  selected_tmdb_id: number;
+  candidates: SeriesImportTMDBCandidate[];
+  best_title?: string;
+  best_release_date?: string;
+};
+
+const TRANSCODING_DISABLED = "Transcoding Disabled";
+
+const TMDB_LANGUAGE_OPTIONS = [
+  { value: "ro-RO", label: "Romana (ro-RO)" },
+  { value: "en-US", label: "English (en-US)" },
+  { value: "it-IT", label: "Italiano (it-IT)" },
+  { value: "es-ES", label: "Espanol (es-ES)" },
+  { value: "de-DE", label: "Deutsch (de-DE)" },
+  { value: "fr-FR", label: "Francais (fr-FR)" },
+  { value: "tr-TR", label: "Turkce (tr-TR)" }
+];
+
+const emptyEditor: SeriesEditorState = {
+  tmdb_id: "",
+  series_name: "",
+  tmdb_results: "",
+  series_path_url: "",
+  notes: "",
+  poster_url: "",
+  backdrop_url: "",
+  plot: "",
+  director: "",
+  cast: "",
+  release_date: "",
+  youtube_trailer: "",
+  country: "",
+  genres: "",
+  rating: "",
+  direct_source: true,
+  subtitle_location: "",
+  transcoding_profile: TRANSCODING_DISABLED,
+  target_container: "mp4",
+  selected_servers: [],
+  process_movie: true,
+  bouquet_id: "",
+  tmdb_language: "ro-RO",
+  source_scope: "main",
+  seasons: []
+};
+
+function parseSeriesMetadata(raw: string): SeriesMetadata {
+  const input = String(raw || "").trim();
+  if (!input) return {};
+  try {
+    const parsed = JSON.parse(input) as SeriesMetadata;
+    if (parsed && typeof parsed === "object") return parsed;
+    return {};
+  } catch {
+    return { notes_text: input };
+  }
+}
+
+function buildSeriesMetadata(editor: SeriesEditorState): string {
+  const payload: SeriesMetadata = {
+    schema: "kalyx_series_v1",
+    tmdb_id: editor.tmdb_id || "",
+    tmdb_results: editor.tmdb_results || "",
+    backdrop_url: editor.backdrop_url || "",
+    plot: editor.plot || "",
+    director: editor.director || "",
+    cast: editor.cast || "",
+    release_date: editor.release_date || "",
+    youtube_trailer: editor.youtube_trailer || "",
+    country: editor.country || "",
+    genres: editor.genres || "",
+    rating: editor.rating || "",
+    direct_source: editor.direct_source,
+    subtitle_location: editor.subtitle_location || "",
+    transcoding_profile: editor.transcoding_profile || "",
+    target_container: editor.target_container || "mp4",
+    selected_servers: editor.selected_servers || [],
+    process_movie: editor.process_movie,
+    tmdb_language: editor.tmdb_language || "ro-RO",
+    source_scope: editor.source_scope || "main",
+    notes_text: editor.notes || "",
+    seasons: editor.seasons || []
+  };
+  return JSON.stringify(payload);
+}
+
+function inferSourceType(url: string): "http" | "https" | "udp" | "rtmp" | "rtp" | "ts" {
+  const v = String(url || "").trim().toLowerCase();
+  if (v.startsWith("https://")) return "https";
+  if (v.startsWith("http://")) return "http";
+  if (v.startsWith("udp://")) return "udp";
+  if (v.startsWith("rtmp://")) return "rtmp";
+  if (v.startsWith("rtp://")) return "rtp";
+  return "ts";
+}
+
+function isLocalFilesystemPath(value: string): boolean {
+  const v = String(value || "").trim();
+  if (!v) return false;
+  if (v.startsWith("/")) return true;
+  if (/^[a-zA-Z]:[\\/]/.test(v)) return true;
+  return false;
+}
+
+const VIDEO_FILE_EXTENSIONS = new Set(["mp4", "mkv", "ts", "m2ts", "mov", "avi", "mpg", "mpeg", "wmv", "flv", "webm"]);
+
+function fileExtensionOf(name: string): string {
+  const v = String(name || "").trim().toLowerCase();
+  const idx = v.lastIndexOf(".");
+  if (idx <= 0 || idx === v.length - 1) return "";
+  return v.slice(idx + 1);
+}
+
+function isVideoFileName(name: string): boolean {
+  return VIDEO_FILE_EXTENSIONS.has(fileExtensionOf(name));
+}
+
+function tmdbResultYear(item: TMDBItem): string {
+  const raw = String(item.release_date || item.first_air_date || "").trim();
+  if (raw.length >= 4) return raw.slice(0, 4);
+  return "";
+}
+
+function tmdbResultTitle(item: TMDBItem): string {
+  return String(item.title || item.name || item.tmdb_id || "").trim();
+}
+
+function newSeason(index: number): SeriesSeason {
+  return {
+    id: `season-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    season_number: index,
+    name: `Season ${index}`,
+    release_date: "",
+    plot: "",
+    episodes: []
+  };
+}
+
+function newEpisode(index: number): SeasonEpisode {
+  return {
+    id: `episode-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    episode_number: index,
+    title: `Episode ${index}`,
+    source_url: "",
+    runtime: "",
+    release_date: "",
+    plot: "",
+    tmdb_id: "",
+    poster_url: ""
+  };
+}
+
+export default function SeriesPage() {
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
+  const [wizardTab, setWizardTab] = useState<SeriesWizardTab>("details");
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [rows, setRows] = useState<SeriesRow[]>([]);
+  const [bouquets, setBouquets] = useState<Bouquet[]>([]);
+  const [lbNodes, setLBNodes] = useState<ServerNode[]>([]);
+  const [ffmpegProfiles, setFFmpegProfiles] = useState<FFmpegProfileRef[]>([]);
+  const [selectedID, setSelectedID] = useState<number | null>(null);
+  const [editor, setEditor] = useState<SeriesEditorState>({ ...emptyEditor });
+  const [tmdbBusy, setTMDBBusy] = useState(false);
+  const [tmdbItems, setTMDBItems] = useState<TMDBItem[]>([]);
+  const [tmdbSelectedID, setTMDBSelectedID] = useState<number>(0);
+  const [viewerDialog, setViewerDialog] = useState<{ streamId: number; streamName: string; items: ViewerItem[] } | null>(null);
+  const [fileBrowserOpen, setFileBrowserOpen] = useState(false);
+  const [fileBrowserPurpose, setFileBrowserPurpose] = useState<SeriesFileBrowserPurpose>("series_file");
+  const [fileBrowserBusy, setFileBrowserBusy] = useState(false);
+  const [fileBrowserError, setFileBrowserError] = useState("");
+  const [fileBrowserScope, setFileBrowserScope] = useState("main");
+  const [fileBrowserPath, setFileBrowserPath] = useState("");
+  const [fileBrowserParent, setFileBrowserParent] = useState("");
+  const [fileBrowserEntries, setFileBrowserEntries] = useState<FileBrowserEntry[]>([]);
+  const [episodePickTarget, setEpisodePickTarget] = useState<{ seasonID: string; episodeID: string } | null>(null);
+  const [importScope, setImportScope] = useState("main");
+  const [importRootPath, setImportRootPath] = useState("/media");
+  const [importLanguage, setImportLanguage] = useState("ro-RO");
+  const [importBusy, setImportBusy] = useState(false);
+  const [importRows, setImportRows] = useState<SeriesImportPreviewItem[]>([]);
+  const [importSearch, setImportSearch] = useState("");
+  const [importSummary, setImportSummary] = useState<{ created: number; updated: number; skipped: number; errors: Array<{ series_name?: string; error?: string }> } | null>(null);
+
+  const selectedRow = useMemo(() => rows.find((item) => item.id === selectedID) ?? null, [rows, selectedID]);
+  const seriesBouquets = useMemo(() => bouquets.filter((item) => item.content_type === "series"), [bouquets]);
+  const fileBrowserScopeOptions = useMemo(() => [{ id: "main", name: "MAIN" }, ...lbNodes.map((item) => ({ id: item.id, name: item.name }))], [lbNodes]);
+  const scopeLabelByID = useMemo(() => Object.fromEntries(fileBrowserScopeOptions.map((opt) => [opt.id, opt.name])), [fileBrowserScopeOptions]);
+  const visibleFileBrowserEntries = useMemo(() => fileBrowserEntries.filter((entry) => entry.is_dir || isVideoFileName(entry.name)), [fileBrowserEntries]);
+  const selectedTMDBItem = useMemo(() => tmdbItems.find((item) => Number(item.tmdb_id) === Number(tmdbSelectedID)) ?? null, [tmdbItems, tmdbSelectedID]);
+
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((row) => [String(row.id), row.name, row.bouquet, row.tmdb_id].join(" ").toLowerCase().includes(q));
+  }, [rows, search]);
+  const filteredImportRows = useMemo(() => {
+    const q = importSearch.trim().toLowerCase();
+    if (!q) return importRows;
+    return importRows.filter((row) =>
+      [row.series_name, row.series_path, row.file_name, row.file_path, row.episode_title, row.inferred_title, row.best_title]
+        .join(" ")
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [importRows, importSearch]);
+
+  const totalEpisodes = useMemo(() => editor.seasons.reduce((sum, season) => sum + (season.episodes?.length || 0), 0), [editor.seasons]);
+
+  const updateEditor = (patch: Partial<SeriesEditorState>) => setEditor((prev) => ({ ...prev, ...patch }));
+
+  const loadFileBrowser = async (scope: string, browsePath?: string) => {
+    try {
+      setFileBrowserBusy(true);
+      setFileBrowserError("");
+      const resp = await apiPost<FileBrowserResponse>("/api/admin/vod/file-browser", {
+        scope,
+        path: String(browsePath || "").trim()
+      });
+      setFileBrowserScope(String(resp.scope || scope || "main"));
+      setFileBrowserPath(String(resp.path || ""));
+      setFileBrowserParent(String(resp.parent || ""));
+      setFileBrowserEntries(Array.isArray(resp.entries) ? resp.entries : []);
+    } catch (err) {
+      setFileBrowserError(err instanceof Error ? err.message : "Failed to list files.");
+    } finally {
+      setFileBrowserBusy(false);
+    }
+  };
+
+  const openFileBrowser = async (purpose: SeriesFileBrowserPurpose, preferredScope?: string, preferredPath?: string) => {
+    const scope = String(preferredScope || (purpose === "import_root" ? importScope : editor.source_scope || editor.selected_servers[0]) || "main");
+    setFileBrowserPurpose(purpose);
+    setFileBrowserOpen(true);
+    await loadFileBrowser(scope, String(preferredPath || "").trim());
+  };
+
+  const chooseFileFromBrowser = (entry: FileBrowserEntry) => {
+    if (!entry) return;
+    if (fileBrowserPurpose === "import_root") {
+      const folderPath = entry.is_dir ? entry.path : fileBrowserPath;
+      if (!folderPath) return;
+      setImportRootPath(folderPath);
+      setImportScope(String(fileBrowserScope || "main"));
+      setFileBrowserOpen(false);
+      return;
+    }
+    if (entry.is_dir) return;
+    if (episodePickTarget) {
+      setEditor((prev) => ({
+        ...prev,
+        seasons: prev.seasons.map((season) => {
+          if (season.id !== episodePickTarget.seasonID) return season;
+          return {
+            ...season,
+            episodes: season.episodes.map((ep) => (ep.id === episodePickTarget.episodeID ? { ...ep, source_url: entry.path } : ep))
+          };
+        }),
+        source_scope: String(fileBrowserScope || "main")
+      }));
+      setEpisodePickTarget(null);
+    } else {
+      updateEditor({ series_path_url: entry.path, source_scope: String(fileBrowserScope || "main") });
+    }
+    if (String(fileBrowserScope).startsWith("lb:")) {
+      const scopeID = String(fileBrowserScope);
+      if (!editor.selected_servers.includes(scopeID)) {
+        updateEditor({ selected_servers: [...editor.selected_servers, scopeID] });
+      }
+    }
+    setFileBrowserOpen(false);
+  };
+
+  const loadAll = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      const [streamsResp, bouquetsResp] = await Promise.all([
+        apiGet<{ items: StreamListItem[] }>("/api/streams?include_disabled=1"),
+        apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1")
+      ]);
+      const allBouquets = Array.isArray(bouquetsResp.items) ? bouquetsResp.items : [];
+      const seriesBouquetByID = new Map<number, Bouquet>();
+      for (const item of allBouquets) {
+        if (item.content_type === "series") seriesBouquetByID.set(item.id, item);
+      }
+      const streamRows = Array.isArray(streamsResp.items) ? streamsResp.items : [];
+      const nextRows: SeriesRow[] = streamRows
+        .filter((row) => seriesBouquetByID.has(row.bouquet_id))
+        .map((row) => {
+          const meta = parseSeriesMetadata(row.notes);
+          const seasons = Array.isArray(meta.seasons) ? meta.seasons : [];
+          const episodesCount = seasons.reduce((sum, s) => sum + (Array.isArray(s.episodes) ? s.episodes.length : 0), 0);
+          return {
+            id: row.id,
+            stream_id: row.id,
+            name: row.name,
+            bouquet: String(seriesBouquetByID.get(row.bouquet_id)?.name || row.bouquet_name || "SERIES").trim(),
+            clients: Number(row.runtime_viewer_count || 0),
+            status: String(row.status).toLowerCase() === "active" ? "ACTIVE" : "DISABLED",
+            poster_url: String(row.logo_url || ""),
+            backdrop_url: String(meta.backdrop_url || ""),
+            description: String(meta.plot || meta.notes_text || ""),
+            tmdb_id: String(meta.tmdb_id || row.epg_id || ""),
+            release_date: String(meta.release_date || ""),
+            rating: String(meta.rating || ""),
+            genres: String(meta.genres || ""),
+            director: String(meta.director || ""),
+            notes_raw: String(row.notes || ""),
+            seasons_count: seasons.length,
+            episodes_count: episodesCount
+          };
+        });
+
+      setBouquets(allBouquets);
+      setRows(nextRows);
+      if (!selectedID && nextRows[0]) setSelectedID(nextRows[0].id);
+
+      try {
+        const [serversResp, ffResp] = await Promise.all([
+          apiGet<{ items: ServerNode[] }>("/api/admin/servers"),
+          apiGet<{ profiles: FFmpegProfileRef[] }>("/api/admin/tools/ffmpeg/profiles")
+        ]);
+        setLBNodes((Array.isArray(serversResp.items) ? serversResp.items : []).filter((item) => String(item.id).startsWith("lb:")));
+        setFFmpegProfiles(Array.isArray(ffResp.profiles) ? ffResp.profiles : []);
+      } catch {
+        setLBNodes([]);
+        setFFmpegProfiles([]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load Series data");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadAll();
+  }, []);
+
+  const openSeries = async (row: SeriesRow) => {
+    try {
+      setLoading(true);
+      setError("");
+      const details = await apiGet<{
+        stream: { id: number; name: string; stream_type: string; bouquet_id: number; status: "active" | "disabled"; logo_url: string; epg_id: string; notes: string };
+        sources: StreamSource[];
+        settings: StreamSettings;
+        nodes: StreamNode[];
+      }>(`/api/streams/${row.stream_id}`);
+      const meta = parseSeriesMetadata(details.stream.notes);
+      const firstSource = (details.sources || []).find((item) => item.is_active) ?? details.sources?.[0];
+      const selectedServers = (details.nodes || []).map((item) => `lb:${item.node_id}`);
+      const profileID = String(meta.transcoding_profile || details.settings?.ffmpeg_profile_id || TRANSCODING_DISABLED);
+      setEditor({
+        ...emptyEditor,
+        tmdb_id: String(meta.tmdb_id || details.stream.epg_id || ""),
+        series_name: String(details.stream.name || ""),
+        tmdb_results: String(meta.tmdb_results || details.stream.name || ""),
+        series_path_url: String(firstSource?.source_url || ""),
+        notes: String(meta.notes_text || ""),
+        poster_url: String(details.stream.logo_url || ""),
+        backdrop_url: String(meta.backdrop_url || ""),
+        plot: String(meta.plot || ""),
+        director: String(meta.director || ""),
+        cast: String(meta.cast || ""),
+        release_date: String(meta.release_date || ""),
+        youtube_trailer: String(meta.youtube_trailer || ""),
+        country: String(meta.country || ""),
+        genres: String(meta.genres || ""),
+        rating: String(meta.rating || ""),
+        direct_source: profileID === TRANSCODING_DISABLED ? Boolean(meta.direct_source ?? true) : false,
+        subtitle_location: String(meta.subtitle_location || ""),
+        transcoding_profile: profileID,
+        target_container: String(meta.target_container || "mp4"),
+        selected_servers: selectedServers,
+        process_movie: Boolean(meta.process_movie ?? true),
+        bouquet_id: Number(details.stream.bouquet_id || 0) || "",
+        tmdb_language: String(meta.tmdb_language || "ro-RO"),
+        source_scope: String(meta.source_scope || selectedServers[0] || "main"),
+        seasons: Array.isArray(meta.seasons) ? meta.seasons : []
+      });
+      setTMDBItems([]);
+      setTMDBSelectedID(0);
+      setSelectedID(row.id);
+      setWizardTab("details");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to open series.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const startNewSeries = () => {
+    setSelectedID(null);
+    setEditor({ ...emptyEditor });
+    setTMDBItems([]);
+    setTMDBSelectedID(0);
+    setWizardTab("details");
+  };
+
+  const searchTMDB = async () => {
+    const query = String(editor.tmdb_results || editor.series_name || "").trim();
+    if (!query) {
+      setError("Write series title first.");
+      return;
+    }
+    try {
+      setTMDBBusy(true);
+      setError("");
+      const resp = await apiPost<{ items: TMDBItem[] }>("/api/admin/tools/tmdb/search", {
+        query,
+        media_type: "tv",
+        language: editor.tmdb_language || "ro-RO",
+        include_adult: false
+      });
+      const items = Array.isArray(resp.items) ? resp.items : [];
+      setTMDBItems(items);
+      setTMDBSelectedID(items[0]?.tmdb_id ?? 0);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "TMDB search failed.");
+    } finally {
+      setTMDBBusy(false);
+    }
+  };
+
+  const applyTMDBSelection = () => {
+    const item = tmdbItems.find((it) => Number(it.tmdb_id) === Number(tmdbSelectedID));
+    if (!item) return;
+    updateEditor({
+      tmdb_id: String(item.tmdb_id || ""),
+      series_name: String(item.title || item.name || editor.series_name || ""),
+      tmdb_results: String(item.title || item.name || editor.tmdb_results || ""),
+      plot: String(item.overview || editor.plot || ""),
+      poster_url: String(item.poster_url || editor.poster_url || ""),
+      backdrop_url: String(item.backdrop_url || editor.backdrop_url || ""),
+      release_date: String(item.release_date || item.first_air_date || editor.release_date || ""),
+      rating: Number.isFinite(Number(item.vote_average)) ? String(item.vote_average) : editor.rating
+    });
+  };
+
+  const scanImportMultiple = async () => {
+    if (!String(importRootPath || "").trim()) {
+      setError("Root folder is required.");
+      return;
+    }
+    try {
+      setImportBusy(true);
+      setError("");
+      setImportSummary(null);
+      const resp = await apiPost<{ items: SeriesImportPreviewItem[] }>("/api/admin/series/import-multiple/scan", {
+        scope: String(importScope || "main"),
+        root_path: String(importRootPath || "").trim(),
+        language: String(importLanguage || "ro-RO"),
+        max_files: 5000
+      });
+      setImportRows(Array.isArray(resp.items) ? resp.items : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to scan SERIES folders.");
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const toggleImportSelectAll = (selected: boolean) => {
+    setImportRows((old) => old.map((row) => ({ ...row, selected })));
+  };
+
+  const toggleImportRow = (id: string, selected: boolean) => {
+    setImportRows((old) => old.map((row) => (row.id === id ? { ...row, selected } : row)));
+  };
+
+  const setImportRowTMDBID = (id: string, tmdbID: number) => {
+    setImportRows((old) => old.map((row) => (row.id === id ? { ...row, selected_tmdb_id: tmdbID } : row)));
+  };
+
+  const applyImportMultiple = async () => {
+    const selectedCount = importRows.filter((row) => row.selected).length;
+    if (selectedCount <= 0) {
+      setError("Select at least one episode.");
+      return;
+    }
+    if (!(await showConfirmDialog(`Import ${selectedCount} selected episode(s)?`))) return;
+    try {
+      setImportBusy(true);
+      setError("");
+      const resp = await apiPost<{ created: number; updated: number; skipped: number; errors: Array<{ series_name?: string; error?: string }> }>("/api/admin/series/import-multiple/apply", {
+        scope: String(importScope || "main"),
+        language: String(importLanguage || "ro-RO"),
+        items: importRows
+      });
+      setImportSummary(resp);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to import selected episodes.");
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const saveSeries = async () => {
+    if (!editor.series_name.trim()) {
+      setError("Series name is required.");
+      return;
+    }
+    if (!editor.bouquet_id || Number(editor.bouquet_id) <= 0) {
+      setError("Select SERIES bouquet.");
+      return;
+    }
+    if (!editor.series_path_url.trim() && editor.seasons.length <= 0) {
+      setError("Provide series path or at least one episode source.");
+      return;
+    }
+    const parsedNodes = (editor.selected_servers || [])
+      .map((id) => Number(String(id).replace("lb:", "").trim()))
+      .filter((id) => Number.isFinite(id) && id > 0);
+    let uniqueNodes = Array.from(new Set(parsedNodes));
+    if (isLocalFilesystemPath(editor.series_path_url)) {
+      const sourceScope = String(editor.source_scope || "").trim();
+      if (!sourceScope.startsWith("lb:")) {
+        setError("Pentru fisier local trebuie ales serverul LB unde exista fisierul (Path server).");
+        return;
+      }
+      const sourceNodeID = Number(sourceScope.replace("lb:", "").trim());
+      if (!Number.isFinite(sourceNodeID) || sourceNodeID <= 0) {
+        setError("Path server invalid. Alege LB-ul din care ai selectat fisierul.");
+        return;
+      }
+      uniqueNodes = [sourceNodeID];
+    }
+    const transcodingProfile = String(editor.transcoding_profile || TRANSCODING_DISABLED);
+    const directSource = transcodingProfile === TRANSCODING_DISABLED;
+    const payload = {
+      name: editor.series_name.trim(),
+      stream_type: directSource ? "direct_source" : "ts_source",
+      bouquet_id: Number(editor.bouquet_id),
+      status: selectedRow?.status === "DISABLED" ? "disabled" : "active",
+      logo_url: editor.poster_url.trim(),
+      epg_id: editor.tmdb_id.trim(),
+      notes: buildSeriesMetadata({
+        ...editor,
+        direct_source: directSource
+      }),
+      sources: editor.series_path_url.trim()
+        ? [
+            {
+              source_url: editor.series_path_url.trim(),
+              priority: 1,
+              is_active: true,
+              source_type: inferSourceType(editor.series_path_url.trim())
+            }
+          ]
+        : [],
+      settings: {
+        delivery_mode: "direct",
+        ffmpeg_profile_id: directSource ? "" : transcodingProfile,
+        on_demand: true,
+        use_cache: true,
+        restart_on_fail: true,
+        scheduled_restart_enabled: false,
+        probe_timeout_sec: 5,
+        read_timeout_sec: 15,
+        user_agent: "",
+        http_referrer: "",
+        custom_headers_json: {}
+      },
+      nodes: uniqueNodes.map((nodeID) => ({ node_id: nodeID, role: "primary", is_enabled: true }))
+    };
+    try {
+      setSaving(true);
+      setError("");
+      if (selectedID) await apiPatch(`/api/streams/${selectedID}`, payload);
+      else await apiPost("/api/streams", payload);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save series.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteSeries = async (row: SeriesRow) => {
+    if (!(await showConfirmDialog(`Delete series "${row.name}"?`))) return;
+    try {
+      setSaving(true);
+      setError("");
+      await apiDelete(`/api/streams/${row.stream_id}`);
+      if (selectedID === row.id) startNewSeries();
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete series.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleSeriesStatus = async (row: SeriesRow) => {
+    const next = row.status === "ACTIVE" ? "disabled" : "active";
+    if (!(await showConfirmDialog(`Confirm ${next === "active" ? "enable" : "disable"} for "${row.name}"?`))) return;
+    try {
+      setSaving(true);
+      setError("");
+      await apiPatch(`/api/streams/${row.stream_id}`, { status: next });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update status.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openViewersDialog = async (row: SeriesRow) => {
+    try {
+      setLoading(true);
+      setError("");
+      const resp = await apiGet<{ items: ViewerItem[] }>(`/api/streams/${row.stream_id}/viewers`);
+      setViewerDialog({ streamId: row.stream_id, streamName: row.name, items: Array.isArray(resp.items) ? resp.items : [] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load viewers.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const killViewerConnections = async (lineID: number) => {
+    if (!(await showConfirmDialog("Kill this user connection?", "Kill Connection"))) return;
+    try {
+      setLoading(true);
+      setError("");
+      await apiPost(`/api/lines/${lineID}/kill`, {});
+      if (viewerDialog) {
+        const resp = await apiGet<{ items: ViewerItem[] }>(`/api/streams/${viewerDialog.streamId}/viewers`);
+        setViewerDialog({ ...viewerDialog, items: Array.isArray(resp.items) ? resp.items : [] });
+      }
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to kill connection.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const addSeason = () => {
+    const nextNo = Math.max(0, ...editor.seasons.map((s) => Number(s.season_number || 0))) + 1;
+    updateEditor({ seasons: [...editor.seasons, newSeason(nextNo)] });
+  };
+
+  const removeSeason = (seasonID: string) => {
+    updateEditor({ seasons: editor.seasons.filter((s) => s.id !== seasonID) });
+  };
+
+  const patchSeason = (seasonID: string, patch: Partial<SeriesSeason>) => {
+    updateEditor({
+      seasons: editor.seasons.map((s) => (s.id === seasonID ? { ...s, ...patch } : s))
+    });
+  };
+
+  const addEpisode = (seasonID: string) => {
+    updateEditor({
+      seasons: editor.seasons.map((s) => {
+        if (s.id !== seasonID) return s;
+        const nextNo = Math.max(0, ...(s.episodes || []).map((e) => Number(e.episode_number || 0))) + 1;
+        return { ...s, episodes: [...(s.episodes || []), newEpisode(nextNo)] };
+      })
+    });
+  };
+
+  const removeEpisode = (seasonID: string, episodeID: string) => {
+    updateEditor({
+      seasons: editor.seasons.map((s) => (s.id !== seasonID ? s : { ...s, episodes: (s.episodes || []).filter((e) => e.id !== episodeID) }))
+    });
+  };
+
+  const patchEpisode = (seasonID: string, episodeID: string, patch: Partial<SeasonEpisode>) => {
+    updateEditor({
+      seasons: editor.seasons.map((s) => {
+        if (s.id !== seasonID) return s;
+        return { ...s, episodes: (s.episodes || []).map((e) => (e.id === episodeID ? { ...e, ...patch } : e)) };
+      })
+    });
+  };
+
+  return (
+    <>
+      <PageHeader title="Series" />
+      <FilterBar>
+        <button className="btn btn-primary" onClick={startNewSeries} disabled={loading || saving}>
+          Add Series
+        </button>
+        <button className="btn btn-secondary" onClick={() => void openFileBrowser("import_root", importScope, importRootPath)} disabled={loading || saving || importBusy}>
+          Import Root Browse
+        </button>
+        <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={loading || saving}>
+          Refresh
+        </button>
+      </FilterBar>
+      {error ? <p className="error-text">{error}</p> : null}
+
+      {selectedRow ? (
+        <section className="card vod-preview-card">
+          <div className="vod-preview-left">
+            <img src={selectedRow.poster_url || "https://via.placeholder.com/120x170?text=Poster"} alt={selectedRow.name} className="vod-poster" />
+            <div className="vod-meta-list">
+              <small>{`Rating: ${selectedRow.rating || "No info"}`}</small>
+              <small>{`Release: ${selectedRow.release_date || "No info"}`}</small>
+              <small>{`Genre: ${selectedRow.genres || "No info"}`}</small>
+              <small>{`Director: ${selectedRow.director || "No info"}`}</small>
+              <small>{`Seasons: ${selectedRow.seasons_count}`}</small>
+              <small>{`Episodes: ${selectedRow.episodes_count}`}</small>
+            </div>
+          </div>
+          <div className="vod-preview-right">
+            <img src={selectedRow.backdrop_url || "https://via.placeholder.com/1000x260?text=Backdrop"} alt={`${selectedRow.name} backdrop`} className="vod-backdrop" />
+            <small>{`Description: ${selectedRow.description || "No info"}`}</small>
+          </div>
+        </section>
+      ) : null}
+
+      <section className="card">
+        <div className="row-between">
+          <h3 style={{ margin: 0 }}>Series</h3>
+          <div className="inline-actions">
+            <span className="page-note">{`Total: ${rows.length}`}</span>
+            <span className="page-note">{`Filtered: ${filteredRows.length}`}</span>
+          </div>
+        </div>
+        <FilterBar>
+          <input placeholder="Search by id, title, bouquet..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        </FilterBar>
+        <div className="table-wrap" style={{ marginTop: 10 }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Name</th>
+                <th>Bouquet</th>
+                <th>Clients</th>
+                <th>Seasons</th>
+                <th>Episodes</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredRows.length ? (
+                filteredRows.map((row) => (
+                  <tr key={`series-row-${row.id}`}>
+                    <td>{row.id}</td>
+                    <td>{row.name}</td>
+                    <td>{row.bouquet}</td>
+                    <td>
+                      {row.clients > 0 ? (
+                        <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(row)} disabled={loading || saving}>
+                          {row.clients}
+                        </button>
+                      ) : (
+                        0
+                      )}
+                    </td>
+                    <td>{row.seasons_count}</td>
+                    <td>{row.episodes_count}</td>
+                    <td>
+                      <span className={`status ${row.status === "ACTIVE" ? "status-active" : "status-disabled"}`}>{row.status}</span>
+                    </td>
+                    <td className="actions">
+                      <button className="btn btn-secondary" onClick={() => void openSeries(row)} disabled={loading || saving}>
+                        Edit
+                      </button>
+                      <button className="btn btn-secondary" onClick={() => void toggleSeriesStatus(row)} disabled={loading || saving}>
+                        {row.status === "ACTIVE" ? "Disable" : "Enable"}
+                      </button>
+                      <button className="btn btn-danger" onClick={() => void deleteSeries(row)} disabled={loading || saving}>
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={8} className="muted-row">
+                    No SERIES entries found.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="vod-wizard-tabs">
+          <button className={`btn ${wizardTab === "details" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("details")}>
+            Details
+          </button>
+          <button className={`btn ${wizardTab === "information" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("information")}>
+            Information
+          </button>
+          <button className={`btn ${wizardTab === "advanced" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("advanced")}>
+            Advanced
+          </button>
+          <button className={`btn ${wizardTab === "server" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("server")}>
+            Server
+          </button>
+          <button className={`btn ${wizardTab === "seasons" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("seasons")}>
+            Seasons & Episodes
+          </button>
+        </div>
+
+        {wizardTab === "details" ? (
+          <div className="vod-form-grid">
+            <label className="field">
+              <span>Tmdb id</span>
+              <input value={editor.tmdb_id} onChange={(e) => updateEditor({ tmdb_id: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Series Name</span>
+              <input value={editor.series_name} onChange={(e) => updateEditor({ series_name: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>TMDB results</span>
+              <input value={editor.tmdb_results} onChange={(e) => updateEditor({ tmdb_results: e.target.value })} />
+            </label>
+            <div className="actions" style={{ alignItems: "end" }}>
+              <button className="btn btn-secondary" onClick={() => void searchTMDB()} disabled={tmdbBusy || saving || loading}>
+                {tmdbBusy ? "Searching..." : "Search TMDB"}
+              </button>
+              <select value={tmdbSelectedID} onChange={(e) => setTMDBSelectedID(Number(e.target.value || 0))}>
+                <option value={0}>Select TMDB result</option>
+                {tmdbItems.map((item) => (
+                  <option key={`series-tmdb-${item.tmdb_id}`} value={item.tmdb_id}>
+                    {`${tmdbResultTitle(item)}${tmdbResultYear(item) ? ` (${tmdbResultYear(item)})` : ""}`}
+                  </option>
+                ))}
+              </select>
+              <button className="btn btn-secondary" onClick={applyTMDBSelection} disabled={!tmdbSelectedID || tmdbBusy}>
+                Apply
+              </button>
+            </div>
+            <label className="field">
+              <span>Plot language</span>
+              <select value={editor.tmdb_language} onChange={(e) => updateEditor({ tmdb_language: e.target.value })}>
+                {TMDB_LANGUAGE_OPTIONS.map((lang) => (
+                  <option key={`series-tmdb-lang-${lang.value}`} value={lang.value}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {selectedTMDBItem ? (
+              <div className="vod-tmdb-selected-preview">
+                <img src={selectedTMDBItem.poster_url || "https://via.placeholder.com/56x84?text=No+Poster"} alt={tmdbResultTitle(selectedTMDBItem)} className="vod-tmdb-selected-poster" />
+                <div>
+                  <small className="page-note">TMDB</small>
+                  <div className="vod-tmdb-selected-title">
+                    {tmdbResultTitle(selectedTMDBItem)}
+                    {tmdbResultYear(selectedTMDBItem) ? ` (${tmdbResultYear(selectedTMDBItem)})` : ""}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+            <label className="field">
+              <span className="vod-field-label-actions">
+                Series Path / URL
+                <button className="btn btn-secondary btn-mini" type="button" onClick={() => void openFileBrowser("series_file", editor.source_scope || editor.selected_servers[0] || "main")} disabled={loading || saving}>
+                  📁 Browse
+                </button>
+              </span>
+              <input value={editor.series_path_url} onChange={(e) => updateEditor({ series_path_url: e.target.value })} />
+              <small className="page-note">{`Path server: ${scopeLabelByID[editor.source_scope] || editor.source_scope || "MAIN"}`}</small>
+            </label>
+            <label className="field">
+              <span>Path server</span>
+              <select value={editor.source_scope} onChange={(e) => updateEditor({ source_scope: e.target.value })}>
+                {fileBrowserScopeOptions.map((opt) => (
+                  <option key={`series-path-scope-${opt.id}`} value={opt.id}>
+                    {opt.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Bouquet (SERIES)</span>
+              <select value={editor.bouquet_id} onChange={(e) => updateEditor({ bouquet_id: Number(e.target.value) || "" })}>
+                <option value="">Select bouquet</option>
+                {seriesBouquets.map((bouquet) => (
+                  <option key={`series-bouquet-${bouquet.id}`} value={bouquet.id}>
+                    {bouquet.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        ) : null}
+
+        {wizardTab === "information" ? (
+          <div className="vod-form-grid">
+            <label className="field vod-form-span-2">
+              <span>Plot</span>
+              <textarea rows={4} value={editor.plot} onChange={(e) => updateEditor({ plot: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Poster URL</span>
+              <input value={editor.poster_url} onChange={(e) => updateEditor({ poster_url: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Backdrop URL</span>
+              <input value={editor.backdrop_url} onChange={(e) => updateEditor({ backdrop_url: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Director</span>
+              <input value={editor.director} onChange={(e) => updateEditor({ director: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Cast</span>
+              <input value={editor.cast} onChange={(e) => updateEditor({ cast: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Release date</span>
+              <input value={editor.release_date} onChange={(e) => updateEditor({ release_date: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Country</span>
+              <input value={editor.country} onChange={(e) => updateEditor({ country: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Genres</span>
+              <input value={editor.genres} onChange={(e) => updateEditor({ genres: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Rating</span>
+              <input value={editor.rating} onChange={(e) => updateEditor({ rating: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Youtube trailer</span>
+              <input value={editor.youtube_trailer} onChange={(e) => updateEditor({ youtube_trailer: e.target.value })} />
+            </label>
+            <label className="field vod-form-span-2">
+              <span>Notes</span>
+              <textarea rows={3} value={editor.notes} onChange={(e) => updateEditor({ notes: e.target.value })} />
+            </label>
+          </div>
+        ) : null}
+
+        {wizardTab === "advanced" ? (
+          <div className="vod-form-grid">
+            <label className="field">
+              <span>Transcoding profile</span>
+              <select value={editor.transcoding_profile} onChange={(e) => updateEditor({ transcoding_profile: e.target.value })}>
+                <option value={TRANSCODING_DISABLED}>{TRANSCODING_DISABLED}</option>
+                {ffmpegProfiles.map((profile) => (
+                  <option key={`series-profile-${profile.id}`} value={profile.id}>
+                    {profile.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Target container</span>
+              <input value={editor.target_container} onChange={(e) => updateEditor({ target_container: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Subtitle location</span>
+              <input value={editor.subtitle_location} onChange={(e) => updateEditor({ subtitle_location: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>Direct source</span>
+              <select value={editor.direct_source ? "1" : "0"} onChange={(e) => updateEditor({ direct_source: e.target.value === "1" })}>
+                <option value="1">Enabled</option>
+                <option value="0">Disabled</option>
+              </select>
+            </label>
+          </div>
+        ) : null}
+
+        {wizardTab === "server" ? (
+          <div className="vod-form-grid">
+            <label className="field vod-form-span-2">
+              <span>Execution servers (LB)</span>
+              <div className="vod-server-tree">
+                {lbNodes.length ? (
+                  lbNodes.map((node) => (
+                    <label key={`series-server-${node.id}`} className="vod-server-item">
+                      <input
+                        type="checkbox"
+                        checked={editor.selected_servers.includes(node.id)}
+                        onChange={(e) => {
+                          if (e.target.checked) updateEditor({ selected_servers: Array.from(new Set([...editor.selected_servers, node.id])) });
+                          else updateEditor({ selected_servers: editor.selected_servers.filter((id) => id !== node.id) });
+                        }}
+                      />
+                      <span>{node.name}</span>
+                    </label>
+                  ))
+                ) : (
+                  <small className="muted-row">No LB servers available.</small>
+                )}
+              </div>
+            </label>
+          </div>
+        ) : null}
+
+        {wizardTab === "seasons" ? (
+          <div className="vod-form-grid">
+            <div className="field vod-form-span-2">
+              <span className="vod-field-label-actions">
+                Seasons & Episodes
+                <button className="btn btn-secondary btn-mini" type="button" onClick={addSeason}>
+                  + Add season
+                </button>
+              </span>
+              <small className="page-note">{`Seasons: ${editor.seasons.length} | Episodes: ${totalEpisodes}`}</small>
+              <div style={{ display: "grid", gap: 10, marginTop: 8 }}>
+                {editor.seasons.length ? (
+                  editor.seasons
+                    .slice()
+                    .sort((a, b) => Number(a.season_number || 0) - Number(b.season_number || 0))
+                    .map((season) => (
+                      <div key={`season-card-${season.id}`} className="card" style={{ margin: 0 }}>
+                        <FilterBar>
+                          <label className="field" style={{ minWidth: 140 }}>
+                            <span>Season #</span>
+                            <input type="number" value={season.season_number} onChange={(e) => patchSeason(season.id, { season_number: Number(e.target.value || 0) })} />
+                          </label>
+                          <label className="field" style={{ minWidth: 260 }}>
+                            <span>Name</span>
+                            <input value={season.name} onChange={(e) => patchSeason(season.id, { name: e.target.value })} />
+                          </label>
+                          <label className="field" style={{ minWidth: 220 }}>
+                            <span>Release date</span>
+                            <input value={season.release_date} onChange={(e) => patchSeason(season.id, { release_date: e.target.value })} />
+                          </label>
+                          <button className="btn btn-secondary" type="button" onClick={() => addEpisode(season.id)}>
+                            + Add episode
+                          </button>
+                          <button className="btn btn-danger" type="button" onClick={() => removeSeason(season.id)}>
+                            Remove season
+                          </button>
+                        </FilterBar>
+                        <label className="field">
+                          <span>Season plot</span>
+                          <textarea rows={2} value={season.plot} onChange={(e) => patchSeason(season.id, { plot: e.target.value })} />
+                        </label>
+                        <div className="table-wrap" style={{ marginTop: 8 }}>
+                          <table className="table">
+                            <thead>
+                              <tr>
+                                <th>Ep #</th>
+                                <th>Title</th>
+                                <th>Source URL / Path</th>
+                                <th>Runtime</th>
+                                <th>Release</th>
+                                <th>Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(season.episodes || []).length ? (
+                                season.episodes
+                                  .slice()
+                                  .sort((a, b) => Number(a.episode_number || 0) - Number(b.episode_number || 0))
+                                  .map((ep) => (
+                                    <tr key={`ep-row-${season.id}-${ep.id}`}>
+                                      <td style={{ minWidth: 70 }}>
+                                        <input type="number" value={ep.episode_number} onChange={(e) => patchEpisode(season.id, ep.id, { episode_number: Number(e.target.value || 0) })} />
+                                      </td>
+                                      <td style={{ minWidth: 220 }}>
+                                        <input value={ep.title} onChange={(e) => patchEpisode(season.id, ep.id, { title: e.target.value })} />
+                                      </td>
+                                      <td style={{ minWidth: 300 }}>
+                                        <div className="row-between" style={{ gap: 8 }}>
+                                          <input value={ep.source_url} onChange={(e) => patchEpisode(season.id, ep.id, { source_url: e.target.value })} />
+                                          <button
+                                            className="btn btn-secondary"
+                                            type="button"
+                                            onClick={() => {
+                                              setEpisodePickTarget({ seasonID: season.id, episodeID: ep.id });
+                                              void openFileBrowser("series_file", editor.source_scope || editor.selected_servers[0] || "main");
+                                            }}
+                                          >
+                                            Browse
+                                          </button>
+                                        </div>
+                                      </td>
+                                      <td style={{ minWidth: 120 }}>
+                                        <input value={ep.runtime} onChange={(e) => patchEpisode(season.id, ep.id, { runtime: e.target.value })} />
+                                      </td>
+                                      <td style={{ minWidth: 140 }}>
+                                        <input value={ep.release_date} onChange={(e) => patchEpisode(season.id, ep.id, { release_date: e.target.value })} />
+                                      </td>
+                                      <td className="actions" style={{ minWidth: 120 }}>
+                                        <button className="btn btn-danger" type="button" onClick={() => removeEpisode(season.id, ep.id)}>
+                                          Remove
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))
+                              ) : (
+                                <tr>
+                                  <td colSpan={6} className="muted-row">
+                                    No episodes in this season.
+                                  </td>
+                                </tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))
+                ) : (
+                  <small className="muted-row">No seasons yet. Add the first season.</small>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="inline-actions" style={{ marginTop: 10 }}>
+          <button className="btn btn-primary" onClick={() => void saveSeries()} disabled={saving || loading}>
+            {saving ? "Saving..." : "Save Series"}
+          </button>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="row-between">
+          <h3 style={{ margin: 0 }}>Import Multiple (Series)</h3>
+          <span className="page-note">{`Rows: ${importRows.length}`}</span>
+        </div>
+        <FilterBar>
+          <label className="field">
+            <span>Server</span>
+            <select value={importScope} onChange={(e) => setImportScope(e.target.value)}>
+              {fileBrowserScopeOptions.map((opt) => (
+                <option key={`series-import-scope-${opt.id}`} value={opt.id}>
+                  {opt.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span className="vod-field-label-actions">
+              Root folder
+              <button className="btn btn-secondary btn-mini" type="button" onClick={() => void openFileBrowser("import_root", importScope, importRootPath)} disabled={importBusy}>
+                📁 Browse
+              </button>
+            </span>
+            <input value={importRootPath} onChange={(e) => setImportRootPath(e.target.value)} placeholder="/home, /media, /mnt..." />
+          </label>
+          <label className="field">
+            <span>TMDB language</span>
+            <select value={importLanguage} onChange={(e) => setImportLanguage(e.target.value)}>
+              {TMDB_LANGUAGE_OPTIONS.map((lang) => (
+                <option key={`series-import-lang-${lang.value}`} value={lang.value}>
+                  {lang.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button className="btn btn-primary" onClick={() => void scanImportMultiple()} disabled={importBusy}>
+            {importBusy ? "Scanning..." : "Scan + Preview"}
+          </button>
+        </FilterBar>
+        <FilterBar>
+          <input placeholder="Search preview..." value={importSearch} onChange={(e) => setImportSearch(e.target.value)} />
+          <button className="btn btn-secondary" onClick={() => toggleImportSelectAll(true)} disabled={importBusy || importRows.length <= 0}>
+            Select all
+          </button>
+          <button className="btn btn-secondary" onClick={() => toggleImportSelectAll(false)} disabled={importBusy || importRows.length <= 0}>
+            Unselect all
+          </button>
+          <span className="page-note">{`Selected: ${importRows.filter((row) => row.selected).length}`}</span>
+        </FilterBar>
+        <div className="table-wrap" style={{ marginTop: 10 }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Select</th>
+                <th>Series</th>
+                <th>Season</th>
+                <th>Episode</th>
+                <th>File</th>
+                <th>TMDB match</th>
+                <th>Choose series (year)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredImportRows.length ? (
+                filteredImportRows.map((row) => (
+                  <tr key={`series-import-row-${row.id}`}>
+                    <td>
+                      <input type="checkbox" checked={Boolean(row.selected)} onChange={(e) => toggleImportRow(row.id, e.target.checked)} />
+                    </td>
+                    <td>
+                      <div className="dns-cell">
+                        <span>{row.series_name || "-"}</span>
+                        <small className="muted-row">{row.series_path || "-"}</small>
+                      </div>
+                    </td>
+                    <td>{row.season_number || 0}</td>
+                    <td>{`${row.episode_number || 0} ${row.episode_title ? `- ${row.episode_title}` : ""}`}</td>
+                    <td>
+                      <div className="dns-cell">
+                        <span>{row.file_name || "-"}</span>
+                        <small className="muted-row">{row.file_path || "-"}</small>
+                      </div>
+                    </td>
+                    <td>{`${row.best_title || "-"}${row.best_release_date ? ` (${String(row.best_release_date).slice(0, 4)})` : ""}`}</td>
+                    <td>
+                      <select value={Number(row.selected_tmdb_id || 0)} onChange={(e) => setImportRowTMDBID(row.id, Number(e.target.value || 0))}>
+                        <option value={0}>No TMDB</option>
+                        {(row.candidates || []).map((cand) => (
+                          <option key={`series-import-cand-${row.id}-${cand.tmdb_id}`} value={cand.tmdb_id}>
+                            {`${cand.title || cand.tmdb_id}${cand.year > 0 ? ` (${cand.year})` : ""} - ${cand.score}%`}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={7} className="muted-row">
+                    No preview rows. Select server + root folder and run scan.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div className="inline-actions" style={{ marginTop: 10 }}>
+          <button className="btn btn-primary" onClick={() => void applyImportMultiple()} disabled={importBusy || importRows.filter((row) => row.selected).length <= 0}>
+            {importBusy ? "Importing..." : "Import selected"}
+          </button>
+          {importSummary ? (
+            <span className="page-note">{`Created: ${importSummary.created} | Updated: ${importSummary.updated} | Skipped: ${importSummary.skipped} | Errors: ${importSummary.errors.length}`}</span>
+          ) : null}
+        </div>
+      </section>
+
+      {fileBrowserOpen ? (
+        <div className="modal-overlay" onClick={() => setFileBrowserOpen(false)}>
+          <section className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{fileBrowserPurpose === "import_root" ? "Select import root folder" : "Select series file"}</h3>
+            </div>
+            <div className="modal-body">
+              <FilterBar>
+                <label className="field">
+                  <span>Scope</span>
+                  <select value={fileBrowserScope} onChange={(e) => void loadFileBrowser(e.target.value, fileBrowserPath)}>
+                    {fileBrowserScopeOptions.map((opt) => (
+                      <option key={`series-browser-scope-${opt.id}`} value={opt.id}>
+                        {opt.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, fileBrowserParent)} disabled={fileBrowserBusy || !fileBrowserParent}>
+                  Up
+                </button>
+                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, "/")} disabled={fileBrowserBusy}>
+                  Home
+                </button>
+                {fileBrowserPurpose === "import_root" ? (
+                  <button
+                    className="btn btn-primary"
+                    type="button"
+                    onClick={() =>
+                      chooseFileFromBrowser({
+                        name: fileBrowserPath,
+                        path: fileBrowserPath,
+                        is_dir: true
+                      })
+                    }
+                    disabled={fileBrowserBusy || !fileBrowserPath}
+                  >
+                    Use current folder
+                  </button>
+                ) : null}
+              </FilterBar>
+              <small className="page-note">{`Current path: ${fileBrowserPath || "/"}`}</small>
+              <small className="page-note">
+                {fileBrowserPurpose === "import_root"
+                  ? "Tip: choose a top-level folder like /home, /media or /mnt, then scan recursively."
+                  : "Tip: select episode media file path."}
+              </small>
+              {fileBrowserError ? <p className="error-text">{fileBrowserError}</p> : null}
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Type</th>
+                      <th>Path</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleFileBrowserEntries.length ? (
+                      visibleFileBrowserEntries.map((entry) => (
+                        <tr key={`series-browser-row-${entry.path}`}>
+                          <td>{entry.name || entry.path}</td>
+                          <td>{entry.is_dir ? "Folder" : "File"}</td>
+                          <td>{entry.path}</td>
+                          <td className="actions">
+                            {entry.is_dir ? (
+                              <>
+                                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
+                                  Open
+                                </button>
+                                {fileBrowserPurpose === "import_root" ? (
+                                  <button className="btn btn-primary" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                    Use
+                                  </button>
+                                ) : null}
+                              </>
+                            ) : (
+                              <button className="btn btn-primary" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                Select
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={4} className="muted-row">
+                          No folders/files found.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" type="button" onClick={() => setFileBrowserOpen(false)}>
+                Close
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {viewerDialog ? (
+        <div className="modal-overlay" onClick={() => setViewerDialog(null)}>
+          <section className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{`Active viewers - ${viewerDialog.streamName}`}</h3>
+            </div>
+            <div className="modal-body">
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>User</th>
+                      <th>Line ID</th>
+                      <th>IP</th>
+                      <th>ISP</th>
+                      <th>ASN</th>
+                      <th>Sessions</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {viewerDialog.items.length ? (
+                      viewerDialog.items.map((row) => (
+                        <tr key={`series-viewer-${row.line_id}-${row.ip || "noip"}`}>
+                          <td>{row.username || "-"}</td>
+                          <td>{row.line_id}</td>
+                          <td>{row.ip || "-"}</td>
+                          <td>{row.isp || "-"}</td>
+                          <td>{row.asn || 0}</td>
+                          <td>{row.active_sessions || 0}</td>
+                          <td className="actions">
+                            <button className="btn btn-danger" type="button" onClick={() => void killViewerConnections(row.line_id)} disabled={loading}>
+                              Kill
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={7} className="muted-row">
+                          No active viewers for this series.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" type="button" onClick={() => setViewerDialog(null)}>
+                Close
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {dialogElement}
+    </>
+  );
+}
+

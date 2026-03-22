@@ -1,0 +1,815 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	neturl "net/url"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"kalyx/internal/storage"
+)
+
+type seriesImportTMDBCandidate struct {
+	TMDBID      int64  `json:"tmdb_id"`
+	Title       string `json:"title"`
+	ReleaseDate string `json:"release_date"`
+	Year        int    `json:"year"`
+	Score       int    `json:"score"`
+	PosterURL   string `json:"poster_url,omitempty"`
+}
+
+type seriesImportPreviewItem struct {
+	ID              string                     `json:"id"`
+	SeriesName      string                     `json:"series_name"`
+	SeriesPath      string                     `json:"series_path"`
+	SeasonNumber    int                        `json:"season_number"`
+	EpisodeNumber   int                        `json:"episode_number"`
+	EpisodeTitle    string                     `json:"episode_title"`
+	FileName        string                     `json:"file_name"`
+	FilePath        string                     `json:"file_path"`
+	InferredTitle   string                     `json:"inferred_title"`
+	InferredYear    int                        `json:"inferred_year"`
+	Selected        bool                       `json:"selected"`
+	SelectedTMDBID  int64                      `json:"selected_tmdb_id"`
+	Candidates      []seriesImportTMDBCandidate `json:"candidates"`
+	BestTitle       string                     `json:"best_title,omitempty"`
+	BestReleaseDate string                     `json:"best_release_date,omitempty"`
+}
+
+func (s *Server) handleAdminSeriesImportMultipleScan(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || user.Role == RoleClient {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Scope        string `json:"scope"`
+		RootPath     string `json:"root_path"`
+		Language     string `json:"language"`
+		MaxFiles     int    `json:"max_files"`
+		IncludeAdult bool   `json:"include_adult"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	scope, lbNodeID, scopeErr := s.resolveDNSNodeScope(r.Context(), strings.TrimSpace(req.Scope))
+	if scopeErr != nil {
+		http.Error(w, "invalid scope", http.StatusBadRequest)
+		return
+	}
+	rootPath := normalizeAnyAbsolutePath(req.RootPath)
+	if rootPath == "" {
+		http.Error(w, "root_path is required and must be absolute", http.StatusBadRequest)
+		return
+	}
+	maxFiles := req.MaxFiles
+	if maxFiles <= 0 {
+		maxFiles = 2500
+	}
+	if maxFiles > 10000 {
+		maxFiles = 10000
+	}
+	lang := strings.TrimSpace(req.Language)
+	if lang == "" {
+		lang = "ro-RO"
+	}
+
+	videoFiles, err := s.listVODVideoFilesRecursively(r.Context(), lbNodeID, rootPath, maxFiles)
+	if err != nil {
+		http.Error(w, "failed to scan folder: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if len(videoFiles) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"scope":     scope,
+			"root_path": rootPath,
+			"items":     []seriesImportPreviewItem{},
+			"total":     0,
+			"truncated": false,
+			"max_files": maxFiles,
+		})
+		return
+	}
+
+	tmdbKey := ""
+	if cfg, cfgErr := s.loadTMDBConfig(r.Context()); cfgErr == nil {
+		tmdbKey = strings.TrimSpace(cfg.APIKey)
+	}
+
+	items := make([]seriesImportPreviewItem, 0, len(videoFiles))
+	seenSeriesTMDB := map[string][]seriesImportTMDBCandidate{}
+	for i, filePath := range videoFiles {
+		seriesName, seriesPath, seasonNo, episodeNo, episodeTitle := inferSeriesEpisodeFromPath(rootPath, filePath)
+		inferredTitle, inferredYear := inferMovieTitleYearFromPath(seriesName)
+		if inferredTitle == "" {
+			inferredTitle = strings.TrimSpace(seriesName)
+		}
+		key := strings.ToLower(strings.TrimSpace(seriesPath))
+		cands := seenSeriesTMDB[key]
+		if cands == nil && tmdbKey != "" && strings.TrimSpace(inferredTitle) != "" {
+			cands = s.searchTMDBSeriesCandidatesForImport(r.Context(), tmdbKey, inferredTitle, inferredYear, lang, req.IncludeAdult)
+			seenSeriesTMDB[key] = cands
+		}
+		selectedTMDBID := int64(0)
+		bestTitle := ""
+		bestReleaseDate := ""
+		if len(cands) > 0 {
+			selectedTMDBID = cands[0].TMDBID
+			bestTitle = cands[0].Title
+			bestReleaseDate = cands[0].ReleaseDate
+		}
+		items = append(items, seriesImportPreviewItem{
+			ID:              strconv.Itoa(i + 1),
+			SeriesName:      seriesName,
+			SeriesPath:      seriesPath,
+			SeasonNumber:    seasonNo,
+			EpisodeNumber:   episodeNo,
+			EpisodeTitle:    episodeTitle,
+			FileName:        strings.TrimSpace(filepath.Base(filePath)),
+			FilePath:        filePath,
+			InferredTitle:   inferredTitle,
+			InferredYear:    inferredYear,
+			Selected:        true,
+			SelectedTMDBID:  selectedTMDBID,
+			Candidates:      cands,
+			BestTitle:       bestTitle,
+			BestReleaseDate: bestReleaseDate,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scope":     scope,
+		"root_path": rootPath,
+		"items":     items,
+		"total":     len(items),
+		"truncated": len(items) >= maxFiles,
+		"max_files": maxFiles,
+	})
+}
+
+func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || user.Role == RoleClient {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Scope    string                    `json:"scope"`
+		Language string                    `json:"language"`
+		Items    []seriesImportPreviewItem `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if len(req.Items) == 0 {
+		http.Error(w, "items are required", http.StatusBadRequest)
+		return
+	}
+	_, lbNodeID, scopeErr := s.resolveDNSNodeScope(r.Context(), strings.TrimSpace(req.Scope))
+	if scopeErr != nil {
+		http.Error(w, "invalid scope", http.StatusBadRequest)
+		return
+	}
+
+	lang := strings.TrimSpace(req.Language)
+	if lang == "" {
+		lang = "ro-RO"
+	}
+	tmdbKey := ""
+	if cfg, cfgErr := s.loadTMDBConfig(r.Context()); cfgErr == nil {
+		tmdbKey = strings.TrimSpace(cfg.APIKey)
+	}
+
+	createdCount := 0
+	updatedCount := 0
+	skippedCount := 0
+	errorRows := make([]map[string]any, 0)
+	bouquetCache := map[string]int64{}
+
+	allStreams, _ := s.repo.ListStreams(r.Context(), true)
+	existingByKey := map[string]storage.Stream{}
+	for _, st := range allStreams {
+		key := strings.ToLower(strings.TrimSpace(st.Name)) + "|" + strconv.FormatInt(st.BouquetID, 10)
+		existingByKey[key] = st.Stream
+	}
+
+	type grouped struct {
+		SeriesName string
+		SeriesPath string
+		Rows       []seriesImportPreviewItem
+	}
+	groupedRows := map[string]*grouped{}
+	for _, row := range req.Items {
+		if !row.Selected {
+			continue
+		}
+		filePath := normalizeAnyAbsolutePath(row.FilePath)
+		if filePath == "" {
+			skippedCount++
+			continue
+		}
+		seriesName := strings.TrimSpace(row.SeriesName)
+		if seriesName == "" {
+			seriesName = strings.TrimSpace(filepath.Base(filepath.Dir(filePath)))
+		}
+		if seriesName == "" {
+			seriesName = "Series Imported"
+		}
+		seriesPath := normalizeAnyAbsolutePath(row.SeriesPath)
+		if seriesPath == "" {
+			seriesPath = normalizeAnyAbsolutePath(filepath.Dir(filePath))
+		}
+		key := strings.ToLower(seriesName + "|" + seriesPath)
+		g := groupedRows[key]
+		if g == nil {
+			g = &grouped{SeriesName: seriesName, SeriesPath: seriesPath, Rows: []seriesImportPreviewItem{}}
+			groupedRows[key] = g
+		}
+		g.Rows = append(g.Rows, row)
+	}
+
+	for _, g := range groupedRows {
+		seriesName := strings.TrimSpace(g.SeriesName)
+		bouquetID, bqErr := s.ensureSeriesBouquetByName(r.Context(), seriesName, bouquetCache)
+		if bqErr != nil {
+			errorRows = append(errorRows, map[string]any{
+				"series_name": seriesName,
+				"error":       bqErr.Error(),
+			})
+			continue
+		}
+
+		sort.SliceStable(g.Rows, func(i, j int) bool {
+			a := g.Rows[i]
+			b := g.Rows[j]
+			if a.SeasonNumber != b.SeasonNumber {
+				return a.SeasonNumber < b.SeasonNumber
+			}
+			if a.EpisodeNumber != b.EpisodeNumber {
+				return a.EpisodeNumber < b.EpisodeNumber
+			}
+			return strings.ToLower(a.FilePath) < strings.ToLower(b.FilePath)
+		})
+
+		tmdbID := int64(0)
+		for _, row := range g.Rows {
+			if row.SelectedTMDBID > 0 {
+				tmdbID = row.SelectedTMDBID
+				break
+			}
+		}
+
+		streamName := seriesName
+		logoURL := ""
+		epgID := ""
+		meta := map[string]any{
+			"schema":        "kalyx_series_v1",
+			"source_scope":  strings.TrimSpace(req.Scope),
+			"tmdb_language": lang,
+			"direct_source": true,
+		}
+		if tmdbID > 0 {
+			epgID = strconv.FormatInt(tmdbID, 10)
+			meta["tmdb_id"] = epgID
+			if tmdbKey != "" {
+				if details := s.fetchTMDBSeriesImportDetails(r.Context(), tmdbKey, tmdbID, lang); details != nil {
+					if title := strings.TrimSpace(fmt.Sprint(details["title"])); title != "" {
+						streamName = title
+						meta["tmdb_results"] = title
+					}
+					if poster := strings.TrimSpace(fmt.Sprint(details["poster_url"])); poster != "" {
+						logoURL = poster
+					}
+					for _, k := range []string{"backdrop_url", "overview", "release_date", "rating", "genres", "director", "country", "youtube_trailer"} {
+						if v := strings.TrimSpace(fmt.Sprint(details[k])); v != "" {
+							switch k {
+							case "overview":
+								meta["plot"] = v
+							default:
+								meta[k] = v
+							}
+						}
+					}
+				}
+			}
+		}
+
+		type epPayload struct {
+			season int
+			epNo   int
+			title  string
+			path   string
+		}
+		seasonsEpisodes := map[int][]epPayload{}
+		firstPath := ""
+		autoCounterBySeason := map[int]int{}
+		for _, row := range g.Rows {
+			filePath := normalizeAnyAbsolutePath(row.FilePath)
+			if filePath == "" {
+				continue
+			}
+			if firstPath == "" {
+				firstPath = filePath
+			}
+			seasonNo := row.SeasonNumber
+			if seasonNo <= 0 {
+				seasonNo = 1
+			}
+			epNo := row.EpisodeNumber
+			if epNo <= 0 {
+				autoCounterBySeason[seasonNo]++
+				epNo = autoCounterBySeason[seasonNo]
+			}
+			title := strings.TrimSpace(row.EpisodeTitle)
+			if title == "" {
+				title = fmt.Sprintf("Episode %d", epNo)
+			}
+			seasonsEpisodes[seasonNo] = append(seasonsEpisodes[seasonNo], epPayload{
+				season: seasonNo,
+				epNo:   epNo,
+				title:  title,
+				path:   filePath,
+			})
+		}
+		if firstPath == "" {
+			skippedCount++
+			continue
+		}
+
+		seasonKeys := make([]int, 0, len(seasonsEpisodes))
+		for seasonNo := range seasonsEpisodes {
+			seasonKeys = append(seasonKeys, seasonNo)
+		}
+		sort.Ints(seasonKeys)
+		seasonsOut := make([]map[string]any, 0, len(seasonKeys))
+		for _, seasonNo := range seasonKeys {
+			eps := seasonsEpisodes[seasonNo]
+			sort.SliceStable(eps, func(i, j int) bool {
+				if eps[i].epNo != eps[j].epNo {
+					return eps[i].epNo < eps[j].epNo
+				}
+				return strings.ToLower(eps[i].path) < strings.ToLower(eps[j].path)
+			})
+			episodesOut := make([]map[string]any, 0, len(eps))
+			for _, ep := range eps {
+				episodesOut = append(episodesOut, map[string]any{
+					"id":             fmt.Sprintf("ep-s%02d-e%03d", seasonNo, ep.epNo),
+					"episode_number": ep.epNo,
+					"title":          ep.title,
+					"source_url":     ep.path,
+					"runtime":        "",
+					"release_date":   "",
+					"plot":           "",
+					"tmdb_id":        "",
+					"poster_url":     "",
+				})
+			}
+			seasonsOut = append(seasonsOut, map[string]any{
+				"id":            fmt.Sprintf("season-%02d", seasonNo),
+				"season_number": seasonNo,
+				"name":          fmt.Sprintf("Season %d", seasonNo),
+				"release_date":  "",
+				"plot":          "",
+				"episodes":      episodesOut,
+			})
+		}
+		meta["seasons"] = seasonsOut
+		rawNotes, _ := json.Marshal(meta)
+		notes := string(rawNotes)
+
+		streamKey := strings.ToLower(strings.TrimSpace(streamName)) + "|" + strconv.FormatInt(bouquetID, 10)
+		existing := existingByKey[streamKey]
+		if existing.ID > 0 {
+			existing.Name = streamName
+			existing.BouquetID = bouquetID
+			existing.StreamType = "direct_source"
+			existing.Status = "active"
+			existing.LogoURL = logoURL
+			existing.EPGID = epgID
+			existing.Notes = notes
+			if updErr := s.repo.UpdateStream(r.Context(), existing); updErr != nil {
+				errorRows = append(errorRows, map[string]any{
+					"series_name": seriesName,
+					"error":       updErr.Error(),
+				})
+				continue
+			}
+			if srcErr := s.repo.ReplaceStreamSources(r.Context(), existing.ID, []storage.StreamSource{
+				{
+					SourceURL:  firstPath,
+					Priority:   1,
+					IsActive:   true,
+					SourceType: inferSourceType(firstPath),
+				},
+			}); srcErr != nil {
+				errorRows = append(errorRows, map[string]any{
+					"series_name": seriesName,
+					"error":       srcErr.Error(),
+				})
+				continue
+			}
+			sett := storage.StreamSettings{
+				StreamID:        existing.ID,
+				DeliveryMode:    "direct",
+				OnDemand:        true,
+				UseCache:        false,
+				RestartOnFail:   true,
+				ProbeTimeoutSec: 5,
+				ReadTimeoutSec:  10,
+			}
+			_ = s.repo.UpsertStreamSettings(r.Context(), sett)
+			if lbNodeID != nil && *lbNodeID > 0 {
+				nodes, _ := normalizeStreamNodesPayload([]storage.StreamNode{
+					{NodeID: *lbNodeID, Role: "primary", IsEnabled: true},
+				})
+				if len(nodes) > 0 {
+					_ = s.repo.ReplaceStreamNodes(r.Context(), existing.ID, nodes)
+				}
+			}
+			_, _ = s.reconcileStreamRuntime(r.Context(), existing.ID, false)
+			updatedCount++
+			continue
+		}
+
+		item, payloadErr := normalizeStreamPayload(streamName, "direct_source", bouquetID, "active", logoURL, epgID, notes)
+		if payloadErr != nil {
+			errorRows = append(errorRows, map[string]any{
+				"series_name": seriesName,
+				"error":       payloadErr.Error(),
+			})
+			continue
+		}
+		created, crtErr := s.repo.CreateStream(r.Context(), item)
+		if crtErr != nil {
+			errorRows = append(errorRows, map[string]any{
+				"series_name": seriesName,
+				"error":       crtErr.Error(),
+			})
+			continue
+		}
+		if srcErr := s.repo.ReplaceStreamSources(r.Context(), created.ID, []storage.StreamSource{
+			{
+				SourceURL:  firstPath,
+				Priority:   1,
+				IsActive:   true,
+				SourceType: inferSourceType(firstPath),
+			},
+		}); srcErr != nil {
+			errorRows = append(errorRows, map[string]any{
+				"series_name": seriesName,
+				"error":       srcErr.Error(),
+			})
+			continue
+		}
+		sett := storage.StreamSettings{
+			StreamID:        created.ID,
+			DeliveryMode:    "direct",
+			OnDemand:        true,
+			UseCache:        false,
+			RestartOnFail:   true,
+			ProbeTimeoutSec: 5,
+			ReadTimeoutSec:  10,
+		}
+		_ = s.repo.UpsertStreamSettings(r.Context(), sett)
+		if lbNodeID != nil && *lbNodeID > 0 {
+			nodes, _ := normalizeStreamNodesPayload([]storage.StreamNode{
+				{NodeID: *lbNodeID, Role: "primary", IsEnabled: true},
+			})
+			if len(nodes) > 0 {
+				_ = s.repo.ReplaceStreamNodes(r.Context(), created.ID, nodes)
+			}
+		}
+		_, _ = s.reconcileStreamRuntime(r.Context(), created.ID, false)
+		createdCount++
+		existingByKey[streamKey] = created
+	}
+
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "SERIES_IMPORT_MULTIPLE_APPLY", "stream", "", clientIP(r), r.UserAgent(), map[string]any{
+		"scope":   strings.TrimSpace(req.Scope),
+		"created": createdCount,
+		"updated": updatedCount,
+		"skipped": skippedCount,
+		"errors":  len(errorRows),
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"created": createdCount,
+		"updated": updatedCount,
+		"skipped": skippedCount,
+		"errors":  errorRows,
+	})
+}
+
+func inferSeriesEpisodeFromPath(rootPath, filePath string) (seriesName, seriesPath string, seasonNo, episodeNo int, episodeTitle string) {
+	root := normalizeAnyAbsolutePath(rootPath)
+	file := normalizeAnyAbsolutePath(filePath)
+	rel := strings.TrimPrefix(file, root)
+	rel = strings.TrimPrefix(rel, "/")
+	parts := strings.Split(strings.TrimSpace(rel), "/")
+	if len(parts) == 0 {
+		parts = []string{filepath.Base(file)}
+	}
+	fileName := strings.TrimSpace(parts[len(parts)-1])
+	dirs := []string{}
+	if len(parts) > 1 {
+		dirs = parts[:len(parts)-1]
+	}
+	if len(dirs) > 0 {
+		seriesName = cleanSeriesNameToken(dirs[0])
+		seriesPath = normalizeAnyAbsolutePath(root + "/" + dirs[0])
+	}
+	if seriesName == "" {
+		seriesName = cleanSeriesNameToken(strings.TrimSuffix(fileName, filepath.Ext(fileName)))
+	}
+	if seriesPath == "" {
+		seriesPath = normalizeAnyAbsolutePath(filepath.Dir(file))
+	}
+	seasonNo = 1
+	for _, d := range dirs {
+		if n := extractSeasonNumber(d); n > 0 {
+			seasonNo = n
+			break
+		}
+	}
+	episodeNo = extractEpisodeNumber(fileName)
+	episodeTitle, _ = inferMovieTitleYearFromPath(fileName)
+	episodeTitle = regexp.MustCompile(`(?i)\bs\d{1,2}\s*e\d{1,3}\b`).ReplaceAllString(episodeTitle, " ")
+	episodeTitle = regexp.MustCompile(`(?i)\b(episode|ep|e)\s*\d{1,3}\b`).ReplaceAllString(episodeTitle, " ")
+	episodeTitle = strings.Join(strings.Fields(episodeTitle), " ")
+	if episodeTitle == "" && episodeNo > 0 {
+		episodeTitle = fmt.Sprintf("Episode %d", episodeNo)
+	}
+	if episodeTitle == "" {
+		episodeTitle = strings.TrimSpace(strings.TrimSuffix(fileName, filepath.Ext(fileName)))
+	}
+	return strings.TrimSpace(seriesName), strings.TrimSpace(seriesPath), seasonNo, episodeNo, strings.TrimSpace(episodeTitle)
+}
+
+func cleanSeriesNameToken(v string) string {
+	title, _ := inferMovieTitleYearFromPath(v)
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return strings.TrimSpace(v)
+	}
+	return title
+}
+
+func extractSeasonNumber(v string) int {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return 0
+	}
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\bseason[\s._-]*([0-9]{1,2})\b`),
+		regexp.MustCompile(`(?i)\bsezon[\s._-]*([0-9]{1,2})\b`),
+		regexp.MustCompile(`(?i)\bs[\s._-]*([0-9]{1,2})\b`),
+	} {
+		if m := re.FindStringSubmatch(s); len(m) >= 2 {
+			n, _ := strconv.Atoi(m[1])
+			if n > 0 && n < 100 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func extractEpisodeNumber(v string) int {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return 0
+	}
+	if m := regexp.MustCompile(`(?i)\bs([0-9]{1,2})\s*e([0-9]{1,3})\b`).FindStringSubmatch(s); len(m) >= 3 {
+		n, _ := strconv.Atoi(m[2])
+		if n > 0 {
+			return n
+		}
+	}
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\bepisode[\s._-]*([0-9]{1,3})\b`),
+		regexp.MustCompile(`(?i)\bep[\s._-]*([0-9]{1,3})\b`),
+		regexp.MustCompile(`(?i)\be[\s._-]*([0-9]{1,3})\b`),
+	} {
+		if m := re.FindStringSubmatch(s); len(m) >= 2 {
+			n, _ := strconv.Atoi(m[1])
+			if n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func (s *Server) searchTMDBSeriesCandidatesForImport(ctx context.Context, apiKey string, query string, year int, language string, includeAdult bool) []seriesImportTMDBCandidate {
+	values := neturl.Values{}
+	values.Set("query", strings.TrimSpace(query))
+	values.Set("include_adult", strconv.FormatBool(includeAdult))
+	if strings.TrimSpace(language) != "" {
+		values.Set("language", strings.TrimSpace(language))
+	}
+	if year > 1900 {
+		values.Set("first_air_date_year", strconv.Itoa(year))
+	}
+	body, status, err := callTMDB(ctx, apiKey, "/search/tv", values)
+	if err != nil || status < 200 || status >= 300 {
+		if year > 1900 {
+			values.Del("first_air_date_year")
+			body, status, err = callTMDB(ctx, apiKey, "/search/tv", values)
+		}
+	}
+	if err != nil || status < 200 || status >= 300 {
+		return []seriesImportTMDBCandidate{}
+	}
+	var raw struct {
+		Results []map[string]any `json:"results"`
+	}
+	if json.Unmarshal(body, &raw) != nil {
+		return []seriesImportTMDBCandidate{}
+	}
+	out := make([]seriesImportTMDBCandidate, 0, len(raw.Results))
+	for _, row := range raw.Results {
+		id := int64(toFloat64(row["id"]))
+		if id <= 0 {
+			continue
+		}
+		title := strings.TrimSpace(fmt.Sprint(row["name"]))
+		release := strings.TrimSpace(fmt.Sprint(row["first_air_date"]))
+		ry := 0
+		if len(release) >= 4 {
+			ry, _ = strconv.Atoi(release[:4])
+		}
+		score := scoreTMDBImportCandidate(strings.TrimSpace(query), year, title, ry)
+		posterPath := strings.TrimSpace(fmt.Sprint(row["poster_path"]))
+		posterURL := ""
+		if posterPath != "" && posterPath != "<nil>" {
+			posterURL = fmt.Sprintf("https://image.tmdb.org/t/p/w500%s", posterPath)
+		}
+		out = append(out, seriesImportTMDBCandidate{
+			TMDBID:      id,
+			Title:       title,
+			ReleaseDate: release,
+			Year:        ry,
+			Score:       score,
+			PosterURL:   posterURL,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Score == out[j].Score {
+			return out[i].Title < out[j].Title
+		}
+		return out[i].Score > out[j].Score
+	})
+	if len(out) > 8 {
+		out = out[:8]
+	}
+	return out
+}
+
+func (s *Server) fetchTMDBSeriesImportDetails(ctx context.Context, apiKey string, tmdbID int64, language string) map[string]any {
+	if tmdbID <= 0 || strings.TrimSpace(apiKey) == "" {
+		return nil
+	}
+	values := neturl.Values{}
+	values.Set("append_to_response", "aggregate_credits,videos")
+	if strings.TrimSpace(language) != "" {
+		values.Set("language", strings.TrimSpace(language))
+	}
+	body, status, err := callTMDB(ctx, apiKey, fmt.Sprintf("/tv/%d", tmdbID), values)
+	if err != nil || status < 200 || status >= 300 {
+		return nil
+	}
+	var raw map[string]any
+	if json.Unmarshal(body, &raw) != nil {
+		return nil
+	}
+	title := strings.TrimSpace(fmt.Sprint(raw["name"]))
+	overview := strings.TrimSpace(fmt.Sprint(raw["overview"]))
+	releaseDate := strings.TrimSpace(fmt.Sprint(raw["first_air_date"]))
+	voteAverage := toFloat64(raw["vote_average"])
+	posterPath := strings.TrimSpace(fmt.Sprint(raw["poster_path"]))
+	backdropPath := strings.TrimSpace(fmt.Sprint(raw["backdrop_path"]))
+	posterURL := ""
+	backdropURL := ""
+	if posterPath != "" && posterPath != "<nil>" {
+		posterURL = fmt.Sprintf("https://image.tmdb.org/t/p/w500%s", posterPath)
+	}
+	if backdropPath != "" && backdropPath != "<nil>" {
+		backdropURL = fmt.Sprintf("https://image.tmdb.org/t/p/w780%s", backdropPath)
+	}
+	genres := []string{}
+	if arr, ok := raw["genres"].([]any); ok {
+		for _, g := range arr {
+			if m, mok := g.(map[string]any); mok {
+				name := strings.TrimSpace(fmt.Sprint(m["name"]))
+				if name != "" && name != "<nil>" {
+					genres = append(genres, name)
+				}
+			}
+		}
+	}
+	director := ""
+	if creators, ok := raw["created_by"].([]any); ok && len(creators) > 0 {
+		names := make([]string, 0, len(creators))
+		for _, c := range creators {
+			if m, mok := c.(map[string]any); mok {
+				name := strings.TrimSpace(fmt.Sprint(m["name"]))
+				if name != "" && name != "<nil>" {
+					names = append(names, name)
+				}
+			}
+		}
+		director = strings.Join(names, ", ")
+	}
+	country := ""
+	if arr, ok := raw["origin_country"].([]any); ok {
+		names := make([]string, 0, len(arr))
+		for _, c := range arr {
+			n := strings.TrimSpace(fmt.Sprint(c))
+			if n != "" && n != "<nil>" {
+				names = append(names, n)
+			}
+		}
+		country = strings.Join(names, ", ")
+	}
+	trailer := ""
+	if videos, ok := raw["videos"].(map[string]any); ok {
+		if results, ok := videos["results"].([]any); ok {
+			for _, v := range results {
+				m, mok := v.(map[string]any)
+				if !mok {
+					continue
+				}
+				if !strings.EqualFold(strings.TrimSpace(fmt.Sprint(m["site"])), "YouTube") {
+					continue
+				}
+				if !strings.EqualFold(strings.TrimSpace(fmt.Sprint(m["type"])), "Trailer") {
+					continue
+				}
+				key := strings.TrimSpace(fmt.Sprint(m["key"]))
+				if key != "" && key != "<nil>" {
+					trailer = "https://www.youtube.com/watch?v=" + key
+					break
+				}
+			}
+		}
+	}
+	return map[string]any{
+		"title":           title,
+		"overview":        overview,
+		"release_date":    releaseDate,
+		"rating":          fmt.Sprintf("%.1f", voteAverage),
+		"poster_url":      posterURL,
+		"backdrop_url":    backdropURL,
+		"genres":          strings.Join(genres, ", "),
+		"director":        director,
+		"country":         country,
+		"youtube_trailer": trailer,
+	}
+}
+
+func (s *Server) ensureSeriesBouquetByName(ctx context.Context, name string, cache map[string]int64) (int64, error) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return 0, fmt.Errorf("invalid bouquet name")
+	}
+	if id, ok := cache[key]; ok && id > 0 {
+		return id, nil
+	}
+	bouquets, err := s.repo.ListBouquets(ctx, true, "series")
+	if err != nil {
+		return 0, err
+	}
+	for _, bq := range bouquets {
+		if strings.EqualFold(strings.TrimSpace(bq.Name), strings.TrimSpace(name)) {
+			cache[key] = bq.ID
+			return bq.ID, nil
+		}
+	}
+	item, err := normalizeBouquetPayload(name, "", "series", "Imported from Series Import Multiple", "active")
+	if err != nil {
+		return 0, err
+	}
+	created, err := s.repo.CreateBouquet(ctx, item)
+	if err != nil {
+		return 0, err
+	}
+	cache[key] = created.ID
+	return created.ID, nil
+}
+
