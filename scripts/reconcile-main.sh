@@ -949,7 +949,7 @@ main() {
     else
       render_lb_conf_http "${lb_domain}"
     fi
-    compose_run -f docker-compose.lb.yml up -d --build --force-recreate redis kalyx-lb-agent ffmpeg-placeholder nginx
+    compose_run -f docker-compose.lb.yml up -d --build redis kalyx-lb-agent ffmpeg-placeholder nginx
     ensure_lb_ffmpeg_executable
     wait_for_lb_upstreams
     echo "LB reconcile complete"
@@ -984,7 +984,7 @@ main() {
     render_main_conf_http "${stream_domain}" "${ui_domain}"
   fi
 
-  compose_run up -d --build --force-recreate postgres redis kalyx-api kalyx-ui nginx
+  compose_run up -d --build postgres redis kalyx-api kalyx-ui nginx
   wait_for_postgres_healthy
   wait_for_upstreams
   cleanup_stale_recreated_main_containers
