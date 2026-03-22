@@ -359,6 +359,15 @@ export default function DNSPoolPage() {
       setUIDNSDraft(saved);
       setUIDNSDirty(false);
       uiDNSDirtyRef.current = false;
+      const targetHost = saved.trim();
+      const currentHost = String(window.location.hostname || "").trim();
+      if (targetHost && currentHost && targetHost.toLowerCase() !== currentHost.toLowerCase()) {
+        const targetPort = String(window.location.port || uiPort || "8443").trim() || "8443";
+        const targetURL = `${window.location.protocol}//${targetHost}:${targetPort}${window.location.pathname}${window.location.search}${window.location.hash}`;
+        window.setTimeout(() => {
+          window.location.assign(targetURL);
+        }, 1200);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save MAIN UI DNS");
     } finally {
