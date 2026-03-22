@@ -11477,7 +11477,7 @@ const (
 	deliveryCacheTTL          = 4 * time.Second
 	liveRedirectCacheTTL      = 3 * time.Second
 	liveRedirectCacheMaxSize  = 10000
-	lineActivityOnlineWindow  = 3 * time.Second
+	lineActivityOnlineWindow  = 12 * time.Second
 	lbLineSessionsCacheTTL    = 2 * time.Second
 	lbLineSessionsStaleGrace  = 5 * time.Second
 	lbLineRefreshTimeout      = 3 * time.Second

@@ -364,8 +364,8 @@ func (a *PlaybackAuthorizer) ActiveSessionIPCountsByLine(ctx context.Context, li
 				if ip == "" {
 					continue
 				}
-				// Track real concurrent sessions per IP.
-				counts[ip] = counts[ip] + 1
+				// Keep one logical connection per IP.
+				counts[ip] = 1
 			}
 		}
 		cursor = nextCursor
@@ -415,8 +415,8 @@ func (a *PlaybackAuthorizer) ActiveSessionIPMetrics(ctx context.Context, ipLimit
 				if perLine[lineID] == nil {
 					perLine[lineID] = map[string]int{}
 				}
-				// Track real concurrent sessions per IP.
-				perLine[lineID][ip] = perLine[lineID][ip] + 1
+				// Keep one logical connection per IP.
+				perLine[lineID][ip] = 1
 			}
 		}
 		cursor = nextCursor
@@ -558,13 +558,13 @@ func extractIPFromLeaseValue(raw any) string {
 }
 
 func sessionIdentityFromLease(key string, raw any) string {
-	_ = raw
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return ""
+	if ip := extractIPFromLeaseValue(raw); ip != "" {
+		return "ip:" + ip
 	}
-	// Count each lease key as one logical connection.
-	return "key:" + key
+	if ip := extractIPFromLeaseKey(key); ip != "" {
+		return "ip:" + ip
+	}
+	return "key:" + strings.TrimSpace(key)
 }
 
 func (a *PlaybackAuthorizer) isLineTokenBlocked(ctx context.Context, lineID int64, claims jwt.MapClaims) (bool, error) {
@@ -685,7 +685,12 @@ func readInt64ClaimOrDefault(claims jwt.MapClaims, key string, fallback int64) i
 }
 
 func buildSessionID(claims jwt.MapClaims, tokenString, clientIP string) string {
-	// Prefer claim-provided session identity to preserve concurrent connection counts.
+	// Prefer one logical session per (line_id, client_ip).
+	// This avoids duplicate leases when token-specific claims (jti/session_id)
+	// rotate while the user stays on the same IP.
+	if lineID, err := readInt64Claim(claims, "line_id"); err == nil && strings.TrimSpace(clientIP) != "" {
+		return fmt.Sprintf("line:%d:ip:%s", lineID, strings.TrimSpace(clientIP))
+	}
 	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
 		return sid
 	}
