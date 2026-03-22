@@ -5247,7 +5247,6 @@ func (s *Server) handleInternalSecurityAuthz(w http.ResponseWriter, r *http.Requ
 	requiresGatewayCheck := strings.HasPrefix(pathLower, "/live/") ||
 		strings.HasPrefix(pathLower, "/movie/") ||
 		strings.HasPrefix(pathLower, "/series/") ||
-		strings.HasPrefix(pathLower, "/p/") ||
 		pathLower == "/player_api.php" ||
 		pathLower == "/panel_api.php" ||
 		pathLower == "/get.php" ||
