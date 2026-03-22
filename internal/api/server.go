@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -36,6 +37,7 @@ import (
 	"kalyx/internal/security"
 	"kalyx/internal/storage"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/oschwald/geoip2-golang"
 	"github.com/redis/go-redis/v9"
 )
@@ -1386,8 +1388,25 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	}
 	claims, err := security.ValidatePlaybackJWT(token, s.cfg.JWTSignKey)
 	if err != nil {
-		http.Error(w, "invalid playback token", http.StatusUnauthorized)
-		return
+		// Keep long-running playback resilient: if JWT is expired but this
+		// device/session already has an active lease, allow redirect flow.
+		if errors.Is(err, jwt.ErrTokenExpired) && s.playbackAuthz != nil {
+			expiredClaims, parseErr := parsePlaybackJWTAllowExpired(token, s.cfg.JWTSignKey)
+			if parseErr != nil {
+				http.Error(w, "invalid playback token", http.StatusUnauthorized)
+				return
+			}
+			active, activeErr := s.playbackAuthz.HasActiveSession(r.Context(), expiredClaims, token, clientIP(r), r.UserAgent())
+			if activeErr == nil && active {
+				claims = expiredClaims
+			} else {
+				http.Error(w, "playback token expired", http.StatusUnauthorized)
+				return
+			}
+		} else {
+			http.Error(w, "invalid playback token", http.StatusUnauthorized)
+			return
+		}
 	}
 	claimStream, _ := claims["stream_id"].(string)
 	claimStream = strings.TrimSpace(claimStream)
@@ -11380,6 +11399,26 @@ func extractJWTLivePathExtension(path string) string {
 		return ""
 	}
 	return ""
+}
+
+func parsePlaybackJWTAllowExpired(tokenString, signKey string) (jwt.MapClaims, error) {
+	if strings.TrimSpace(signKey) == "" {
+		return nil, fmt.Errorf("missing jwt sign key")
+	}
+	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (any, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method")
+		}
+		return []byte(signKey), nil
+	}, jwt.WithoutClaimsValidation())
+	if err != nil {
+		return nil, err
+	}
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok || !token.Valid {
+		return nil, fmt.Errorf("invalid claims")
+	}
+	return claims, nil
 }
 
 func extractOpaquePlaylistKeyFromPath(path string) (string, bool) {
