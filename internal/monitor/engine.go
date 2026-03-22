@@ -74,12 +74,16 @@ func (e *Engine) Run(ctx context.Context) {
 }
 
 func (e *Engine) Snapshot() (map[int64]int, bool) {
+	return e.SnapshotWithAge(e.cfg.MaxSnapshotAge)
+}
+
+func (e *Engine) SnapshotWithAge(maxAge time.Duration) (map[int64]int, bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	if e.snapshot.CollectedAt.IsZero() {
 		return map[int64]int{}, false
 	}
-	if time.Since(e.snapshot.CollectedAt) > e.cfg.MaxSnapshotAge {
+	if maxAge > 0 && time.Since(e.snapshot.CollectedAt) > maxAge {
 		return map[int64]int{}, false
 	}
 	out := make(map[int64]int, len(e.snapshot.PerLine))
@@ -93,9 +97,9 @@ func (e *Engine) refreshOnce(parent context.Context) {
 	if e.listNodes == nil || e.fetchMetrics == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(parent, e.cfg.RequestTimeout)
-	defer cancel()
-	nodes, err := e.listNodes(ctx)
+	listCtx, listCancel := context.WithTimeout(parent, e.cfg.RequestTimeout)
+	nodes, err := e.listNodes(listCtx)
+	listCancel()
 	if err != nil {
 		return
 	}
@@ -105,7 +109,9 @@ func (e *Engine) refreshOnce(parent context.Context) {
 		if node.ID <= 0 {
 			continue
 		}
-		raw, fetchErr := e.fetchMetrics(ctx, node.ID)
+		nodeCtx, nodeCancel := context.WithTimeout(parent, e.cfg.RequestTimeout)
+		raw, fetchErr := e.fetchMetrics(nodeCtx, node.ID)
+		nodeCancel()
 		if fetchErr != nil {
 			continue
 		}

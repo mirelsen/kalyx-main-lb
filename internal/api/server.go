@@ -8454,6 +8454,10 @@ func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64
 		if snapshot, ok := s.statusMonitor.Snapshot(); ok {
 			return snapshot, nil
 		}
+		// Prevent ONLINE/OFFLINE flapping on short monitor poll gaps.
+		if snapshot, ok := s.statusMonitor.SnapshotWithAge(lbMonitorStaleGrace); ok {
+			return snapshot, nil
+		}
 	}
 	return map[int64]int{}, nil
 }
@@ -11293,6 +11297,7 @@ const (
 	deliveryCacheTTL          = 4 * time.Second
 	liveRedirectCacheTTL      = 3 * time.Second
 	liveRedirectCacheMaxSize  = 10000
+	lbMonitorStaleGrace       = 20 * time.Second
 	streamViewersCacheTTL     = 8 * time.Second
 )
 
