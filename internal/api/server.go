@@ -3625,22 +3625,26 @@ func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "invalid ui_dns", http.StatusBadRequest)
 			return
 		}
+		if err := s.repo.UpsertRuntimeSecret(r.Context(), key, value); err != nil {
+			http.Error(w, "failed to save ui dns", http.StatusInternalServerError)
+			return
+		}
 		upsertBody := "set -e; cd /app; f=.env; " +
 			"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
 			"upsert MAIN_UI_DNS ${UI_DNS}; chmod +x scripts/*.sh; bash scripts/reconcile.sh"
 		uiDNSQuoted := shellSingleQuote(value)
 		cmd := "bash -lc " + shellSingleQuote("UI_DNS="+uiDNSQuoted+"; "+upsertBody)
-		if _, runErr := s.runMainLocalApply(r.Context(), cmd, 6*time.Minute); runErr != nil {
-			http.Error(w, "failed to apply ui dns: "+runErr.Error(), http.StatusBadGateway)
-			return
-		}
-		if err := s.repo.UpsertRuntimeSecret(r.Context(), key, value); err != nil {
-			http.Error(w, "failed to save ui dns", http.StatusInternalServerError)
-			return
-		}
+		go func(selectedUIDNS string, applyCmd string) {
+			if _, runErr := s.runMainLocalApply(context.Background(), applyCmd, 6*time.Minute); runErr != nil {
+				log.Printf("warning: failed to apply main ui dns=%q: %v", selectedUIDNS, runErr)
+			}
+		}(value, cmd)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status": "ok",
-			"ui_dns": value,
+			"status":    "ok",
+			"ui_dns":    value,
+			"applying":  true,
+			"scope":     "main",
+			"operation": "ui_dns_update",
 		})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
