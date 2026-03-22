@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -153,6 +154,16 @@ func main() {
 		allowed, reason, policyErr := gatewayPolicy.Allow(r.Context(), clientIP, r.Method, originalURI, r.UserAgent(), sessionKey)
 		if policyErr != nil {
 			log.Printf("gateway policy check unavailable (fail-open): %v", policyErr)
+		}
+		if policyErr == nil && !allowed {
+			// Keep active playback stable even if gateway policy temporarily bans the IP.
+			// New sessions remain blocked, but existing device sessions should not drop.
+			if strings.EqualFold(strings.TrimSpace(reason), "ip_temporarily_banned") {
+				if active, activeErr := authz.HasActiveSession(r.Context(), claims, token, clientIP, r.UserAgent()); activeErr == nil && active {
+					allowed = true
+					reason = ""
+				}
+			}
 		}
 		if policyErr == nil && !allowed {
 			rejectedSessions.Add(1)
@@ -2383,7 +2394,12 @@ func newGatewayPolicyClient(cfg config.Config) *gatewayPolicyClient {
 	return &gatewayPolicyClient{
 		url:             u,
 		token:           strings.TrimSpace(cfg.InternalAPIToken),
-		http:            &http.Client{Timeout: 1200 * time.Millisecond},
+		http: &http.Client{
+			Timeout: 1200 * time.Millisecond,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // internal token-auth channel
+			},
+		},
 		cache:           map[string]gatewayPolicyCacheEntry{},
 		cacheTTL:        2 * time.Second,
 		denyTTL:         2 * time.Second,
