@@ -8643,44 +8643,18 @@ func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[i
 	}
 
 	perLine := map[int64]int{}
-	perLineIPs := map[int64]map[string]int{}
-	if s.playbackAuthz != nil {
-		cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		_, sessions, sessErr := s.playbackAuthz.ActiveSessionsMetrics(cctx, 100000)
-		cancel()
-		if sessErr == nil {
-			for lineID, count := range sessions {
-				perLine[lineID] = count
-			}
-		}
-	}
-	if ips, ipErr := s.getActiveSessionIPMetricsCached(ctx); ipErr == nil {
-		perLineIPs = ips
-	}
 	if lbPerLine, lbErr := s.getLBActiveSessionsByLineCached(ctx); lbErr == nil {
 		for lineID, count := range lbPerLine {
-			if count > perLine[lineID] {
-				perLine[lineID] = count
-			}
+			perLine[lineID] = count
 		}
 	}
 
 	viewers := map[int64]int{}
 	for _, line := range lines {
 		active := perLine[line.ID]
-		recent := isLineRecentlyActive(line.LastLoginAt, now)
-		if !recent {
-			active = 0
-		} else if active <= 0 {
+		if active <= 0 && isLineRecentlyActive(line.LastLoginAt, now) {
+			// Keep tiny bootstrap grace for first seconds after playback starts.
 			active = 1
-		}
-		if ips := perLineIPs[line.ID]; len(ips) > 0 {
-			active = len(ips)
-		} else if active > 0 {
-			active = 1
-		}
-		if line.MaxConnections > 0 && active > line.MaxConnections {
-			active = line.MaxConnections
 		}
 		if active <= 0 {
 			continue
@@ -9083,48 +9057,25 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			}
 			lines = filtered
 		}
-		if s.playbackAuthz != nil && len(lines) > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
-			_, perLine, sessErr := s.playbackAuthz.ActiveSessionsMetrics(ctx, 100000)
-			cancel()
-			if sessErr == nil {
-				for i := range lines {
-					lines[i].ActiveSessions = perLine[lines[i].ID]
-				}
-			}
-		}
+		lbPerLine := map[int64]int{}
 		if len(lines) > 0 {
-			if lbPerLine, err := s.getLBActiveSessionsByLineCached(r.Context()); err == nil {
+			if lbCounts, err := s.getLBActiveSessionsByLineCached(r.Context()); err == nil {
+				lbPerLine = lbCounts
 				for i := range lines {
-					if count := lbPerLine[lines[i].ID]; count > lines[i].ActiveSessions {
-						lines[i].ActiveSessions = count
-					}
+					lines[i].ActiveSessions = lbPerLine[lines[i].ID]
 				}
-			}
-		}
-		ipCountsByLine := map[int64]map[string]int{}
-		if len(lines) > 0 {
-			if perLineIP, ipErr := s.getActiveSessionIPMetricsCached(r.Context()); ipErr == nil {
-				ipCountsByLine = perLineIP
 			}
 		}
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			ipCounts := ipCountsByLine[lines[i].ID]
-			if !recent && len(ipCounts) == 0 && lines[i].ActiveSessions <= 0 {
-				// Offline only when we have no recent activity and no session evidence at all.
+			if lines[i].ActiveSessions <= 0 && !recent {
 				lines[i].ActiveSessions = 0
 				continue
 			}
+			// Small grace window for just-started playback before LB metric catches up.
 			if recent && lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 1
-			}
-			if len(ipCounts) > 0 {
-				lines[i].ActiveSessions = len(ipCounts)
-			}
-			if lines[i].MaxConnections > 0 && lines[i].ActiveSessions > lines[i].MaxConnections {
-				lines[i].ActiveSessions = lines[i].MaxConnections
 			}
 		}
 
@@ -9133,27 +9084,18 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			if ln.ActiveSessions <= 0 {
 				continue
 			}
-			if ln.MaxConnections > 0 && ln.ActiveSessions > ln.MaxConnections {
-				ln.ActiveSessions = ln.MaxConnections
-			}
 			lastCh := strings.TrimSpace(ln.LastChannel)
 			chID, convErr := strconv.ParseInt(lastCh, 10, 64)
 			if convErr != nil || chID != streamID {
 				continue
 			}
-			ipCounts := ipCountsByLine[ln.ID]
-			if ipCounts == nil {
-				ipCounts = map[string]int{}
+			ipCounts := map[string]int{}
+			ip := normalizeDisplayIP(ln.LastIP)
+			if ip == "" {
+				ip = normalizeDisplayIP(ln.FirstIP)
 			}
-			recent := isLineRecentlyActive(ln.LastLoginAt, now)
-			if len(ipCounts) == 0 && recent {
-				ip := normalizeDisplayIP(ln.LastIP)
-				if ip == "" {
-					ip = normalizeDisplayIP(ln.FirstIP)
-				}
-				if ip != "" {
-					ipCounts[ip] = 1
-				}
+			if ip != "" {
+				ipCounts[ip] = 1
 			}
 			if len(ipCounts) == 0 {
 				asn := int64(0)
@@ -9386,49 +9328,25 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 			lines = filtered
 		}
-		if s.playbackAuthz != nil && len(lines) > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
-			_, perLine, sessErr := s.playbackAuthz.ActiveSessionsMetrics(ctx, 100000)
-			cancel()
-			if sessErr == nil {
-				for i := range lines {
-					lines[i].ActiveSessions = perLine[lines[i].ID]
-				}
-			}
-		}
+		lbPerLine := map[int64]int{}
 		if len(lines) > 0 {
-			if lbPerLine, err := s.getLBActiveSessionsByLineCached(r.Context()); err == nil {
+			if lbCounts, err := s.getLBActiveSessionsByLineCached(r.Context()); err == nil {
+				lbPerLine = lbCounts
 				for i := range lines {
-					if count := lbPerLine[lines[i].ID]; count > lines[i].ActiveSessions {
-						lines[i].ActiveSessions = count
-					}
+					lines[i].ActiveSessions = lbPerLine[lines[i].ID]
 				}
-			}
-		}
-		ipCountsByLine := map[int64]map[string]int{}
-		if len(lines) > 0 {
-			if perLineIP, ipErr := s.getActiveSessionIPMetricsCached(r.Context()); ipErr == nil {
-				ipCountsByLine = perLineIP
 			}
 		}
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			ipCounts := ipCountsByLine[lines[i].ID]
-			if !recent && len(ipCounts) == 0 && lines[i].ActiveSessions <= 0 {
-				// Offline only when we have no recent activity and no session evidence at all.
+			if lines[i].ActiveSessions <= 0 && !recent {
 				lines[i].ActiveSessions = 0
 				continue
 			}
-			// Fallback for very fresh sessions where IP metrics may still lag.
+			// Keep a tiny fallback window for very fresh sessions before LB metrics catch up.
 			if recent && lines[i].ActiveSessions <= 0 {
 				lines[i].ActiveSessions = 1
-			}
-			if len(ipCounts) > 0 {
-				lines[i].ActiveSessions = len(ipCounts)
-			}
-			if lines[i].MaxConnections > 0 && lines[i].ActiveSessions > lines[i].MaxConnections {
-				lines[i].ActiveSessions = lines[i].MaxConnections
 			}
 		}
 		streamNameCache := map[int64]string{}
@@ -9441,31 +9359,18 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				currentGeoIP = lines[i].FirstIP
 			}
 			if lines[i].ActiveSessions > 0 {
-				ipCounts := ipCountsByLine[lines[i].ID]
-				if ipCounts == nil {
-					ipCounts = map[string]int{}
+				fallbackIP := lines[i].LastIP
+				if fallbackIP == "" {
+					fallbackIP = lines[i].FirstIP
 				}
-				recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-				if len(ipCounts) == 0 && recent {
-					fallbackIP := lines[i].LastIP
-					if fallbackIP == "" {
-						fallbackIP = lines[i].FirstIP
-					}
-					if fallbackIP != "" {
-						ipCounts[fallbackIP] = 1
-					}
-				}
-				for _, entry := range sortIPCountPairs(ipCounts) {
-					lines[i].ActiveIPs = append(lines[i].ActiveIPs, entry.IP)
-					isp := strings.TrimSpace(s.lookupGeoIPInfo(entry.IP).ISP)
+				if fallbackIP != "" {
+					lines[i].ActiveIPs = append(lines[i].ActiveIPs, fallbackIP)
+					isp := strings.TrimSpace(s.lookupGeoIPInfo(fallbackIP).ISP)
 					if isp == "" {
 						isp = lines[i].FirstISP
 					}
 					lines[i].ActiveISPs = append(lines[i].ActiveISPs, isp)
-				}
-				if len(lines[i].ActiveIPs) > 0 {
-					lines[i].ActiveSessions = len(lines[i].ActiveIPs)
-					currentGeoIP = lines[i].ActiveIPs[0]
+					currentGeoIP = fallbackIP
 				}
 			}
 			if currentGeoIP != "" {
@@ -11573,9 +11478,9 @@ const (
 	liveRedirectCacheTTL      = 3 * time.Second
 	liveRedirectCacheMaxSize  = 10000
 	lineActivityOnlineWindow  = 12 * time.Second
-	lbLineSessionsCacheTTL    = 8 * time.Second
-	lbLineSessionsStaleGrace  = 90 * time.Second
-	lbLineRefreshTimeout      = 6 * time.Second
+	lbLineSessionsCacheTTL    = 2 * time.Second
+	lbLineSessionsStaleGrace  = 5 * time.Second
+	lbLineRefreshTimeout      = 3 * time.Second
 	lineIPSessionsCacheTTL    = 20 * time.Second
 	lineIPSessionsStaleGrace  = 2 * time.Minute
 	lineIPRefreshTimeout      = 2500 * time.Millisecond
