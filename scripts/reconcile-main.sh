@@ -958,8 +958,7 @@ main() {
       render_lb_conf_http "${lb_domain}"
     fi
     if is_quick_reconcile; then
-      compose_run -f docker-compose.lb.yml up -d redis kalyx-lb-agent ffmpeg-placeholder
-      compose_run -f docker-compose.lb.yml up -d --force-recreate nginx
+      compose_run -f docker-compose.lb.yml up -d --no-deps --force-recreate nginx
     else
       compose_run -f docker-compose.lb.yml up -d --build redis kalyx-lb-agent ffmpeg-placeholder
       compose_run -f docker-compose.lb.yml up -d --build --force-recreate nginx
@@ -999,8 +998,7 @@ main() {
   fi
 
   if is_quick_reconcile; then
-    compose_run up -d postgres redis kalyx-api kalyx-ui
-    compose_run up -d --force-recreate nginx
+    compose_run up -d --no-deps --force-recreate nginx
   else
     compose_run up -d --build postgres redis kalyx-api kalyx-ui
     compose_run up -d --build --force-recreate nginx
