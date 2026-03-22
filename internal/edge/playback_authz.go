@@ -21,8 +21,6 @@ type PlaybackAuthorizer struct {
 	ttl time.Duration
 }
 
-const leaseFreshWindow = 6 * time.Second
-
 func NewPlaybackAuthorizer(redisAddr string) *PlaybackAuthorizer {
 	return NewPlaybackAuthorizerWithTTL(redisAddr, 90*time.Second)
 }
@@ -44,7 +42,7 @@ func (a *PlaybackAuthorizer) Close() error {
 	return a.rdb.Close()
 }
 
-func (a *PlaybackAuthorizer) Enforce(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP string) (int, error) {
+func (a *PlaybackAuthorizer) Enforce(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (int, error) {
 	lineID, err := readInt64Claim(claims, "line_id")
 	if err != nil {
 		return 0, fmt.Errorf("invalid line_id: %w", err)
@@ -58,14 +56,18 @@ func (a *PlaybackAuthorizer) Enforce(ctx context.Context, claims jwt.MapClaims, 
 	if maxConn <= 0 {
 		maxConn = 1
 	}
-	sessionID := buildSessionID(claims, tokenString, clientIP)
+	sessionID := buildSessionID(claims, tokenString, clientIP, userAgent)
 	leaseKey := fmt.Sprintf("lease:%d:%s", lineID, sessionID)
+	a.cleanupLegacyIPOnlyLeases(ctx, lineID, clientIP, leaseKey)
 
 	exists, err := a.rdb.Exists(ctx, leaseKey).Result()
 	if err != nil {
 		return 0, err
 	}
-	leaseValue := buildLeaseValue(clientIP, time.Now().UTC())
+	leaseValue := strings.TrimSpace(clientIP)
+	if leaseValue == "" {
+		leaseValue = "1"
+	}
 	if exists > 0 {
 		if err := a.rdb.Set(ctx, leaseKey, leaseValue, a.ttl).Err(); err != nil {
 			return 0, err
@@ -112,7 +114,7 @@ func (a *PlaybackAuthorizer) IsRevoked(ctx context.Context, claims jwt.MapClaims
 	return exists > 0, nil
 }
 
-func (a *PlaybackAuthorizer) HasActiveSession(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP string) (bool, error) {
+func (a *PlaybackAuthorizer) HasActiveSession(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (bool, error) {
 	lineID, err := readInt64Claim(claims, "line_id")
 	if err != nil {
 		return false, fmt.Errorf("invalid line_id: %w", err)
@@ -122,7 +124,7 @@ func (a *PlaybackAuthorizer) HasActiveSession(ctx context.Context, claims jwt.Ma
 	} else if blocked {
 		return false, nil
 	}
-	sessionID := buildSessionID(claims, tokenString, clientIP)
+	sessionID := buildSessionID(claims, tokenString, clientIP, userAgent)
 	leaseKey := fmt.Sprintf("lease:%d:%s", lineID, sessionID)
 	exists, err := a.rdb.Exists(ctx, leaseKey).Result()
 	if err != nil {
@@ -494,7 +496,6 @@ func (a *PlaybackAuthorizer) filterLiveLeaseKeys(ctx context.Context, keys []str
 	}
 	live := make([]string, 0, len(keys))
 	noTTL := make([]string, 0)
-	candidates := make([]string, 0, len(keys))
 	for i, cmd := range ttlCmds {
 		ttl, err := cmd.Result()
 		if err == redis.Nil {
@@ -504,7 +505,7 @@ func (a *PlaybackAuthorizer) filterLiveLeaseKeys(ctx context.Context, keys []str
 			return nil, err
 		}
 		if ttl > 0 {
-			candidates = append(candidates, keys[i])
+			live = append(live, keys[i])
 			continue
 		}
 		// Legacy or malformed lease key without TTL can keep users "online" forever.
@@ -514,25 +515,6 @@ func (a *PlaybackAuthorizer) filterLiveLeaseKeys(ctx context.Context, keys []str
 	}
 	if len(noTTL) > 0 {
 		_ = a.rdb.Del(ctx, noTTL...).Err()
-	}
-	if len(candidates) == 0 {
-		return live, nil
-	}
-	values, err := a.rdb.MGet(ctx, candidates...).Result()
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	stale := make([]string, 0)
-	for i, key := range candidates {
-		if leaseValueIsFresh(values[i], now, leaseFreshWindow) {
-			live = append(live, key)
-			continue
-		}
-		stale = append(stale, key)
-	}
-	if len(stale) > 0 {
-		_ = a.rdb.Del(ctx, stale...).Err()
 	}
 	return live, nil
 }
@@ -577,13 +559,16 @@ func extractIPFromLeaseValue(raw any) string {
 }
 
 func sessionIdentityFromLease(key string, raw any) string {
-	_ = raw
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return ""
+	if strings.Contains(strings.TrimSpace(key), ":ua:") {
+		return "key:" + strings.TrimSpace(key)
 	}
-	// One lease key == one logical active connection.
-	return "key:" + key
+	if ip := extractIPFromLeaseValue(raw); ip != "" {
+		return "ip:" + ip
+	}
+	if ip := extractIPFromLeaseKey(key); ip != "" {
+		return "ip:" + ip
+	}
+	return "key:" + strings.TrimSpace(key)
 }
 
 func (a *PlaybackAuthorizer) isLineTokenBlocked(ctx context.Context, lineID int64, claims jwt.MapClaims) (bool, error) {
@@ -630,9 +615,6 @@ func normalizeSessionIP(raw string) string {
 	v := strings.TrimSpace(raw)
 	if v == "" {
 		return ""
-	}
-	if idx := strings.Index(v, "|"); idx > 0 {
-		v = strings.TrimSpace(v[:idx])
 	}
 	if strings.Contains(v, "/") {
 		if ip, _, err := net.ParseCIDR(v); err == nil && ip != nil {
@@ -706,24 +688,59 @@ func readInt64ClaimOrDefault(claims jwt.MapClaims, key string, fallback int64) i
 	}
 }
 
-func buildSessionID(claims jwt.MapClaims, tokenString, clientIP string) string {
+func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent string) string {
+	// Prefer one logical session per (line_id, client_ip).
+	// This avoids duplicate leases when token-specific claims (jti/session_id)
+	// rotate while the user stays on the same IP.
+	if lineID, err := readInt64Claim(claims, "line_id"); err == nil && strings.TrimSpace(clientIP) != "" {
+		ua := strings.TrimSpace(strings.ToLower(userAgent))
+		if ua == "" {
+			ua = "-"
+		}
+		uaHash := sha256.Sum256([]byte(ua))
+		return fmt.Sprintf("line:%d:ip:%s:ua:%s", lineID, strings.TrimSpace(clientIP), hex.EncodeToString(uaHash[:8]))
+	}
 	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
 		return sid
 	}
 	if jti, _ := claims["jti"].(string); strings.TrimSpace(jti) != "" {
 		return jti + ":" + strings.TrimSpace(clientIP)
 	}
-	// Fallback: one lease per line+stream+ip (allows multi-connection counting
-	// while still being stable across requests for the same playback).
-	if lineID, err := readInt64Claim(claims, "line_id"); err == nil && strings.TrimSpace(clientIP) != "" {
-		streamID := strings.TrimSpace(fmt.Sprintf("%v", claims["stream_id"]))
-		if streamID == "" {
-			streamID = "unknown"
-		}
-		return fmt.Sprintf("line:%d:stream:%s:ip:%s", lineID, streamID, strings.TrimSpace(clientIP))
-	}
 	hash := sha256.Sum256([]byte(tokenString + "|" + clientIP))
 	return hex.EncodeToString(hash[:16])
+}
+
+func (a *PlaybackAuthorizer) cleanupLegacyIPOnlyLeases(ctx context.Context, lineID int64, clientIP, currentLeaseKey string) {
+	ip := strings.TrimSpace(clientIP)
+	if lineID <= 0 || ip == "" {
+		return
+	}
+	pattern := fmt.Sprintf("lease:%d:line:%d:ip:%s*", lineID, lineID, ip)
+	var cursor uint64
+	var toDelete []string
+	for {
+		keys, nextCursor, err := a.rdb.Scan(ctx, cursor, pattern, 100).Result()
+		if err != nil {
+			break
+		}
+		for _, key := range keys {
+			k := strings.TrimSpace(key)
+			if k == "" || k == currentLeaseKey {
+				continue
+			}
+			if strings.Contains(k, ":ua:") {
+				continue
+			}
+			toDelete = append(toDelete, k)
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+	if len(toDelete) > 0 {
+		_ = a.rdb.Del(ctx, toDelete...).Err()
+	}
 }
 
 func parseLineIDFromLeaseKey(key string) (int64, bool) {
@@ -736,40 +753,4 @@ func parseLineIDFromLeaseKey(key string) (int64, bool) {
 		return 0, false
 	}
 	return lineID, true
-}
-
-func buildLeaseValue(clientIP string, now time.Time) string {
-	ip := strings.TrimSpace(clientIP)
-	if ip == "" {
-		ip = "0.0.0.0"
-	}
-	return fmt.Sprintf("%s|%d", ip, now.Unix())
-}
-
-func leaseValueIsFresh(raw any, now time.Time, window time.Duration) bool {
-	if window <= 0 {
-		window = leaseFreshWindow
-	}
-	value := ""
-	switch v := raw.(type) {
-	case string:
-		value = strings.TrimSpace(v)
-	case []byte:
-		value = strings.TrimSpace(string(v))
-	default:
-		return false
-	}
-	if value == "" {
-		return false
-	}
-	parts := strings.Split(value, "|")
-	if len(parts) < 2 {
-		return false
-	}
-	ts, err := strconv.ParseInt(strings.TrimSpace(parts[len(parts)-1]), 10, 64)
-	if err != nil || ts <= 0 {
-		return false
-	}
-	age := now.Sub(time.Unix(ts, 0).UTC())
-	return age >= 0 && age <= window
 }

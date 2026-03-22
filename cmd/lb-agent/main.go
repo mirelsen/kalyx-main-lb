@@ -87,7 +87,16 @@ func main() {
 	log.Printf("kalyx-lb-agent started env=%s", cfg.Env)
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	streams := newStreamManager(cfg)
-	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, time.Duration(cfg.PlaybackSessionIdleSec)*time.Second)
+	sessionTTL := time.Duration(cfg.PlaybackSessionIdleSec) * time.Second
+	// Keep LB leases in a real-time window so ONLINE(n) reflects active devices,
+	// not long-lived historical sessions.
+	if sessionTTL < 15*time.Second {
+		sessionTTL = 15 * time.Second
+	}
+	if sessionTTL > 45*time.Second {
+		sessionTTL = 45 * time.Second
+	}
+	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
 	gatewayPolicy := newGatewayPolicyClient(cfg)
 	lineActivity := newLineActivityClient(cfg)
 	defer authz.Close()
@@ -117,7 +126,7 @@ func main() {
 					http.Error(w, "invalid token", http.StatusUnauthorized)
 					return
 				}
-				active, activeErr := authz.HasActiveSession(r.Context(), expiredClaims, token, clientIP)
+				active, activeErr := authz.HasActiveSession(r.Context(), expiredClaims, token, clientIP, r.UserAgent())
 				if activeErr != nil || !active {
 					log.Printf("auth reject: token expired uri=%q ip=%q active=%v err=%v", originalURI, clientIP, active, activeErr)
 					http.Error(w, "token expired", http.StatusUnauthorized)
@@ -165,7 +174,7 @@ func main() {
 			http.Error(w, "token revoked", http.StatusForbidden)
 			return
 		}
-		if _, err := authz.Enforce(r.Context(), claims, token, clientIP); err != nil {
+		if _, err := authz.Enforce(r.Context(), claims, token, clientIP, r.UserAgent()); err != nil {
 			log.Printf("auth reject: max connections uri=%q ip=%q err=%v", originalURI, clientIP, err)
 			rejectedSessions.Add(1)
 			http.Error(w, "max connections reached", http.StatusTooManyRequests)
@@ -219,7 +228,7 @@ func main() {
 					http.Error(w, "invalid token", http.StatusUnauthorized)
 					return
 				}
-				active, activeErr := authz.HasActiveSession(r.Context(), expiredClaims, token, clientIP)
+				active, activeErr := authz.HasActiveSession(r.Context(), expiredClaims, token, clientIP, r.UserAgent())
 				if activeErr != nil || !active {
 					http.Error(w, "token expired", http.StatusUnauthorized)
 					return
@@ -243,7 +252,7 @@ func main() {
 		lineID, _ := lineIDFromClaims(claims)
 		claimStreamID := streamIDFromClaims(claims)
 		enforceLease := func() error {
-			_, enforceErr := authz.Enforce(r.Context(), claims, token, clientIP)
+			_, enforceErr := authz.Enforce(r.Context(), claims, token, clientIP, r.UserAgent())
 			if enforceErr == nil && lineActivity != nil && lineID > 0 {
 				lineActivity.Touch(lineID, claimStreamID, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
 			}

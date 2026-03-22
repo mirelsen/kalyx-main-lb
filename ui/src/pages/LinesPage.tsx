@@ -279,7 +279,7 @@ export default function LinesPage() {
     const onVisibility = () => {
       if (document.visibilityState === "visible") refreshFast();
     };
-    const intervalId = window.setInterval(refreshFast, 6000);
+    const intervalId = window.setInterval(refreshFast, 2000);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
