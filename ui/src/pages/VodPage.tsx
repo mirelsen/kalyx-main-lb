@@ -1735,6 +1735,33 @@ export default function VodPage() {
                             </option>
                           ))}
                         </select>
+                        {(row.candidates || []).length > 0 ? (
+                          <div style={{ display: "grid", gap: 6, marginTop: 8, maxHeight: 180, overflowY: "auto" }}>
+                            {(row.candidates || []).map((cand) => {
+                              const active = Number(row.selected_tmdb_id || 0) === Number(cand.tmdb_id);
+                              return (
+                                <button
+                                  key={`vod-import-cand-card-${row.id}-${cand.tmdb_id}`}
+                                  type="button"
+                                  className={`btn ${active ? "btn-primary" : "btn-secondary"}`}
+                                  style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-start", padding: "4px 6px" }}
+                                  onClick={() => setImportRowTMDBID(row.id, Number(cand.tmdb_id))}
+                                >
+                                  <img
+                                    src={cand.poster_url || "https://via.placeholder.com/36x54?text=No+Poster"}
+                                    alt={cand.title || String(cand.tmdb_id)}
+                                    style={{ width: 28, height: 42, objectFit: "cover", borderRadius: 4, flexShrink: 0 }}
+                                  />
+                                  <span style={{ textAlign: "left" }}>
+                                    {`${cand.title || cand.tmdb_id}${cand.year > 0 ? ` (${cand.year})` : ""} - ${cand.score}%`}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <small className="muted-row">No TMDB candidates.</small>
+                        )}
                       </td>
                     </tr>
                   ))
