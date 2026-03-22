@@ -754,14 +754,42 @@ export default function SeriesPage() {
   };
 
   const searchTMDB = async (overrideQuery?: string, expectedYear?: number | null) => {
+    const tmdbIDFromInput = Number(String(editor.tmdb_id || "").trim());
     const query = String(overrideQuery || editor.tmdb_results || editor.series_name || "").trim();
-    if (!query) {
+    if (!query && !(Number.isFinite(tmdbIDFromInput) && tmdbIDFromInput > 0)) {
       setError("Write series title first.");
       return;
     }
     try {
       setTMDBBusy(true);
       setError("");
+      if (!overrideQuery && Number.isFinite(tmdbIDFromInput) && tmdbIDFromInput > 0) {
+        const details = await apiPost<{
+          tmdb_id: number;
+          title?: string;
+          overview?: string;
+          release_date?: string;
+          vote_average?: number;
+          poster_url?: string;
+          backdrop_url?: string;
+        }>("/api/admin/tools/tmdb/details", {
+          tmdb_id: Number(tmdbIDFromInput),
+          media_type: "tv",
+          language: editor.tmdb_language || "ro-RO"
+        });
+        const exact: TMDBItem = {
+          tmdb_id: Number(details.tmdb_id || tmdbIDFromInput),
+          title: String(details.title || ""),
+          overview: String(details.overview || ""),
+          vote_average: Number(details.vote_average || 0),
+          first_air_date: String(details.release_date || ""),
+          poster_url: String(details.poster_url || ""),
+          backdrop_url: String(details.backdrop_url || "")
+        };
+        setTMDBItems([exact]);
+        setTMDBSelectedID(Number(exact.tmdb_id || 0));
+        return;
+      }
       const resp = await apiPost<{ items: TMDBItem[] }>("/api/admin/tools/tmdb/search", {
         query,
         media_type: "tv",
