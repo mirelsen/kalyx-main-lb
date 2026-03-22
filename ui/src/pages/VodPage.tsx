@@ -6,6 +6,7 @@ import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type VodWizardTab = "details" | "information" | "advanced" | "server";
 type VodMovieStatus = "ACTIVE" | "DISABLED";
+type VodPageMode = "list" | "editor" | "import_multiple";
 
 type Bouquet = {
   id: number;
@@ -105,6 +106,30 @@ type VodFileBrowserResponse = {
   path: string;
   parent: string;
   entries: VodFileBrowserEntry[];
+};
+
+type VodImportTMDBCandidate = {
+  tmdb_id: number;
+  title: string;
+  release_date: string;
+  year: number;
+  score: number;
+  poster_url?: string;
+};
+
+type VodImportPreviewItem = {
+  id: string;
+  folder_name: string;
+  folder_path: string;
+  file_name: string;
+  file_path: string;
+  inferred_title: string;
+  inferred_year: number;
+  selected: boolean;
+  selected_tmdb_id: number;
+  candidates: VodImportTMDBCandidate[];
+  best_title?: string;
+  best_release_date?: string;
 };
 
 type VodTMDBDetailsResponse = {
@@ -437,7 +462,7 @@ function profileHasSubtitleOption(profile?: FFmpegProfileRef): boolean {
 
 export default function VodPage() {
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
-  const [mode, setMode] = useState<"list" | "editor">("list");
+  const [mode, setMode] = useState<VodPageMode>("list");
   const [wizardTab, setWizardTab] = useState<VodWizardTab>("details");
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -469,6 +494,13 @@ export default function VodPage() {
   const [fileBrowserPath, setFileBrowserPath] = useState("");
   const [fileBrowserParent, setFileBrowserParent] = useState("");
   const [fileBrowserEntries, setFileBrowserEntries] = useState<VodFileBrowserEntry[]>([]);
+  const [importScope, setImportScope] = useState("main");
+  const [importRootPath, setImportRootPath] = useState("/media");
+  const [importLanguage, setImportLanguage] = useState("ro-RO");
+  const [importBusy, setImportBusy] = useState(false);
+  const [importRows, setImportRows] = useState<VodImportPreviewItem[]>([]);
+  const [importSearch, setImportSearch] = useState("");
+  const [importSummary, setImportSummary] = useState<{ created: number; updated: number; skipped: number; errors: Array<{ file_path?: string; error?: string }> } | null>(null);
 
   const selectedMovie = useMemo(
     () => movies.find((movie) => movie.id === selectedMovieID) ?? null,
@@ -565,6 +597,17 @@ export default function VodPage() {
       return sortDirection === "asc" ? cmp : -cmp;
     });
   }, [movies, search, categoryFilter, statusFilter, sortKey, sortDirection]);
+
+  const filteredImportRows = useMemo(() => {
+    const q = importSearch.trim().toLowerCase();
+    if (!q) return importRows;
+    return importRows.filter((row) =>
+      [row.folder_name, row.file_name, row.file_path, row.inferred_title, row.best_title]
+        .join(" ")
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [importRows, importSearch]);
 
   const toggleSort = (key: VodSortKey) => {
     if (sortKey === key) {
@@ -787,6 +830,73 @@ export default function VodPage() {
     setTMDBSelectedID(0);
     setMode("editor");
     setWizardTab("details");
+  };
+
+  const startImportMultiple = () => {
+    setMode("import_multiple");
+    setError("");
+    setImportSummary(null);
+    if (!importScope) setImportScope("main");
+    if (!importRootPath) setImportRootPath("/media");
+  };
+
+  const scanImportMultiple = async () => {
+    if (!String(importRootPath || "").trim()) {
+      setError("Root folder is required.");
+      return;
+    }
+    try {
+      setImportBusy(true);
+      setError("");
+      setImportSummary(null);
+      const resp = await apiPost<{ items: VodImportPreviewItem[] }>("/api/admin/vod/import-multiple/scan", {
+        scope: String(importScope || "main"),
+        root_path: String(importRootPath || "").trim(),
+        language: String(importLanguage || "ro-RO"),
+        max_files: 1500
+      });
+      setImportRows(Array.isArray(resp.items) ? resp.items : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to scan VOD folders.");
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const toggleImportSelectAll = (selected: boolean) => {
+    setImportRows((old) => old.map((row) => ({ ...row, selected })));
+  };
+
+  const toggleImportRow = (id: string, selected: boolean) => {
+    setImportRows((old) => old.map((row) => (row.id === id ? { ...row, selected } : row)));
+  };
+
+  const setImportRowTMDBID = (id: string, tmdbID: number) => {
+    setImportRows((old) => old.map((row) => (row.id === id ? { ...row, selected_tmdb_id: tmdbID } : row)));
+  };
+
+  const applyImportMultiple = async () => {
+    const selectedCount = importRows.filter((row) => row.selected).length;
+    if (selectedCount <= 0) {
+      setError("Select at least one movie.");
+      return;
+    }
+    if (!(await showConfirmDialog(`Import ${selectedCount} selected movie(s)?`))) return;
+    try {
+      setImportBusy(true);
+      setError("");
+      const resp = await apiPost<{ created: number; updated: number; skipped: number; errors: Array<{ file_path?: string; error?: string }> }>("/api/admin/vod/import-multiple/apply", {
+        scope: String(importScope || "main"),
+        language: String(importLanguage || "ro-RO"),
+        items: importRows
+      });
+      setImportSummary(resp);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to import selected movies.");
+    } finally {
+      setImportBusy(false);
+    }
   };
 
   const goNext = () => {
@@ -1097,7 +1207,9 @@ export default function VodPage() {
         <button className={`btn ${mode === "editor" ? "btn-primary" : "btn-secondary"}`} onClick={startNewMovie}>
           Add Movie
         </button>
-        <button className="btn btn-secondary">Import Multiple</button>
+        <button className={`btn ${mode === "import_multiple" ? "btn-primary" : "btn-secondary"}`} onClick={startImportMultiple}>
+          Import Multiple
+        </button>
         <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={loading || saving}>
           Refresh
         </button>
@@ -1124,6 +1236,7 @@ export default function VodPage() {
         </section>
       ) : null}
 
+      {mode !== "import_multiple" ? (
       <section className="card">
         <div className="row-between">
           <h3 style={{ margin: 0 }}>{mode === "editor" && selectedMovie ? selectedMovie.name : "Movies"}</h3>
@@ -1503,6 +1616,117 @@ export default function VodPage() {
           </>
         )}
       </section>
+      ) : null}
+      {mode === "import_multiple" ? (
+        <section className="card">
+          <div className="row-between">
+            <h3 style={{ margin: 0 }}>Import Multiple (VOD)</h3>
+            <span className="page-note">{`Rows: ${importRows.length}`}</span>
+          </div>
+          <FilterBar>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Server</span>
+              <select value={importScope} onChange={(e) => setImportScope(e.target.value)} disabled={importBusy}>
+                {fileBrowserScopeOptions.map((opt) => (
+                  <option key={`imp-scope-${opt.id}`} value={opt.id}>
+                    {opt.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 340, flex: 1 }}>
+              <span>Root folder</span>
+              <input value={importRootPath} onChange={(e) => setImportRootPath(e.target.value)} placeholder="/media/movies" />
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>TMDB language</span>
+              <select value={importLanguage} onChange={(e) => setImportLanguage(e.target.value)}>
+                {TMDB_LANGUAGE_OPTIONS.map((lang) => (
+                  <option key={`imp-lang-${lang.value}`} value={lang.value}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="btn btn-primary" onClick={() => void scanImportMultiple()} disabled={importBusy}>
+              {importBusy ? "Scanning..." : "Scan + Preview"}
+            </button>
+          </FilterBar>
+          <FilterBar>
+            <input placeholder="Search preview..." value={importSearch} onChange={(e) => setImportSearch(e.target.value)} />
+            <button className="btn btn-secondary" onClick={() => toggleImportSelectAll(true)} disabled={importBusy || importRows.length <= 0}>
+              Select all
+            </button>
+            <button className="btn btn-secondary" onClick={() => toggleImportSelectAll(false)} disabled={importBusy || importRows.length <= 0}>
+              Unselect all
+            </button>
+            <span className="page-note">{`Selected: ${importRows.filter((row) => row.selected).length}`}</span>
+          </FilterBar>
+          <div className="table-wrap" style={{ marginTop: 10 }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Select</th>
+                  <th>Bouquet (from folder)</th>
+                  <th>File</th>
+                  <th>Inferred title</th>
+                  <th>TMDB match</th>
+                  <th>Choose movie (year)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredImportRows.length ? (
+                  filteredImportRows.map((row) => (
+                    <tr key={`vod-import-row-${row.id}`}>
+                      <td>
+                        <input type="checkbox" checked={Boolean(row.selected)} onChange={(e) => toggleImportRow(row.id, e.target.checked)} />
+                      </td>
+                      <td>
+                        <div className="dns-cell">
+                          <span>{row.folder_name || "-"}</span>
+                          <small className="muted-row">{row.folder_path || "-"}</small>
+                        </div>
+                      </td>
+                      <td>
+                        <div className="dns-cell">
+                          <span>{row.file_name || "-"}</span>
+                          <small className="muted-row">{row.file_path || "-"}</small>
+                        </div>
+                      </td>
+                      <td>{`${row.inferred_title || "-"}${row.inferred_year > 0 ? ` (${row.inferred_year})` : ""}`}</td>
+                      <td>{`${row.best_title || "-"}${row.best_release_date ? ` (${String(row.best_release_date).slice(0, 4)})` : ""}`}</td>
+                      <td>
+                        <select value={Number(row.selected_tmdb_id || 0)} onChange={(e) => setImportRowTMDBID(row.id, Number(e.target.value || 0))}>
+                          <option value={0}>No TMDB</option>
+                          {(row.candidates || []).map((cand) => (
+                            <option key={`vod-import-cand-${row.id}-${cand.tmdb_id}`} value={cand.tmdb_id}>
+                              {`${cand.title || cand.tmdb_id}${cand.year > 0 ? ` (${cand.year})` : ""} - ${cand.score}%`}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={6} className="muted-row">
+                      No preview rows. Select server + root folder and run scan.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <div className="inline-actions" style={{ marginTop: 10 }}>
+            <button className="btn btn-primary" onClick={() => void applyImportMultiple()} disabled={importBusy || importRows.filter((row) => row.selected).length <= 0}>
+              {importBusy ? "Importing..." : "Import selected"}
+            </button>
+            {importSummary ? (
+              <span className="page-note">{`Created: ${importSummary.created} | Updated: ${importSummary.updated} | Skipped: ${importSummary.skipped} | Errors: ${importSummary.errors.length}`}</span>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
       {fileBrowserOpen ? (
         <div className="modal-overlay" onClick={() => setFileBrowserOpen(false)}>
           <section className="modal-card" onClick={(e) => e.stopPropagation()}>

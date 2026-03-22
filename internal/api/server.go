@@ -274,6 +274,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/dns-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolByID)))
 	s.mux.Handle("/api/admin/dns-pool/rotate-settings", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotateSettings)))
 	s.mux.Handle("/api/admin/vod/file-browser", s.authMiddleware(http.HandlerFunc(s.handleAdminVODFileBrowser)))
+	s.mux.Handle("/api/admin/vod/import-multiple/scan", s.authMiddleware(http.HandlerFunc(s.handleAdminVODImportMultipleScan)))
+	s.mux.Handle("/api/admin/vod/import-multiple/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminVODImportMultipleApply)))
 	s.mux.Handle("/api/admin/ip-pool/system-discovery", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolSystemDiscovery)))
 	s.mux.Handle("/api/admin/ip-pool/import-system", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolImportSystem)))
 	s.mux.Handle("/api/admin/ip-pool/rotate-token", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolRotateToken)))
@@ -4594,17 +4596,17 @@ func (s *Server) handleAdminToolsTMDBDetails(w http.ResponseWriter, r *http.Requ
 	}
 
 	var raw struct {
-		ID                 int64 `json:"id"`
-		Title              string `json:"title"`
-		Name               string `json:"name"`
-		Overview           string `json:"overview"`
-		ReleaseDate        string `json:"release_date"`
-		FirstAirDate       string `json:"first_air_date"`
-		Runtime            int    `json:"runtime"`
-		VoteAverage        float64 `json:"vote_average"`
-		PosterPath         string `json:"poster_path"`
-		BackdropPath       string `json:"backdrop_path"`
-		Genres             []struct {
+		ID           int64   `json:"id"`
+		Title        string  `json:"title"`
+		Name         string  `json:"name"`
+		Overview     string  `json:"overview"`
+		ReleaseDate  string  `json:"release_date"`
+		FirstAirDate string  `json:"first_air_date"`
+		Runtime      int     `json:"runtime"`
+		VoteAverage  float64 `json:"vote_average"`
+		PosterPath   string  `json:"poster_path"`
+		BackdropPath string  `json:"backdrop_path"`
+		Genres       []struct {
 			Name string `json:"name"`
 		} `json:"genres"`
 		ProductionCountries []struct {
@@ -4705,21 +4707,21 @@ func (s *Server) handleAdminToolsTMDBDetails(w http.ResponseWriter, r *http.Requ
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":         "ok",
-		"tmdb_id":        raw.ID,
-		"media_type":     mediaType,
-		"title":          title,
-		"overview":       strings.TrimSpace(raw.Overview),
-		"release_date":   releaseDate,
-		"runtime":        raw.Runtime,
-		"vote_average":   raw.VoteAverage,
-		"poster_url":     posterURL,
-		"backdrop_url":   backdropURL,
-		"genres":         strings.Join(genres, ", "),
-		"country":        strings.Join(countries, ", "),
-		"director":       director,
+		"status":          "ok",
+		"tmdb_id":         raw.ID,
+		"media_type":      mediaType,
+		"title":           title,
+		"overview":        strings.TrimSpace(raw.Overview),
+		"release_date":    releaseDate,
+		"runtime":         raw.Runtime,
+		"vote_average":    raw.VoteAverage,
+		"poster_url":      posterURL,
+		"backdrop_url":    backdropURL,
+		"genres":          strings.Join(genres, ", "),
+		"country":         strings.Join(countries, ", "),
+		"director":        director,
 		"youtube_trailer": youtubeTrailer,
-		"language":       strings.TrimSpace(req.Language),
+		"language":        strings.TrimSpace(req.Language),
 	})
 }
 
@@ -11292,13 +11294,13 @@ func extractXtreamLivePathExtension(path string) string {
 }
 
 const (
-	xtreamAuthCacheMaxSize    = 20000
-	xtreamAuthCacheTTL        = 12 * time.Hour
-	deliveryCacheTTL          = 4 * time.Second
-	liveRedirectCacheTTL      = 3 * time.Second
-	liveRedirectCacheMaxSize  = 10000
-	lbMonitorStaleGrace       = 12 * time.Second
-	streamViewersCacheTTL     = 8 * time.Second
+	xtreamAuthCacheMaxSize   = 20000
+	xtreamAuthCacheTTL       = 12 * time.Hour
+	deliveryCacheTTL         = 4 * time.Second
+	liveRedirectCacheTTL     = 3 * time.Second
+	liveRedirectCacheMaxSize = 10000
+	lbMonitorStaleGrace      = 12 * time.Second
+	streamViewersCacheTTL    = 8 * time.Second
 )
 
 func xtreamAuthCacheKey(username, password string) string {
