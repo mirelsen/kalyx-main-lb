@@ -498,7 +498,17 @@ export default function SeriesPage() {
       chooseImportRootFromBrowser(entry);
       return;
     }
-    if (entry.is_dir) return;
+    if (entry.is_dir) {
+      updateEditor({ series_path_url: entry.path, source_scope: String(fileBrowserScope || "main") });
+      if (String(fileBrowserScope).startsWith("lb:")) {
+        const scopeID = String(fileBrowserScope);
+        if (!editor.selected_servers.includes(scopeID)) {
+          updateEditor({ selected_servers: [...editor.selected_servers, scopeID] });
+        }
+      }
+      setFileBrowserOpen(false);
+      return;
+    }
     if (episodePickTarget) {
       setEditor((prev) => ({
         ...prev,
@@ -1616,6 +1626,11 @@ export default function SeriesPage() {
                                 </button>
                                 {fileBrowserPurpose === "import_root" ? (
                                   <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseImportRootFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                    Use folder
+                                  </button>
+                                ) : null}
+                                {fileBrowserPurpose === "series_file" ? (
+                                  <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
                                     Use folder
                                   </button>
                                 ) : null}
