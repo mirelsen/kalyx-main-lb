@@ -104,24 +104,34 @@ func (e *Engine) refreshOnce(parent context.Context) {
 		return
 	}
 	agg := map[int64]int{}
-	success := false
+	var aggMu sync.Mutex
+	var wg sync.WaitGroup
+	successes := 0
 	for _, node := range nodes {
-		if node.ID <= 0 {
+		nodeID := node.ID
+		if nodeID <= 0 {
 			continue
 		}
-		nodeCtx, nodeCancel := context.WithTimeout(parent, e.cfg.RequestTimeout)
-		raw, fetchErr := e.fetchMetrics(nodeCtx, node.ID)
-		nodeCancel()
-		if fetchErr != nil {
-			continue
-		}
-		success = true
-		perNode := parseLBActiveSessionsMetrics(raw)
-		for lineID, count := range perNode {
-			agg[lineID] += count
-		}
+		wg.Add(1)
+		go func(lbID int64) {
+			defer wg.Done()
+			nodeCtx, nodeCancel := context.WithTimeout(parent, e.cfg.RequestTimeout)
+			raw, fetchErr := e.fetchMetrics(nodeCtx, lbID)
+			nodeCancel()
+			if fetchErr != nil {
+				return
+			}
+			perNode := parseLBActiveSessionsMetrics(raw)
+			aggMu.Lock()
+			successes++
+			for lineID, count := range perNode {
+				agg[lineID] += count
+			}
+			aggMu.Unlock()
+		}(nodeID)
 	}
-	if !success {
+	wg.Wait()
+	if successes == 0 {
 		return
 	}
 	e.mu.Lock()
