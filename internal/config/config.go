@@ -21,6 +21,7 @@ type Config struct {
 	LBPublicIP             string
 	LBID                   string
 	MainHeartbeatURL       string
+	MainHeartbeatURLs      string
 	MainLBRevokeURL        string
 	FFMPEGBin              string
 	FFMPEGOutputRoot       string
@@ -63,6 +64,7 @@ func Load() Config {
 		LBPublicIP:             getEnv("LB_PUBLIC_IP", "127.0.0.1"),
 		LBID:                   getEnv("LB_ID", ""),
 		MainHeartbeatURL:       getEnv("MAIN_HEARTBEAT_URL", ""),
+		MainHeartbeatURLs:      getEnv("MAIN_HEARTBEAT_URLS", ""),
 		MainLBRevokeURL:        getEnv("MAIN_LB_REVOKE_URL", "http://kalyx-lb-agent:8080/internal/revoke"),
 		FFMPEGBin:              getEnv("FFMPEG_BIN", "ffmpeg"),
 		FFMPEGOutputRoot:       getEnv("FFMPEG_OUTPUT_ROOT", "/tmp/kalyx-streams"),

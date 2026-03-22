@@ -668,8 +668,36 @@ func extractJWTFromURI(uri string) string {
 	return token
 }
 
+func uniqueTrimmedStrings(input []string) []string {
+	out := make([]string, 0, len(input))
+	seen := map[string]bool{}
+	for _, raw := range input {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		key := strings.ToLower(item)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, item)
+	}
+	return out
+}
+
+func heartbeatURLCandidates(cfg config.Config) []string {
+	items := make([]string, 0, 8)
+	items = append(items, strings.TrimSpace(cfg.MainHeartbeatURL))
+	for _, raw := range strings.Split(strings.TrimSpace(cfg.MainHeartbeatURLs), ",") {
+		items = append(items, raw)
+	}
+	return uniqueTrimmedStrings(items)
+}
+
 func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer, streams *streamManager) (heartbeatDesired, error) {
-	if strings.TrimSpace(cfg.MainHeartbeatURL) == "" {
+	heartbeatURLs := heartbeatURLCandidates(cfg)
+	if len(heartbeatURLs) == 0 {
 		return heartbeatDesired{}, fmt.Errorf("missing MAIN_HEARTBEAT_URL")
 	}
 	if strings.TrimSpace(cfg.InternalAPIToken) == "" {
@@ -752,51 +780,64 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		return heartbeatDesired{}, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, cfg.MainHeartbeatURL, bytes.NewBuffer(body))
-	if err != nil {
-		return heartbeatDesired{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+cfg.InternalAPIToken)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "kalyx-lb-agent/"+strconv.FormatInt(time.Now().Unix(), 10))
+	var lastErr error
+	for _, heartbeatURL := range heartbeatURLs {
+		req, err := http.NewRequest(http.MethodPost, heartbeatURL, bytes.NewBuffer(body))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+cfg.InternalAPIToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "kalyx-lb-agent/"+strconv.FormatInt(time.Now().Unix(), 10))
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return heartbeatDesired{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return heartbeatDesired{}, fmt.Errorf("unexpected status %d", resp.StatusCode)
-	}
-	var out struct {
-		DesiredAutoStartStreamIDs []string                 `json:"desired_autostart_stream_ids"`
-		DesiredAutoStartStreams   []desiredAutoStartStream `json:"desired_autostart_streams"`
-		DesiredStreamCatalog      []desiredAutoStartStream `json:"desired_stream_catalog"`
-		DesiredFFmpeg             desiredFFmpegConfig      `json:"desired_ffmpeg"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil && err != io.EOF {
-		return heartbeatDesired{}, err
-	}
-	if len(out.DesiredAutoStartStreams) > 0 {
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			lastErr = fmt.Errorf("unexpected status %d from %s", resp.StatusCode, heartbeatURL)
+			_ = resp.Body.Close()
+			continue
+		}
+		var out struct {
+			DesiredAutoStartStreamIDs []string                 `json:"desired_autostart_stream_ids"`
+			DesiredAutoStartStreams   []desiredAutoStartStream `json:"desired_autostart_streams"`
+			DesiredStreamCatalog      []desiredAutoStartStream `json:"desired_stream_catalog"`
+			DesiredFFmpeg             desiredFFmpegConfig      `json:"desired_ffmpeg"`
+		}
+		decodeErr := json.NewDecoder(resp.Body).Decode(&out)
+		_ = resp.Body.Close()
+		if decodeErr != nil && decodeErr != io.EOF {
+			lastErr = decodeErr
+			continue
+		}
+		if len(out.DesiredAutoStartStreams) > 0 {
+			return heartbeatDesired{
+				Streams: out.DesiredAutoStartStreams,
+				Catalog: out.DesiredStreamCatalog,
+				FFmpeg:  out.DesiredFFmpeg,
+			}, nil
+		}
+		fallback := make([]desiredAutoStartStream, 0, len(out.DesiredAutoStartStreamIDs))
+		for _, id := range out.DesiredAutoStartStreamIDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			fallback = append(fallback, desiredAutoStartStream{ID: id})
+		}
 		return heartbeatDesired{
-			Streams: out.DesiredAutoStartStreams,
+			Streams: fallback,
 			Catalog: out.DesiredStreamCatalog,
 			FFmpeg:  out.DesiredFFmpeg,
 		}, nil
 	}
-	fallback := make([]desiredAutoStartStream, 0, len(out.DesiredAutoStartStreamIDs))
-	for _, id := range out.DesiredAutoStartStreamIDs {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		fallback = append(fallback, desiredAutoStartStream{ID: id})
+	if lastErr == nil {
+		lastErr = fmt.Errorf("all heartbeat targets failed")
 	}
-	return heartbeatDesired{
-		Streams: fallback,
-		Catalog: out.DesiredStreamCatalog,
-		FFmpeg:  out.DesiredFFmpeg,
-	}, nil
+	return heartbeatDesired{}, lastErr
 }
 
 func readNetworkRatesMbps() (inMbps float64, outMbps float64) {
@@ -2363,7 +2404,8 @@ func sslCertAvailable(cfg config.Config) bool {
 }
 
 type gatewayPolicyClient struct {
-	url             string
+	urls            []string
+	preferredIdx    int
 	token           string
 	http            *http.Client
 	mu              sync.Mutex
@@ -2375,12 +2417,13 @@ type gatewayPolicyClient struct {
 }
 
 type lineActivityClient struct {
-	url       string
-	token     string
-	lbName    string
-	http      *http.Client
-	mu        sync.Mutex
-	lastTouch map[int64]time.Time
+	urls         []string
+	preferredIdx int
+	token        string
+	lbName       string
+	http         *http.Client
+	mu           sync.Mutex
+	lastTouch    map[int64]time.Time
 }
 
 type gatewayPolicyCacheEntry struct {
@@ -2390,9 +2433,9 @@ type gatewayPolicyCacheEntry struct {
 }
 
 func newGatewayPolicyClient(cfg config.Config) *gatewayPolicyClient {
-	u := deriveGatewayPolicyURL(cfg.MainHeartbeatURL)
+	urls := endpointCandidatesFromHeartbeat(cfg, deriveGatewayPolicyURL)
 	return &gatewayPolicyClient{
-		url:             u,
+		urls:            urls,
 		token:           strings.TrimSpace(cfg.InternalAPIToken),
 		http: &http.Client{
 			Timeout: 1200 * time.Millisecond,
@@ -2406,6 +2449,37 @@ func newGatewayPolicyClient(cfg config.Config) *gatewayPolicyClient {
 		sessionCache:    map[string]time.Time{},
 		sessionCacheTTL: 30 * time.Minute,
 	}
+}
+
+func endpointCandidatesFromHeartbeat(cfg config.Config, derive func(string) string) []string {
+	heartbeatURLs := heartbeatURLCandidates(cfg)
+	out := make([]string, 0, len(heartbeatURLs))
+	for _, heartbeatURL := range heartbeatURLs {
+		if endpoint := strings.TrimSpace(derive(heartbeatURL)); endpoint != "" {
+			out = append(out, endpoint)
+		}
+	}
+	return uniqueTrimmedStrings(out)
+}
+
+type indexedURL struct {
+	idx int
+	url string
+}
+
+func orderedIndexedURLs(urls []string, preferred int) []indexedURL {
+	if len(urls) == 0 {
+		return nil
+	}
+	if preferred < 0 || preferred >= len(urls) {
+		preferred = 0
+	}
+	out := make([]indexedURL, 0, len(urls))
+	for offset := 0; offset < len(urls); offset++ {
+		idx := (preferred + offset) % len(urls)
+		out = append(out, indexedURL{idx: idx, url: urls[idx]})
+	}
+	return out
 }
 
 func deriveGatewayPolicyURL(heartbeatURL string) string {
@@ -2439,13 +2513,13 @@ func deriveLineActivityURL(heartbeatURL string) string {
 }
 
 func newLineActivityClient(cfg config.Config) *lineActivityClient {
-	url := deriveLineActivityURL(cfg.MainHeartbeatURL)
+	urls := endpointCandidatesFromHeartbeat(cfg, deriveLineActivityURL)
 	token := strings.TrimSpace(cfg.InternalAPIToken)
-	if url == "" || token == "" {
+	if len(urls) == 0 || token == "" {
 		return nil
 	}
 	return &lineActivityClient{
-		url:       url,
+		urls:      urls,
 		token:     token,
 		lbName:    strings.TrimSpace(cfg.LBNodeName),
 		http:      &http.Client{Timeout: 900 * time.Millisecond},
@@ -2482,25 +2556,37 @@ func (c *lineActivityClient) Touch(lineID int64, streamID, clientIP, userAgent, 
 		if err != nil {
 			return
 		}
-		req, err := http.NewRequest(http.MethodPost, c.url, bytes.NewBuffer(body))
-		if err != nil {
-			return
+
+		c.mu.Lock()
+		candidates := orderedIndexedURLs(c.urls, c.preferredIdx)
+		c.mu.Unlock()
+		success := false
+		for _, target := range candidates {
+			req, reqErr := http.NewRequest(http.MethodPost, target.url, bytes.NewBuffer(body))
+			if reqErr != nil {
+				continue
+			}
+			req.Header.Set("Authorization", "Bearer "+c.token)
+			req.Header.Set("Content-Type", "application/json")
+			resp, doErr := c.http.Do(req)
+			if doErr != nil {
+				continue
+			}
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				success = true
+				_ = resp.Body.Close()
+				c.mu.Lock()
+				c.preferredIdx = target.idx
+				c.mu.Unlock()
+				break
+			}
+			_ = resp.Body.Close()
 		}
-		req.Header.Set("Authorization", "Bearer "+c.token)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := c.http.Do(req)
-		if err != nil {
+		if !success {
 			c.mu.Lock()
 			delete(c.lastTouch, lineID)
 			c.mu.Unlock()
-			return
 		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			c.mu.Lock()
-			delete(c.lastTouch, lineID)
-			c.mu.Unlock()
-		}
-		_ = resp.Body.Close()
 	}()
 }
 
@@ -2566,7 +2652,7 @@ func (c *gatewayPolicyClient) setSessionAllow(sessionKey string) {
 }
 
 func (c *gatewayPolicyClient) Allow(ctx context.Context, ip, method, path, userAgent, sessionKey string) (bool, string, error) {
-	if strings.TrimSpace(c.url) == "" || strings.TrimSpace(c.token) == "" {
+	if len(c.urls) == 0 || strings.TrimSpace(c.token) == "" {
 		return true, "", nil
 	}
 	// If this client/IP session was already authorized recently, skip re-auth call to MAIN.
@@ -2590,30 +2676,49 @@ func (c *gatewayPolicyClient) Allow(ctx context.Context, ip, method, path, userA
 	if err != nil {
 		return true, "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewBuffer(payload))
-	if err != nil {
-		return true, "", err
+	c.mu.Lock()
+	candidates := orderedIndexedURLs(c.urls, c.preferredIdx)
+	c.mu.Unlock()
+	var lastErr error
+	for _, target := range candidates {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, target.url, bytes.NewBuffer(payload))
+		if reqErr != nil {
+			lastErr = reqErr
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := c.http.Do(req)
+		if doErr != nil {
+			lastErr = doErr
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			lastErr = fmt.Errorf("gateway policy rejected with status %d", resp.StatusCode)
+			_ = resp.Body.Close()
+			continue
+		}
+		var out struct {
+			Allow  bool   `json:"allow"`
+			Reason string `json:"reason"`
+		}
+		decodeErr := json.NewDecoder(resp.Body).Decode(&out)
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			lastErr = decodeErr
+			continue
+		}
+		c.mu.Lock()
+		c.preferredIdx = target.idx
+		c.mu.Unlock()
+		c.setCache(key, out.Allow, out.Reason)
+		if out.Allow {
+			c.setSessionAllow(sessionKey)
+		}
+		return out.Allow, out.Reason, nil
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return true, "", err
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no gateway policy endpoint available")
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return true, "", fmt.Errorf("gateway policy rejected with status %d", resp.StatusCode)
-	}
-	var out struct {
-		Allow  bool   `json:"allow"`
-		Reason string `json:"reason"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return true, "", err
-	}
-	c.setCache(key, out.Allow, out.Reason)
-	if out.Allow {
-		c.setSessionAllow(sessionKey)
-	}
-	return out.Allow, out.Reason, nil
+	return true, "", lastErr
 }

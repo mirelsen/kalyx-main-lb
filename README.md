@@ -73,6 +73,7 @@ Variabile utile pentru LB în `.env`:
 - `LB_PUBLIC_IP`
 - `LB_ID`
 - `MAIN_HEARTBEAT_URL`
+- `MAIN_HEARTBEAT_URLS` (fallback-uri separate prin virgulă)
 - `MAIN_LB_REVOKE_URL`
 - `LB_IDLE_TIMEOUT_SEC`
 - `PLAYBACK_SESSION_IDLE_SEC`

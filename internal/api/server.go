@@ -12525,7 +12525,31 @@ func shouldReplaceInternalHeartbeatURL(raw string) bool {
 	return false
 }
 
-func (s *Server) computeLBMainHeartbeatURL(ctx context.Context) string {
+func parseHeartbeatHost(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return ""
+	}
+	parsed, err := neturl.Parse(u)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.Hostname())
+}
+
+func buildHeartbeatURLForHost(scheme, defaultPort, uiPort, host string) string {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return ""
+	}
+	base := scheme + "://" + h
+	if strings.TrimSpace(uiPort) != "" && strings.TrimSpace(uiPort) != defaultPort {
+		base = base + ":" + strings.TrimSpace(uiPort)
+	}
+	return base + "/api/internal/nodes/heartbeat"
+}
+
+func (s *Server) computeLBMainHeartbeatTargets(ctx context.Context) []string {
 	mainHeartbeatURL := strings.TrimSpace(s.cfg.MainHeartbeatURL)
 	mainCfg := s.readMainSettingsSnapshot()
 	scheme := "http"
@@ -12534,46 +12558,75 @@ func (s *Server) computeLBMainHeartbeatURL(ctx context.Context) string {
 		scheme = "https"
 		defaultPort = "443"
 	}
-	host := strings.TrimSpace(mainCfg.MainUIDNS)
-	if host == "" {
-		if secret, err := s.repo.GetRuntimeSecret(ctx, "main_ui_dns"); err == nil {
-			host = strings.TrimSpace(secret)
-		}
-	}
-	if host == "" {
-		host = strings.TrimSpace(mainCfg.PublicDomain)
-	}
-	if host == "" {
-		host = strings.TrimSpace(s.cfg.PublicDomain)
-	}
-	if host == "" {
-		return mainHeartbeatURL
-	}
-	if !shouldReplaceInternalHeartbeatURL(mainHeartbeatURL) {
-		parsed, err := neturl.Parse(mainHeartbeatURL)
-		if err == nil {
-			existingHost := strings.TrimSpace(parsed.Hostname())
-			if strings.EqualFold(existingHost, host) {
-				return mainHeartbeatURL
-			}
-			publicHost := strings.TrimSpace(mainCfg.PublicDomain)
-			if publicHost != "" && !strings.EqualFold(existingHost, publicHost) {
-				// Keep explicit custom heartbeat URLs (different external endpoint/IP).
-				return mainHeartbeatURL
-			}
-		} else {
-			return mainHeartbeatURL
-		}
-	}
 	uiPort := strings.TrimSpace(mainCfg.UIPort)
 	if uiPort == "" {
 		uiPort = "8443"
 	}
-	base := scheme + "://" + host
-	if uiPort != defaultPort {
-		base = base + ":" + uiPort
+
+	addHost := func(out *[]string, seen map[string]bool, host string) {
+		h := strings.TrimSpace(host)
+		if h == "" {
+			return
+		}
+		key := strings.ToLower(h)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		*out = append(*out, h)
 	}
-	return base + "/api/internal/nodes/heartbeat"
+
+	hosts := make([]string, 0, 8)
+	seen := map[string]bool{}
+	if !shouldReplaceInternalHeartbeatURL(mainHeartbeatURL) {
+		if explicitHost := parseHeartbeatHost(mainHeartbeatURL); explicitHost != "" {
+			addHost(&hosts, seen, explicitHost)
+		}
+	}
+	addHost(&hosts, seen, strings.TrimSpace(mainCfg.PublicDomain))
+	addHost(&hosts, seen, strings.TrimSpace(s.cfg.PublicDomain))
+
+	if entries, err := s.repo.ListDNSEntries(ctx); err == nil {
+		for _, entry := range entries {
+			if entry.LBNodeID != nil || !strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+				continue
+			}
+			host := strings.TrimSpace(entry.Hostname)
+			if host == "" {
+				continue
+			}
+			if mainCfg.EnableSSL && !hasLocalCertForHost(host) {
+				continue
+			}
+			addHost(&hosts, seen, host)
+		}
+	}
+
+	// Keep UI DNS as last fallback only (never primary), so LB control-plane
+	// stays stable when MAIN UI DNS changes.
+	addHost(&hosts, seen, strings.TrimSpace(mainCfg.MainUIDNS))
+	if fallbackUIDNS, err := s.repo.GetRuntimeSecret(ctx, "main_ui_dns"); err == nil {
+		addHost(&hosts, seen, fallbackUIDNS)
+	}
+
+	out := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		if built := buildHeartbeatURLForHost(scheme, defaultPort, uiPort, host); built != "" {
+			out = append(out, built)
+		}
+	}
+	if len(out) == 0 && mainHeartbeatURL != "" {
+		return []string{mainHeartbeatURL}
+	}
+	return out
+}
+
+func (s *Server) computeLBMainHeartbeatURL(ctx context.Context) string {
+	targets := s.computeLBMainHeartbeatTargets(ctx)
+	if len(targets) > 0 {
+		return targets[0]
+	}
+	return strings.TrimSpace(s.cfg.MainHeartbeatURL)
 }
 
 func (s *Server) handleAdminServerFFmpegUpdateByID(w http.ResponseWriter, r *http.Request) {
@@ -12698,9 +12751,15 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 	} else {
 		s.appendFFmpegUpdateLog(jobID, "LB source bundle sync skipped: "+bundleSyncErr.Error())
 	}
-	mainHeartbeatURL := s.computeLBMainHeartbeatURL(context.Background())
+	mainHeartbeatTargets := s.computeLBMainHeartbeatTargets(context.Background())
+	mainHeartbeatURL := ""
+	if len(mainHeartbeatTargets) > 0 {
+		mainHeartbeatURL = strings.TrimSpace(mainHeartbeatTargets[0])
+	}
+	mainHeartbeatURLs := strings.Join(mainHeartbeatTargets, ",")
 	repoURL := sanitizeForShellSingleQuoted(s.detectMainRepoOriginURL())
 	mainHeartbeatURL = strings.ReplaceAll(strings.TrimSpace(mainHeartbeatURL), "'", "")
+	mainHeartbeatURLs = strings.ReplaceAll(strings.TrimSpace(mainHeartbeatURLs), "'", "")
 	internalAPIToken := strings.ReplaceAll(strings.TrimSpace(s.cfg.InternalAPIToken), "'", "")
 	jwtSignKey := strings.ReplaceAll(strings.TrimSpace(s.cfg.JWTSignKey), "'", "")
 	lbNodeName := strings.ReplaceAll(strings.TrimSpace(node.Name), "'", "")
@@ -12744,6 +12803,7 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		"upsert(){ k=\"$1\"; v=\"$2\"; f=.env; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
 		"upsert APP_ENV production; " +
 		"upsert MAIN_HEARTBEAT_URL \"" + mainHeartbeatURL + "\"; " +
+		"upsert MAIN_HEARTBEAT_URLS \"" + mainHeartbeatURLs + "\"; " +
 		"upsert INTERNAL_API_TOKEN \"" + internalAPIToken + "\"; " +
 		"upsert JWT_SIGN_KEY \"" + jwtSignKey + "\"; " +
 		"upsert LB_ID \"" + lbIDValue + "\"; " +
@@ -12966,7 +13026,12 @@ func (s *Server) runProvisionLB(jobID string, host string, sshPort int, newSSHPo
 		}
 	}
 
-	mainHeartbeatURL := s.computeLBMainHeartbeatURL(context.Background())
+	mainHeartbeatTargets := s.computeLBMainHeartbeatTargets(context.Background())
+	mainHeartbeatURL := ""
+	if len(mainHeartbeatTargets) > 0 {
+		mainHeartbeatURL = strings.TrimSpace(mainHeartbeatTargets[0])
+	}
+	mainHeartbeatURLs := strings.Join(mainHeartbeatTargets, ",")
 	envContent := fmt.Sprintf(`DEPLOY_MODE=lb
 APP_ENV=production
 APP_PORT=8080
@@ -12982,6 +13047,7 @@ LB_NODE_NAME=%s
 LB_PUBLIC_IP=%s
 LB_ID=%s
 MAIN_HEARTBEAT_URL=%s
+MAIN_HEARTBEAT_URLS=%s
 MAIN_LB_REVOKE_URL=
 LB_IDLE_TIMEOUT_SEC=90
 PLAYBACK_SESSION_IDLE_SEC=43200
@@ -12999,7 +13065,7 @@ STREAM_HTTP_BIND=0.0.0.0
 STREAM_HTTPS_BIND=0.0.0.0
 PUBLIC_DOMAIN=%s
 ENABLE_SSL=false
-`, s.cfg.JWTSignKey, s.cfg.InternalAPIToken, lbNodeName, lbPublicIP, lbNodeName, mainHeartbeatURL, s.cfg.LBSlotsTotal, s.cfg.LBBandwidthMbps, lbPublicIP)
+`, s.cfg.JWTSignKey, s.cfg.InternalAPIToken, lbNodeName, lbPublicIP, lbNodeName, mainHeartbeatURL, mainHeartbeatURLs, s.cfg.LBSlotsTotal, s.cfg.LBBandwidthMbps, lbPublicIP)
 
 	tmpFile, err := os.CreateTemp("", "kalyx-lb-env-*.env")
 	if err != nil {
