@@ -998,7 +998,11 @@ main() {
   fi
 
   if is_quick_reconcile; then
-    compose_run up -d --no-deps --force-recreate nginx
+    if docker ps -a --format '{{.Names}}' | grep -qx 'kalyx-nginx'; then
+      docker restart kalyx-nginx >/dev/null 2>&1 || compose_run up -d nginx
+    else
+      compose_run up -d nginx
+    fi
   else
     compose_run up -d --build postgres redis kalyx-api kalyx-ui
     compose_run up -d --build --force-recreate nginx
