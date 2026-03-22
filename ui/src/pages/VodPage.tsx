@@ -1790,6 +1790,11 @@ export default function VodPage() {
                 <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, fileBrowserParent)} disabled={fileBrowserBusy || !fileBrowserParent || fileBrowserParent === fileBrowserPath}>
                   Up
                 </button>
+                {fileBrowserPurpose === "import_root" ? (
+                  <button className="btn btn-primary" type="button" onClick={() => chooseImportRootFromBrowser({ name: fileBrowserPath, path: fileBrowserPath, is_dir: true })} disabled={fileBrowserBusy || !fileBrowserPath}>
+                    Use current folder
+                  </button>
+                ) : null}
               </div>
               <div className="inline-actions" style={{ marginBottom: 8 }}>
                 {FILE_BROWSER_LOCATIONS.map((loc) => (
