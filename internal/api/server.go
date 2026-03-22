@@ -32,6 +32,7 @@ import (
 
 	"kalyx/internal/config"
 	"kalyx/internal/edge"
+	"kalyx/internal/monitor"
 	"kalyx/internal/security"
 	"kalyx/internal/storage"
 
@@ -80,6 +81,7 @@ type Server struct {
 	streamViewersMu   sync.RWMutex
 	streamViewers     map[int64]int
 	streamViewersAt   time.Time
+	statusMonitor     *monitor.Engine
 	epgMu             sync.Mutex
 	epgRunning        map[int64]bool
 }
@@ -161,6 +163,31 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	go s.runAuditLogsRetentionScheduler()
 	go s.runEPGImportScheduler()
 	go s.runPlaybackLeaseCleanupScheduler()
+	s.statusMonitor = monitor.NewEngine(
+		monitor.EngineConfig{
+			PollInterval:   2 * time.Second,
+			RequestTimeout: 3 * time.Second,
+			MaxSnapshotAge: 6 * time.Second,
+		},
+		func(ctx context.Context) ([]monitor.LBNode, error) {
+			nodes, err := s.repo.ListLBNodes(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]monitor.LBNode, 0, len(nodes))
+			for _, node := range nodes {
+				if node.ID <= 0 {
+					continue
+				}
+				out = append(out, monitor.LBNode{ID: node.ID})
+			}
+			return out, nil
+		},
+		func(ctx context.Context, lbID int64) (string, error) {
+			return s.fetchLBLineMetricsRaw(ctx, lbID)
+		},
+	)
+	go s.statusMonitor.Run(context.Background())
 	return s
 }
 
@@ -8466,6 +8493,16 @@ func cloneLineIPMap(src map[int64]map[string]int) map[int64]map[string]int {
 	return out
 }
 
+func (s *Server) fetchLBLineMetricsRaw(ctx context.Context, lbID int64) (string, error) {
+	if lbID <= 0 {
+		return "", fmt.Errorf("invalid lb id")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	remoteCmd := "bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc \"wget -q -O- http://127.0.0.1:8080/metrics 2>/dev/null || true\"'"
+	return s.runLBSSH(cctx, lbID, remoteCmd, 8*time.Second)
+}
+
 func (s *Server) refreshLBActiveSessionsByLine(ctx context.Context) (map[int64]int, error) {
 	nodes, err := s.repo.ListLBNodes(ctx)
 	if err != nil {
@@ -8477,10 +8514,7 @@ func (s *Server) refreshLBActiveSessionsByLine(ctx context.Context) (map[int64]i
 		if node.ID <= 0 {
 			continue
 		}
-		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		remoteCmd := "bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc \"wget -q -O- http://127.0.0.1:8080/metrics 2>/dev/null || true\"'"
-		out, sshErr := s.runLBSSH(cctx, node.ID, remoteCmd, 8*time.Second)
-		cancel()
+		out, sshErr := s.fetchLBLineMetricsRaw(ctx, node.ID)
 		if sshErr != nil {
 			continue
 		}
@@ -8591,6 +8625,11 @@ func (s *Server) getActiveSessionIPMetricsCached(ctx context.Context) (map[int64
 }
 
 func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64]int, error) {
+	if s.statusMonitor != nil {
+		if snapshot, ok := s.statusMonitor.Snapshot(); ok {
+			return snapshot, nil
+		}
+	}
 	now := time.Now().UTC()
 	s.lbLineSessionsMu.RLock()
 	cached := cloneIntMap(s.lbLineSessions)
@@ -9069,7 +9108,7 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			if lines[i].ActiveSessions <= 0 && !recent {
+			if !recent {
 				lines[i].ActiveSessions = 0
 				continue
 			}
@@ -9340,7 +9379,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		for i := range lines {
 			recent := isLineRecentlyActive(lines[i].LastLoginAt, now)
-			if lines[i].ActiveSessions <= 0 && !recent {
+			if !recent {
 				lines[i].ActiveSessions = 0
 				continue
 			}
