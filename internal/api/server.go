@@ -11753,7 +11753,7 @@ func normalizeVODBrowsePath(raw string, roots []string) (string, error) {
 	}
 	path = filepath.Clean(path)
 	if !isAllowedVODBrowsePath(path, roots) {
-		return "", fmt.Errorf("path is outside allowed roots")
+		return "", fmt.Errorf("path is outside allowed roots (%s)", strings.Join(roots, ", "))
 	}
 	return path, nil
 }

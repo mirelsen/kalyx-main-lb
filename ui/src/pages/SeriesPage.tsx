@@ -7,6 +7,7 @@ import { usePanelDialogs } from "../hooks/usePanelDialogs";
 type SeriesWizardTab = "details" | "information" | "advanced" | "server" | "seasons";
 type SeriesStatus = "ACTIVE" | "DISABLED";
 type SeriesFileBrowserPurpose = "series_file" | "import_root";
+type SeriesPageMode = "list" | "editor" | "import_multiple";
 
 type Bouquet = {
   id: number;
@@ -379,6 +380,7 @@ function newEpisode(index: number): SeasonEpisode {
 
 export default function SeriesPage() {
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
+  const [mode, setMode] = useState<SeriesPageMode>("list");
   const [wizardTab, setWizardTab] = useState<SeriesWizardTab>("details");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
@@ -438,13 +440,22 @@ export default function SeriesPage() {
 
   const updateEditor = (patch: Partial<SeriesEditorState>) => setEditor((prev) => ({ ...prev, ...patch }));
 
+  const normalizeBrowsePath = (raw?: string): string => {
+    const roots = ["/media", "/home", "/mnt"];
+    const input = String(raw || "").trim();
+    if (!input) return roots[0];
+    const path = input.startsWith("/") ? input : `/${input}`;
+    if (roots.some((root) => path === root || path.startsWith(`${root}/`))) return path;
+    return roots[0];
+  };
+
   const loadFileBrowser = async (scope: string, browsePath?: string) => {
     try {
       setFileBrowserBusy(true);
       setFileBrowserError("");
       const resp = await apiPost<FileBrowserResponse>("/api/admin/vod/file-browser", {
         scope,
-        path: String(browsePath || "").trim()
+        path: normalizeBrowsePath(String(browsePath || "").trim())
       });
       setFileBrowserScope(String(resp.scope || scope || "main"));
       setFileBrowserPath(String(resp.path || ""));
@@ -461,7 +472,7 @@ export default function SeriesPage() {
     const scope = String(preferredScope || (purpose === "import_root" ? importScope : editor.source_scope || editor.selected_servers[0]) || "main");
     setFileBrowserPurpose(purpose);
     setFileBrowserOpen(true);
-    await loadFileBrowser(scope, String(preferredPath || "").trim());
+    await loadFileBrowser(scope, normalizeBrowsePath(String(preferredPath || "").trim()));
   };
 
   const chooseFileFromBrowser = (entry: FileBrowserEntry) => {
@@ -612,6 +623,7 @@ export default function SeriesPage() {
       setTMDBItems([]);
       setTMDBSelectedID(0);
       setSelectedID(row.id);
+      setMode("editor");
       setWizardTab("details");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to open series.");
@@ -625,7 +637,16 @@ export default function SeriesPage() {
     setEditor({ ...emptyEditor });
     setTMDBItems([]);
     setTMDBSelectedID(0);
+    setMode("editor");
     setWizardTab("details");
+  };
+
+  const startImportMultiple = () => {
+    setMode("import_multiple");
+    setError("");
+    setImportSummary(null);
+    if (!importScope) setImportScope("main");
+    if (!importRootPath) setImportRootPath("/media");
   };
 
   const searchTMDB = async () => {
@@ -913,11 +934,14 @@ export default function SeriesPage() {
     <>
       <PageHeader title="Series" />
       <FilterBar>
-        <button className="btn btn-primary" onClick={startNewSeries} disabled={loading || saving}>
+        <button className={`btn ${mode === "list" ? "btn-primary" : "btn-secondary"}`} onClick={() => setMode("list")} disabled={loading || saving || importBusy}>
+          View Series
+        </button>
+        <button className={`btn ${mode === "editor" ? "btn-primary" : "btn-secondary"}`} onClick={startNewSeries} disabled={loading || saving || importBusy}>
           Add Series
         </button>
-        <button className="btn btn-secondary" onClick={() => void openFileBrowser("import_root", importScope, importRootPath)} disabled={loading || saving || importBusy}>
-          Import Root Browse
+        <button className={`btn ${mode === "import_multiple" ? "btn-primary" : "btn-secondary"}`} onClick={startImportMultiple} disabled={loading || saving || importBusy}>
+          Import Multiple
         </button>
         <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={loading || saving}>
           Refresh
@@ -925,7 +949,7 @@ export default function SeriesPage() {
       </FilterBar>
       {error ? <p className="error-text">{error}</p> : null}
 
-      {selectedRow ? (
+      {mode === "editor" && selectedRow ? (
         <section className="card vod-preview-card">
           <div className="vod-preview-left">
             <img src={selectedRow.poster_url || "https://via.placeholder.com/120x170?text=Poster"} alt={selectedRow.name} className="vod-poster" />
@@ -945,6 +969,7 @@ export default function SeriesPage() {
         </section>
       ) : null}
 
+      {mode === "list" ? (
       <section className="card">
         <div className="row-between">
           <h3 style={{ margin: 0 }}>Series</h3>
@@ -1015,7 +1040,9 @@ export default function SeriesPage() {
           </table>
         </div>
       </section>
+      ) : null}
 
+      {mode === "editor" ? (
       <section className="card">
         <div className="vod-wizard-tabs">
           <button className={`btn ${wizardTab === "details" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("details")}>
@@ -1348,7 +1375,9 @@ export default function SeriesPage() {
           </button>
         </div>
       </section>
+      ) : null}
 
+      {mode === "import_multiple" ? (
       <section className="card">
         <div className="row-between">
           <h3 style={{ margin: 0 }}>Import Multiple (Series)</h3>
@@ -1464,6 +1493,7 @@ export default function SeriesPage() {
           ) : null}
         </div>
       </section>
+      ) : null}
 
       {fileBrowserOpen ? (
         <div className="modal-overlay" onClick={() => setFileBrowserOpen(false)}>
