@@ -424,6 +424,18 @@ export default function SeriesPage() {
   const scopeLabelByID = useMemo(() => Object.fromEntries(fileBrowserScopeOptions.map((opt) => [opt.id, opt.name])), [fileBrowserScopeOptions]);
   const visibleFileBrowserEntries = useMemo(() => fileBrowserEntries.filter((entry) => entry.is_dir || isVideoFileName(entry.name)), [fileBrowserEntries]);
   const selectedTMDBItem = useMemo(() => tmdbItems.find((item) => Number(item.tmdb_id) === Number(tmdbSelectedID)) ?? null, [tmdbItems, tmdbSelectedID]);
+  const fileBrowserBreadcrumbs = useMemo(() => {
+    const normalized = String(fileBrowserPath || "").trim();
+    if (!normalized.startsWith("/")) return [];
+    const parts = normalized.split("/").filter(Boolean);
+    const out: Array<{ label: string; path: string }> = [{ label: "/", path: "/" }];
+    let current = "";
+    for (const part of parts) {
+      current += `/${part}`;
+      out.push({ label: part, path: current });
+    }
+    return out;
+  }, [fileBrowserPath]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -483,11 +495,7 @@ export default function SeriesPage() {
   const chooseFileFromBrowser = (entry: FileBrowserEntry) => {
     if (!entry) return;
     if (fileBrowserPurpose === "import_root") {
-      const folderPath = entry.is_dir ? entry.path : fileBrowserPath;
-      if (!folderPath) return;
-      setImportRootPath(folderPath);
-      setImportScope(String(fileBrowserScope || "main"));
-      setFileBrowserOpen(false);
+      chooseImportRootFromBrowser(entry);
       return;
     }
     if (entry.is_dir) return;
@@ -513,6 +521,14 @@ export default function SeriesPage() {
         updateEditor({ selected_servers: [...editor.selected_servers, scopeID] });
       }
     }
+    setFileBrowserOpen(false);
+  };
+
+  const chooseImportRootFromBrowser = (entry: FileBrowserEntry) => {
+    const folderPath = entry.is_dir ? entry.path : fileBrowserPath;
+    if (!folderPath) return;
+    setImportRootPath(folderPath);
+    setImportScope(String(fileBrowserScope || "main"));
     setFileBrowserOpen(false);
   };
 
@@ -1507,66 +1523,70 @@ export default function SeriesPage() {
               <h3>{fileBrowserPurpose === "import_root" ? "Select import root folder" : "Select series file"}</h3>
             </div>
             <div className="modal-body">
-              <FilterBar>
-                <label className="field">
-                  <span>Scope</span>
-                  <select value={fileBrowserScope} onChange={(e) => void loadFileBrowser(e.target.value, fileBrowserPath)}>
+              <div className="inline-form" style={{ marginBottom: 8 }}>
+                <label className="field" style={{ minWidth: 240 }}>
+                  <span>Server</span>
+                  <select
+                    value={fileBrowserScope}
+                    onChange={(e) => {
+                      const nextScope = e.target.value;
+                      setFileBrowserScope(nextScope);
+                      void loadFileBrowser(nextScope, "");
+                    }}
+                    disabled={fileBrowserBusy}
+                  >
                     {fileBrowserScopeOptions.map((opt) => (
-                      <option key={`series-browser-scope-${opt.id}`} value={opt.id}>
+                      <option key={`series-scope-opt-${opt.id}`} value={opt.id}>
                         {opt.name}
                       </option>
                     ))}
                   </select>
                 </label>
-                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, fileBrowserParent)} disabled={fileBrowserBusy || !fileBrowserParent}>
-                  Up
-                </button>
-                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, "/")} disabled={fileBrowserBusy}>
+                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, "/home")} disabled={fileBrowserBusy}>
                   Home
                 </button>
-                {fileBrowserPurpose === "import_root"
-                  ? FILE_BROWSER_LOCATIONS.map((loc) => (
-                      <button
-                        key={`series-import-root-loc-${loc.path}`}
-                        className="btn btn-secondary"
-                        type="button"
-                        onClick={() => void loadFileBrowser(fileBrowserScope, loc.path)}
-                        disabled={fileBrowserBusy}
-                      >
-                        {loc.label}
-                      </button>
-                    ))
-                  : null}
+                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, fileBrowserParent)} disabled={fileBrowserBusy || !fileBrowserParent || fileBrowserParent === fileBrowserPath}>
+                  Up
+                </button>
                 {fileBrowserPurpose === "import_root" ? (
                   <button
                     className="btn btn-primary"
                     type="button"
-                    onClick={() =>
-                      chooseFileFromBrowser({
-                        name: fileBrowserPath,
-                        path: fileBrowserPath,
-                        is_dir: true
-                      })
-                    }
+                    onClick={() => chooseImportRootFromBrowser({ name: fileBrowserPath, path: fileBrowserPath, is_dir: true })}
                     disabled={fileBrowserBusy || !fileBrowserPath}
                   >
                     Use current folder
                   </button>
                 ) : null}
-              </FilterBar>
-              <small className="page-note">{`Current path: ${fileBrowserPath || "/"}`}</small>
-              <small className="page-note">
-                {fileBrowserPurpose === "import_root"
-                  ? "Tip: choose a top-level folder like /home, /media or /mnt, then scan recursively."
-                  : "Tip: select episode media file path."}
-              </small>
+              </div>
+              <div className="inline-actions" style={{ marginBottom: 8 }}>
+                {FILE_BROWSER_LOCATIONS.map((loc) => (
+                  <button key={`series-loc-${loc.path}`} className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, loc.path)} disabled={fileBrowserBusy}>
+                    {loc.label}
+                  </button>
+                ))}
+              </div>
+              <div className="inline-actions" style={{ marginBottom: 8 }}>
+                <small className="page-note">Current path:</small>
+                {fileBrowserBreadcrumbs.map((crumb) => (
+                  <button
+                    key={`series-crumb-${crumb.path}`}
+                    className="btn btn-secondary btn-mini"
+                    type="button"
+                    onClick={() => void loadFileBrowser(fileBrowserScope, crumb.path)}
+                    disabled={fileBrowserBusy}
+                  >
+                    {crumb.label}
+                  </button>
+                ))}
+              </div>
               {fileBrowserError ? <p className="error-text">{fileBrowserError}</p> : null}
               <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Name</th>
                       <th>Type</th>
+                      <th>Name</th>
                       <th>Path</th>
                       <th>Action</th>
                     </tr>
@@ -1574,26 +1594,38 @@ export default function SeriesPage() {
                   <tbody>
                     {visibleFileBrowserEntries.length ? (
                       visibleFileBrowserEntries.map((entry) => (
-                        <tr key={`series-browser-row-${entry.path}`}>
-                          <td>{entry.name || entry.path}</td>
-                          <td>{entry.is_dir ? "Folder" : "File"}</td>
-                          <td>{entry.path}</td>
+                        <tr key={`series-fb-${entry.path}`}>
+                          <td>{entry.is_dir ? "DIR" : "FILE"}</td>
+                          <td>
+                            {entry.is_dir ? (
+                              <button className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
+                                {entry.name}
+                              </button>
+                            ) : (
+                              entry.name
+                            )}
+                          </td>
+                          <td>
+                            <code>{entry.path}</code>
+                          </td>
                           <td className="actions">
                             {entry.is_dir ? (
-                              <>
-                                <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
+                              <div className="actions">
+                                <button className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
                                   Open
                                 </button>
                                 {fileBrowserPurpose === "import_root" ? (
-                                  <button className="btn btn-primary" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
-                                    Use
+                                  <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseImportRootFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                    Use folder
                                   </button>
                                 ) : null}
-                              </>
+                              </div>
                             ) : (
-                              <button className="btn btn-primary" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
-                                Select
-                              </button>
+                              fileBrowserPurpose === "series_file" ? (
+                                <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                  Use file
+                                </button>
+                              ) : <span className="muted-row">-</span>
                             )}
                           </td>
                         </tr>
@@ -1601,18 +1633,25 @@ export default function SeriesPage() {
                     ) : (
                       <tr>
                         <td colSpan={4} className="muted-row">
-                          No folders/files found.
+                          {fileBrowserBusy ? "Loading..." : "No video files in this path."}
                         </td>
                       </tr>
                     )}
                   </tbody>
                 </table>
               </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-secondary" type="button" onClick={() => setFileBrowserOpen(false)}>
-                Close
-              </button>
+              <div className="inline-actions" style={{ marginTop: 8 }}>
+                <small className="page-note">
+                  {fileBrowserPurpose === "series_file"
+                    ? "Tip: daca selectezi un fisier de pe LB, serverul LB este adaugat automat in tabul Server. Extensii video: mp4, mkv, ts, avi, mpg, mpeg."
+                    : "Tip: pentru import multiple, alege folderul radacina (ex: /media, /home/xxx) si apoi ruleaza Scan + Preview."}
+                </small>
+              </div>
+              <div className="actions" style={{ marginTop: 10 }}>
+                <button className="btn btn-secondary" type="button" onClick={() => setFileBrowserOpen(false)}>
+                  Close
+                </button>
+              </div>
             </div>
           </section>
         </div>
