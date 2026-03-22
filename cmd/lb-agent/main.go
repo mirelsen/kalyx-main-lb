@@ -90,11 +90,11 @@ func main() {
 	sessionTTL := time.Duration(cfg.PlaybackSessionIdleSec) * time.Second
 	// Keep LB leases in a real-time window so ONLINE(n) reflects active devices,
 	// not long-lived historical sessions.
-	if sessionTTL < 15*time.Second {
-		sessionTTL = 15 * time.Second
+	if sessionTTL < 12*time.Second {
+		sessionTTL = 12 * time.Second
 	}
-	if sessionTTL > 45*time.Second {
-		sessionTTL = 45 * time.Second
+	if sessionTTL > 18*time.Second {
+		sessionTTL = 18 * time.Second
 	}
 	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
 	gatewayPolicy := newGatewayPolicyClient(cfg)

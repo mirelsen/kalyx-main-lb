@@ -11297,7 +11297,7 @@ const (
 	deliveryCacheTTL          = 4 * time.Second
 	liveRedirectCacheTTL      = 3 * time.Second
 	liveRedirectCacheMaxSize  = 10000
-	lbMonitorStaleGrace       = 20 * time.Second
+	lbMonitorStaleGrace       = 6 * time.Second
 	streamViewersCacheTTL     = 8 * time.Second
 )
 
