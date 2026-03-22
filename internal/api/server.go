@@ -12006,6 +12006,7 @@ func boolFromAny(v any) (bool, bool) {
 
 type settingsSnapshot struct {
 	PublicDomain       string
+	MainUIDNS          string
 	EnableSSL          bool
 	StreamHTTPPort     string
 	StreamHTTPSPort    string
@@ -12022,6 +12023,7 @@ type settingsSnapshot struct {
 func (s *Server) readMainSettingsSnapshot() settingsSnapshot {
 	out := settingsSnapshot{
 		PublicDomain:    strings.TrimSpace(s.cfg.PublicDomain),
+		MainUIDNS:       strings.TrimSpace(s.cfg.PublicDomain),
 		EnableSSL:       s.cfg.EnableSSL,
 		StreamHTTPPort:  firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPPort), "80"),
 		StreamHTTPSPort: firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPSPort), "443"),
@@ -12040,6 +12042,9 @@ func (s *Server) readMainSettingsSnapshot() settingsSnapshot {
 	}
 	if v := strings.TrimSpace(envMap["PUBLIC_DOMAIN"]); v != "" {
 		out.PublicDomain = v
+	}
+	if v := strings.TrimSpace(envMap["MAIN_UI_DNS"]); v != "" {
+		out.MainUIDNS = v
 	}
 	if v := strings.TrimSpace(envMap["STREAM_HTTP_PORT"]); v != "" {
 		out.StreamHTTPPort = v
@@ -12075,6 +12080,9 @@ func (s *Server) readMainSettingsSnapshot() settingsSnapshot {
 		if parsed, valid := boolFromAny(v); valid {
 			out.EnableSSL = parsed
 		}
+	}
+	if strings.TrimSpace(out.MainUIDNS) == "" {
+		out.MainUIDNS = strings.TrimSpace(out.PublicDomain)
 	}
 	return out
 }
@@ -12390,6 +12398,57 @@ func shouldReplaceInternalHeartbeatURL(raw string) bool {
 	return false
 }
 
+func (s *Server) computeLBMainHeartbeatURL(ctx context.Context) string {
+	mainHeartbeatURL := strings.TrimSpace(s.cfg.MainHeartbeatURL)
+	mainCfg := s.readMainSettingsSnapshot()
+	scheme := "http"
+	defaultPort := "80"
+	if mainCfg.EnableSSL {
+		scheme = "https"
+		defaultPort = "443"
+	}
+	host := strings.TrimSpace(mainCfg.MainUIDNS)
+	if host == "" {
+		if secret, err := s.repo.GetRuntimeSecret(ctx, "main_ui_dns"); err == nil {
+			host = strings.TrimSpace(secret)
+		}
+	}
+	if host == "" {
+		host = strings.TrimSpace(mainCfg.PublicDomain)
+	}
+	if host == "" {
+		host = strings.TrimSpace(s.cfg.PublicDomain)
+	}
+	if host == "" {
+		return mainHeartbeatURL
+	}
+	if !shouldReplaceInternalHeartbeatURL(mainHeartbeatURL) {
+		parsed, err := neturl.Parse(mainHeartbeatURL)
+		if err == nil {
+			existingHost := strings.TrimSpace(parsed.Hostname())
+			if strings.EqualFold(existingHost, host) {
+				return mainHeartbeatURL
+			}
+			publicHost := strings.TrimSpace(mainCfg.PublicDomain)
+			if publicHost != "" && !strings.EqualFold(existingHost, publicHost) {
+				// Keep explicit custom heartbeat URLs (different external endpoint/IP).
+				return mainHeartbeatURL
+			}
+		} else {
+			return mainHeartbeatURL
+		}
+	}
+	uiPort := strings.TrimSpace(mainCfg.UIPort)
+	if uiPort == "" {
+		uiPort = "8443"
+	}
+	base := scheme + "://" + host
+	if uiPort != defaultPort {
+		base = base + ":" + uiPort
+	}
+	return base + "/api/internal/nodes/heartbeat"
+}
+
 func (s *Server) handleAdminServerFFmpegUpdateByID(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -12512,27 +12571,7 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 	} else {
 		s.appendFFmpegUpdateLog(jobID, "LB source bundle sync skipped: "+bundleSyncErr.Error())
 	}
-	mainHeartbeatURL := strings.TrimSpace(s.cfg.MainHeartbeatURL)
-	if shouldReplaceInternalHeartbeatURL(mainHeartbeatURL) {
-		scheme := "http"
-		defaultPort := "80"
-		if s.cfg.EnableSSL {
-			scheme = "https"
-			defaultPort = "443"
-		}
-		host := strings.TrimSpace(s.cfg.PublicDomain)
-		if host != "" {
-			uiPort := strings.TrimSpace(s.cfg.UIPort)
-			if uiPort == "" {
-				uiPort = "8443"
-			}
-			base := scheme + "://" + host
-			if uiPort != defaultPort {
-				base = base + ":" + uiPort
-			}
-			mainHeartbeatURL = base + "/api/internal/nodes/heartbeat"
-		}
-	}
+	mainHeartbeatURL := s.computeLBMainHeartbeatURL(context.Background())
 	repoURL := sanitizeForShellSingleQuoted(s.detectMainRepoOriginURL())
 	mainHeartbeatURL = strings.ReplaceAll(strings.TrimSpace(mainHeartbeatURL), "'", "")
 	internalAPIToken := strings.ReplaceAll(strings.TrimSpace(s.cfg.InternalAPIToken), "'", "")
@@ -12800,25 +12839,7 @@ func (s *Server) runProvisionLB(jobID string, host string, sshPort int, newSSHPo
 		}
 	}
 
-	mainHeartbeatURL := strings.TrimSpace(s.cfg.MainHeartbeatURL)
-	if shouldReplaceInternalHeartbeatURL(mainHeartbeatURL) && strings.TrimSpace(s.cfg.PublicDomain) != "" {
-		scheme := "http"
-		defaultPort := "80"
-		if s.cfg.EnableSSL {
-			scheme = "https"
-			defaultPort = "443"
-		}
-		uiPort := strings.TrimSpace(s.cfg.UIPort)
-		if uiPort == "" {
-			uiPort = "8443"
-		}
-		host := strings.TrimSpace(s.cfg.PublicDomain)
-		base := scheme + "://" + host
-		if uiPort != defaultPort {
-			base = base + ":" + uiPort
-		}
-		mainHeartbeatURL = base + "/api/internal/nodes/heartbeat"
-	}
+	mainHeartbeatURL := s.computeLBMainHeartbeatURL(context.Background())
 	envContent := fmt.Sprintf(`DEPLOY_MODE=lb
 APP_ENV=production
 APP_PORT=8080
