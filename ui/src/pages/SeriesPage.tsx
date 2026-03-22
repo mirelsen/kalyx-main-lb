@@ -243,6 +243,11 @@ const TMDB_LANGUAGE_OPTIONS = [
   { value: "fr-FR", label: "Francais (fr-FR)" },
   { value: "tr-TR", label: "Turkce (tr-TR)" }
 ];
+const FILE_BROWSER_LOCATIONS = [
+  { path: "/home", label: "/home" },
+  { path: "/mnt", label: "/mnt" },
+  { path: "/media", label: "/media" }
+];
 
 const emptyEditor: SeriesEditorState = {
   tmdb_id: "",
@@ -1519,6 +1524,19 @@ export default function SeriesPage() {
                 <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, "/")} disabled={fileBrowserBusy}>
                   Home
                 </button>
+                {fileBrowserPurpose === "import_root"
+                  ? FILE_BROWSER_LOCATIONS.map((loc) => (
+                      <button
+                        key={`series-import-root-loc-${loc.path}`}
+                        className="btn btn-secondary"
+                        type="button"
+                        onClick={() => void loadFileBrowser(fileBrowserScope, loc.path)}
+                        disabled={fileBrowserBusy}
+                      >
+                        {loc.label}
+                      </button>
+                    ))
+                  : null}
                 {fileBrowserPurpose === "import_root" ? (
                   <button
                     className="btn btn-primary"
