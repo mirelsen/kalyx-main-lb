@@ -490,7 +490,7 @@ export default function SeriesPage() {
   const [fileBrowserEntries, setFileBrowserEntries] = useState<FileBrowserEntry[]>([]);
   const [episodePickTarget, setEpisodePickTarget] = useState<{ seasonID: string; episodeID: string } | null>(null);
   const [importScope, setImportScope] = useState("main");
-  const [importRootPath, setImportRootPath] = useState("/media");
+  const [importRootPath, setImportRootPath] = useState("/home");
   const [importLanguage, setImportLanguage] = useState("ro-RO");
   const [importBusy, setImportBusy] = useState(false);
   const [importRows, setImportRows] = useState<SeriesImportPreviewItem[]>([]);
@@ -550,7 +550,7 @@ export default function SeriesPage() {
   const updateEditor = (patch: Partial<SeriesEditorState>) => setEditor((prev) => ({ ...prev, ...patch }));
 
   const normalizeBrowsePath = (raw?: string): string => {
-    const roots = ["/media", "/home", "/mnt"];
+    const roots = ["/home", "/media", "/mnt"];
     const input = String(raw || "").trim();
     if (!input) return roots[0];
     const path = input.startsWith("/") ? input : `/${input}`;
@@ -785,7 +785,7 @@ export default function SeriesPage() {
     setError("");
     setImportSummary(null);
     if (!importScope) setImportScope("main");
-    if (!importRootPath) setImportRootPath("/media");
+    if (!importRootPath) setImportRootPath("/home");
   };
 
   const searchTMDB = async (overrideQuery?: string, expectedYear?: number | null) => {
