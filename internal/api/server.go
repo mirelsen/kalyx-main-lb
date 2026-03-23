@@ -10693,12 +10693,12 @@ func (s *Server) resolveStreamHostFromRequest(r *http.Request) string {
 			allowedStreamHosts[strings.ToLower(host)] = true
 		}
 	}
+	if streamHost != "" {
+		return streamHost
+	}
 	requestHostLower := strings.ToLower(strings.TrimSpace(requestHost))
 	if requestHostLower != "" && requestHostLower != strings.ToLower(uiHost) && allowedStreamHosts[requestHostLower] {
 		return requestHost
-	}
-	if streamHost != "" {
-		return streamHost
 	}
 	if requestHost != "" {
 		return requestHost
@@ -11389,13 +11389,15 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 	if err != nil {
 		return "", err
 	}
+	mainCfg := s.readMainSettingsSnapshot()
+	sslEnabled := mainCfg.EnableSSL
 	scheme := "http"
-	if s.cfg.EnableSSL {
+	if sslEnabled {
 		scheme = "https"
 	}
-	address := s.resolvePublicAddress("", s.cfg.EnableSSL)
+	address := s.resolvePublicAddress("", sslEnabled)
 	if directTarget {
-		address = s.resolvePublicAddress(strings.TrimSpace(target.Address), s.cfg.EnableSSL)
+		address = s.resolvePublicAddress(strings.TrimSpace(target.Address), sslEnabled)
 	}
 	return scheme + "://" + address + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
 }
@@ -11970,10 +11972,11 @@ func selectStickyWeightedTarget(lineID int64, streamID string, targets []storage
 
 func (s *Server) resolvePublicAddress(address string, sslEnabled bool) string {
 	addr := strings.TrimSpace(address)
-	port := s.cfg.StreamHTTPPort
+	mainCfg := s.readMainSettingsSnapshot()
+	port := strings.TrimSpace(mainCfg.StreamHTTPPort)
 	defaultPort := "80"
 	if sslEnabled {
-		port = s.cfg.StreamHTTPSPort
+		port = strings.TrimSpace(mainCfg.StreamHTTPSPort)
 		defaultPort = "443"
 	}
 	if strings.TrimSpace(port) == "" {
@@ -11981,7 +11984,10 @@ func (s *Server) resolvePublicAddress(address string, sslEnabled bool) string {
 	}
 
 	if addr == "" || addr == "localhost" {
-		host := strings.TrimSpace(s.cfg.PublicDomain)
+		host := strings.TrimSpace(mainCfg.PublicDomain)
+		if host == "" {
+			host = strings.TrimSpace(s.cfg.PublicDomain)
+		}
 		if host == "" {
 			host = "localhost"
 		}
