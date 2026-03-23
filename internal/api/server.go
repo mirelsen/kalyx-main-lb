@@ -3799,6 +3799,7 @@ func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "failed to save ui dns", http.StatusInternalServerError)
 			return
 		}
+		heartbeatTargets := s.computeLBMainHeartbeatTargets(r.Context())
 		upsertBody := "set -e; cd /app; f=.env; " +
 			"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
 			"upsert MAIN_UI_DNS ${UI_DNS}; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
@@ -3809,6 +3810,7 @@ func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request)
 				log.Printf("warning: failed to apply main ui dns=%q: %v", selectedUIDNS, runErr)
 			}
 		}(value, cmd)
+		go s.propagateMainHeartbeatTargetsToAllLBs(heartbeatTargets)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":    "ok",
 			"ui_dns":    value,
@@ -12720,35 +12722,37 @@ func (s *Server) computeLBMainHeartbeatTargets(ctx context.Context) []string {
 
 	hosts := make([]string, 0, 8)
 	seen := map[string]bool{}
+	// Control-plane endpoints are exposed on UI ingress; prefer UI DNS first.
+	addHost(&hosts, seen, strings.TrimSpace(mainCfg.MainUIDNS))
+	if fallbackUIDNS, err := s.repo.GetRuntimeSecret(ctx, "main_ui_dns"); err == nil {
+		addHost(&hosts, seen, fallbackUIDNS)
+	}
 	if !shouldReplaceInternalHeartbeatURL(mainHeartbeatURL) {
 		if explicitHost := parseHeartbeatHost(mainHeartbeatURL); explicitHost != "" {
 			addHost(&hosts, seen, explicitHost)
 		}
 	}
-	addHost(&hosts, seen, strings.TrimSpace(mainCfg.PublicDomain))
-	addHost(&hosts, seen, strings.TrimSpace(s.cfg.PublicDomain))
-
-	if entries, err := s.repo.ListDNSEntries(ctx); err == nil {
-		for _, entry := range entries {
-			if entry.LBNodeID != nil || !strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
-				continue
-			}
-			host := strings.TrimSpace(entry.Hostname)
-			if host == "" {
-				continue
-			}
-			if mainCfg.EnableSSL && !hasLocalCertForHost(host) {
-				continue
-			}
-			addHost(&hosts, seen, host)
-		}
+	if len(hosts) == 0 {
+		addHost(&hosts, seen, strings.TrimSpace(mainCfg.PublicDomain))
+		addHost(&hosts, seen, strings.TrimSpace(s.cfg.PublicDomain))
 	}
 
-	// Keep UI DNS as last fallback only (never primary), so LB control-plane
-	// stays stable when MAIN UI DNS changes.
-	addHost(&hosts, seen, strings.TrimSpace(mainCfg.MainUIDNS))
-	if fallbackUIDNS, err := s.repo.GetRuntimeSecret(ctx, "main_ui_dns"); err == nil {
-		addHost(&hosts, seen, fallbackUIDNS)
+	if len(hosts) == 0 {
+		if entries, err := s.repo.ListDNSEntries(ctx); err == nil {
+			for _, entry := range entries {
+				if entry.LBNodeID != nil || !strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+					continue
+				}
+				host := strings.TrimSpace(entry.Hostname)
+				if host == "" {
+					continue
+				}
+				if mainCfg.EnableSSL && !hasLocalCertForHost(host) {
+					continue
+				}
+				addHost(&hosts, seen, host)
+			}
+		}
 	}
 
 	out := make([]string, 0, len(hosts))
@@ -12761,6 +12765,43 @@ func (s *Server) computeLBMainHeartbeatTargets(ctx context.Context) []string {
 		return []string{mainHeartbeatURL}
 	}
 	return out
+}
+
+func (s *Server) propagateMainHeartbeatTargetsToAllLBs(targets []string) {
+	if len(targets) == 0 {
+		return
+	}
+	mainHeartbeatURL := strings.ReplaceAll(strings.TrimSpace(targets[0]), "'", "")
+	mainHeartbeatURLs := strings.ReplaceAll(strings.TrimSpace(strings.Join(targets, ",")), "'", "")
+	if mainHeartbeatURL == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	nodes, err := s.repo.ListLBNodes(ctx)
+	if err != nil {
+		log.Printf("warning: ui dns heartbeat sync: failed to list lb nodes: %v", err)
+		return
+	}
+	quotedHB := shellSingleQuote(mainHeartbeatURL)
+	quotedHBs := shellSingleQuote(mainHeartbeatURLs)
+	remoteBody := "set -e; repo_dir=\"$HOME/kalyx\"; " +
+		"if [ ! -d \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; " +
+		"cd \"$repo_dir\"; f=.env; " +
+		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+		"upsert MAIN_HEARTBEAT_URL \"${HB_URL}\"; upsert MAIN_HEARTBEAT_URLS \"${HB_URLS}\"; " +
+		"docker compose -f docker-compose.lb.yml up -d --no-deps --force-recreate kalyx-lb-agent >/dev/null 2>&1 || " +
+		"docker compose -f docker-compose.lb.yml restart kalyx-lb-agent >/dev/null 2>&1 || true"
+	for _, node := range nodes {
+		if node.ID <= 0 {
+			continue
+		}
+		payload := "HB_URL=" + quotedHB + "; HB_URLS=" + quotedHBs + "; " + remoteBody
+		cmd := "bash -lc " + shellSingleQuote(payload)
+		if _, runErr := s.runLBSSH(ctx, node.ID, cmd, 75*time.Second); runErr != nil {
+			log.Printf("warning: ui dns heartbeat sync failed on lb=%d (%s): %v", node.ID, strings.TrimSpace(node.Name), runErr)
+		}
+	}
 }
 
 func (s *Server) computeLBMainHeartbeatURL(ctx context.Context) string {
