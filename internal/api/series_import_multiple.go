@@ -548,15 +548,23 @@ func inferSeriesEpisodeFromPath(rootPath, filePath string) (seriesName, seriesPa
 		}
 	}
 	episodeNo = extractEpisodeNumber(fileName)
-	episodeTitle, _ = inferMovieTitleYearFromPath(fileName)
-	episodeTitle = regexp.MustCompile(`(?i)\bs\d{1,2}\s*e\d{1,3}\b`).ReplaceAllString(episodeTitle, " ")
-	episodeTitle = regexp.MustCompile(`(?i)\b(episode|ep|e)\s*\d{1,3}\b`).ReplaceAllString(episodeTitle, " ")
-	episodeTitle = strings.Join(strings.Fields(episodeTitle), " ")
-	if episodeTitle == "" && episodeNo > 0 {
-		episodeTitle = fmt.Sprintf("Episode %d", episodeNo)
-	}
-	if episodeTitle == "" {
-		episodeTitle = strings.TrimSpace(strings.TrimSuffix(fileName, filepath.Ext(fileName)))
+	if seasonNo > 0 && episodeNo > 0 {
+		baseTitle := strings.TrimSpace(seriesName)
+		if baseTitle == "" {
+			baseTitle = "Episode"
+		}
+		episodeTitle = fmt.Sprintf("%s S%02d E%02d", baseTitle, seasonNo, episodeNo)
+	} else {
+		episodeTitle, _ = inferMovieTitleYearFromPath(fileName)
+		episodeTitle = regexp.MustCompile(`(?i)\bs\d{1,2}\s*e\d{1,3}\b`).ReplaceAllString(episodeTitle, " ")
+		episodeTitle = regexp.MustCompile(`(?i)\b(episode|ep|e)\s*\d{1,3}\b`).ReplaceAllString(episodeTitle, " ")
+		episodeTitle = strings.Join(strings.Fields(episodeTitle), " ")
+		if episodeTitle == "" && episodeNo > 0 {
+			episodeTitle = fmt.Sprintf("Episode %d", episodeNo)
+		}
+		if episodeTitle == "" {
+			episodeTitle = strings.TrimSpace(strings.TrimSuffix(fileName, filepath.Ext(fileName)))
+		}
 	}
 	return strings.TrimSpace(seriesName), strings.TrimSpace(seriesPath), seasonNo, episodeNo, strings.TrimSpace(episodeTitle)
 }

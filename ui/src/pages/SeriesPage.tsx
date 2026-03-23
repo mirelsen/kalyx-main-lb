@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
@@ -232,6 +232,14 @@ type SeriesImportPreviewItem = {
   best_release_date?: string;
 };
 
+type SeriesImportManualSearchState = {
+  enabled: boolean;
+  query: string;
+  busy: boolean;
+  items: SeriesImportTMDBCandidate[];
+  error?: string;
+};
+
 const TRANSCODING_DISABLED = "Transcoding Disabled";
 
 const TMDB_LANGUAGE_OPTIONS = [
@@ -375,6 +383,20 @@ function inferSeriesTitleYearFromPath(pathValue: string, isDir: boolean): { titl
   return { title, year };
 }
 
+function formatSeriesImportEpisodeLabel(row: SeriesImportPreviewItem): string {
+  const series = String(row.series_name || "").trim();
+  const season = Number(row.season_number || 0);
+  const episode = Number(row.episode_number || 0);
+  const prefix = series || "Episode";
+  if (season > 0 && episode > 0) {
+    return `${prefix} S${String(season).padStart(2, "0")} E${String(episode).padStart(2, "0")}`;
+  }
+  if (episode > 0) {
+    return `${prefix} E${String(episode).padStart(2, "0")}`;
+  }
+  return String(row.episode_title || "").trim() || prefix;
+}
+
 function scoreTMDBCandidate(candidate: TMDBItem, expectedTitle: string, expectedYear: number | null): number {
   const candidateTitle = normalizeTitleText(String(candidate.title || candidate.name || ""));
   const q = normalizeTitleText(expectedTitle);
@@ -474,6 +496,10 @@ export default function SeriesPage() {
   const [importRows, setImportRows] = useState<SeriesImportPreviewItem[]>([]);
   const [importSearch, setImportSearch] = useState("");
   const [importSummary, setImportSummary] = useState<{ created: number; updated: number; skipped: number; errors: Array<{ series_name?: string; error?: string }> } | null>(null);
+  const [importManualSearchByRow, setImportManualSearchByRow] = useState<Record<string, SeriesImportManualSearchState>>({});
+  const [importPosterPreview, setImportPosterPreview] = useState<{ posterURL: string; title: string; x: number; y: number } | null>(null);
+  const importManualSearchTimersRef = useRef<Record<string, number>>({});
+  const importManualSearchSeqRef = useRef<Record<string, number>>({});
 
   const selectedRow = useMemo(() => rows.find((item) => item.id === selectedID) ?? null, [rows, selectedID]);
   const seriesBouquets = useMemo(() => bouquets.filter((item) => item.content_type === "series"), [bouquets]);
@@ -509,6 +535,15 @@ export default function SeriesPage() {
         .includes(q)
     );
   }, [importRows, importSearch]);
+
+  useEffect(() => {
+    return () => {
+      const timers = importManualSearchTimersRef.current || {};
+      for (const key of Object.keys(timers)) {
+        window.clearTimeout(timers[key]);
+      }
+    };
+  }, []);
 
   const totalEpisodes = useMemo(() => editor.seasons.reduce((sum, season) => sum + (season.episodes?.length || 0), 0), [editor.seasons]);
 
@@ -892,6 +927,7 @@ export default function SeriesPage() {
         max_files: 5000
       });
       setImportRows(Array.isArray(resp.items) ? resp.items : []);
+      setImportManualSearchByRow({});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to scan SERIES folders.");
     } finally {
@@ -909,6 +945,192 @@ export default function SeriesPage() {
 
   const setImportRowTMDBID = (id: string, tmdbID: number) => {
     setImportRows((old) => old.map((row) => (row.id === id ? { ...row, selected_tmdb_id: tmdbID } : row)));
+  };
+
+  const importCandidateLabel = (cand: SeriesImportTMDBCandidate) => {
+    return `${cand.title || cand.tmdb_id}${cand.year > 0 ? ` (${cand.year})` : ""}${Number.isFinite(Number(cand.score)) ? ` - ${cand.score}%` : ""}`;
+  };
+
+  const getSelectedImportCandidate = (row: SeriesImportPreviewItem): SeriesImportTMDBCandidate | null => {
+    const selectedID = Number(row.selected_tmdb_id || 0);
+    if (selectedID > 0) {
+      const fromRow = (row.candidates || []).find((cand) => Number(cand.tmdb_id) === selectedID);
+      if (fromRow) return fromRow;
+      const fromManual = (importManualSearchByRow[row.id]?.items || []).find((cand) => Number(cand.tmdb_id) === selectedID);
+      if (fromManual) return fromManual;
+    }
+    if ((row.candidates || []).length > 0) return row.candidates[0];
+    if (row.best_title) {
+      const fallbackYear = Number(String(row.best_release_date || "").slice(0, 4));
+      return {
+        tmdb_id: 0,
+        title: row.best_title,
+        release_date: row.best_release_date || "",
+        year: Number.isFinite(fallbackYear) ? fallbackYear : 0,
+        score: 0
+      };
+    }
+    return null;
+  };
+
+  const openImportPosterPreview = (posterURL: string, title: string, x: number, y: number) => {
+    if (!String(posterURL || "").trim()) return;
+    setImportPosterPreview({ posterURL, title, x: x + 16, y: y + 16 });
+  };
+
+  const updateImportPosterPreviewPosition = (x: number, y: number) => {
+    setImportPosterPreview((prev) => (prev ? { ...prev, x: x + 16, y: y + 16 } : prev));
+  };
+
+  const closeImportPosterPreview = () => setImportPosterPreview(null);
+
+  const runImportManualTMDBSearch = async (row: SeriesImportPreviewItem, rawQuery: string) => {
+    const query = String(rawQuery || "").trim();
+    if (query.length < 2) {
+      setImportManualSearchByRow((old) => ({
+        ...old,
+        [row.id]: {
+          ...(old[row.id] || { enabled: true, query: "" }),
+          enabled: true,
+          query,
+          busy: false,
+          items: [],
+          error: ""
+        }
+      }));
+      return;
+    }
+    const nextSeq = Number(importManualSearchSeqRef.current[row.id] || 0) + 1;
+    importManualSearchSeqRef.current[row.id] = nextSeq;
+    setImportManualSearchByRow((old) => ({
+      ...old,
+      [row.id]: {
+        ...(old[row.id] || { enabled: true, query: "" }),
+        enabled: true,
+        query,
+        busy: true,
+        items: old[row.id]?.items || [],
+        error: ""
+      }
+    }));
+    try {
+      const resp = await apiPost<{ items: TMDBItem[] }>("/api/admin/tools/tmdb/search", {
+        query,
+        media_type: "tv",
+        language: String(importLanguage || "ro-RO"),
+        year: Number.isFinite(Number(row.inferred_year)) && Number(row.inferred_year) > 1900 ? Number(row.inferred_year) : undefined,
+        include_adult: false
+      });
+      if (Number(importManualSearchSeqRef.current[row.id] || 0) !== nextSeq) return;
+      const mapped = (Array.isArray(resp.items) ? resp.items : [])
+        .map((item) => {
+          const year = Number(tmdbResultYear(item));
+          const score = Math.max(
+            0,
+            Math.min(100, scoreTMDBCandidate(item, query, Number.isFinite(Number(row.inferred_year)) ? Number(row.inferred_year) : null))
+          );
+          return {
+            tmdb_id: Number(item.tmdb_id || 0),
+            title: String(item.title || item.name || item.tmdb_id || ""),
+            release_date: String(item.release_date || item.first_air_date || ""),
+            year: Number.isFinite(year) ? year : 0,
+            score,
+            poster_url: String(item.poster_url || "")
+          } as SeriesImportTMDBCandidate;
+        })
+        .filter((item) => Number(item.tmdb_id) > 0)
+        .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
+        .slice(0, 12);
+      setImportManualSearchByRow((old) => ({
+        ...old,
+        [row.id]: {
+          ...(old[row.id] || { enabled: true, query }),
+          enabled: true,
+          query,
+          busy: false,
+          items: mapped,
+          error: ""
+        }
+      }));
+    } catch (err) {
+      if (Number(importManualSearchSeqRef.current[row.id] || 0) !== nextSeq) return;
+      setImportManualSearchByRow((old) => ({
+        ...old,
+        [row.id]: {
+          ...(old[row.id] || { enabled: true, query }),
+          enabled: true,
+          query,
+          busy: false,
+          items: [],
+          error: err instanceof Error ? err.message : "TMDB manual search failed."
+        }
+      }));
+    }
+  };
+
+  const toggleImportManualSearch = (rowID: string, enabled: boolean) => {
+    setImportManualSearchByRow((old) => ({
+      ...old,
+      [rowID]: {
+        ...(old[rowID] || { query: "", items: [] }),
+        enabled,
+        busy: false,
+        error: enabled ? old[rowID]?.error || "" : "",
+        query: enabled ? old[rowID]?.query || "" : "",
+        items: enabled ? old[rowID]?.items || [] : []
+      }
+    }));
+  };
+
+  const queueImportManualSearch = (row: SeriesImportPreviewItem, query: string) => {
+    const oldTimer = importManualSearchTimersRef.current[row.id];
+    if (oldTimer) window.clearTimeout(oldTimer);
+    setImportManualSearchByRow((old) => ({
+      ...old,
+      [row.id]: {
+        ...(old[row.id] || { enabled: true, items: [] }),
+        enabled: true,
+        busy: query.trim().length >= 2,
+        query,
+        items: query.trim().length < 2 ? [] : old[row.id]?.items || [],
+        error: ""
+      }
+    }));
+    importManualSearchTimersRef.current[row.id] = window.setTimeout(() => {
+      void runImportManualTMDBSearch(row, query);
+    }, 280);
+  };
+
+  const selectManualImportCandidate = (rowID: string, cand: SeriesImportTMDBCandidate) => {
+    setImportRows((old) =>
+      old.map((row) => {
+        if (row.id !== rowID) return row;
+        const exists = (row.candidates || []).some((item) => Number(item.tmdb_id) === Number(cand.tmdb_id));
+        return {
+          ...row,
+          selected_tmdb_id: Number(cand.tmdb_id),
+          candidates: exists ? row.candidates : [...(row.candidates || []), cand]
+        };
+      })
+    );
+    setImportManualSearchByRow((old) => ({
+      ...old,
+      [rowID]: {
+        ...(old[rowID] || { query: "", items: [] }),
+        enabled: false,
+        busy: false,
+        error: ""
+      }
+    }));
+  };
+
+  const onImportRowTMDBSelect = (row: SeriesImportPreviewItem, value: number) => {
+    if (value === -1) {
+      toggleImportManualSearch(row.id, true);
+      return;
+    }
+    setImportRowTMDBID(row.id, value);
+    toggleImportManualSearch(row.id, false);
   };
 
   const applyImportMultiple = async () => {
@@ -1661,23 +1883,81 @@ export default function SeriesPage() {
                       </div>
                     </td>
                     <td>{row.season_number || 0}</td>
-                    <td>{`${row.episode_number || 0} ${row.episode_title ? `- ${row.episode_title}` : ""}`}</td>
+                    <td>{formatSeriesImportEpisodeLabel(row)}</td>
                     <td>
                       <div className="dns-cell">
                         <span>{row.file_name || "-"}</span>
                         <small className="muted-row">{row.file_path || "-"}</small>
                       </div>
                     </td>
-                    <td>{`${row.best_title || "-"}${row.best_release_date ? ` (${String(row.best_release_date).slice(0, 4)})` : ""}`}</td>
                     <td>
-                      <select value={Number(row.selected_tmdb_id || 0)} onChange={(e) => setImportRowTMDBID(row.id, Number(e.target.value || 0))}>
+                      {(() => {
+                        const selectedCand = getSelectedImportCandidate(row);
+                        if (!selectedCand) return <span>-</span>;
+                        return (
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <img
+                              src={selectedCand.poster_url || "https://via.placeholder.com/42x63?text=No+Poster"}
+                              alt={selectedCand.title || String(selectedCand.tmdb_id)}
+                              style={{ width: 30, height: 45, objectFit: "cover", borderRadius: 4, flexShrink: 0 }}
+                              onMouseEnter={(e) => openImportPosterPreview(String(selectedCand.poster_url || ""), String(selectedCand.title || ""), e.clientX, e.clientY)}
+                              onMouseMove={(e) => updateImportPosterPreviewPosition(e.clientX, e.clientY)}
+                              onMouseLeave={closeImportPosterPreview}
+                            />
+                            <span style={{ textAlign: "left" }}>{importCandidateLabel(selectedCand)}</span>
+                          </div>
+                        );
+                      })()}
+                    </td>
+                    <td>
+                      <select value={Number(row.selected_tmdb_id || 0)} onChange={(e) => onImportRowTMDBSelect(row, Number(e.target.value || 0))}>
                         <option value={0}>No TMDB</option>
                         {(row.candidates || []).map((cand) => (
                           <option key={`series-import-cand-${row.id}-${cand.tmdb_id}`} value={cand.tmdb_id}>
-                            {`${cand.title || cand.tmdb_id}${cand.year > 0 ? ` (${cand.year})` : ""} - ${cand.score}%`}
+                            {importCandidateLabel(cand)}
                           </option>
                         ))}
+                        <option value={-1}>Manual search...</option>
                       </select>
+                      {importManualSearchByRow[row.id]?.enabled ? (
+                        <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
+                          <input
+                            placeholder="Manual TMDB search..."
+                            value={importManualSearchByRow[row.id]?.query || ""}
+                            onChange={(e) => queueImportManualSearch(row, e.target.value)}
+                          />
+                          {importManualSearchByRow[row.id]?.busy ? <small className="page-note">Searching TMDB...</small> : null}
+                          {importManualSearchByRow[row.id]?.error ? <small className="error-text">{importManualSearchByRow[row.id]?.error}</small> : null}
+                          {(importManualSearchByRow[row.id]?.items || []).length > 0 ? (
+                            <div style={{ display: "grid", gap: 6, maxHeight: 220, overflowY: "auto" }}>
+                              {(importManualSearchByRow[row.id]?.items || []).map((cand) => (
+                                <button
+                                  key={`series-import-manual-cand-${row.id}-${cand.tmdb_id}`}
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-start", padding: "4px 6px" }}
+                                  onClick={() => selectManualImportCandidate(row.id, cand)}
+                                >
+                                  <img
+                                    src={cand.poster_url || "https://via.placeholder.com/42x63?text=No+Poster"}
+                                    alt={cand.title || String(cand.tmdb_id)}
+                                    style={{ width: 28, height: 42, objectFit: "cover", borderRadius: 4, flexShrink: 0 }}
+                                    onMouseEnter={(e) => openImportPosterPreview(String(cand.poster_url || ""), String(cand.title || ""), e.clientX, e.clientY)}
+                                    onMouseMove={(e) => updateImportPosterPreviewPosition(e.clientX, e.clientY)}
+                                    onMouseLeave={closeImportPosterPreview}
+                                  />
+                                  <span style={{ textAlign: "left" }}>{importCandidateLabel(cand)}</span>
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                          {!importManualSearchByRow[row.id]?.busy &&
+                          (importManualSearchByRow[row.id]?.query || "").trim().length >= 2 &&
+                          (importManualSearchByRow[row.id]?.items || []).length <= 0 ? (
+                            <small className="muted-row">No TMDB results for this query.</small>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </td>
                   </tr>
                 ))
@@ -1902,6 +2182,43 @@ export default function SeriesPage() {
               </button>
             </div>
           </section>
+        </div>
+      ) : null}
+
+      {importPosterPreview ? (
+        <div
+          style={{
+            position: "fixed",
+            left:
+              typeof window !== "undefined"
+                ? Math.min(Math.max(10, importPosterPreview.x), Math.max(10, window.innerWidth - 230))
+                : importPosterPreview.x,
+            top:
+              typeof window !== "undefined"
+                ? Math.min(Math.max(10, importPosterPreview.y), Math.max(10, window.innerHeight - 340))
+                : importPosterPreview.y,
+            zIndex: 2000,
+            pointerEvents: "none"
+          }}
+        >
+          <div
+            style={{
+              background: "rgba(8, 14, 24, 0.98)",
+              border: "1px solid rgba(255,255,255,0.15)",
+              borderRadius: 8,
+              padding: 8,
+              boxShadow: "0 8px 24px rgba(0,0,0,0.45)"
+            }}
+          >
+            <img
+              src={importPosterPreview.posterURL}
+              alt={importPosterPreview.title || "TMDB poster"}
+              style={{ width: 210, height: 315, objectFit: "cover", borderRadius: 6, display: "block" }}
+            />
+            <small className="page-note" style={{ display: "block", marginTop: 6, maxWidth: 210, whiteSpace: "normal" }}>
+              {importPosterPreview.title || "TMDB"}
+            </small>
+          </div>
         </div>
       ) : null}
 
