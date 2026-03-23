@@ -9632,13 +9632,30 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 			name, ok := streamNameCache[streamID]
 			if !ok {
-				stream, streamErr := s.repo.GetStreamByID(r.Context(), streamID)
-				if streamErr != nil {
-					streamNameCache[streamID] = ""
-					continue
+				if baseSeriesID, seasonNo, episodeNo, isVirtualEpisode := parseSeriesEpisodeVirtualID(streamID); isVirtualEpisode {
+					baseName, hasBaseName := streamNameCache[baseSeriesID]
+					if !hasBaseName {
+						stream, streamErr := s.repo.GetStreamByID(r.Context(), baseSeriesID)
+						if streamErr == nil {
+							baseName = strings.TrimSpace(stream.Name)
+						}
+						streamNameCache[baseSeriesID] = baseName
+					}
+					if baseName != "" {
+						name = fmt.Sprintf("%s S%02dE%02d", baseName, seasonNo, episodeNo)
+					} else {
+						name = fmt.Sprintf("Series S%02dE%02d", seasonNo, episodeNo)
+					}
+					streamNameCache[streamID] = name
+				} else {
+					stream, streamErr := s.repo.GetStreamByID(r.Context(), streamID)
+					if streamErr != nil {
+						streamNameCache[streamID] = ""
+						continue
+					}
+					name = strings.TrimSpace(stream.Name)
+					streamNameCache[streamID] = name
 				}
-				name = strings.TrimSpace(stream.Name)
-				streamNameCache[streamID] = name
 			}
 			if name != "" {
 				lines[i].LastChannel = name
@@ -12610,6 +12627,12 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+const (
+	seriesEpisodeVirtualBase     int64 = 9000000000000
+	seriesEpisodeVirtualSeriesW        = int64(100000)
+	seriesEpisodeVirtualSeasonW        = int64(1000)
+)
+
 func buildSeriesEpisodeVirtualID(seriesID int64, seasonNo int, episodeNo int) int64 {
 	if seriesID <= 0 || seasonNo <= 0 || episodeNo <= 0 {
 		return 0
@@ -12617,8 +12640,28 @@ func buildSeriesEpisodeVirtualID(seriesID int64, seasonNo int, episodeNo int) in
 	if seasonNo > 99 || episodeNo > 999 {
 		return 0
 	}
-	const base int64 = 9000000000000
-	return base + (seriesID * 100000) + int64(seasonNo*1000) + int64(episodeNo)
+	return seriesEpisodeVirtualBase + (seriesID * seriesEpisodeVirtualSeriesW) + int64(seasonNo)*seriesEpisodeVirtualSeasonW + int64(episodeNo)
+}
+
+func parseSeriesEpisodeVirtualID(virtualID int64) (seriesID int64, seasonNo int, episodeNo int, ok bool) {
+	if virtualID <= seriesEpisodeVirtualBase {
+		return 0, 0, 0, false
+	}
+	rest := virtualID - seriesEpisodeVirtualBase
+	if rest <= 0 {
+		return 0, 0, 0, false
+	}
+	seriesID = rest / seriesEpisodeVirtualSeriesW
+	rem := rest % seriesEpisodeVirtualSeriesW
+	if seriesID <= 0 {
+		return 0, 0, 0, false
+	}
+	seasonNo = int(rem / seriesEpisodeVirtualSeasonW)
+	episodeNo = int(rem % seriesEpisodeVirtualSeasonW)
+	if seasonNo <= 0 || seasonNo > 99 || episodeNo <= 0 || episodeNo > 999 {
+		return 0, 0, 0, false
+	}
+	return seriesID, seasonNo, episodeNo, true
 }
 
 func boolPtr(v bool) *bool {
