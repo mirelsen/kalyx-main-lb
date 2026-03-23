@@ -1338,7 +1338,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		playURL, err := s.buildXtreamFastPlaybackURL(r.Context(), line, xtreamStreamID, targets)
+		playURL, err := s.buildPlaybackURL(r.Context(), line, xtreamStreamID, targets)
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
