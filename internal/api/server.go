@@ -1821,7 +1821,7 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if prefix == "/movie/" || prefix == "/series/" {
+	if prefix == "movie" || prefix == "series" {
 		useDirectAsset := true
 		if sid, convErr := strconv.ParseInt(strings.TrimSpace(streamID), 10, 64); convErr == nil && sid > 0 {
 			if full, streamErr := s.repo.GetStreamByID(r.Context(), sid); streamErr == nil {
@@ -1927,11 +1927,25 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 	} else {
 		builder.WriteString("#EXTM3U\n")
 	}
-	for _, stream := range streams {
-		url, err := s.buildPlaylistPlaybackURL(ctx, line, stream, targets, opts)
-		if err != nil {
-			continue
+	buildURLByType := func(streamType string, streamID int64) (string, error) {
+		idStr := strconv.FormatInt(streamID, 10)
+		if opts.URLMode == playlistURLModeXtreamTS &&
+			strings.TrimSpace(opts.PublicBaseURL) != "" &&
+			strings.TrimSpace(opts.XtreamUsername) != "" &&
+			strings.TrimSpace(opts.XtreamPassword) != "" {
+			base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
+			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
+			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
+			switch normalizeContentType(streamType) {
+			case "vod", "movie":
+				return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, idStr), nil
+			case "series":
+				return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, idStr), nil
+			}
 		}
+		return s.buildPlaybackURL(ctx, line, idStr, targets)
+	}
+	for _, stream := range streams {
 		streamID := strconv.FormatInt(stream.ID, 10)
 		epgID := strings.TrimSpace(stream.EPGID)
 		logo := strings.TrimSpace(stream.LogoURL)
@@ -1952,6 +1966,91 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 		}
 		if groupTitle == "" {
 			groupTitle = "Ungrouped"
+		}
+		isSeries := bouquetType == "series" || streamType == "series"
+		if isSeries {
+			if full, fullErr := s.repo.GetStreamByID(ctx, stream.ID); fullErr == nil {
+				var meta map[string]any
+				if strings.TrimSpace(full.Notes) != "" && json.Unmarshal([]byte(full.Notes), &meta) == nil {
+					rawSeasons, _ := meta["seasons"].([]any)
+					addedEpisodes := 0
+					seenEpisodeIDs := map[int64]bool{}
+					toInt := func(v any) int {
+						switch t := v.(type) {
+						case float64:
+							return int(t)
+						case int:
+							return t
+						case int64:
+							return int(t)
+						case json.Number:
+							n, _ := t.Int64()
+							return int(n)
+						case string:
+							n, _ := strconv.Atoi(strings.TrimSpace(t))
+							return n
+						default:
+							return 0
+						}
+					}
+					toStr := func(v any) string {
+						return strings.TrimSpace(fmt.Sprintf("%v", v))
+					}
+					for seasonIdx, seasonAny := range rawSeasons {
+						seasonMap, ok := seasonAny.(map[string]any)
+						if !ok {
+							continue
+						}
+						seasonNo := toInt(seasonMap["season_number"])
+						if seasonNo <= 0 {
+							seasonNo = seasonIdx + 1
+						}
+						epsRaw, _ := seasonMap["episodes"].([]any)
+						for epIdx, epAny := range epsRaw {
+							epMap, ok := epAny.(map[string]any)
+							if !ok {
+								continue
+							}
+							episodeNo := toInt(epMap["episode_number"])
+							if episodeNo <= 0 {
+								episodeNo = epIdx + 1
+							}
+							episodeID := buildSeriesEpisodeVirtualID(stream.ID, seasonNo, episodeNo)
+							if episodeID <= 0 || seenEpisodeIDs[episodeID] {
+								continue
+							}
+							seenEpisodeIDs[episodeID] = true
+							episodeName := fmt.Sprintf("%s S%02dE%02d", name, seasonNo, episodeNo)
+							if title := toStr(epMap["title"]); title != "" {
+								compact := strings.TrimSpace(fmt.Sprintf("S%02dE%02d", seasonNo, episodeNo))
+								if !strings.Contains(strings.ToUpper(title), strings.ToUpper(compact)) {
+									episodeName = episodeName + " - " + title
+								}
+							}
+							url, urlErr := buildURLByType("series", episodeID)
+							if urlErr != nil {
+								continue
+							}
+							attrs := []string{
+								fmt.Sprintf(`tvg-id="%s"`, sanitizeM3UAttr(epgID)),
+								fmt.Sprintf(`tvg-name="%s"`, sanitizeM3UAttr(episodeName)),
+								fmt.Sprintf(`tvg-logo="%s"`, sanitizeM3UAttr(logo)),
+								fmt.Sprintf(`group-title="%s"`, sanitizeM3UAttr(groupTitle)),
+							}
+							builder.WriteString("#EXTINF:-1 " + strings.Join(attrs, " ") + "," + sanitizeM3UTitle(episodeName) + "\n")
+							builder.WriteString(url + "\n")
+							addedEpisodes++
+						}
+					}
+					if addedEpisodes > 0 {
+						continue
+					}
+				}
+			}
+		}
+		url, err := s.buildPlaylistPlaybackURL(ctx, line, stream, targets, opts)
+		if err != nil {
+			continue
 		}
 		attrs := []string{
 			fmt.Sprintf(`tvg-id="%s"`, sanitizeM3UAttr(epgID)),
@@ -12628,9 +12727,9 @@ func firstNonEmpty(values ...string) string {
 }
 
 const (
-	seriesEpisodeVirtualBase     int64 = 9000000000000
-	seriesEpisodeVirtualSeriesW        = int64(100000)
-	seriesEpisodeVirtualSeasonW        = int64(1000)
+	seriesEpisodeVirtualSeriesW   = int64(100000)
+	seriesEpisodeVirtualSeasonW   = int64(1000)
+	seriesEpisodeLegacyVirtualBase int64 = 9000000000000
 )
 
 func buildSeriesEpisodeVirtualID(seriesID int64, seasonNo int, episodeNo int) int64 {
@@ -12640,28 +12739,33 @@ func buildSeriesEpisodeVirtualID(seriesID int64, seasonNo int, episodeNo int) in
 	if seasonNo > 99 || episodeNo > 999 {
 		return 0
 	}
-	return seriesEpisodeVirtualBase + (seriesID * seriesEpisodeVirtualSeriesW) + int64(seasonNo)*seriesEpisodeVirtualSeasonW + int64(episodeNo)
+	return (seriesID * seriesEpisodeVirtualSeriesW) + int64(seasonNo)*seriesEpisodeVirtualSeasonW + int64(episodeNo)
 }
 
 func parseSeriesEpisodeVirtualID(virtualID int64) (seriesID int64, seasonNo int, episodeNo int, ok bool) {
-	if virtualID <= seriesEpisodeVirtualBase {
-		return 0, 0, 0, false
+	decode := func(rest int64) (int64, int, int, bool) {
+		if rest <= 0 {
+			return 0, 0, 0, false
+		}
+		sid := rest / seriesEpisodeVirtualSeriesW
+		rem := rest % seriesEpisodeVirtualSeriesW
+		if sid <= 0 {
+			return 0, 0, 0, false
+		}
+		sn := int(rem / seriesEpisodeVirtualSeasonW)
+		en := int(rem % seriesEpisodeVirtualSeasonW)
+		if sn <= 0 || sn > 99 || en <= 0 || en > 999 {
+			return 0, 0, 0, false
+		}
+		return sid, sn, en, true
 	}
-	rest := virtualID - seriesEpisodeVirtualBase
-	if rest <= 0 {
-		return 0, 0, 0, false
+	if sid, sn, en, ok := decode(virtualID); ok {
+		return sid, sn, en, true
 	}
-	seriesID = rest / seriesEpisodeVirtualSeriesW
-	rem := rest % seriesEpisodeVirtualSeriesW
-	if seriesID <= 0 {
-		return 0, 0, 0, false
+	if virtualID > seriesEpisodeLegacyVirtualBase {
+		return decode(virtualID - seriesEpisodeLegacyVirtualBase)
 	}
-	seasonNo = int(rem / seriesEpisodeVirtualSeasonW)
-	episodeNo = int(rem % seriesEpisodeVirtualSeasonW)
-	if seasonNo <= 0 || seasonNo > 99 || episodeNo <= 0 || episodeNo > 999 {
-		return 0, 0, 0, false
-	}
-	return seriesID, seasonNo, episodeNo, true
+	return 0, 0, 0, false
 }
 
 func boolPtr(v bool) *bool {
