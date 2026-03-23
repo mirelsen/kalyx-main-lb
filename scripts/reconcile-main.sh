@@ -9,6 +9,7 @@ ACME_DIR="${ROOT_DIR}/deploy/acme"
 ENABLE_SSL=""
 PUBLIC_DOMAIN=""
 MAIN_UI_DNS=""
+LB_DNS_ALIASES=""
 UI_WHITELIST=""
 DB_PASSWORD=""
 DEPLOY_MODE=""
@@ -52,6 +53,7 @@ load_env_values() {
   DEPLOY_MODE="$(to_lower "$(read_env_value "DEPLOY_MODE")")"
   PUBLIC_DOMAIN="$(read_env_value "PUBLIC_DOMAIN")"
   MAIN_UI_DNS="$(read_env_value "MAIN_UI_DNS")"
+  LB_DNS_ALIASES="$(read_env_value "LB_DNS_ALIASES")"
   ENABLE_SSL="$(read_env_value "ENABLE_SSL")"
   UI_WHITELIST="$(read_env_value "UI_WHITELIST")"
   DB_PASSWORD="$(read_env_value "DB_PASSWORD")"
@@ -238,12 +240,20 @@ ssl_cert_available() {
 render_lb_conf_ssl() {
   local domain="$1"
   local lb_conf_file="${ROOT_DIR}/deploy/nginx/lb.conf"
-  cat > "${lb_conf_file}" <<EOF
+  local cert_available="$2"
+  local include_acme="$3"
+  cat >> "${lb_conf_file}" <<EOF
 server {
     listen 80;
     server_name ${domain};
 
+EOF
+  if [[ "${include_acme}" == "1" ]]; then
+    cat >> "${lb_conf_file}" <<EOF
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
+EOF
+  fi
+  cat >> "${lb_conf_file}" <<EOF
 
     client_max_body_size 10m;
 
@@ -281,6 +291,11 @@ server {
         proxy_pass http://kalyx-lb-agent:8080/metrics;
     }
 }
+EOF
+  if [[ "${cert_available}" != "1" ]]; then
+    return 0
+  fi
+  cat >> "${lb_conf_file}" <<EOF
 
 server {
     listen 443 ssl;
@@ -330,10 +345,19 @@ EOF
 render_lb_conf_http() {
   local domain="$1"
   local lb_conf_file="${ROOT_DIR}/deploy/nginx/lb.conf"
-  cat > "${lb_conf_file}" <<EOF
+  local include_acme="$2"
+  cat >> "${lb_conf_file}" <<EOF
 server {
     listen 80;
     server_name ${domain};
+
+EOF
+  if [[ "${include_acme}" == "1" ]]; then
+    cat >> "${lb_conf_file}" <<EOF
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }
+EOF
+  fi
+  cat >> "${lb_conf_file}" <<EOF
 
     client_max_body_size 10m;
 
@@ -370,6 +394,34 @@ server {
     }
 }
 EOF
+}
+
+build_lb_domain_list() {
+  local primary="$1"
+  local aliases_raw="$2"
+  local seen="|"
+  local out=()
+  add_domain_item() {
+    local d
+    d="$(to_lower "$(trim "$1")")"
+    if [[ -z "${d}" || "${d}" == "_" ]]; then
+      return
+    fi
+    if [[ "${seen}" == *"|${d}|"* ]]; then
+      return
+    fi
+    seen="${seen}${d}|"
+    out+=("${d}")
+  }
+  add_domain_item "${primary}"
+  local normalized="${aliases_raw//,/ }"
+  for item in ${normalized}; do
+    add_domain_item "${item}"
+  done
+  if [[ ${#out[@]} -eq 0 ]]; then
+    out=("_")
+  fi
+  printf '%s\n' "${out[@]}"
 }
 
 render_main_conf_ssl() {
@@ -946,16 +998,31 @@ main() {
     if [[ -z "${lb_domain}" ]]; then
       lb_domain="_"
     fi
+    mapfile -t lb_domains < <(build_lb_domain_list "${lb_domain}" "${LB_DNS_ALIASES}")
+    : > "${ROOT_DIR}/deploy/nginx/lb.conf"
     if is_ssl_enabled; then
-      restore_certs_if_missing "${lb_domain}"
-      if ssl_cert_available "${lb_domain}"; then
-        render_lb_conf_ssl "${lb_domain}"
-      else
-        echo "LB SSL enabled but certificate missing for ${lb_domain}; falling back to HTTP nginx config." >&2
-        render_lb_conf_http "${lb_domain}"
+      local has_ssl_domain=0
+      local d
+      for d in "${lb_domains[@]}"; do
+        restore_certs_if_missing "${d}"
+      done
+      for d in "${lb_domains[@]}"; do
+        if ssl_cert_available "${d}"; then
+          has_ssl_domain=1
+          render_lb_conf_ssl "${d}" "1" "1"
+        else
+          echo "LB SSL enabled but certificate missing for ${d}; serving HTTP-only for this host." >&2
+          render_lb_conf_http "${d}" "1"
+        fi
+      done
+      if [[ "${has_ssl_domain}" != "1" ]]; then
+        echo "LB SSL enabled but no certificate available for configured domains; serving HTTP-only." >&2
       fi
     else
-      render_lb_conf_http "${lb_domain}"
+      local d
+      for d in "${lb_domains[@]}"; do
+        render_lb_conf_http "${d}" "0"
+      done
     fi
     if is_quick_reconcile; then
       compose_run -f docker-compose.lb.yml up -d --no-deps --force-recreate nginx

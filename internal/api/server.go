@@ -3325,6 +3325,34 @@ func (s *Server) rotateNextDNSEntryForScope(ctx context.Context, lbNodeID *int64
 	return next, current, nil
 }
 
+func (s *Server) buildLBDNSAliasesCSV(ctx context.Context, lbID int64, preferredHost string) string {
+	if lbID <= 0 {
+		return strings.TrimSpace(strings.ToLower(preferredHost))
+	}
+	items, err := s.repo.ListDNSEntries(ctx)
+	if err != nil {
+		return strings.TrimSpace(strings.ToLower(preferredHost))
+	}
+	out := make([]string, 0, len(items))
+	seen := map[string]bool{}
+	add := func(raw string) {
+		host := strings.TrimSpace(strings.ToLower(raw))
+		if host == "" || seen[host] {
+			return
+		}
+		seen[host] = true
+		out = append(out, host)
+	}
+	add(preferredHost)
+	for _, item := range items {
+		if item.LBNodeID == nil || *item.LBNodeID != lbID {
+			continue
+		}
+		add(item.Hostname)
+	}
+	return strings.Join(out, ",")
+}
+
 func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -10790,10 +10818,12 @@ func (s *Server) syncPublicDomainToDNSEntry(ctx context.Context, entry storage.D
 	quotedHost := shellSingleQuote(hostname)
 	if entry.LBNodeID != nil && *entry.LBNodeID > 0 {
 		lbID := *entry.LBNodeID
+		aliasesCSV := s.buildLBDNSAliasesCSV(ctx, lbID, hostname)
+		quotedAliases := shellSingleQuote(aliasesCSV)
 		remoteBody := "set -e; cd /root/kalyx; f=.env; " +
 			"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-			"upsert PUBLIC_DOMAIN ${DNS_HOST}; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
-		remoteCmd := "bash -lc " + shellSingleQuote("DNS_HOST="+quotedHost+"; "+remoteBody)
+			"upsert PUBLIC_DOMAIN ${DNS_HOST}; upsert LB_DNS_ALIASES \"${DNS_ALIASES}\"; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
+		remoteCmd := "bash -lc " + shellSingleQuote("DNS_HOST="+quotedHost+"; DNS_ALIASES="+quotedAliases+"; "+remoteBody)
 		_, err := s.runLBSSH(ctx, lbID, remoteCmd, 6*time.Minute)
 		return err
 	}
@@ -12844,6 +12874,7 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("failed to resolve lb tls domain: %w", err))
 		return
 	}
+	lbDNSAliases := strings.ReplaceAll(strings.TrimSpace(s.buildLBDNSAliasesCSV(context.Background(), lbID, tlsDomain)), "'", "")
 	tlsMode := "selfsigned"
 	if useLetsEncrypt {
 		tlsMode = "letsencrypt"
@@ -12883,6 +12914,7 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		"upsert LB_ID \"" + lbIDValue + "\"; " +
 		"upsert LB_NODE_NAME \"" + lbNodeName + "\"; " +
 		"upsert LB_PUBLIC_IP \"" + lbPublicIP + "\"; " +
+		"upsert LB_DNS_ALIASES \"" + lbDNSAliases + "\"; " +
 		"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN \"$tls_domain\"; " +
 		"mkdir -p deploy/letsencrypt deploy/acme; cert_dir=\"deploy/letsencrypt/live/${tls_domain}\"; cert_file=\"${cert_dir}/fullchain.pem\"; key_file=\"${cert_dir}/privkey.pem\"; " +
 		"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
