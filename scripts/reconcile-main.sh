@@ -403,7 +403,7 @@ build_lb_domain_list() {
   local out=()
   add_domain_item() {
     local d
-    d="$(to_lower "$(trim "$1")")"
+    d="$(to_lower "$(echo "${1:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')")"
     if [[ -z "${d}" || "${d}" == "_" ]]; then
       return
     fi
@@ -1025,7 +1025,15 @@ main() {
       done
     fi
     if is_quick_reconcile; then
-      compose_run -f docker-compose.lb.yml up -d --no-deps --force-recreate nginx
+      if docker ps -a --format '{{.Names}}' | grep -qx 'kalyx-lb-nginx'; then
+        if [[ "$(docker inspect -f '{{.State.Running}}' kalyx-lb-nginx 2>/dev/null || echo false)" == "true" ]]; then
+          docker exec kalyx-lb-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || compose_run -f docker-compose.lb.yml up -d nginx
+        else
+          compose_run -f docker-compose.lb.yml up -d nginx
+        fi
+      else
+        compose_run -f docker-compose.lb.yml up -d nginx
+      fi
     else
       compose_run -f docker-compose.lb.yml up -d --build redis kalyx-lb-agent ffmpeg-placeholder
       compose_run -f docker-compose.lb.yml up -d --build --force-recreate nginx
