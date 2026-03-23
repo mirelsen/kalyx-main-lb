@@ -2373,7 +2373,7 @@ func (s *Server) handleInternalDNSPoolRotate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	next, previous, rotateErr := s.repo.RotateNextDNSEntry(r.Context(), lbNodeID)
+	next, previous, rotateErr := s.rotateNextDNSEntryForScope(r.Context(), lbNodeID)
 	if rotateErr != nil {
 		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
 		return
