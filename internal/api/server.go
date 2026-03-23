@@ -10792,7 +10792,7 @@ func (s *Server) syncPublicDomainToDNSEntry(ctx context.Context, entry storage.D
 		lbID := *entry.LBNodeID
 		remoteBody := "set -e; cd /root/kalyx; f=.env; " +
 			"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-			"upsert PUBLIC_DOMAIN ${DNS_HOST}; chmod +x scripts/*.sh; bash scripts/reconcile.sh"
+			"upsert PUBLIC_DOMAIN ${DNS_HOST}; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
 		remoteCmd := "bash -lc " + shellSingleQuote("DNS_HOST="+quotedHost+"; "+remoteBody)
 		_, err := s.runLBSSH(ctx, lbID, remoteCmd, 6*time.Minute)
 		return err
@@ -10800,10 +10800,14 @@ func (s *Server) syncPublicDomainToDNSEntry(ctx context.Context, entry storage.D
 
 	mainBody := "set -e; cd /app; f=.env; " +
 		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-		"upsert PUBLIC_DOMAIN ${DNS_HOST}; chmod +x scripts/*.sh; bash scripts/reconcile.sh"
+		"upsert PUBLIC_DOMAIN ${DNS_HOST}; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
 	mainCmd := "bash -lc " + shellSingleQuote("DNS_HOST="+quotedHost+"; "+mainBody)
-	_, err := s.runMainLocalApply(ctx, mainCmd, 6*time.Minute)
-	return err
+	go func(selectedHost, cmd string) {
+		if _, err := s.runMainLocalApply(context.Background(), cmd, 6*time.Minute); err != nil {
+			log.Printf("warning: failed to apply rotated public domain=%q: %v", selectedHost, err)
+		}
+	}(hostname, mainCmd)
+	return nil
 }
 
 func (s *Server) resolveDNSNodeScope(ctx context.Context, nodeScope string) (string, *int64, error) {
