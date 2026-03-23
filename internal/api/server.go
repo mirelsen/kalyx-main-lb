@@ -1054,7 +1054,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 										"episode_num":         epNo,
 										"title":               xtreamDisplayText(epTitle),
 										"container_extension": containerExt,
-										"direct_source":       epSource,
+										"direct_source":       "",
 										"season":              seasonNo,
 										"added":               strconv.FormatInt(time.Now().Unix(), 10),
 										"custom_sid":          "",
@@ -1821,7 +1821,7 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if prefix == "movie" || prefix == "series" {
+	if prefix == "movie" {
 		useDirectAsset := true
 		if sid, convErr := strconv.ParseInt(strings.TrimSpace(streamID), 10, 64); convErr == nil && sid > 0 {
 			if full, streamErr := s.repo.GetStreamByID(r.Context(), sid); streamErr == nil {

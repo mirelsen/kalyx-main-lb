@@ -760,7 +760,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 										"episode_num":         epNo,
 										"title":               xtreamDisplayText(epTitle),
 										"container_extension": containerExt,
-										"direct_source":       epSource,
+										"direct_source":       "",
 										"season":              seasonNo,
 										"added":               strconv.FormatInt(time.Now().Unix(), 10),
 										"custom_sid":          "",
