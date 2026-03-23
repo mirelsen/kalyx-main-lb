@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	neturl "net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -452,6 +453,12 @@ func normalizeMatchName(raw string) string {
 		"ú", "u", "ù", "u", "ü", "u",
 	)
 	lower = replacer.Replace(lower)
+	// Canonicalize common broadcaster aliases before token scoring.
+	lower = regexp.MustCompile(`(?i)\bpro\s*7\b`).ReplaceAllString(lower, " prosieben ")
+	lower = regexp.MustCompile(`(?i)\bpro\s*sieben\b`).ReplaceAllString(lower, " prosieben ")
+	lower = regexp.MustCompile(`(?i)\bsat\s*1\b`).ReplaceAllString(lower, " sat1 ")
+	lower = regexp.MustCompile(`(?i)\bkabel\s*1\b`).ReplaceAllString(lower, " kabel1 ")
+	lower = regexp.MustCompile(`(?i)\brtl\s*2\b`).ReplaceAllString(lower, " rtl2 ")
 	var b strings.Builder
 	space := false
 	for _, r := range lower {
@@ -468,6 +475,113 @@ func normalizeMatchName(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
+func tokenWeight(token string) float64 {
+	t := strings.TrimSpace(strings.ToLower(token))
+	if t == "" {
+		return 0
+	}
+	noise := map[string]bool{
+		"de": true, "en": true, "ro": true, "us": true, "uk": true, "it": true,
+		"sd": true, "hd": true, "fhd": true, "uhd": true, "4k": true,
+		"tv": true, "vip": true, "int": true, "international": true,
+		"maxx": true, "max": true, "plus": true,
+	}
+	if noise[t] {
+		return 0
+	}
+	allDigits := true
+	for _, r := range t {
+		if !unicode.IsDigit(r) {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		if len(t) <= 1 {
+			return 0.1
+		}
+		return 0.25
+	}
+	return 1
+}
+
+func weightedTokenJaccard(leftTokens []string, rightTokens []string) float64 {
+	left := map[string]float64{}
+	right := map[string]float64{}
+	for _, token := range leftTokens {
+		w := tokenWeight(token)
+		if w <= 0 {
+			continue
+		}
+		if w > left[token] {
+			left[token] = w
+		}
+	}
+	for _, token := range rightTokens {
+		w := tokenWeight(token)
+		if w <= 0 {
+			continue
+		}
+		if w > right[token] {
+			right[token] = w
+		}
+	}
+	if len(left) == 0 || len(right) == 0 {
+		return 0
+	}
+	union := map[string]bool{}
+	for t := range left {
+		union[t] = true
+	}
+	for t := range right {
+		union[t] = true
+	}
+	interWeight := 0.0
+	unionWeight := 0.0
+	for t := range union {
+		lw := left[t]
+		rw := right[t]
+		if lw > 0 && rw > 0 {
+			if lw < rw {
+				interWeight += lw
+			} else {
+				interWeight += rw
+			}
+		}
+		if lw > rw {
+			unionWeight += lw
+		} else {
+			unionWeight += rw
+		}
+	}
+	if unionWeight <= 0 {
+		return 0
+	}
+	return interWeight / unionWeight
+}
+
+func hasCoreTokenOverlap(leftTokens []string, rightTokens []string) bool {
+	leftSet := map[string]bool{}
+	for _, t := range leftTokens {
+		if tokenWeight(t) < 1 || len(t) < 4 {
+			continue
+		}
+		leftSet[t] = true
+	}
+	if len(leftSet) == 0 {
+		return false
+	}
+	for _, t := range rightTokens {
+		if tokenWeight(t) < 1 || len(t) < 4 {
+			continue
+		}
+		if leftSet[t] {
+			return true
+		}
+	}
+	return false
+}
+
 func scoreMatch(left string, right string) int {
 	if left == "" || right == "" {
 		return 0
@@ -475,30 +589,9 @@ func scoreMatch(left string, right string) int {
 	if left == right {
 		return 100
 	}
-	if strings.Contains(left, right) || strings.Contains(right, left) {
-		return 90
-	}
 	leftTokens := strings.Fields(left)
 	rightTokens := strings.Fields(right)
-	leftSet := map[string]bool{}
-	rightSet := map[string]bool{}
-	for _, t := range leftTokens {
-		leftSet[t] = true
-	}
-	for _, t := range rightTokens {
-		rightSet[t] = true
-	}
-	intersect := 0
-	for t := range leftSet {
-		if rightSet[t] {
-			intersect++
-		}
-	}
-	union := len(leftSet) + len(rightSet) - intersect
-	tokenScore := 0
-	if union > 0 {
-		tokenScore = int(float64(intersect) / float64(union) * 100.0)
-	}
+	tokenScore := int(weightedTokenJaccard(leftTokens, rightTokens) * 100.0)
 	dist := levenshteinDistance(left, right)
 	maxLen := len([]rune(left))
 	if r := len([]rune(right)); r > maxLen {
@@ -508,7 +601,17 @@ func scoreMatch(left string, right string) int {
 	if maxLen > 0 {
 		levScore = int((1.0 - float64(dist)/float64(maxLen)) * 100.0)
 	}
-	score := int(float64(tokenScore)*0.65 + float64(levScore)*0.35)
+	score := int(float64(tokenScore)*0.72 + float64(levScore)*0.28)
+	if strings.Contains(left, right) || strings.Contains(right, left) {
+		if score < 82 {
+			score = 82
+		}
+	}
+	if hasCoreTokenOverlap(leftTokens, rightTokens) {
+		score += 12
+	} else {
+		score -= 12
+	}
 	if score < 0 {
 		score = 0
 	}
