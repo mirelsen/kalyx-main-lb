@@ -668,19 +668,17 @@ export default function LinesPage() {
     if (!password) throw new Error("Line password is missing");
     return { username: line.username.trim(), password };
   };
-  const getPublicBaseURL = () => {
-    const current = new URL(window.location.origin);
-    const protocol = current.protocol === "http:" ? "http:" : "https:";
-    // UI often runs on :8443, but end-user endpoints are exposed on default public port.
-    if (!current.port || current.port === "443" || current.port === "80" || current.port === "8443" || current.port === "8080") {
-      return `${protocol}//${current.hostname}`;
-    }
-    return `${protocol}//${current.hostname}:${current.port}`;
+  const getStreamBaseURLFromPlaylistKey = async (lineId: number) => {
+    const resp = await apiGet<{ playlist_url: string }>(`/api/lines/${lineId}/playlist-key`);
+    const playlistURL = String(resp.playlist_url ?? "").trim();
+    if (!playlistURL) throw new Error("Playlist URL is missing");
+    const parsed = new URL(playlistURL);
+    return `${parsed.protocol}//${parsed.host}`;
   };
   const onCopyXtreamLikeURL = async (lineId: number) => {
     try {
       const { username, password } = await getLineXtreamCredentials(lineId);
-      const base = getPublicBaseURL();
+      const base = await getStreamBaseURLFromPlaylistKey(lineId);
       const url = `${base}/get_xtream.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts`;
       await navigator.clipboard.writeText(url);
       await showInfoDialog("Xtream-like URL copied.");
@@ -691,7 +689,7 @@ export default function LinesPage() {
   const onCopyEPGURL = async (lineId: number) => {
     try {
       const { username, password } = await getLineXtreamCredentials(lineId);
-      const base = getPublicBaseURL();
+      const base = await getStreamBaseURLFromPlaylistKey(lineId);
       const url = `${base}/xmltv.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
       await navigator.clipboard.writeText(url);
       await showInfoDialog("EPG URL copied.");
