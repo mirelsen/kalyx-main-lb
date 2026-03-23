@@ -317,15 +317,16 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 			path   string
 		}
 		seasonsEpisodes := map[int][]epPayload{}
-		firstPath := ""
+		primarySourcePath := normalizeAnyAbsolutePath(g.SeriesPath)
+		firstEpisodePath := ""
 		autoCounterBySeason := map[int]int{}
 		for _, row := range g.Rows {
 			filePath := normalizeAnyAbsolutePath(row.FilePath)
 			if filePath == "" {
 				continue
 			}
-			if firstPath == "" {
-				firstPath = filePath
+			if firstEpisodePath == "" {
+				firstEpisodePath = filePath
 			}
 			seasonNo := row.SeasonNumber
 			if seasonNo <= 0 {
@@ -347,7 +348,10 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 				path:   filePath,
 			})
 		}
-		if firstPath == "" {
+		if primarySourcePath == "" {
+			primarySourcePath = firstEpisodePath
+		}
+		if primarySourcePath == "" {
 			skippedCount++
 			continue
 		}
@@ -412,10 +416,10 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 			}
 			if srcErr := s.repo.ReplaceStreamSources(r.Context(), existing.ID, []storage.StreamSource{
 				{
-					SourceURL:  firstPath,
+					SourceURL:  primarySourcePath,
 					Priority:   1,
 					IsActive:   true,
-					SourceType: inferSourceType(firstPath),
+					SourceType: inferSourceType(primarySourcePath),
 				},
 			}); srcErr != nil {
 				errorRows = append(errorRows, map[string]any{
@@ -465,10 +469,10 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 		}
 		if srcErr := s.repo.ReplaceStreamSources(r.Context(), created.ID, []storage.StreamSource{
 			{
-				SourceURL:  firstPath,
+				SourceURL:  primarySourcePath,
 				Priority:   1,
 				IsActive:   true,
-				SourceType: inferSourceType(firstPath),
+				SourceType: inferSourceType(primarySourcePath),
 			},
 		}); srcErr != nil {
 			errorRows = append(errorRows, map[string]any{
