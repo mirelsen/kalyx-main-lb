@@ -1045,8 +1045,12 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 									if ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(epSource)), "."); ext != "" && len(ext) <= 5 {
 										containerExt = ext
 									}
+									episodeVirtualID := buildSeriesEpisodeVirtualID(seriesID, seasonNo, epNo)
+									if episodeVirtualID <= 0 {
+										episodeVirtualID = seriesID
+									}
 									epItem := map[string]any{
-										"id":                  seriesID,
+										"id":                  episodeVirtualID,
 										"episode_num":         epNo,
 										"title":               xtreamDisplayText(epTitle),
 										"container_extension": containerExt,
@@ -2295,11 +2299,13 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			ffmpegProfileID := ""
 			streamType := ""
 			bouquetType := ""
+			streamNotes := ""
 
 			if stream, streamErr := s.repo.GetStreamByID(r.Context(), id); streamErr != nil {
 				log.Printf("warning: failed to read stream for stream_id=%d err=%v", id, streamErr)
 			} else {
 				streamType = normalizeContentType(stream.StreamType)
+				streamNotes = strings.TrimSpace(stream.Notes)
 				if stream.BouquetID > 0 {
 					if bq, bqErr := s.repo.GetBouquetByID(r.Context(), stream.BouquetID); bqErr == nil {
 						bouquetType = normalizeContentType(bq.ContentType)
@@ -2352,6 +2358,78 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 				"stream_type":         streamType,
 				"bouquet_type":        bouquetType,
 			})
+			if streamType == "series" || bouquetType == "series" {
+				var meta map[string]any
+				if streamNotes != "" && json.Unmarshal([]byte(streamNotes), &meta) == nil {
+					rawSeasons, _ := meta["seasons"].([]any)
+					seenEpisodeIDs := map[int64]bool{}
+					toInt := func(v any) int {
+						switch t := v.(type) {
+						case float64:
+							return int(t)
+						case int:
+							return t
+						case int64:
+							return int(t)
+						case json.Number:
+							n, _ := t.Int64()
+							return int(n)
+						case string:
+							n, _ := strconv.Atoi(strings.TrimSpace(t))
+							return n
+						default:
+							return 0
+						}
+					}
+					for seasonIdx, seasonAny := range rawSeasons {
+						seasonMap, ok := seasonAny.(map[string]any)
+						if !ok {
+							continue
+						}
+						seasonNo := toInt(seasonMap["season_number"])
+						if seasonNo <= 0 {
+							seasonNo = seasonIdx + 1
+						}
+						epsRaw, _ := seasonMap["episodes"].([]any)
+						for epIdx, epAny := range epsRaw {
+							epMap, ok := epAny.(map[string]any)
+							if !ok {
+								continue
+							}
+							episodeNo := toInt(epMap["episode_number"])
+							if episodeNo <= 0 {
+								episodeNo = epIdx + 1
+							}
+							source := strings.TrimSpace(fmt.Sprintf("%v", epMap["source_url"]))
+							if source == "" {
+								continue
+							}
+							episodeVirtualID := buildSeriesEpisodeVirtualID(id, seasonNo, episodeNo)
+							if episodeVirtualID <= 0 || seenEpisodeIDs[episodeVirtualID] {
+								continue
+							}
+							seenEpisodeIDs[episodeVirtualID] = true
+							out = append(out, map[string]any{
+								"id":         strconv.FormatInt(episodeVirtualID, 10),
+								"source_url": source,
+								"sources": []map[string]any{
+									{
+										"id":         0,
+										"source_url": source,
+										"priority":   1,
+									},
+								},
+								"user_agent":          userAgent,
+								"http_referrer":       httpReferrer,
+								"custom_headers_json": customHeaders,
+								"ffmpeg_profile_id":   ffmpegProfileID,
+								"stream_type":         "series",
+								"bouquet_type":        "series",
+							})
+						}
+					}
+				}
+			}
 		}
 		return out
 	}
@@ -12530,6 +12608,17 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func buildSeriesEpisodeVirtualID(seriesID int64, seasonNo int, episodeNo int) int64 {
+	if seriesID <= 0 || seasonNo <= 0 || episodeNo <= 0 {
+		return 0
+	}
+	if seasonNo > 99 || episodeNo > 999 {
+		return 0
+	}
+	const base int64 = 9000000000000
+	return base + (seriesID * 100000) + int64(seasonNo*1000) + int64(episodeNo)
 }
 
 func boolPtr(v bool) *bool {

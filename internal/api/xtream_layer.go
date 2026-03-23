@@ -751,8 +751,12 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 									if ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(epSource)), "."); ext != "" && len(ext) <= 5 {
 										containerExt = ext
 									}
+									episodeVirtualID := buildSeriesEpisodeVirtualID(seriesID, seasonNo, epNo)
+									if episodeVirtualID <= 0 {
+										episodeVirtualID = seriesID
+									}
 									epItem := map[string]any{
-										"id":                  seriesID,
+										"id":                  episodeVirtualID,
 										"episode_num":         epNo,
 										"title":               xtreamDisplayText(epTitle),
 										"container_extension": containerExt,
