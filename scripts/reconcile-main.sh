@@ -9,6 +9,7 @@ ACME_DIR="${ROOT_DIR}/deploy/acme"
 ENABLE_SSL=""
 PUBLIC_DOMAIN=""
 MAIN_UI_DNS=""
+MAIN_DNS_ALIASES=""
 LB_DNS_ALIASES=""
 UI_WHITELIST=""
 DB_PASSWORD=""
@@ -53,6 +54,7 @@ load_env_values() {
   DEPLOY_MODE="$(to_lower "$(read_env_value "DEPLOY_MODE")")"
   PUBLIC_DOMAIN="$(read_env_value "PUBLIC_DOMAIN")"
   MAIN_UI_DNS="$(read_env_value "MAIN_UI_DNS")"
+  MAIN_DNS_ALIASES="$(read_env_value "MAIN_DNS_ALIASES")"
   LB_DNS_ALIASES="$(read_env_value "LB_DNS_ALIASES")"
   ENABLE_SSL="$(read_env_value "ENABLE_SSL")"
   UI_WHITELIST="$(read_env_value "UI_WHITELIST")"
@@ -422,6 +424,122 @@ build_lb_domain_list() {
     out=("_")
   fi
   printf '%s\n' "${out[@]}"
+}
+
+build_main_domain_list() {
+  local primary="$1"
+  local aliases_raw="$2"
+  local ui_domain="$3"
+  local ui_norm
+  ui_norm="$(to_lower "$(echo "${ui_domain:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')")"
+  mapfile -t all_domains < <(build_lb_domain_list "${primary}" "${aliases_raw}")
+  local filtered=()
+  local d
+  local primary_norm
+  primary_norm="$(to_lower "$(echo "${primary:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')")"
+  for d in "${all_domains[@]}"; do
+    if [[ -n "${ui_norm}" && "${d}" == "${ui_norm}" ]]; then
+      continue
+    fi
+    filtered+=("${d}")
+  done
+  if [[ ${#filtered[@]} -eq 0 ]]; then
+    if [[ -n "${primary_norm}" && "${primary_norm}" != "_" ]]; then
+      filtered=("${primary_norm}")
+    else
+      filtered=("_")
+    fi
+  fi
+  printf '%s\n' "${filtered[@]}"
+}
+
+append_main_stream_http_server() {
+  local stream_domain="$1"
+  cat >> "${CONF_FILE}" <<EOF
+
+server {
+    listen 80;
+    server_name ${stream_domain};
+    resolver 127.0.0.11 ipv6=off valid=10s;
+    set \$api_upstream http://kalyx-api:8080;
+
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }
+    client_max_body_size 10m;
+    location = /_gateway_auth {
+        internal;
+        proxy_pass \$api_upstream/api/internal/security/authz;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_set_header X-Original-Method \$request_method;
+        proxy_set_header User-Agent \$http_user_agent;
+        proxy_set_header Content-Length "";
+        proxy_pass_request_body off;
+    }
+    location = /api/internal/security/authz { return 404; }
+
+    location = /player_api.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location = /panel_api.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location = /get.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location = /get_xtream.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location = /xmltv.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location /p/ { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location /live/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ { rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location /movie/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location /series/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+}
+EOF
+}
+
+append_main_stream_ssl_server() {
+  local stream_domain="$1"
+  cat >> "${CONF_FILE}" <<EOF
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${stream_domain};
+    resolver 127.0.0.11 ipv6=off valid=10s;
+    set \$api_upstream http://kalyx-api:8080;
+
+    ssl_certificate /etc/letsencrypt/live/${stream_domain}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${stream_domain}/privkey.pem;
+
+    client_max_body_size 10m;
+    location = /_gateway_auth {
+        internal;
+        proxy_pass \$api_upstream/api/internal/security/authz;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Original-URI \$request_uri;
+        proxy_set_header X-Original-Method \$request_method;
+        proxy_set_header User-Agent \$http_user_agent;
+        proxy_set_header Content-Length "";
+        proxy_pass_request_body off;
+    }
+    location = /api/internal/security/authz { return 404; }
+
+    location = /player_api.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location = /panel_api.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location = /get.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location = /get_xtream.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location = /xmltv.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location /p/ { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location /live/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ { rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location /movie/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location /series/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+}
+EOF
 }
 
 render_main_conf_ssl() {
@@ -1052,24 +1170,51 @@ main() {
   if [[ -z "${ui_domain}" ]]; then
     ui_domain="${stream_domain}"
   fi
+  mapfile -t main_domains < <(build_main_domain_list "${stream_domain}" "${MAIN_DNS_ALIASES}" "${ui_domain}")
+  local primary_stream_domain="${stream_domain}"
+  if [[ ${#main_domains[@]} -gt 0 ]]; then
+    primary_stream_domain="${main_domains[0]}"
+  fi
 
   if is_ssl_enabled; then
-    restore_certs_if_missing "${stream_domain}"
-    if [[ "${ui_domain}" != "${stream_domain}" ]]; then
+    local d
+    for d in "${main_domains[@]}"; do
+      restore_certs_if_missing "${d}"
+    done
+    if [[ "${ui_domain}" != "${primary_stream_domain}" ]]; then
       restore_certs_if_missing "${ui_domain}"
     fi
-    if ssl_cert_available "${stream_domain}"; then
-      local ui_cert_domain="${stream_domain}"
+    if ssl_cert_available "${primary_stream_domain}"; then
+      local ui_cert_domain="${primary_stream_domain}"
       if ssl_cert_available "${ui_domain}"; then
         ui_cert_domain="${ui_domain}"
       fi
-      render_main_conf_ssl "${stream_domain}" "${ui_domain}" "${ui_cert_domain}"
+      render_main_conf_ssl "${primary_stream_domain}" "${ui_domain}" "${ui_cert_domain}"
     else
-      echo "MAIN SSL enabled but certificate missing for ${stream_domain}; falling back to HTTP nginx config." >&2
-      render_main_conf_http "${stream_domain}" "${ui_domain}"
+      echo "MAIN SSL enabled but certificate missing for ${primary_stream_domain}; falling back to HTTP nginx config." >&2
+      render_main_conf_http "${primary_stream_domain}" "${ui_domain}"
     fi
+    local extra_domain
+    for extra_domain in "${main_domains[@]}"; do
+      if [[ "${extra_domain}" == "${primary_stream_domain}" ]]; then
+        continue
+      fi
+      append_main_stream_http_server "${extra_domain}"
+      if ssl_cert_available "${extra_domain}"; then
+        append_main_stream_ssl_server "${extra_domain}"
+      else
+        echo "MAIN stream alias ${extra_domain} has no cert; serving HTTP-only for this host." >&2
+      fi
+    done
   else
-    render_main_conf_http "${stream_domain}" "${ui_domain}"
+    render_main_conf_http "${primary_stream_domain}" "${ui_domain}"
+    local extra_domain
+    for extra_domain in "${main_domains[@]}"; do
+      if [[ "${extra_domain}" == "${primary_stream_domain}" ]]; then
+        continue
+      fi
+      append_main_stream_http_server "${extra_domain}"
+    done
   fi
 
   if is_quick_reconcile; then

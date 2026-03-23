@@ -800,6 +800,7 @@ UI_PORT=${ui_port}
 UI_WHITELIST=${ui_whitelist}
 PUBLIC_DOMAIN=${public_domain}
 MAIN_UI_DNS=${public_domain}
+MAIN_DNS_ALIASES=${public_domain}
 ENABLE_SSL=${ssl_enabled}
 EOF
 }

@@ -75,6 +75,8 @@ Variabile utile pentru LB în `.env`:
 - `MAIN_HEARTBEAT_URL`
 - `MAIN_HEARTBEAT_URLS` (fallback-uri separate prin virgulă)
 - `LB_DNS_ALIASES` (aliasuri DNS LB separate prin virgulă)
+- `MAIN_UI_DNS` (DNS dedicat pentru UI pe 8443)
+- `MAIN_DNS_ALIASES` (aliasuri DNS stream MAIN separate prin virgulă)
 - `MAIN_LB_REVOKE_URL`
 - `LB_IDLE_TIMEOUT_SEC`
 - `PLAYBACK_SESSION_IDLE_SEC`

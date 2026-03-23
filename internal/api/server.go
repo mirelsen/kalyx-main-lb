@@ -3353,6 +3353,33 @@ func (s *Server) buildLBDNSAliasesCSV(ctx context.Context, lbID int64, preferred
 	return strings.Join(out, ",")
 }
 
+func (s *Server) buildMainDNSAliasesCSV(ctx context.Context, preferredHost string) string {
+	items, err := s.repo.ListDNSEntries(ctx)
+	if err != nil {
+		return strings.TrimSpace(strings.ToLower(preferredHost))
+	}
+	mainCfg := s.readMainSettingsSnapshot()
+	uiDNS := strings.TrimSpace(strings.ToLower(mainCfg.MainUIDNS))
+	out := make([]string, 0, len(items))
+	seen := map[string]bool{}
+	add := func(raw string) {
+		host := strings.TrimSpace(strings.ToLower(raw))
+		if host == "" || host == uiDNS || seen[host] {
+			return
+		}
+		seen[host] = true
+		out = append(out, host)
+	}
+	add(preferredHost)
+	for _, item := range items {
+		if item.LBNodeID != nil {
+			continue
+		}
+		add(item.Hostname)
+	}
+	return strings.Join(out, ",")
+}
+
 func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -10680,11 +10707,14 @@ func (s *Server) resolveStreamHostFromRequest(r *http.Request) string {
 	}
 	if entries, err := s.repo.ListDNSEntries(r.Context()); err == nil {
 		for _, entry := range entries {
-			if entry.LBNodeID != nil || !strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+			if entry.LBNodeID != nil {
 				continue
 			}
 			host := strings.TrimSpace(entry.Hostname)
 			if host == "" {
+				continue
+			}
+			if strings.EqualFold(host, uiHost) {
 				continue
 			}
 			if mainCfg.EnableSSL && !hasLocalCertForHost(host) {
@@ -10693,12 +10723,12 @@ func (s *Server) resolveStreamHostFromRequest(r *http.Request) string {
 			allowedStreamHosts[strings.ToLower(host)] = true
 		}
 	}
-	if streamHost != "" {
-		return streamHost
-	}
 	requestHostLower := strings.ToLower(strings.TrimSpace(requestHost))
 	if requestHostLower != "" && requestHostLower != strings.ToLower(uiHost) && allowedStreamHosts[requestHostLower] {
 		return requestHost
+	}
+	if streamHost != "" {
+		return streamHost
 	}
 	if requestHost != "" {
 		return requestHost
@@ -10828,10 +10858,12 @@ func (s *Server) syncPublicDomainToDNSEntry(ctx context.Context, entry storage.D
 		return err
 	}
 
+	mainAliasesCSV := s.buildMainDNSAliasesCSV(ctx, hostname)
+	quotedMainAliases := shellSingleQuote(mainAliasesCSV)
 	mainBody := "set -e; cd /app; f=.env; " +
 		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-		"upsert PUBLIC_DOMAIN ${DNS_HOST}; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
-	mainCmd := "bash -lc " + shellSingleQuote("DNS_HOST="+quotedHost+"; "+mainBody)
+		"upsert PUBLIC_DOMAIN ${DNS_HOST}; upsert MAIN_DNS_ALIASES \"${DNS_ALIASES}\"; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
+	mainCmd := "bash -lc " + shellSingleQuote("DNS_HOST="+quotedHost+"; DNS_ALIASES="+quotedMainAliases+"; "+mainBody)
 	go func(selectedHost, cmd string) {
 		if _, err := s.runMainLocalApply(context.Background(), cmd, 6*time.Minute); err != nil {
 			log.Printf("warning: failed to apply rotated public domain=%q: %v", selectedHost, err)
