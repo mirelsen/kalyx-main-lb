@@ -3237,7 +3237,7 @@ func (s *Server) handleAdminDNSPoolRotate(w http.ResponseWriter, r *http.Request
 		http.Error(w, "invalid node", http.StatusBadRequest)
 		return
 	}
-	next, previous, rotateErr := s.repo.RotateNextDNSEntry(r.Context(), lbNodeID)
+	next, previous, rotateErr := s.rotateNextDNSEntryForScope(r.Context(), lbNodeID)
 	if rotateErr != nil {
 		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
 		return
@@ -3253,6 +3253,76 @@ func (s *Server) handleAdminDNSPoolRotate(w http.ResponseWriter, r *http.Request
 		"previous": previous,
 		"active":   next,
 	})
+}
+
+func (s *Server) rotateNextDNSEntryForScope(ctx context.Context, lbNodeID *int64) (storage.DNSEntry, *storage.DNSEntry, error) {
+	// LB rotate keeps existing behavior.
+	if lbNodeID != nil {
+		return s.repo.RotateNextDNSEntry(ctx, lbNodeID)
+	}
+
+	// MAIN rotate must never select the DNS currently used for UI.
+	uiDNS := strings.TrimSpace(strings.ToLower(s.readMainSettingsSnapshot().MainUIDNS))
+	if uiDNS == "" {
+		if v, err := s.repo.GetRuntimeSecret(ctx, "main_ui_dns"); err == nil {
+			uiDNS = strings.TrimSpace(strings.ToLower(v))
+		}
+	}
+
+	entries, err := s.repo.ListDNSEntries(ctx)
+	if err != nil {
+		return storage.DNSEntry{}, nil, err
+	}
+	scopeItems := make([]storage.DNSEntry, 0, len(entries))
+	eligible := make([]storage.DNSEntry, 0, len(entries))
+	var current *storage.DNSEntry
+	for i := range entries {
+		item := entries[i]
+		if item.LBNodeID != nil {
+			continue
+		}
+		scopeItems = append(scopeItems, item)
+		if strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
+			cp := item
+			if current == nil || cp.ID < current.ID {
+				current = &cp
+			}
+		}
+		if uiDNS != "" && strings.EqualFold(strings.TrimSpace(item.Hostname), uiDNS) {
+			continue
+		}
+		eligible = append(eligible, item)
+	}
+	if len(scopeItems) == 0 {
+		return storage.DNSEntry{}, nil, fmt.Errorf("no dns entries available for selected node")
+	}
+	if len(eligible) == 0 {
+		return storage.DNSEntry{}, current, fmt.Errorf("no rotatable main dns entries available (ui dns is reserved)")
+	}
+	sort.Slice(eligible, func(i, j int) bool { return eligible[i].ID < eligible[j].ID })
+
+	afterID := int64(0)
+	if current != nil {
+		afterID = current.ID
+	}
+	next := eligible[0]
+	for _, item := range eligible {
+		if item.ID > afterID {
+			next = item
+			break
+		}
+	}
+	if current != nil && current.ID == next.ID {
+		return next, current, nil
+	}
+	if err := s.repo.ActivateDNSEntryUnique(ctx, next.ID); err != nil {
+		return storage.DNSEntry{}, current, err
+	}
+	updated, getErr := s.repo.GetDNSEntryByID(ctx, next.ID)
+	if getErr == nil {
+		next = updated
+	}
+	return next, current, nil
 }
 
 func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Request) {
@@ -10682,7 +10752,7 @@ func (s *Server) runDNSRotateSchedulerPass(ctx context.Context) {
 		if parseErr != nil {
 			continue
 		}
-		if _, _, rotErr := s.repo.RotateNextDNSEntry(ctx, lbNodeID); rotErr != nil {
+		if _, _, rotErr := s.rotateNextDNSEntryForScope(ctx, lbNodeID); rotErr != nil {
 			continue
 		}
 		var scopeActive *storage.DNSEntry
