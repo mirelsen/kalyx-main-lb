@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPost, apiPut } from "../lib/api";
@@ -180,6 +180,14 @@ type EPGMatchPreviewItem = {
   manual_query?: string;
 };
 
+type EPGManualSearchState = {
+  enabled: boolean;
+  query: string;
+  busy: boolean;
+  items: EPGMatchCandidate[];
+  error?: string;
+};
+
 const manualMMDBEditionOptions: { id: string; filename: string }[] = [
   { id: "GeoLite2-Country", filename: "GeoLite2-Country.mmdb" },
   { id: "GeoLite2-City", filename: "GeoLite2-City.mmdb" },
@@ -191,6 +199,34 @@ const manualMMDBEditionOptions: { id: string; filename: string }[] = [
   { id: "GeoIP2-Connection-Type", filename: "GeoIP2-Connection-Type.mmdb" },
   { id: "GeoIP2-Domain", filename: "GeoIP2-Domain.mmdb" }
 ];
+
+function normalizeEPGSearchText(raw: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[\[\]\(\)\{\}_\-\.]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function scoreEPGManualCandidate(cand: EPGMatchCandidate, query: string): number {
+  const q = normalizeEPGSearchText(query);
+  const idText = normalizeEPGSearchText(cand.tvg_id || "");
+  const nameText = normalizeEPGSearchText(cand.display_name || "");
+  const label = `${idText} ${nameText}`.trim();
+  if (!q || !label) return 0;
+  let score = 0;
+  if (label === q || idText === q || nameText === q) score += 1000;
+  else if (label.startsWith(q) || idText.startsWith(q) || nameText.startsWith(q)) score += 700;
+  else if (label.includes(q)) score += 450;
+  const qTokens = new Set(q.split(" ").filter(Boolean));
+  const lTokens = new Set(label.split(" ").filter(Boolean));
+  let overlap = 0;
+  for (const token of qTokens) {
+    if (lTokens.has(token)) overlap += 1;
+  }
+  score += overlap * 80;
+  return score;
+}
 
 export default function ToolsPage() {
   const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg">("geoip");
@@ -260,9 +296,11 @@ export default function ToolsPage() {
   const [epgMatchRows, setEPGMatchRows] = useState<EPGMatchPreviewItem[]>([]);
   const [epgMatchSearch, setEPGMatchSearch] = useState("");
   const [epgAllChannels, setEPGAllChannels] = useState<EPGMatchCandidate[]>([]);
+  const [epgManualSearchByStream, setEPGManualSearchByStream] = useState<Record<string, EPGManualSearchState>>({});
   const [epgLoadUnmappedOnly, setEPGLoadUnmappedOnly] = useState(true);
   const [epgHideMapped, setEPGHideMapped] = useState(true);
   const [epgShiftHours, setEPGShiftHours] = useState(0);
+  const epgManualSearchTimersRef = useRef<Record<string, number>>({});
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const loadAutoConfig = async () => {
@@ -453,7 +491,7 @@ export default function ToolsPage() {
       seen.add(id);
       out.push(alt);
     }
-    const q = String(row.manual_query ?? "").trim().toLowerCase();
+    const q = String(epgManualSearchByStream[String(row.stream_id)]?.query || row.manual_query || "").trim().toLowerCase();
     if (!q) return out;
     for (const ch of epgAllChannels) {
       const id = String(ch.tvg_id ?? "").trim();
@@ -466,6 +504,24 @@ export default function ToolsPage() {
     }
     return out;
   };
+  const epgChannelByID = useMemo(() => {
+    const map = new Map<string, EPGMatchCandidate>();
+    for (const ch of epgAllChannels) {
+      const id = String(ch.tvg_id || "").trim();
+      if (!id || map.has(id)) continue;
+      map.set(id, ch);
+    }
+    return map;
+  }, [epgAllChannels]);
+
+  useEffect(() => {
+    return () => {
+      const timers = epgManualSearchTimersRef.current || {};
+      for (const key of Object.keys(timers)) {
+        window.clearTimeout(timers[key]);
+      }
+    };
+  }, []);
 
   const canReuseStoredCredentials = (currentUser: string, currentPass: string) =>
     hasStoredCredentials && currentPass === "" && (currentUser === "" || currentUser === storedAccountID);
@@ -1141,6 +1197,7 @@ export default function ToolsPage() {
           manual_query: ""
         }))
       );
+      setEPGManualSearchByStream({});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate EPG matches");
     } finally {
@@ -1172,6 +1229,112 @@ export default function ToolsPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const runEPGManualSearch = (row: EPGMatchPreviewItem, rawQuery: string) => {
+    const rowID = String(row.stream_id);
+    const query = String(rawQuery || "").trim();
+    if (query.length < 2) {
+      setEPGManualSearchByStream((old) => ({
+        ...old,
+        [rowID]: {
+          ...(old[rowID] || { enabled: true, query: "" }),
+          enabled: true,
+          query,
+          busy: false,
+          items: [],
+          error: ""
+        }
+      }));
+      return;
+    }
+    const ranked = epgAllChannels
+      .map((cand) => ({ cand, score: scoreEPGManualCandidate(cand, query) }))
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 60)
+      .map((item) => item.cand);
+    setEPGManualSearchByStream((old) => ({
+      ...old,
+      [rowID]: {
+        ...(old[rowID] || { enabled: true, query }),
+        enabled: true,
+        query,
+        busy: false,
+        items: ranked,
+        error: ""
+      }
+    }));
+  };
+
+  const queueEPGManualSearch = (row: EPGMatchPreviewItem, query: string) => {
+    const rowID = String(row.stream_id);
+    const oldTimer = epgManualSearchTimersRef.current[rowID];
+    if (oldTimer) window.clearTimeout(oldTimer);
+    setEPGManualSearchByStream((old) => ({
+      ...old,
+      [rowID]: {
+        ...(old[rowID] || { enabled: true, items: [] }),
+        enabled: true,
+        busy: query.trim().length >= 2,
+        query,
+        items: query.trim().length < 2 ? [] : old[rowID]?.items || [],
+        error: ""
+      }
+    }));
+    epgManualSearchTimersRef.current[rowID] = window.setTimeout(() => {
+      runEPGManualSearch(row, query);
+    }, 220);
+  };
+
+  const toggleEPGManualSearch = (streamID: number, enabled: boolean) => {
+    const rowID = String(streamID);
+    setEPGManualSearchByStream((old) => ({
+      ...old,
+      [rowID]: {
+        ...(old[rowID] || { query: "", items: [] }),
+        enabled,
+        busy: false,
+        error: enabled ? old[rowID]?.error || "" : "",
+        query: enabled ? old[rowID]?.query || "" : "",
+        items: enabled ? old[rowID]?.items || [] : []
+      }
+    }));
+  };
+
+  const selectEPGManualCandidate = (streamID: number, cand: EPGMatchCandidate) => {
+    const rowID = String(streamID);
+    const tvgID = String(cand.tvg_id || "").trim();
+    if (!tvgID) return;
+    setEPGMatchRows((old) =>
+      old.map((x) => {
+        if (x.stream_id !== streamID) return x;
+        const exists = (x.alternatives || []).some((alt) => String(alt.tvg_id || "").trim() === tvgID);
+        return {
+          ...x,
+          manual_epg_id: tvgID,
+          alternatives: exists ? x.alternatives : [...(x.alternatives || []), cand]
+        };
+      })
+    );
+    setEPGManualSearchByStream((old) => ({
+      ...old,
+      [rowID]: {
+        ...(old[rowID] || { query: "", items: [] }),
+        enabled: false,
+        busy: false,
+        error: ""
+      }
+    }));
+  };
+
+  const onEPGRowEPGIDSelect = (row: EPGMatchPreviewItem, value: string) => {
+    if (value === "__manual__") {
+      toggleEPGManualSearch(row.stream_id, true);
+      return;
+    }
+    setEPGMatchRows((old) => old.map((x) => (x.stream_id === row.stream_id ? { ...x, manual_epg_id: value } : x)));
+    toggleEPGManualSearch(row.stream_id, false);
   };
 
   const onBulkToggleOne = (id: number, selected: boolean) => {
@@ -1999,29 +2162,71 @@ export default function ToolsPage() {
                     <td>{row.suggested_epg_id || "-"}</td>
                     <td>{row.score}</td>
                     <td>
-                      <input
-                        placeholder="Manual search tvg-id/name..."
-                        value={row.manual_query || ""}
-                        onChange={(e) =>
-                          setEPGMatchRows((old) =>
-                            old.map((x) => (x.stream_id === row.stream_id ? { ...x, manual_query: e.target.value } : x))
-                          )
-                        }
-                        style={{ marginBottom: 6 }}
-                      />
+                      {(() => {
+                        const rowID = String(row.stream_id);
+                        const manualState = epgManualSearchByStream[rowID];
+                        const selectedID = String(row.manual_epg_id || "").trim();
+                        const selectedFromPool = selectedID ? epgChannelByID.get(selectedID) : undefined;
+                        const baseOptions = getManualEPGOptions(row);
+                        const hasSelected = selectedID ? baseOptions.some((c) => String(c.tvg_id || "").trim() === selectedID) : true;
+                        const mergedOptions = !selectedID || hasSelected
+                          ? baseOptions
+                          : [
+                              ...(selectedFromPool
+                                ? [selectedFromPool]
+                                : [{ tvg_id: selectedID, display_name: selectedID, score: 0 } as EPGMatchCandidate]),
+                              ...baseOptions
+                            ];
+                        return (
+                          <>
                       <select
                         value={row.manual_epg_id || ""}
-                        onChange={(e) =>
-                          setEPGMatchRows((old) => old.map((x) => (x.stream_id === row.stream_id ? { ...x, manual_epg_id: e.target.value } : x)))
-                        }
+                        onChange={(e) => onEPGRowEPGIDSelect(row, e.target.value)}
                       >
                         <option value="">Select tvg-id</option>
-                        {getManualEPGOptions(row).map((c) => (
+                        {mergedOptions.map((c) => (
                           <option key={`alt-${row.stream_id}-${c.tvg_id}`} value={c.tvg_id}>
                             {`${c.tvg_id} (${c.display_name}) - ${c.score}%`}
                           </option>
                         ))}
+                        <option value="__manual__">Manual search...</option>
                       </select>
+                            {manualState?.enabled ? (
+                              <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
+                                <input
+                                  placeholder="Manual search tvg-id/name..."
+                                  value={manualState?.query || ""}
+                                  onChange={(e) => {
+                                    const q = e.target.value;
+                                    setEPGMatchRows((old) => old.map((x) => (x.stream_id === row.stream_id ? { ...x, manual_query: q } : x)));
+                                    queueEPGManualSearch(row, q);
+                                  }}
+                                />
+                                {manualState?.busy ? <small className="page-note">Searching channels...</small> : null}
+                                {manualState?.error ? <small className="error-text">{manualState.error}</small> : null}
+                                {(manualState?.items || []).length > 0 ? (
+                                  <div style={{ display: "grid", gap: 6, maxHeight: 220, overflowY: "auto" }}>
+                                    {(manualState?.items || []).map((cand) => (
+                                      <button
+                                        key={`epg-manual-cand-${row.stream_id}-${cand.tvg_id}`}
+                                        type="button"
+                                        className="btn btn-secondary"
+                                        style={{ textAlign: "left", padding: "4px 6px" }}
+                                        onClick={() => selectEPGManualCandidate(row.stream_id, cand)}
+                                      >
+                                        {`${cand.tvg_id} (${cand.display_name})`}
+                                      </button>
+                                    ))}
+                                  </div>
+                                ) : null}
+                                {!manualState?.busy && (manualState?.query || "").trim().length >= 2 && (manualState?.items || []).length <= 0 ? (
+                                  <small className="muted-row">No channel results for this query.</small>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}
