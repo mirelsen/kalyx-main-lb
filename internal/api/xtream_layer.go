@@ -647,28 +647,159 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 		case "get_series_info":
 			loadLineData()
 			seriesID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("series_id")), 10, 64)
+			st := lineStreamByID[seriesID]
 			categoryID := ""
-			for _, st := range lineStreams {
-				if st.ID == seriesID {
-					categoryID = strconv.FormatInt(st.BouquetID, 10)
-					break
-				}
+			if st.ID > 0 {
+				categoryID = strconv.FormatInt(st.BouquetID, 10)
 			}
 			if categoryID == "" && seriesID >= 9100000 {
 				categoryID = strconv.FormatInt(seriesID-9100000, 10)
 			}
+			name := strings.TrimSpace(st.Name)
+			if name == "" {
+				name = fmt.Sprintf("SERIES #%d", seriesID)
+			}
+			plot := ""
+			director := ""
+			genre := ""
+			cast := ""
+			cover := strings.TrimSpace(st.LogoURL)
+			releaseDate := ""
+			rating := "0"
+			tmdbID := ""
+			seasonsOut := make([]map[string]any, 0)
+			episodesOut := map[string]any{}
+			toInt := func(v any) int {
+				switch t := v.(type) {
+				case float64:
+					return int(t)
+				case int:
+					return t
+				case int64:
+					return int(t)
+				case json.Number:
+					n, _ := t.Int64()
+					return int(n)
+				case string:
+					n, _ := strconv.Atoi(strings.TrimSpace(t))
+					return n
+				default:
+					return 0
+				}
+			}
+			toStr := func(v any) string {
+				return strings.TrimSpace(fmt.Sprintf("%v", v))
+			}
+			if full, err := s.repo.GetStreamByID(r.Context(), seriesID); err == nil {
+				if cover == "" {
+					cover = strings.TrimSpace(full.LogoURL)
+				}
+				var meta map[string]any
+				if strings.TrimSpace(full.Notes) != "" && json.Unmarshal([]byte(full.Notes), &meta) == nil {
+					str := func(k string) string {
+						if v, ok := meta[k]; ok {
+							return toStr(v)
+						}
+						return ""
+					}
+					plot = str("plot")
+					director = str("director")
+					genre = str("genres")
+					cast = str("cast")
+					releaseDate = str("release_date")
+					rating = firstNonEmpty(str("rating"), "0")
+					tmdbID = str("tmdb_id")
+					if cover == "" {
+						cover = str("poster_url")
+					}
+					if rawSeasons, ok := meta["seasons"].([]any); ok {
+						for _, seasonAny := range rawSeasons {
+							seasonMap, ok := seasonAny.(map[string]any)
+							if !ok {
+								continue
+							}
+							seasonNo := toInt(seasonMap["season_number"])
+							if seasonNo <= 0 {
+								seasonNo = len(seasonsOut) + 1
+							}
+							seasonName := toStr(seasonMap["name"])
+							if seasonName == "" {
+								seasonName = fmt.Sprintf("Season %d", seasonNo)
+							}
+							seasonAirDate := toStr(seasonMap["release_date"])
+							seasonPlot := toStr(seasonMap["plot"])
+							episodesForSeason := make([]map[string]any, 0)
+							if epsRaw, ok := seasonMap["episodes"].([]any); ok {
+								for _, epAny := range epsRaw {
+									epMap, ok := epAny.(map[string]any)
+									if !ok {
+										continue
+									}
+									epNo := toInt(epMap["episode_number"])
+									if epNo <= 0 {
+										epNo = len(episodesForSeason) + 1
+									}
+									epTitle := toStr(epMap["title"])
+									if epTitle == "" {
+										epTitle = fmt.Sprintf("Episode %d", epNo)
+									}
+									epSource := toStr(epMap["source_url"])
+									epPlot := toStr(epMap["plot"])
+									epRelease := toStr(epMap["release_date"])
+									epRuntime := toStr(epMap["runtime"])
+									containerExt := "mp4"
+									if ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(epSource)), "."); ext != "" && len(ext) <= 5 {
+										containerExt = ext
+									}
+									epItem := map[string]any{
+										"id":                  seriesID,
+										"episode_num":         epNo,
+										"title":               xtreamDisplayText(epTitle),
+										"container_extension": containerExt,
+										"direct_source":       epSource,
+										"season":              seasonNo,
+										"added":               strconv.FormatInt(time.Now().Unix(), 10),
+										"custom_sid":          "",
+										"info": map[string]any{
+											"plot":         epPlot,
+											"duration":     epRuntime,
+											"release_date": epRelease,
+											"movie_image":  toStr(epMap["poster_url"]),
+										},
+									}
+									episodesForSeason = append(episodesForSeason, epItem)
+								}
+							}
+							episodesOut[strconv.Itoa(seasonNo)] = episodesForSeason
+							seasonsOut = append(seasonsOut, map[string]any{
+								"air_date":      seasonAirDate,
+								"episode_count": len(episodesForSeason),
+								"id":            seasonNo,
+								"name":          seasonName,
+								"overview":      seasonPlot,
+								"season_number": seasonNo,
+								"cover":         cover,
+								"cover_big":     cover,
+							})
+						}
+					}
+				}
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"info": map[string]any{
-					"name":        fmt.Sprintf("SERIES #%d", seriesID),
-					"plot":        "",
-					"cast":        "",
-					"director":    "",
-					"genre":       "",
-					"cover":       "",
+					"name":        xtreamDisplayText(name),
+					"plot":        plot,
+					"cast":        cast,
+					"director":    director,
+					"genre":       genre,
+					"cover":       cover,
+					"releaseDate": releaseDate,
+					"rating":      rating,
+					"tmdb_id":     tmdbID,
 					"category_id": categoryID,
 				},
-				"seasons":  []map[string]any{},
-				"episodes": map[string]any{},
+				"seasons":  seasonsOut,
+				"episodes": episodesOut,
 			})
 			return
 		case "get_short_epg", "get_simple_data_table":
