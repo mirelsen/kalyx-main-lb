@@ -12333,15 +12333,15 @@ const (
 	streamViewersCacheTTL    = 8 * time.Second
 )
 
-func xtreamAuthCacheKey(username, password string) string {
-	raw := strings.TrimSpace(username) + "\x00" + password
+func xtreamAuthCacheKey(username, password, ip, userAgent string) string {
+	raw := strings.TrimSpace(username) + "\x00" + password + "\x00" + strings.TrimSpace(ip) + "\x00" + strings.TrimSpace(strings.ToLower(userAgent))
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
 
 func (s *Server) getOrValidateXtreamLine(ctx context.Context, username, password, ip, lastChannel, userAgent, _ string) (storage.Line, geoIPLookupInfo, bool, error) {
 	geo := s.lookupGeoIPInfo(ip)
-	key := xtreamAuthCacheKey(username, password)
+	key := xtreamAuthCacheKey(username, password, ip, userAgent)
 
 	s.xtreamAuthMu.RLock()
 	session, ok := s.xtreamAuthCache[key]
