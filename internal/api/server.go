@@ -2786,22 +2786,9 @@ func (s *Server) handleAdminRevocations(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "failed to encode payload", http.StatusInternalServerError)
 		return
 	}
-	outReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.cfg.MainLBRevokeURL, bytes.NewBuffer(payload))
-	if err != nil {
-		http.Error(w, "failed to create request", http.StatusInternalServerError)
-		return
-	}
-	outReq.Header.Set("Authorization", "Bearer "+s.cfg.InternalAPIToken)
-	outReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(outReq)
-	if err != nil {
+	if err := s.dispatchRevocationToLBs(r.Context(), payload); err != nil {
 		http.Error(w, "lb revoke endpoint unavailable", http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		http.Error(w, "lb revoke rejected request", http.StatusBadGateway)
+		log.Printf("warning: revocation dispatch failed: %v", err)
 		return
 	}
 
@@ -2817,6 +2804,86 @@ func (s *Server) handleAdminRevocations(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "revoked",
 	})
+}
+
+func (s *Server) postRevocationToURL(ctx context.Context, targetURL string, payload []byte) error {
+	u := strings.TrimSpace(targetURL)
+	if u == "" {
+		return fmt.Errorf("empty revoke url")
+	}
+	outReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewBuffer(payload))
+	if err != nil {
+		return err
+	}
+	outReq.Header.Set("Authorization", "Bearer "+s.cfg.InternalAPIToken)
+	outReq.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(outReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = http.StatusText(resp.StatusCode)
+		}
+		return fmt.Errorf("status=%d %s", resp.StatusCode, msg)
+	}
+	return nil
+}
+
+func (s *Server) postRevocationToLBBySSH(ctx context.Context, lbID int64, payload []byte) error {
+	bodyB64 := base64.StdEncoding.EncodeToString(payload)
+	quotedToken := shellSingleQuote(strings.TrimSpace(s.cfg.InternalAPIToken))
+	quotedBody := shellSingleQuote(bodyB64)
+	remoteBody := "set -e; TOKEN=" + quotedToken + "; BODY_B64=" + quotedBody + "; " +
+		"BODY_JSON=$(printf %s \"$BODY_B64\" | base64 -d); " +
+		"curl -fsS --max-time 8 -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" " +
+		"-X POST \"http://127.0.0.1:8080/internal/revoke\" --data \"$BODY_JSON\" >/dev/null"
+	_, err := s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 15*time.Second)
+	return err
+}
+
+func (s *Server) dispatchRevocationToLBs(ctx context.Context, payload []byte) error {
+	attempted := 0
+	succeeded := 0
+	errs := make([]string, 0, 8)
+
+	primaryURL := strings.TrimSpace(s.cfg.MainLBRevokeURL)
+	if primaryURL != "" {
+		attempted++
+		if err := s.postRevocationToURL(ctx, primaryURL, payload); err != nil {
+			errs = append(errs, "primary url: "+err.Error())
+		} else {
+			succeeded++
+		}
+	}
+
+	nodes, nodesErr := s.repo.ListLBNodes(ctx)
+	if nodesErr != nil {
+		errs = append(errs, "list lb nodes: "+nodesErr.Error())
+	} else {
+		for _, node := range nodes {
+			if node.ID <= 0 {
+				continue
+			}
+			attempted++
+			if err := s.postRevocationToLBBySSH(ctx, node.ID, payload); err != nil {
+				errs = append(errs, fmt.Sprintf("lb %d: %v", node.ID, err))
+				continue
+			}
+			succeeded++
+		}
+	}
+
+	if attempted == 0 {
+		return fmt.Errorf("no revoke path available")
+	}
+	if succeeded == 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 func (s *Server) handleAdminMigrations(w http.ResponseWriter, r *http.Request) {
