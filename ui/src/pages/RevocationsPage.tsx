@@ -85,8 +85,10 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to revoke";
       if (message.toLowerCase().includes("lb revoke endpoint unavailable")) {
+        const details = message.includes(":") ? message.slice(message.indexOf(":") + 1).trim() : "";
         setError(
-          "Bridge-ul MAIN -> LB pentru revocation nu raspunde (502). Inputul poate fi corect; verifica daca LB este ONLINE si endpoint-ul intern de revoke este accesibil."
+          "Bridge-ul MAIN -> LB pentru revocation nu raspunde (502). Inputul poate fi corect; verifica daca LB este ONLINE si endpoint-ul intern de revoke este accesibil." +
+            (details ? ` Detalii: ${details}` : "")
         );
       } else {
         setError(message);

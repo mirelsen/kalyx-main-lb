@@ -2787,7 +2787,7 @@ func (s *Server) handleAdminRevocations(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := s.dispatchRevocationToLBs(r.Context(), payload); err != nil {
-		http.Error(w, "lb revoke endpoint unavailable", http.StatusBadGateway)
+		http.Error(w, "lb revoke endpoint unavailable: "+err.Error(), http.StatusBadGateway)
 		log.Printf("warning: revocation dispatch failed: %v", err)
 		return
 	}
