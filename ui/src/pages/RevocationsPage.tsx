@@ -12,6 +12,35 @@ type RevocationsPageProps = {
   embedded?: boolean;
 };
 
+const jwtPattern = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+const decodeBase64Url = (input: string) => {
+  const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+  return atob(padded);
+};
+
+const extractJWTFromText = (raw: string) => {
+  const input = raw.trim();
+  if (!input) return "";
+  const parts = input.split(/[/?&#=\s]+/).map((p) => p.trim()).filter(Boolean);
+  const jwt = parts.find((part) => jwtPattern.test(part));
+  return jwt ?? "";
+};
+
+const extractJTIFromJWT = (token: string) => {
+  const parts = token.split(".");
+  if (parts.length !== 3) return "";
+  try {
+    const payloadJson = decodeBase64Url(parts[1]);
+    const payload = JSON.parse(payloadJson) as { jti?: unknown };
+    const jti = String(payload?.jti ?? "").trim();
+    return jti;
+  } catch {
+    return "";
+  }
+};
+
 export default function RevocationsPage({ embedded = false }: RevocationsPageProps = {}) {
   const [kind, setKind] = useState<"jti" | "token">("jti");
   const [value, setValue] = useState("");
@@ -22,19 +51,46 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!value.trim()) return;
+    const raw = value.trim();
+    if (!raw) return;
+    const tokenFromInput = extractJWTFromText(raw);
+    const token = kind === "token" ? (tokenFromInput || raw) : "";
+    const jti = kind === "jti"
+      ? (() => {
+          if (tokenFromInput) {
+            const jtiFromToken = extractJTIFromJWT(tokenFromInput);
+            return jtiFromToken || raw;
+          }
+          return raw;
+        })()
+      : "";
+    if (kind === "token" && !jwtPattern.test(token)) {
+      setError("Pentru JWT token pune token-ul complet (format x.y.z) sau un URL care il contine.");
+      return;
+    }
+    if (kind === "jti" && !jti) {
+      setError("Nu am putut extrage JTI. Pune direct valoarea JTI sau un JWT valid.");
+      return;
+    }
     try {
       setBusy(true);
       setError("");
       await apiPost("/api/admin/revocations", {
-        jti: kind === "jti" ? value.trim() : "",
-        token: kind === "token" ? value.trim() : "",
+        jti,
+        token,
         ttl_seconds: ttl
       });
-      setRows((old) => [{ type: kind, value: value.trim(), ttl }, ...old]);
+      setRows((old) => [{ type: kind, value: kind === "jti" ? jti : token, ttl }, ...old]);
       setValue("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to revoke");
+      const message = err instanceof Error ? err.message : "Failed to revoke";
+      if (message.toLowerCase().includes("lb revoke endpoint unavailable")) {
+        setError(
+          "Bridge-ul MAIN -> LB pentru revocation nu raspunde (502). Inputul poate fi corect; verifica daca LB este ONLINE si endpoint-ul intern de revoke este accesibil."
+        );
+      } else {
+        setError(message);
+      }
     } finally {
       setBusy(false);
     }
@@ -45,13 +101,21 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
       {!embedded ? <PageHeader title="Revocations" /> : null}
       <section className="card">
         <h2>New Revocation</h2>
+        <p className="page-note" style={{ marginBottom: 10 }}>
+          Alege tipul corect: <b>JTI</b> (claim-ul <code>jti</code> din JWT) sau <b>JWT token (raw)</b> (token-ul complet, nu hash).
+          Poti lipi direct tokenul sau un URL de stream care il contine; extragerea se face automat.
+        </p>
         <form className="inline-form" onSubmit={onSubmit}>
           <select value={kind} onChange={(e) => setKind(e.target.value as "jti" | "token")}>
             <option value="jti">JTI</option>
-            <option value="token">Token Hash</option>
+            <option value="token">JWT Token (raw)</option>
           </select>
           <input
-            placeholder="Value..."
+            placeholder={
+              kind === "jti"
+                ? "JTI sau JWT/URL din care se extrage JTI"
+                : "JWT complet (x.y.z) sau URL care contine JWT"
+            }
             value={value}
             onChange={(e) => setValue(e.target.value)}
           />
