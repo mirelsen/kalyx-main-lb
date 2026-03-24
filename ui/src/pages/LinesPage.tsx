@@ -730,7 +730,8 @@ export default function LinesPage() {
   };
   const onToggleISPLock = async (line: Line) => {
     const hasISP = String(line.first_isp ?? "").trim() !== "";
-    const next = !Boolean(line.isp_lock_enabled);
+    const currentLocked = Boolean(line.isp_lock_enabled) || String(line.playlist_lock_mode ?? "").toLowerCase() === "isp";
+    const next = !currentLocked;
     if (next && !hasISP) {
       await showInfoDialog("Nu poti activa ISP lock pana nu exista ISP detectat la prima conectare.");
       return;
@@ -739,7 +740,15 @@ export default function LinesPage() {
     if (!ok) return;
     try {
       setBusy(true);
-      await apiPatch(`/api/lines/${line.id}`, { isp_lock_enabled: next });
+      const payload: Record<string, unknown> = {
+        isp_lock_enabled: next
+      };
+      if (next) {
+        payload.playlist_lock_mode = "isp";
+      } else if (String(line.playlist_lock_mode ?? "").toLowerCase() === "isp") {
+        payload.playlist_lock_mode = "off";
+      }
+      await apiPatch(`/api/lines/${line.id}`, payload);
       await loadLines();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update ISP lock");
@@ -939,20 +948,27 @@ export default function LinesPage() {
                             return <RotatingISPIP rows={rows} />;
                           })()}
                           <div className="isp-lock-row">
+                            {(() => {
+                              const isISPLocked = Boolean(line.isp_lock_enabled) || String(line.playlist_lock_mode ?? "").toLowerCase() === "isp";
+                              return (
+                                <>
                             <button
-                              className={`isp-lock-toggle ${line.isp_lock_enabled ? "isp-lock-locked" : "isp-lock-open"}`}
+                              className={`isp-lock-toggle ${isISPLocked ? "isp-lock-locked" : "isp-lock-open"}`}
                               onClick={() => void onToggleISPLock(line)}
                               disabled={busy}
-                              title={line.isp_lock_enabled ? "ISP locked" : "ISP not locked"}
-                              aria-label={line.isp_lock_enabled ? "ISP locked" : "ISP not locked"}
+                              title={isISPLocked ? "ISP locked" : "ISP not locked"}
+                              aria-label={isISPLocked ? "ISP locked" : "ISP not locked"}
                             >
                               <svg viewBox="0 0 24 24" aria-hidden="true">
                                 <path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm-3 8V7a3 3 0 0 1 6 0v3H9Zm3 4a2 2 0 0 1 1 3.73V19h-2v-1.27A2 2 0 0 1 12 14Z" />
                               </svg>
                             </button>
-                            <small className={`isp-lock-label ${line.isp_lock_enabled ? "isp-lock-label-locked" : "isp-lock-label-open"}`}>
-                              {line.isp_lock_enabled ? "locked" : "not locked"}
+                            <small className={`isp-lock-label ${isISPLocked ? "isp-lock-label-locked" : "isp-lock-label-open"}`}>
+                              {isISPLocked ? "locked" : "not locked"}
                             </small>
+                                </>
+                              );
+                            })()}
                           </div>
                         </div>
                       </td>

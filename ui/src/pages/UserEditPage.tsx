@@ -80,9 +80,10 @@ export default function UserEditPage() {
         setMaxConnections(found.max_connections);
         setExpiresAt(found.expires_at ? found.expires_at.slice(0, 10) : "");
         setASNLockEnabled(Boolean(found.asn_lock_enabled));
-        setISPLockEnabled(Boolean(found.isp_lock_enabled));
+        const mode = String(found.playlist_lock_mode ?? "off").toLowerCase() as "off" | "soft" | "strict" | "isp";
+        setISPLockEnabled(Boolean(found.isp_lock_enabled) || mode === "isp");
         setNotes(String(found.notes ?? ""));
-        setPlaylistLockMode(found.playlist_lock_mode ?? "off");
+        setPlaylistLockMode(mode);
         setAvailableBouquets((bouquetResp.items ?? []).filter((x) => x.status === "active"));
         setSelectedBouquetIDs(lineBouquetResp.bouquet_ids ?? []);
       } catch (err) {
@@ -108,7 +109,7 @@ export default function UserEditPage() {
         max_connections: maxConnections,
         playlist_lock_mode: playlistLockMode,
         asn_lock_enabled: asnLockEnabled,
-        isp_lock_enabled: ispLockEnabled,
+        isp_lock_enabled: ispLockEnabled || playlistLockMode === "isp",
         notes
       };
       if (expiresAt) {
