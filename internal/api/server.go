@@ -266,6 +266,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/gateway/rules", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayRules)))
 	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
 	s.mux.Handle("/api/admin/security/gateway/bans/", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBanByID)))
+	s.mux.Handle("/api/admin/security/user-find", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityUserFind)))
 	s.mux.Handle("/api/admin/users", s.authMiddleware(http.HandlerFunc(s.handleAdminUsers)))
 	s.mux.Handle("/api/admin/users/", s.authMiddleware(http.HandlerFunc(s.handleAdminUserByID)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
@@ -5832,6 +5833,141 @@ func (s *Server) handleAdminSecurityGatewayRules(w http.ResponseWriter, r *http.
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleAdminSecurityUserFind(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Query string `json:"query"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	raw := strings.TrimSpace(req.Query)
+	if raw == "" {
+		http.Error(w, "query is required", http.StatusBadRequest)
+		return
+	}
+	extracted := parseSecurityUserFindQuery(raw)
+	resolveByID := func(lineID int64) (*storage.Line, error) {
+		if lineID <= 0 {
+			return nil, nil
+		}
+		ln, err := s.repo.GetLineByID(r.Context(), lineID)
+		if err != nil {
+			return nil, err
+		}
+		return &ln, nil
+	}
+	resolveByUsername := func(username string) (*storage.Line, error) {
+		username = strings.TrimSpace(username)
+		if username == "" {
+			return nil, nil
+		}
+		ln, err := s.repo.GetLineByUsername(r.Context(), username)
+		if err != nil {
+			return nil, err
+		}
+		return &ln, nil
+	}
+	resolveByPlaylistKey := func(key string) (*storage.Line, error) {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return nil, nil
+		}
+		ln, err := s.repo.GetLineByPlaylistKey(r.Context(), key)
+		if err != nil {
+			return nil, err
+		}
+		return &ln, nil
+	}
+
+	var (
+		found     *storage.Line
+		matchedBy string
+	)
+	if found == nil && extracted.LineID > 0 {
+		if ln, err := resolveByID(extracted.LineID); err == nil && ln != nil {
+			found = ln
+			matchedBy = "line_id"
+		}
+	}
+	if found == nil && extracted.Username != "" {
+		if ln, err := resolveByUsername(extracted.Username); err == nil && ln != nil {
+			found = ln
+			matchedBy = "username"
+		}
+	}
+	if found == nil && extracted.PlaylistKey != "" {
+		if ln, err := resolveByPlaylistKey(extracted.PlaylistKey); err == nil && ln != nil {
+			found = ln
+			matchedBy = "playlist_key"
+		}
+	}
+	if found == nil && extracted.JWTToken != "" {
+		if claims, err := security.ValidatePlaybackJWT(extracted.JWTToken, s.cfg.JWTSignKey); err == nil {
+			if lineID, ok := int64Claim(claims, "line_id"); ok && lineID > 0 {
+				if ln, err := resolveByID(lineID); err == nil && ln != nil {
+					found = ln
+					matchedBy = "jwt_line_id"
+				}
+			}
+		} else if claims, err := parsePlaybackJWTAllowExpired(extracted.JWTToken, s.cfg.JWTSignKey); err == nil {
+			if lineID, ok := int64Claim(claims, "line_id"); ok && lineID > 0 {
+				if ln, err := resolveByID(lineID); err == nil && ln != nil {
+					found = ln
+					matchedBy = "jwt_line_id_expired"
+				}
+			}
+		}
+	}
+	if found == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"error": "line not found",
+			"extracted": map[string]any{
+				"line_id":      extracted.LineID,
+				"username":     extracted.Username,
+				"password":     extracted.Password,
+				"playlist_key": extracted.PlaylistKey,
+				"jwt_found":    extracted.JWTToken != "",
+			},
+		})
+		return
+	}
+	password, passErr := s.repo.GetLinePassword(r.Context(), found.ID, s.cfg.EncKey)
+	if passErr != nil {
+		password = ""
+	}
+	passwordProvided := strings.TrimSpace(extracted.Password)
+	passwordMatches := true
+	if passwordProvided != "" && password != "" {
+		passwordMatches = passwordProvided == password
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"matched_by": matchedBy,
+		"line":       found,
+		"password":   password,
+		"password_match": map[string]any{
+			"checked": passwordProvided != "",
+			"value":   passwordMatches,
+		},
+		"extracted": map[string]any{
+			"line_id":      extracted.LineID,
+			"username":     extracted.Username,
+			"password":     extracted.Password,
+			"playlist_key": extracted.PlaylistKey,
+			"jwt_found":    extracted.JWTToken != "",
+		},
+	})
 }
 
 func (s *Server) handleAdminSecurityGatewayBans(w http.ResponseWriter, r *http.Request) {
@@ -11934,6 +12070,121 @@ func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (st
 		}
 	}
 	return "", "", ""
+}
+
+type securityUserFindExtract struct {
+	LineID      int64
+	Username    string
+	Password    string
+	PlaylistKey string
+	JWTToken    string
+}
+
+func decodeSecurityUserFindValue(raw string) string {
+	trimmed := strings.Trim(strings.TrimSpace(raw), `"'`)
+	if trimmed == "" {
+		return ""
+	}
+	if val, err := neturl.QueryUnescape(trimmed); err == nil && strings.TrimSpace(val) != "" {
+		trimmed = strings.TrimSpace(val)
+	}
+	if val, err := neturl.PathUnescape(trimmed); err == nil && strings.TrimSpace(val) != "" {
+		trimmed = strings.TrimSpace(val)
+	}
+	return strings.Trim(trimmed, `"'`)
+}
+
+func parseSecurityUserFindQuery(raw string) securityUserFindExtract {
+	input := strings.TrimSpace(raw)
+	out := securityUserFindExtract{}
+	if input == "" {
+		return out
+	}
+	if n, err := strconv.ParseInt(input, 10, 64); err == nil && n > 0 {
+		out.LineID = n
+	}
+	userRe := regexp.MustCompile(`(?i)(?:\?|&|\\u0026)username=([^&\s]+)`)
+	passRe := regexp.MustCompile(`(?i)(?:\?|&|\\u0026)password=([^&\s]+)`)
+	if m := userRe.FindStringSubmatch(input); len(m) == 2 {
+		out.Username = decodeSecurityUserFindValue(m[1])
+	}
+	if m := passRe.FindStringSubmatch(input); len(m) == 2 {
+		out.Password = decodeSecurityUserFindValue(m[1])
+	}
+	playlistKeyRe := regexp.MustCompile(`(?i)/p/([A-Za-z0-9_-]+)`)
+	if m := playlistKeyRe.FindStringSubmatch(input); len(m) == 2 {
+		out.PlaylistKey = strings.TrimSpace(m[1])
+	}
+	urlRe := regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+	for _, token := range append(urlRe.FindAllString(input, -1), strings.Fields(input)...) {
+		candidate := strings.TrimSpace(strings.Trim(token, `"'`))
+		if candidate == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(candidate), "http://") || strings.HasPrefix(strings.ToLower(candidate), "https://") {
+			if parsed, err := neturl.Parse(candidate); err == nil && parsed != nil {
+				if out.Username == "" || out.Password == "" {
+					if u, p, _ := extractXtreamCredentialsAndStreamIDFromPath(parsed.Path, "live"); u != "" && p != "" {
+						if out.Username == "" {
+							out.Username = decodeSecurityUserFindValue(u)
+						}
+						if out.Password == "" {
+							out.Password = decodeSecurityUserFindValue(p)
+						}
+					}
+					if u, p, _ := extractXtreamCredentialsAndStreamIDFromPath(parsed.Path, "movie"); u != "" && p != "" {
+						if out.Username == "" {
+							out.Username = decodeSecurityUserFindValue(u)
+						}
+						if out.Password == "" {
+							out.Password = decodeSecurityUserFindValue(p)
+						}
+					}
+					if u, p, _ := extractXtreamCredentialsAndStreamIDFromPath(parsed.Path, "series"); u != "" && p != "" {
+						if out.Username == "" {
+							out.Username = decodeSecurityUserFindValue(u)
+						}
+						if out.Password == "" {
+							out.Password = decodeSecurityUserFindValue(p)
+						}
+					}
+				}
+				if out.JWTToken == "" {
+					if jwtToken, _ := extractJWTAndStreamIDFromLivePath(parsed.Path); strings.TrimSpace(jwtToken) != "" {
+						out.JWTToken = strings.TrimSpace(jwtToken)
+					}
+				}
+				if out.PlaylistKey == "" {
+					if k, ok := extractOpaquePlaylistKeyFromPath(parsed.Path); ok {
+						out.PlaylistKey = strings.TrimSpace(k)
+					}
+				}
+			}
+		} else {
+			if out.JWTToken == "" {
+				if jwtToken, _ := extractJWTAndStreamIDFromLivePath(candidate); strings.TrimSpace(jwtToken) != "" {
+					out.JWTToken = strings.TrimSpace(jwtToken)
+				}
+			}
+			if out.PlaylistKey == "" {
+				if k, ok := extractOpaquePlaylistKeyFromPath(candidate); ok {
+					out.PlaylistKey = strings.TrimSpace(k)
+				}
+			}
+		}
+		if out.JWTToken == "" {
+			if strings.Count(candidate, ".") == 2 && !strings.Contains(candidate, "/") && len(candidate) > 32 {
+				out.JWTToken = strings.TrimSpace(candidate)
+			}
+		}
+	}
+	if out.JWTToken == "" {
+		jwtRe := regexp.MustCompile(`([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)`)
+		if m := jwtRe.FindStringSubmatch(input); len(m) == 2 {
+			out.JWTToken = strings.TrimSpace(m[1])
+		}
+	}
+	return out
 }
 
 func extractXtreamLivePathExtension(path string) string {

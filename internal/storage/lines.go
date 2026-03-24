@@ -233,6 +233,145 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 	return out, rows.Err()
 }
 
+func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, error) {
+	var ln Line
+	var expiresAt sql.NullTime
+	var clientUserID sql.NullInt64
+	var firstIP sql.NullString
+	var lastIP sql.NullString
+	var firstCountry sql.NullString
+	var firstCity sql.NullString
+	var firstISP sql.NullString
+	var firstASN sql.NullInt64
+	var ispLockEnabled bool
+	var asnLockEnabled bool
+	var allowedASNRaw []byte
+	var lastLoginAt sql.NullTime
+	var lastChannel sql.NullString
+	var lastUserAgent sql.NullString
+	var lastServedBy sql.NullString
+	var notes sql.NullString
+	if err := scanner.Scan(
+		&ln.ID,
+		&ln.OwnerResellerID,
+		&ln.OwnerUsername,
+		&clientUserID,
+		&ln.Username,
+		&ln.Status,
+		&expiresAt,
+		&ln.MaxConnections,
+		&firstIP,
+		&lastIP,
+		&firstCountry,
+		&firstCity,
+		&firstISP,
+		&ispLockEnabled,
+		&firstASN,
+		&asnLockEnabled,
+		&allowedASNRaw,
+		&ln.PlaylistLockMode,
+		&lastLoginAt,
+		&lastChannel,
+		&lastUserAgent,
+		&lastServedBy,
+		&notes,
+		&ln.CreatedAt,
+		&ln.UpdatedAt,
+	); err != nil {
+		return Line{}, err
+	}
+	if expiresAt.Valid {
+		t := expiresAt.Time
+		ln.ExpiresAt = &t
+	}
+	if clientUserID.Valid {
+		v := clientUserID.Int64
+		ln.ClientUserID = &v
+	}
+	if firstIP.Valid {
+		ln.FirstIP = firstIP.String
+	}
+	if lastIP.Valid {
+		ln.LastIP = lastIP.String
+	}
+	if firstCountry.Valid {
+		ln.FirstCountry = firstCountry.String
+	}
+	if firstCity.Valid {
+		ln.FirstCity = firstCity.String
+	}
+	if firstISP.Valid {
+		ln.FirstISP = firstISP.String
+	}
+	ln.ISPLockEnabled = ispLockEnabled
+	ln.ASNLockEnabled = asnLockEnabled
+	if firstASN.Valid {
+		v := firstASN.Int64
+		ln.FirstASN = &v
+	}
+	if len(allowedASNRaw) > 0 {
+		_ = json.Unmarshal(allowedASNRaw, &ln.AllowedASN)
+	}
+	if lastLoginAt.Valid {
+		t := lastLoginAt.Time
+		ln.LastLoginAt = &t
+	}
+	if lastChannel.Valid {
+		ln.LastChannel = lastChannel.String
+	}
+	if lastUserAgent.Valid {
+		ln.LastUserAgent = lastUserAgent.String
+	}
+	if lastServedBy.Valid {
+		ln.LastServedBy = lastServedBy.String
+	}
+	if notes.Valid {
+		ln.Notes = notes.String
+	}
+	return ln, nil
+}
+
+func (r *Repository) GetLineByID(ctx context.Context, lineID int64) (Line, error) {
+	row := r.db.QueryRowContext(ctx, `
+SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
+       l.last_user_agent, l.last_served_by, l.notes,
+       l.created_at, l.updated_at
+FROM lines l
+LEFT JOIN users u ON u.id = l.owner_reseller_id
+WHERE l.id = $1
+`, lineID)
+	return scanLineWithOwnerRow(row)
+}
+
+func (r *Repository) GetLineByUsername(ctx context.Context, username string) (Line, error) {
+	row := r.db.QueryRowContext(ctx, `
+SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
+       l.last_user_agent, l.last_served_by, l.notes,
+       l.created_at, l.updated_at
+FROM lines l
+LEFT JOIN users u ON u.id = l.owner_reseller_id
+WHERE LOWER(TRIM(l.username)) = LOWER(TRIM($1))
+`, strings.TrimSpace(username))
+	return scanLineWithOwnerRow(row)
+}
+
+func (r *Repository) GetLineByPlaylistKey(ctx context.Context, plainKey string) (Line, error) {
+	keyHash := security.SHA256Hex(strings.TrimSpace(plainKey))
+	row := r.db.QueryRowContext(ctx, `
+SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
+       l.last_user_agent, l.last_served_by, l.notes,
+       l.created_at, l.updated_at
+FROM playlist_keys pk
+JOIN lines l ON l.id = pk.line_id
+LEFT JOIN users u ON u.id = l.owner_reseller_id
+WHERE pk.key_hash = $1
+`, keyHash)
+	return scanLineWithOwnerRow(row)
+}
+
 func (r *Repository) GetLineStatusCounts(ctx context.Context) (LineStatusCounts, error) {
 	var out LineStatusCounts
 	err := r.db.QueryRowContext(ctx, `
