@@ -35,9 +35,19 @@ a {
 }
 
 .brand {
-  min-width: 80px;
-  font-weight: 700;
-  color: #8dd8ff;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+}
+
+.brand-logo {
+  width: 170px;
+  height: auto;
+  display: block;
+}
+
+.brand-logo-mobile {
+  width: 130px;
 }
 
 .menu {

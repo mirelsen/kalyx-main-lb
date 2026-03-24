@@ -3,6 +3,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { apiGet } from "../lib/api";
 import { clearSession, getAdminIconDataURL, getAdminLogoutTimeoutMinutes, getRole, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
 import { navItems } from "../lib/navigation";
+import kalyxLogo from "../assets/kalyx-logo.png";
 
 type AppShellProps = {
   children: React.ReactNode;
@@ -77,7 +78,9 @@ export default function AppShell({ children }: AppShellProps) {
           <span />
           <span />
         </button>
-        <div className="brand">Kalyx</div>
+        <div className="brand">
+          <img src={kalyxLogo} alt="Kalyx" className="brand-logo" />
+        </div>
         <nav className="menu">
           {visibleItems.map((item) => (
             <NavLink
@@ -100,7 +103,9 @@ export default function AppShell({ children }: AppShellProps) {
       {mobileMenuOpen ? <button className="mobile-overlay" type="button" aria-label="Close menu" onClick={() => setMobileMenuOpen(false)} /> : null}
       <aside className={`mobile-drawer ${mobileMenuOpen ? "open" : ""}`} aria-hidden={!mobileMenuOpen}>
         <div className="mobile-drawer-header">
-          <div className="brand">Kalyx</div>
+          <div className="brand">
+            <img src={kalyxLogo} alt="Kalyx" className="brand-logo brand-logo-mobile" />
+          </div>
           <button className="btn btn-secondary btn-mini" type="button" onClick={() => setMobileMenuOpen(false)}>
             Close
           </button>
