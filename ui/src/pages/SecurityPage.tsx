@@ -2,6 +2,9 @@ import { FormEvent, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
+import GatewaySecurityPage from "./GatewaySecurityPage";
+import MigrationsPage from "./MigrationsPage";
+import RevocationsPage from "./RevocationsPage";
 import { apiPost } from "../lib/api";
 
 type FoundLine = {
@@ -91,41 +94,11 @@ export default function SecurityPage() {
         </button>
       </FilterBar>
 
-      {activeTab === "gateway" ? (
-        <section className="card">
-          <h2>Gateway Security Layer</h2>
-          <p className="page-note">Configurare reguli gateway, rate-limits si ban management.</p>
-          <div className="actions">
-            <button className="btn btn-primary" type="button" onClick={() => navigate("/security/gateway")}>
-              Open Gateway Security Layer
-            </button>
-          </div>
-        </section>
-      ) : null}
+      {activeTab === "gateway" ? <GatewaySecurityPage embedded /> : null}
 
-      {activeTab === "migrations" ? (
-        <section className="card">
-          <h2>Migrations</h2>
-          <p className="page-note">Verificare istoric migrari baza de date si status deploy schema.</p>
-          <div className="actions">
-            <button className="btn btn-primary" type="button" onClick={() => navigate("/infrastructure/migrations")}>
-              Open Migrations
-            </button>
-          </div>
-        </section>
-      ) : null}
+      {activeTab === "migrations" ? <MigrationsPage embedded /> : null}
 
-      {activeTab === "revocations" ? (
-        <section className="card">
-          <h2>Revocations</h2>
-          <p className="page-note">Revoci tokenuri/sesiuni active atunci cand vrei blocare imediata.</p>
-          <div className="actions">
-            <button className="btn btn-primary" type="button" onClick={() => navigate("/admin/revocations")}>
-              Open Revocations
-            </button>
-          </div>
-        </section>
-      ) : null}
+      {activeTab === "revocations" ? <RevocationsPage embedded /> : null}
 
       {activeTab === "user_find" ? (
         <section className="card">

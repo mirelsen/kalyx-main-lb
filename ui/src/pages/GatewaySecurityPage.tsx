@@ -47,7 +47,11 @@ const parseLines = (raw: string) =>
 
 const joinLines = (items: string[]) => items.join("\n");
 
-export default function GatewaySecurityPage() {
+type GatewaySecurityPageProps = {
+  embedded?: boolean;
+};
+
+export default function GatewaySecurityPage({ embedded = false }: GatewaySecurityPageProps = {}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedAt, setSavedAt] = useState("");
@@ -252,7 +256,7 @@ export default function GatewaySecurityPage() {
 
   return (
     <>
-      <PageHeader title="Gateway Security Layer" />
+      {!embedded ? <PageHeader title="Gateway Security Layer" /> : null}
       {error ? <p className="error-text">{error}</p> : null}
 
       <section className="card">

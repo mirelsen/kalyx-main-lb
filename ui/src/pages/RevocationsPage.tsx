@@ -8,7 +8,11 @@ type RevocationItem = {
   ttl: number;
 };
 
-export default function RevocationsPage() {
+type RevocationsPageProps = {
+  embedded?: boolean;
+};
+
+export default function RevocationsPage({ embedded = false }: RevocationsPageProps = {}) {
   const [kind, setKind] = useState<"jti" | "token">("jti");
   const [value, setValue] = useState("");
   const [ttl, setTtl] = useState(3600);
@@ -38,7 +42,7 @@ export default function RevocationsPage() {
 
   return (
     <>
-      <PageHeader title="Revocations" />
+      {!embedded ? <PageHeader title="Revocations" /> : null}
       <section className="card">
         <h2>New Revocation</h2>
         <form className="inline-form" onSubmit={onSubmit}>

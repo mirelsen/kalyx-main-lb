@@ -7,7 +7,11 @@ type Migration = {
   applied_at: string;
 };
 
-export default function MigrationsPage() {
+type MigrationsPageProps = {
+  embedded?: boolean;
+};
+
+export default function MigrationsPage({ embedded = false }: MigrationsPageProps = {}) {
   const [items, setItems] = useState<Migration[]>([]);
   const [error, setError] = useState("");
 
@@ -31,7 +35,7 @@ export default function MigrationsPage() {
 
   return (
     <>
-      <PageHeader title="Migrations History" />
+      {!embedded ? <PageHeader title="Migrations History" /> : null}
       {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
         <table className="table">
