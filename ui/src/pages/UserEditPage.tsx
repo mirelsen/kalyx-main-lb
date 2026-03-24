@@ -103,13 +103,15 @@ export default function UserEditPage() {
     try {
       setBusy(true);
       setError("");
+      const effectivePlaylistLockMode: "off" | "soft" | "strict" | "isp" =
+        !ispLockEnabled && playlistLockMode === "isp" ? "off" : playlistLockMode;
       const payload: Record<string, unknown> = {
         username,
         status,
         max_connections: maxConnections,
-        playlist_lock_mode: playlistLockMode,
+        playlist_lock_mode: effectivePlaylistLockMode,
         asn_lock_enabled: asnLockEnabled,
-        isp_lock_enabled: ispLockEnabled || playlistLockMode === "isp",
+        isp_lock_enabled: ispLockEnabled || effectivePlaylistLockMode === "isp",
         notes
       };
       if (expiresAt) {
@@ -267,7 +269,12 @@ export default function UserEditPage() {
                   <input
                     type="checkbox"
                     checked={ispLockEnabled}
-                    onChange={(e) => setISPLockEnabled(e.target.checked)}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setISPLockEnabled(next);
+                      if (!next && playlistLockMode === "isp") setPlaylistLockMode("off");
+                      if (next && playlistLockMode === "off") setPlaylistLockMode("isp");
+                    }}
                   />{" "}
                   Lock
                 </span>
