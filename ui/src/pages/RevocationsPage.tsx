@@ -13,6 +13,7 @@ type RevocationsPageProps = {
 };
 
 const jwtPattern = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const jwtGlobalPattern = /[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
 
 const decodeBase64Url = (input: string) => {
   const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
@@ -20,12 +21,32 @@ const decodeBase64Url = (input: string) => {
   return atob(padded);
 };
 
+const isValidJWT = (token: string) => {
+  if (!jwtPattern.test(token)) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const headerRaw = decodeBase64Url(parts[0]);
+    const payloadRaw = decodeBase64Url(parts[1]);
+    const header = JSON.parse(headerRaw) as { alg?: unknown; typ?: unknown };
+    const payload = JSON.parse(payloadRaw) as Record<string, unknown>;
+    if (!header || typeof header !== "object") return false;
+    if (!payload || typeof payload !== "object") return false;
+    const alg = String(header.alg ?? "").trim();
+    return alg.length > 0;
+  } catch {
+    return false;
+  }
+};
+
 const extractJWTFromText = (raw: string) => {
   const input = raw.trim();
   if (!input) return "";
-  const parts = input.split(/[/?&#=\s]+/).map((p) => p.trim()).filter(Boolean);
-  const jwt = parts.find((part) => jwtPattern.test(part));
-  return jwt ?? "";
+  const matches = input.match(jwtGlobalPattern) ?? [];
+  for (const candidate of matches) {
+    if (isValidJWT(candidate)) return candidate;
+  }
+  return "";
 };
 
 const extractJTIFromJWT = (token: string) => {
@@ -64,7 +85,7 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
           return raw;
         })()
       : "";
-    if (kind === "token" && !jwtPattern.test(token)) {
+    if (kind === "token" && !isValidJWT(token)) {
       setError("Pentru JWT token pune token-ul complet (format x.y.z) sau un URL care il contine.");
       return;
     }
