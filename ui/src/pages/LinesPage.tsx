@@ -32,7 +32,7 @@ type Line = {
   last_served_by?: string;
   notes?: string;
   active_sessions?: number;
-  playlist_lock_mode?: "off" | "soft" | "strict";
+  playlist_lock_mode?: "off" | "soft" | "strict" | "isp";
 };
 
 type ManagedUser = {
@@ -158,7 +158,7 @@ export default function LinesPage() {
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([]);
-  const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict">("off");
+  const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
   const [openActionId, setOpenActionId] = useState<number | null>(null);
   const openActionButtonRef = useRef<HTMLButtonElement | null>(null);
   const openActionMenuRef = useRef<HTMLDivElement | null>(null);
@@ -836,10 +836,11 @@ export default function LinesPage() {
                 </label>
                 <label className="field">
                   <span>Playlist Lock Mode</span>
-                  <select value={newPlaylistLockMode} onChange={(e) => setNewPlaylistLockMode(e.target.value as "off" | "soft" | "strict")}>
+                  <select value={newPlaylistLockMode} onChange={(e) => setNewPlaylistLockMode(e.target.value as "off" | "soft" | "strict" | "isp")}>
                     <option value="off">off</option>
                     <option value="soft">soft</option>
                     <option value="strict">strict</option>
+                    <option value="isp">isp</option>
                   </select>
                 </label>
                 <button className="btn btn-primary" type="submit" disabled={busy}>Create</button>

@@ -17,7 +17,7 @@ type Line = {
   isp_lock_enabled?: boolean;
   notes?: string;
   last_login_at?: string;
-  playlist_lock_mode?: "off" | "soft" | "strict";
+  playlist_lock_mode?: "off" | "soft" | "strict" | "isp";
 };
 
 type PasswordDialog = {
@@ -50,7 +50,7 @@ export default function UserEditPage() {
   const [notes, setNotes] = useState("");
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [selectedBouquetIDs, setSelectedBouquetIDs] = useState<number[]>([]);
-  const [playlistLockMode, setPlaylistLockMode] = useState<"off" | "soft" | "strict">("off");
+  const [playlistLockMode, setPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -279,10 +279,11 @@ export default function UserEditPage() {
             </label>
             <label className="field">
               <span>Playlist Lock Mode</span>
-              <select value={playlistLockMode} onChange={(e) => setPlaylistLockMode(e.target.value as "off" | "soft" | "strict")}>
+              <select value={playlistLockMode} onChange={(e) => setPlaylistLockMode(e.target.value as "off" | "soft" | "strict" | "isp")}>
                 <option value="off">off - no playlist lock</option>
                 <option value="soft">soft - lock first country</option>
                 <option value="strict">strict - lock first IP</option>
+                <option value="isp">isp - lock first ISP</option>
               </select>
             </label>
             <label className="field">

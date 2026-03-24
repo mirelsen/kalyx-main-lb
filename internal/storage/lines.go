@@ -666,6 +666,13 @@ WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
 			return Line{}, fmt.Errorf("playlist country soft-lock mismatch")
 		}
 	}
+	if lockMode == "isp" {
+		boundISP := strings.TrimSpace(line.FirstISP)
+		currentISP := strings.TrimSpace(loginISP)
+		if boundISP != "" && currentISP != "" && !strings.EqualFold(boundISP, currentISP) {
+			return Line{}, fmt.Errorf("playlist isp lock mismatch")
+		}
+	}
 
 	_, _ = r.db.ExecContext(ctx, `
 UPDATE playlist_keys
@@ -902,7 +909,7 @@ SET key_hash = EXCLUDED.key_hash,
 
 func normalizePlaylistLockMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "off", "soft", "strict":
+	case "off", "soft", "strict", "isp":
 		return strings.ToLower(strings.TrimSpace(mode))
 	default:
 		return "off"
