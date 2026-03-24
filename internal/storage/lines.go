@@ -30,6 +30,9 @@ type Line struct {
 	FirstCity        string     `json:"first_city,omitempty"`
 	FirstISP         string     `json:"first_isp,omitempty"`
 	ISPLockEnabled   bool       `json:"isp_lock_enabled"`
+	FirstUserAgent   string     `json:"first_user_agent,omitempty"`
+	UALockEnabled    bool       `json:"ua_lock_enabled"`
+	UALockRebind     bool       `json:"ua_lock_rebind_pending"`
 	FirstASN         *int64     `json:"first_asn,omitempty"`
 	ASNLockEnabled   bool       `json:"asn_lock_enabled"`
 	AllowedASN       []int64    `json:"allowed_asn,omitempty"`
@@ -65,6 +68,8 @@ type UpdateLineInput struct {
 	Notes            *string
 	ISPLockEnabled   *bool
 	ASNLockEnabled   *bool
+	UALockEnabled    *bool
+	UALockRebind     *bool
 	PlaylistLockMode *string
 }
 
@@ -106,7 +111,7 @@ FROM lines
 func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64, limit int) ([]Line, error) {
 	query := `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
-       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
        l.last_user_agent, l.last_served_by, l.notes,
        l.created_at, l.updated_at
 FROM lines l
@@ -142,8 +147,11 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 		var firstCountry sql.NullString
 		var firstCity sql.NullString
 		var firstISP sql.NullString
+		var firstUserAgent sql.NullString
 		var firstASN sql.NullInt64
 		var ispLockEnabled bool
+		var uaLockEnabled bool
+		var uaLockRebind bool
 		var asnLockEnabled bool
 		var allowedASNRaw []byte
 		var lastLoginAt sql.NullTime
@@ -166,6 +174,9 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 			&firstCity,
 			&firstISP,
 			&ispLockEnabled,
+			&firstUserAgent,
+			&uaLockEnabled,
+			&uaLockRebind,
 			&firstASN,
 			&asnLockEnabled,
 			&allowedASNRaw,
@@ -204,6 +215,11 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 			ln.FirstISP = firstISP.String
 		}
 		ln.ISPLockEnabled = ispLockEnabled
+		if firstUserAgent.Valid {
+			ln.FirstUserAgent = firstUserAgent.String
+		}
+		ln.UALockEnabled = uaLockEnabled
+		ln.UALockRebind = uaLockRebind
 		ln.ASNLockEnabled = asnLockEnabled
 		if firstASN.Valid {
 			v := firstASN.Int64
@@ -242,8 +258,11 @@ func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, e
 	var firstCountry sql.NullString
 	var firstCity sql.NullString
 	var firstISP sql.NullString
+	var firstUserAgent sql.NullString
 	var firstASN sql.NullInt64
 	var ispLockEnabled bool
+	var uaLockEnabled bool
+	var uaLockRebind bool
 	var asnLockEnabled bool
 	var allowedASNRaw []byte
 	var lastLoginAt sql.NullTime
@@ -266,6 +285,9 @@ func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, e
 		&firstCity,
 		&firstISP,
 		&ispLockEnabled,
+		&firstUserAgent,
+		&uaLockEnabled,
+		&uaLockRebind,
 		&firstASN,
 		&asnLockEnabled,
 		&allowedASNRaw,
@@ -304,6 +326,11 @@ func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, e
 		ln.FirstISP = firstISP.String
 	}
 	ln.ISPLockEnabled = ispLockEnabled
+	if firstUserAgent.Valid {
+		ln.FirstUserAgent = firstUserAgent.String
+	}
+	ln.UALockEnabled = uaLockEnabled
+	ln.UALockRebind = uaLockRebind
 	ln.ASNLockEnabled = asnLockEnabled
 	if firstASN.Valid {
 		v := firstASN.Int64
@@ -334,7 +361,7 @@ func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, e
 func (r *Repository) GetLineByID(ctx context.Context, lineID int64) (Line, error) {
 	row := r.db.QueryRowContext(ctx, `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
-       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
        l.last_user_agent, l.last_served_by, l.notes,
        l.created_at, l.updated_at
 FROM lines l
@@ -347,7 +374,7 @@ WHERE l.id = $1
 func (r *Repository) GetLineByUsername(ctx context.Context, username string) (Line, error) {
 	row := r.db.QueryRowContext(ctx, `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
-       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
        l.last_user_agent, l.last_served_by, l.notes,
        l.created_at, l.updated_at
 FROM lines l
@@ -361,7 +388,7 @@ func (r *Repository) GetLineByPlaylistKey(ctx context.Context, plainKey string) 
 	keyHash := security.SHA256Hex(strings.TrimSpace(plainKey))
 	row := r.db.QueryRowContext(ctx, `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
-       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
        l.last_user_agent, l.last_served_by, l.notes,
        l.created_at, l.updated_at
 FROM playlist_keys pk
@@ -461,7 +488,7 @@ VALUES ($1, $2, $3, 'ACTIVE')
 }
 
 func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLineInput) error {
-	if in.Username == nil && in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.ASNLockEnabled == nil && in.PlaylistLockMode == nil {
+	if in.Username == nil && in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.ASNLockEnabled == nil && in.UALockEnabled == nil && in.UALockRebind == nil && in.PlaylistLockMode == nil {
 		return nil
 	}
 
@@ -481,6 +508,14 @@ func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLine
 	var asnLockEnabled any = nil
 	if in.ASNLockEnabled != nil {
 		asnLockEnabled = *in.ASNLockEnabled
+	}
+	var uaLockEnabled any = nil
+	if in.UALockEnabled != nil {
+		uaLockEnabled = *in.UALockEnabled
+	}
+	var uaLockRebind any = nil
+	if in.UALockRebind != nil {
+		uaLockRebind = *in.UALockRebind
 	}
 	var playlistLockMode any = nil
 	if in.PlaylistLockMode != nil {
@@ -506,9 +541,14 @@ SET
     isp_lock_enabled = COALESCE($8, isp_lock_enabled),
     playlist_lock_mode = COALESCE($9, playlist_lock_mode),
     asn_lock_enabled = COALESCE($10, asn_lock_enabled),
+    ua_lock_enabled = COALESCE($11, ua_lock_enabled),
+    ua_lock_rebind_pending = CASE
+        WHEN COALESCE($11, ua_lock_enabled) = FALSE THEN FALSE
+        ELSE COALESCE($12, ua_lock_rebind_pending)
+    END,
     updated_at = NOW()
 WHERE id = $1
-`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode, asnLockEnabled)
+`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode, asnLockEnabled, uaLockEnabled, uaLockRebind)
 	return err
 }
 
@@ -640,7 +680,7 @@ func (r *Repository) ValidateLineCredentials(ctx context.Context, username, pass
 	var lastSeenChannel sql.NullString
 	err := r.db.QueryRowContext(ctx, `
 SELECT id, owner_reseller_id, username, password_hash, status, expires_at, max_connections,
-       first_ip::text, last_ip::text, first_country, first_city, first_isp, isp_lock_enabled, first_asn, asn_lock_enabled, allowed_asn, playlist_lock_mode, last_login_at, last_channel,
+       first_ip::text, last_ip::text, first_country, first_city, first_isp, isp_lock_enabled, first_user_agent, ua_lock_enabled, ua_lock_rebind_pending, first_asn, asn_lock_enabled, allowed_asn, playlist_lock_mode, last_login_at, last_channel,
        created_at, updated_at
 FROM lines
 WHERE username = $1
@@ -658,6 +698,9 @@ WHERE username = $1
 		&line.FirstCity,
 		&line.FirstISP,
 		&line.ISPLockEnabled,
+		&line.FirstUserAgent,
+		&line.UALockEnabled,
+		&line.UALockRebind,
 		&firstASN,
 		&line.ASNLockEnabled,
 		&allowedASNRaw,
@@ -727,7 +770,7 @@ func (r *Repository) ValidatePlaylistKey(ctx context.Context, plainKey, loginIP,
 	var lastSeenChannel sql.NullString
 	err := r.db.QueryRowContext(ctx, `
 SELECT l.id, l.owner_reseller_id, l.username, l.status, l.expires_at, l.max_connections,
-       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
+       l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
        l.created_at, l.updated_at
 FROM playlist_keys pk
 JOIN lines l ON l.id = pk.line_id
@@ -745,6 +788,9 @@ WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
 		&line.FirstCity,
 		&line.FirstISP,
 		&line.ISPLockEnabled,
+		&line.FirstUserAgent,
+		&line.UALockEnabled,
+		&line.UALockRebind,
 		&firstASN,
 		&line.ASNLockEnabled,
 		&allowedASNRaw,
@@ -812,6 +858,13 @@ WHERE pk.key_hash = $1 AND pk.status = 'ACTIVE'
 			return Line{}, fmt.Errorf("playlist isp lock mismatch")
 		}
 	}
+	if line.UALockEnabled && !line.UALockRebind {
+		boundUA := strings.TrimSpace(line.FirstUserAgent)
+		currentUA := strings.TrimSpace(userAgent)
+		if boundUA != "" && currentUA != "" && !strings.EqualFold(boundUA, currentUA) {
+			return Line{}, fmt.Errorf("playlist user-agent lock mismatch")
+		}
+	}
 
 	_, _ = r.db.ExecContext(ctx, `
 UPDATE playlist_keys
@@ -842,17 +895,20 @@ func (r *Repository) ApplyLineLoginMetadata(ctx context.Context, lineID int64, l
 	defer func() { _ = tx.Rollback() }()
 
 	var (
-		firstASN sql.NullInt64
-		firstISP sql.NullString
-		ispLock  bool
-		asnLock  bool
+		firstASN        sql.NullInt64
+		firstISP        sql.NullString
+		firstUA         sql.NullString
+		ispLock         bool
+		asnLock         bool
+		uaLock          bool
+		uaRebindPending bool
 	)
 	if err := tx.QueryRowContext(ctx, `
-SELECT first_asn, first_isp, isp_lock_enabled, asn_lock_enabled
+SELECT first_asn, first_isp, first_user_agent, isp_lock_enabled, asn_lock_enabled, ua_lock_enabled, ua_lock_rebind_pending
 FROM lines
 WHERE id = $1
 FOR UPDATE
-`, lineID).Scan(&firstASN, &firstISP, &ispLock, &asnLock); err != nil {
+`, lineID).Scan(&firstASN, &firstISP, &firstUA, &ispLock, &asnLock, &uaLock, &uaRebindPending); err != nil {
 		return err
 	}
 	if asnLock && firstASN.Valid && loginASN > 0 && firstASN.Int64 != loginASN {
@@ -876,8 +932,20 @@ FOR UPDATE
 			return fmt.Errorf("isp locked")
 		}
 	}
+	if uaLock && !uaRebindPending {
+		first := strings.TrimSpace(firstUA.String)
+		if first != "" && userAgent != "" && !strings.EqualFold(first, userAgent) {
+			_ = r.InsertAuditEvent(ctx, nil, "LINE_UA_BLOCK", "line", fmt.Sprintf("%d", lineID), loginIP, userAgent, map[string]any{
+				"line_id":          lineID,
+				"first_user_agent": first,
+				"login_user_agent": userAgent,
+			})
+			return fmt.Errorf("user-agent locked")
+		}
+	}
 	isFirstASNBind := !firstASN.Valid && loginASN > 0
 	isFirstISPBind := strings.TrimSpace(firstISP.String) == "" && loginISP != ""
+	isFirstUABind := uaLock && userAgent != "" && (strings.TrimSpace(firstUA.String) == "" || uaRebindPending)
 
 	_, err = tx.ExecContext(ctx, `
 UPDATE lines
@@ -891,6 +959,14 @@ SET
     last_login_at = NOW(),
     last_channel = CASE WHEN NULLIF($7, '') IS NULL THEN last_channel ELSE $7 END,
     last_user_agent = CASE WHEN NULLIF($8, '') IS NULL THEN last_user_agent ELSE $8 END,
+    first_user_agent = CASE
+        WHEN ua_lock_enabled AND NULLIF($8, '') IS NOT NULL AND (NULLIF(TRIM(first_user_agent), '') IS NULL OR ua_lock_rebind_pending) THEN $8
+        ELSE first_user_agent
+    END,
+    ua_lock_rebind_pending = CASE
+        WHEN ua_lock_enabled AND ua_lock_rebind_pending AND NULLIF($8, '') IS NOT NULL THEN FALSE
+        ELSE ua_lock_rebind_pending
+    END,
     updated_at = NOW()
 WHERE id = $1
 `, lineID, loginIP, loginCountry, loginCity, loginISP, loginASN, lastChannel, userAgent)
@@ -913,6 +989,12 @@ WHERE id = $1
 			"isp":     loginISP,
 			"city":    loginCity,
 			"country": loginCountry,
+		})
+	}
+	if isFirstUABind {
+		_ = r.InsertAuditEvent(ctx, nil, "LINE_FIRST_UA_BIND", "line", fmt.Sprintf("%d", lineID), loginIP, userAgent, map[string]any{
+			"line_id":    lineID,
+			"user_agent": userAgent,
 		})
 	}
 	return nil

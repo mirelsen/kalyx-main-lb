@@ -20,9 +20,12 @@ type Line = {
   first_country?: string;
   first_city?: string;
   first_isp?: string;
+  first_user_agent?: string;
   active_ips?: string[];
   active_isps?: string[];
   isp_lock_enabled?: boolean;
+  ua_lock_enabled?: boolean;
+  ua_lock_rebind_pending?: boolean;
   first_asn?: number;
   asn_lock_enabled?: boolean;
   allowed_asn?: number[];
@@ -756,6 +759,24 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
+  const onToggleUALock = async (line: Line) => {
+    const currentLocked = Boolean(line.ua_lock_enabled);
+    const next = !currentLocked;
+    const ok = await showConfirmDialog(next ? `Activezi UA lock pentru ${line.username}?` : `Dezactivezi UA lock pentru ${line.username}?`);
+    if (!ok) return;
+    try {
+      setBusy(true);
+      await apiPatch(`/api/lines/${line.id}`, {
+        ua_lock_enabled: next,
+        ua_lock_rebind_pending: false
+      });
+      await loadLines();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update UA lock");
+    } finally {
+      setBusy(false);
+    }
+  };
   const openNotesEditor = (line: Line) => {
     setNotesDialog({
       lineId: line.id,
@@ -973,9 +994,34 @@ export default function LinesPage() {
                         </div>
                       </td>
                       <td className="line-user-agent-cell">
-                        <span className="line-user-agent-text" title={line.last_user_agent || "-"}>
-                          {line.last_user_agent || "-"}
-                        </span>
+                        <div className="geo-cell">
+                          <span className="line-user-agent-text" title={line.last_user_agent || "-"}>
+                            {line.last_user_agent || "-"}
+                          </span>
+                          <div className="isp-lock-row">
+                            {(() => {
+                              const isUALocked = Boolean(line.ua_lock_enabled);
+                              return (
+                                <>
+                                  <button
+                                    className={`isp-lock-toggle ${isUALocked ? "isp-lock-locked" : "isp-lock-open"}`}
+                                    onClick={() => void onToggleUALock(line)}
+                                    disabled={busy}
+                                    title={isUALocked ? "UA locked" : "UA not locked"}
+                                    aria-label={isUALocked ? "UA locked" : "UA not locked"}
+                                  >
+                                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                                      <path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm-3 8V7a3 3 0 0 1 6 0v3H9Zm3 4a2 2 0 0 1 1 3.73V19h-2v-1.27A2 2 0 0 1 12 14Z" />
+                                    </svg>
+                                  </button>
+                                  <small className={`isp-lock-label ${isUALocked ? "isp-lock-label-locked" : "isp-lock-label-open"}`}>
+                                    {isUALocked ? "locked" : "not locked"}
+                                  </small>
+                                </>
+                              );
+                            })()}
+                          </div>
+                        </div>
                       </td>
                       <td>{line.last_served_by || "-"}</td>
                       <td>

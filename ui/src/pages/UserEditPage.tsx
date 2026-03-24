@@ -13,8 +13,11 @@ type Line = {
   max_connections: number;
   first_asn?: number;
   first_isp?: string;
+  first_user_agent?: string;
   asn_lock_enabled?: boolean;
   isp_lock_enabled?: boolean;
+  ua_lock_enabled?: boolean;
+  ua_lock_rebind_pending?: boolean;
   notes?: string;
   last_login_at?: string;
   playlist_lock_mode?: "off" | "soft" | "strict" | "isp";
@@ -47,6 +50,7 @@ export default function UserEditPage() {
   const [expiresAt, setExpiresAt] = useState("");
   const [asnLockEnabled, setASNLockEnabled] = useState(false);
   const [ispLockEnabled, setISPLockEnabled] = useState(false);
+  const [uaLockMode, setUALockMode] = useState<"locked" | "temp_unlock" | "unlocked">("unlocked");
   const [notes, setNotes] = useState("");
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [selectedBouquetIDs, setSelectedBouquetIDs] = useState<number[]>([]);
@@ -83,6 +87,13 @@ export default function UserEditPage() {
         const rawMode = String(found.playlist_lock_mode ?? "off").toLowerCase() as "off" | "soft" | "strict" | "isp";
         const mode: "off" | "soft" | "strict" | "isp" = Boolean(found.isp_lock_enabled) ? "isp" : rawMode;
         setISPLockEnabled(mode === "isp" || Boolean(found.isp_lock_enabled));
+        if (!Boolean(found.ua_lock_enabled)) {
+          setUALockMode("unlocked");
+        } else if (Boolean(found.ua_lock_rebind_pending)) {
+          setUALockMode("temp_unlock");
+        } else {
+          setUALockMode("locked");
+        }
         setNotes(String(found.notes ?? ""));
         setPlaylistLockMode(mode);
         setAvailableBouquets((bouquetResp.items ?? []).filter((x) => x.status === "active"));
@@ -113,6 +124,8 @@ export default function UserEditPage() {
         playlist_lock_mode: effectivePlaylistLockMode,
         asn_lock_enabled: asnLockEnabled,
         isp_lock_enabled: ispLockEnabled || effectivePlaylistLockMode === "isp",
+        ua_lock_enabled: uaLockMode !== "unlocked",
+        ua_lock_rebind_pending: uaLockMode === "temp_unlock",
         notes
       };
       if (expiresAt) {
@@ -301,6 +314,18 @@ export default function UserEditPage() {
             <label className="field">
               <span>Last Login</span>
               <input value={line.last_login_at ?? "-"} readOnly />
+            </label>
+            <label className="field">
+              <span>First User-Agent</span>
+              <input value={line.first_user_agent ?? "-"} readOnly />
+            </label>
+            <label className="field">
+              <span>User-Agent Lock</span>
+              <select value={uaLockMode} onChange={(e) => setUALockMode(e.target.value as "locked" | "temp_unlock" | "unlocked")}>
+                <option value="locked">locked - lock first user-agent</option>
+                <option value="temp_unlock">temporary unlock - relock on next login</option>
+                <option value="unlocked">unlock - do not lock user-agent</option>
+              </select>
             </label>
             <label className="field">
               <span>Playlist Lock Mode</span>

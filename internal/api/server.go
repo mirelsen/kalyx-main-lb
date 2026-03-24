@@ -10554,6 +10554,8 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			Notes            *string    `json:"notes"`
 			ISPLockEnabled   *bool      `json:"isp_lock_enabled"`
 			ASNLockEnabled   *bool      `json:"asn_lock_enabled"`
+			UALockEnabled    *bool      `json:"ua_lock_enabled"`
+			UALockRebind     *bool      `json:"ua_lock_rebind_pending"`
 			PlaylistLockMode *string    `json:"playlist_lock_mode"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -10602,6 +10604,8 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			Notes:            req.Notes,
 			ISPLockEnabled:   req.ISPLockEnabled,
 			ASNLockEnabled:   req.ASNLockEnabled,
+			UALockEnabled:    req.UALockEnabled,
+			UALockRebind:     req.UALockRebind,
 			PlaylistLockMode: req.PlaylistLockMode,
 		}); err != nil {
 			http.Error(w, "failed to update line", http.StatusInternalServerError)
@@ -13097,8 +13101,8 @@ func firstNonEmpty(values ...string) string {
 }
 
 const (
-	seriesEpisodeVirtualSeriesW   = int64(100000)
-	seriesEpisodeVirtualSeasonW   = int64(1000)
+	seriesEpisodeVirtualSeriesW          = int64(100000)
+	seriesEpisodeVirtualSeasonW          = int64(1000)
 	seriesEpisodeLegacyVirtualBase int64 = 9000000000000
 )
 

@@ -20,10 +20,13 @@ type FoundLine = {
   first_country?: string;
   first_city?: string;
   first_isp?: string;
+  first_user_agent?: string;
   first_asn?: number;
   playlist_lock_mode?: string;
   isp_lock_enabled?: boolean;
   asn_lock_enabled?: boolean;
+  ua_lock_enabled?: boolean;
+  ua_lock_rebind_pending?: boolean;
   last_login_at?: string;
   last_channel?: string;
   last_user_agent?: string;
@@ -140,7 +143,9 @@ export default function SecurityPage() {
                     <tr><th>Playlist lock</th><td>{result.line?.playlist_lock_mode || "-"}</td></tr>
                     <tr><th>ISP lock</th><td>{result.line?.isp_lock_enabled ? "locked" : "not locked"}</td></tr>
                     <tr><th>ASN lock</th><td>{result.line?.asn_lock_enabled ? "locked" : "not locked"}</td></tr>
+                    <tr><th>UA lock</th><td>{result.line?.ua_lock_enabled ? (result.line?.ua_lock_rebind_pending ? "temporary unlock" : "locked") : "not locked"}</td></tr>
                     <tr><th>First ISP</th><td>{result.line?.first_isp || "-"}</td></tr>
+                    <tr><th>First UA</th><td>{result.line?.first_user_agent || "-"}</td></tr>
                     <tr><th>First IP</th><td>{result.line?.first_ip || "-"}</td></tr>
                     <tr><th>Last IP</th><td>{result.line?.last_ip || "-"}</td></tr>
                     <tr><th>Country / City</th><td>{`${result.line?.first_country || "-"} / ${result.line?.first_city || "-"}`}</td></tr>
