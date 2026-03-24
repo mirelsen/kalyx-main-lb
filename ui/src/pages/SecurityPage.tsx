@@ -46,7 +46,6 @@ type UserFindResponse = {
 
 export default function SecurityPage() {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<"actions" | "user_find">("actions");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -76,22 +75,7 @@ export default function SecurityPage() {
     <>
       <PageHeader title="Security" />
       <section className="card">
-        <p className="page-note">
-          Security center for admin actions. Migration history and token revocation remain available here.
-        </p>
-        <div className="actions">
-          <button className={`btn ${activeTab === "actions" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("actions")}>
-            Actions
-          </button>
-          <button className={`btn ${activeTab === "user_find" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("user_find")}>
-            User find
-          </button>
-        </div>
-      </section>
-
-      {activeTab === "actions" ? (
-        <section className="card">
-        <div className="actions">
+        <div className="actions" style={{ flexWrap: "nowrap", overflowX: "auto" }}>
           <button className="btn btn-primary" type="button" onClick={() => navigate("/security/gateway")}>
             Open Gateway Security Layer
           </button>
@@ -102,28 +86,34 @@ export default function SecurityPage() {
             Open Revocations
           </button>
         </div>
-        </section>
-      ) : (
-        <section className="card">
-          <h2>User find</h2>
-          <form className="inline-form" onSubmit={onUserFind}>
-            <label className="field" style={{ minWidth: 520, flex: 1 }}>
-              <span>Liniă completă / URL playlist / URL canal / URL Xtream</span>
-              <textarea
-                rows={4}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Ex: https://domain/p/KEY , get.php?username=...&password=..., /movie/user/pass/id.mp4 sau link de canal /live/JWT/..."
-              />
-            </label>
-            <div className="actions" style={{ alignSelf: "end" }}>
-              <button className="btn btn-primary" type="submit" disabled={busy}>
-                {busy ? "Searching..." : "Find user"}
+      </section>
+
+      <section className="card">
+        <h2>User find</h2>
+        <form className="inline-form" onSubmit={onUserFind}>
+          <label className="field" style={{ minWidth: 520, flex: 1 }}>
+            <span>Liniă completă / URL playlist / URL canal / URL Xtream</span>
+            <textarea
+              rows={4}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Ex: https://domain/p/KEY , get.php?username=...&password=..., /movie/user/pass/id.mp4 sau link de canal /live/JWT/..."
+            />
+          </label>
+          <div className="actions" style={{ alignSelf: "end" }}>
+            <button className="btn btn-primary" type="submit" disabled={busy}>
+              {busy ? "Searching..." : "Find user"}
+            </button>
+          </div>
+        </form>
+        {error ? <p className="error-text">{error}</p> : null}
+        {result ? (
+          <>
+            <div className="actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary" type="button" onClick={() => navigate(`/lines/${result.line.id}/edit`)}>
+                Open Edit User
               </button>
             </div>
-          </form>
-          {error ? <p className="error-text">{error}</p> : null}
-          {result ? (
             <div className="table-wrap" style={{ marginTop: 12 }}>
               <table className="table">
                 <tbody>
@@ -153,9 +143,9 @@ export default function SecurityPage() {
                 </tbody>
               </table>
             </div>
-          ) : null}
-        </section>
-      )}
+          </>
+        ) : null}
+      </section>
     </>
   );
 }
