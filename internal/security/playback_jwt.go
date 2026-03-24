@@ -1,6 +1,8 @@
 package security
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -8,7 +10,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-func SignPlaybackJWT(signKey string, lineID int64, streamID string, maxConnections int, lbID string, lbBaseURL string, ttl time.Duration) (string, error) {
+func SignPlaybackJWT(signKey string, lineID int64, streamID string, maxConnections int, lbID string, lbBaseURL string, uaHash string, ttl time.Duration) (string, error) {
 	if signKey == "" {
 		return "", fmt.Errorf("missing JWT signing key")
 	}
@@ -28,8 +30,20 @@ func SignPlaybackJWT(signKey string, lineID int64, streamID string, maxConnectio
 	if strings.TrimSpace(lbBaseURL) != "" {
 		claims["lb_base_url"] = strings.TrimSpace(lbBaseURL)
 	}
+	if strings.TrimSpace(uaHash) != "" {
+		claims["ua_hash"] = strings.TrimSpace(strings.ToLower(uaHash))
+	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString([]byte(signKey))
+}
+
+func PlaybackUserAgentHash(userAgent string) string {
+	normalized := strings.TrimSpace(strings.ToLower(userAgent))
+	if normalized == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(sum[:])
 }
 
 func ValidatePlaybackJWT(tokenString, signKey string) (jwt.MapClaims, error) {

@@ -295,7 +295,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			return ""
 		}
 		streamIDStr := strconv.FormatInt(streamID, 10)
-		playURL, playErr := s.buildPlaybackURL(r.Context(), line, streamIDStr, cachedTargets)
+		playURL, playErr := s.buildPlaybackURL(r.Context(), line, streamIDStr, cachedTargets, r.UserAgent())
 		if playErr != nil {
 			directSourceByID[streamID] = ""
 			return ""

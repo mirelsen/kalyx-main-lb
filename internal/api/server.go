@@ -1379,7 +1379,8 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := playlistRenderOptions{
-		EPGURL: s.buildXMLTVURLWithUserFromRequest(r, line.Username, password),
+		EPGURL:    s.buildXMLTVURLWithUserFromRequest(r, line.Username, password),
+		UserAgent: r.UserAgent(),
 	}
 	compatMode := playlistCompatModeFromRequest(r)
 	if compatMode != "" {
@@ -1428,7 +1429,8 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := playlistRenderOptions{
-		EPGURL: s.buildXMLTVURLWithKeyFromRequest(r, key),
+		EPGURL:    s.buildXMLTVURLWithKeyFromRequest(r, key),
+		UserAgent: r.UserAgent(),
 	}
 	compatMode := playlistCompatModeFromRequest(r)
 	if compatMode != "" {
@@ -1478,7 +1480,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		playURL, err := s.buildPlaybackURL(r.Context(), line, xtreamStreamID, targets)
+		playURL, err := s.buildPlaybackURL(r.Context(), line, xtreamStreamID, targets, r.UserAgent())
 		if err != nil {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
@@ -1817,7 +1819,7 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	playURL, err := s.buildPlaybackURL(r.Context(), line, streamID, targets)
+	playURL, err := s.buildPlaybackURL(r.Context(), line, streamID, targets, r.UserAgent())
 	if err != nil {
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
@@ -1884,6 +1886,7 @@ type playlistRenderOptions struct {
 	PublicBaseURL  string
 	XtreamUsername string
 	XtreamPassword string
+	UserAgent      string
 }
 
 func playlistCompatModeFromRequest(r *http.Request) string {
@@ -1944,7 +1947,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 				return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, idStr), nil
 			}
 		}
-		return s.buildPlaybackURL(ctx, line, idStr, targets)
+		return s.buildPlaybackURL(ctx, line, idStr, targets, opts.UserAgent)
 	}
 	for _, stream := range streams {
 		streamID := strconv.FormatInt(stream.ID, 10)
@@ -2111,7 +2114,7 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
 			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
 		default:
-			playURL, err := s.buildPlaybackURL(ctx, line, streamID, targets)
+			playURL, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
 			if err != nil {
 				return "", err
 			}
@@ -2119,7 +2122,7 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 		}
 	}
 	streamID := strconv.FormatInt(stream.ID, 10)
-	url, err := s.buildPlaybackURL(ctx, line, streamID, targets)
+	url, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
 	if err != nil {
 		return "", err
 	}
@@ -11975,15 +11978,15 @@ func generateSecureToken(size int) (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-func (s *Server) buildPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
-	return s.buildPlaybackURLWithTargetMode(ctx, line, streamID, targets, false)
+func (s *Server) buildPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, userAgent string) (string, error) {
+	return s.buildPlaybackURLWithTargetMode(ctx, line, streamID, targets, false, userAgent)
 }
 
-func (s *Server) buildPlaybackURLDirect(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
-	return s.buildPlaybackURLWithTargetMode(ctx, line, streamID, targets, true)
+func (s *Server) buildPlaybackURLDirect(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, userAgent string) (string, error) {
+	return s.buildPlaybackURLWithTargetMode(ctx, line, streamID, targets, true, userAgent)
 }
 
-func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, directTarget bool) (string, error) {
+func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, directTarget bool, userAgent string) (string, error) {
 	target := selectStickyWeightedTarget(line.ID, streamID, targets)
 	servedBy := strings.TrimSpace(target.LBID)
 	if servedBy == "" {
@@ -11997,6 +12000,14 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 		}(line.ID, servedBy)
 	}
 	lbBaseURL := s.lbBaseURLFromDeliveryTarget(target)
+	uaHash := ""
+	if line.UALockEnabled {
+		bindUA := strings.TrimSpace(line.FirstUserAgent)
+		if bindUA == "" {
+			bindUA = strings.TrimSpace(userAgent)
+		}
+		uaHash = security.PlaybackUserAgentHash(bindUA)
+	}
 	jwtToken, err := security.SignPlaybackJWT(
 		s.cfg.JWTSignKey,
 		line.ID,
@@ -12004,6 +12015,7 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 		line.MaxConnections,
 		target.LBID,
 		lbBaseURL,
+		uaHash,
 		time.Duration(s.cfg.PlaybackJWTTTLSec)*time.Second,
 	)
 	if err != nil {
@@ -12022,7 +12034,7 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 	return scheme + "://" + address + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
 }
 
-func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget) (string, error) {
+func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, userAgent string) (string, error) {
 	target := selectStickyWeightedTarget(line.ID, streamID, targets)
 	lbID := strings.TrimSpace(target.LBID)
 	lbBaseURL := strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(target))
@@ -12037,6 +12049,14 @@ func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Li
 	if lbBaseURL == "" {
 		return "", fmt.Errorf("no lb target available")
 	}
+	uaHash := ""
+	if line.UALockEnabled {
+		bindUA := strings.TrimSpace(line.FirstUserAgent)
+		if bindUA == "" {
+			bindUA = strings.TrimSpace(userAgent)
+		}
+		uaHash = security.PlaybackUserAgentHash(bindUA)
+	}
 	jwtToken, err := security.SignPlaybackJWT(
 		s.cfg.JWTSignKey,
 		line.ID,
@@ -12044,6 +12064,7 @@ func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Li
 		line.MaxConnections,
 		lbID,
 		lbBaseURL,
+		uaHash,
 		time.Duration(s.cfg.PlaybackJWTTTLSec)*time.Second,
 	)
 	if err != nil {

@@ -4,8 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -147,6 +147,12 @@ func main() {
 			http.Error(w, "invalid claims", http.StatusForbidden)
 			return
 		}
+		if !userAgentMatchesClaim(claims, r.UserAgent()) {
+			log.Printf("auth reject: user-agent mismatch uri=%q ip=%q", originalURI, clientIP)
+			rejectedSessions.Add(1)
+			http.Error(w, "user-agent locked", http.StatusForbidden)
+			return
+		}
 		sessionKey := ""
 		if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
 			sessionKey = fmt.Sprintf("%d|%s", lineID, strings.TrimSpace(clientIP))
@@ -257,6 +263,10 @@ func main() {
 		}
 		if streamIDFromPath != "" && streamIDFromPath != streamIDClaim {
 			http.Error(w, "stream mismatch", http.StatusForbidden)
+			return
+		}
+		if !userAgentMatchesClaim(claims, r.UserAgent()) {
+			http.Error(w, "user-agent locked", http.StatusForbidden)
 			return
 		}
 		clientIP := requestClientIP(r)
@@ -2336,6 +2346,20 @@ func streamIDFromClaims(claims jwt.MapClaims) string {
 	return strings.TrimSpace(claimStream)
 }
 
+func userAgentMatchesClaim(claims jwt.MapClaims, userAgent string) bool {
+	expected, _ := claims["ua_hash"].(string)
+	expected = strings.TrimSpace(strings.ToLower(expected))
+	if expected == "" {
+		return true
+	}
+	normalized := strings.TrimSpace(strings.ToLower(userAgent))
+	if normalized == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(normalized))
+	return expected == hex.EncodeToString(sum[:])
+}
+
 func lineIDFromClaims(claims jwt.MapClaims) (int64, bool) {
 	v, ok := claims["line_id"]
 	if !ok {
@@ -2443,8 +2467,8 @@ type gatewayPolicyCacheEntry struct {
 func newGatewayPolicyClient(cfg config.Config) *gatewayPolicyClient {
 	urls := endpointCandidatesFromHeartbeat(cfg, deriveGatewayPolicyURL)
 	return &gatewayPolicyClient{
-		urls:            urls,
-		token:           strings.TrimSpace(cfg.InternalAPIToken),
+		urls:  urls,
+		token: strings.TrimSpace(cfg.InternalAPIToken),
 		http: &http.Client{
 			Timeout: 1200 * time.Millisecond,
 			Transport: &http.Transport{
