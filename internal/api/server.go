@@ -2853,18 +2853,45 @@ func (s *Server) postRevocationToURL(ctx context.Context, targetURL string, payl
 }
 
 func (s *Server) postRevocationToLBBySSH(ctx context.Context, lbID int64, payload []byte) error {
-	bodyB64 := base64.StdEncoding.EncodeToString(payload)
-	quotedToken := shellSingleQuote(strings.TrimSpace(s.cfg.InternalAPIToken))
-	quotedBody := shellSingleQuote(bodyB64)
-	innerBody := "set -e; BODY_JSON=$(printf %s \"$BODY_B64\" | base64 -d); " +
-		"wget -q -O /dev/null --timeout=8 " +
-		"--header \"Authorization: Bearer $TOKEN\" " +
-		"--header \"Content-Type: application/json\" " +
-		"--post-data \"$BODY_JSON\" " +
-		"\"http://127.0.0.1:8080/internal/revoke\""
-	remoteBody := "set -e; TOKEN=" + quotedToken + "; BODY_B64=" + quotedBody + "; " +
-		"docker exec -e TOKEN=\"$TOKEN\" -e BODY_B64=\"$BODY_B64\" kalyx-lb-agent sh -lc " + shellSingleQuote(innerBody)
-	_, err := s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 15*time.Second)
+	var req struct {
+		JTI        string `json:"jti"`
+		Token      string `json:"token"`
+		LineID     int64  `json:"line_id"`
+		StreamID   int64  `json:"stream_id"`
+		TTLSeconds int    `json:"ttl_seconds"`
+	}
+	if err := json.Unmarshal(payload, &req); err != nil {
+		return fmt.Errorf("invalid revoke payload: %w", err)
+	}
+	ttl := req.TTLSeconds
+	if ttl <= 0 {
+		ttl = 86400
+	}
+	redisArgs := make([]string, 0, 4)
+	if jti := strings.TrimSpace(req.JTI); jti != "" {
+		redisArgs = append(redisArgs, "revoked:jti:"+jti)
+	}
+	if token := strings.TrimSpace(req.Token); token != "" {
+		sum := sha256.Sum256([]byte(token))
+		redisArgs = append(redisArgs, "revoked:token:"+hex.EncodeToString(sum[:]))
+	}
+	if req.LineID > 0 {
+		if req.StreamID > 0 {
+			redisArgs = append(redisArgs, fmt.Sprintf("revoked:line_stream:%d:%d", req.LineID, req.StreamID))
+		} else {
+			redisArgs = append(redisArgs, fmt.Sprintf("revoked:line:%d", req.LineID))
+		}
+	}
+	if len(redisArgs) == 0 {
+		return fmt.Errorf("empty revoke payload")
+	}
+	cmdParts := make([]string, 0, len(redisArgs))
+	for _, key := range redisArgs {
+		quotedKey := shellSingleQuote(key)
+		cmdParts = append(cmdParts, "docker exec kalyx-lb-redis redis-cli SET "+quotedKey+" 1 EX "+strconv.Itoa(ttl)+" >/dev/null")
+	}
+	remoteBody := "set -e; " + strings.Join(cmdParts, "; ")
+	_, err := s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 20*time.Second)
 	return err
 }
 
