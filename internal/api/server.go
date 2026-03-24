@@ -10614,6 +10614,16 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to update line", http.StatusInternalServerError)
 			return
 		}
+		// Keep lock toggles effective immediately for Xtream auth flows.
+		if req.UALockEnabled != nil || req.UALockRebind != nil {
+			s.xtreamAuthMu.Lock()
+			for cacheKey, cached := range s.xtreamAuthCache {
+				if cached.Line.ID == lineID {
+					delete(s.xtreamAuthCache, cacheKey)
+				}
+			}
+			s.xtreamAuthMu.Unlock()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"line_id": lineID,
 			"message": "line updated",
