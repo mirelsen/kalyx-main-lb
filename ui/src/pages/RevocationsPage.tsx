@@ -1,11 +1,16 @@
 import { FormEvent, useState } from "react";
 import PageHeader from "../components/PageHeader";
-import { apiPost } from "../lib/api";
+import { apiGet, apiPost } from "../lib/api";
 
 type RevocationItem = {
   type: "jti" | "token";
   value: string;
+  fullValue: string;
   ttl: number;
+  lineId?: number;
+  lineUsername?: string;
+  streamId?: number;
+  streamName?: string;
 };
 
 type RevocationsPageProps = {
@@ -62,6 +67,41 @@ const extractJTIFromJWT = (token: string) => {
   }
 };
 
+const parseTokenContext = (token: string): { lineId?: number; streamId?: number } => {
+  const parts = token.split(".");
+  if (parts.length !== 3) return {};
+  try {
+    const payloadJson = decodeBase64Url(parts[1]);
+    const payload = JSON.parse(payloadJson) as { line_id?: unknown; stream_id?: unknown };
+    const toPositiveInt = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+    };
+    return {
+      lineId: toPositiveInt(payload?.line_id),
+      streamId: toPositiveInt(payload?.stream_id)
+    };
+  } catch {
+    return {};
+  }
+};
+
+const shortValue = (input: string, keep = 15) => {
+  const raw = String(input || "");
+  if (raw.length <= keep) return raw;
+  return `${raw.slice(0, keep)}...`;
+};
+
+type LineLookupItem = {
+  id: number;
+  username: string;
+};
+
+type StreamLookupItem = {
+  id: number;
+  name: string;
+};
+
 export default function RevocationsPage({ embedded = false }: RevocationsPageProps = {}) {
   const [kind, setKind] = useState<"jti" | "token">("jti");
   const [value, setValue] = useState("");
@@ -101,7 +141,43 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
         token,
         ttl_seconds: ttl
       });
-      setRows((old) => [{ type: kind, value: kind === "jti" ? jti : token, ttl }, ...old]);
+      const savedValue = kind === "jti" ? jti : token;
+      const tokenForContext = tokenFromInput || (kind === "token" ? token : "");
+      let lineId: number | undefined;
+      let streamId: number | undefined;
+      let lineUsername = "";
+      let streamName = "";
+      if (tokenForContext && isValidJWT(tokenForContext)) {
+        const ctx = parseTokenContext(tokenForContext);
+        lineId = ctx.lineId;
+        streamId = ctx.streamId;
+        try {
+          const [linesResp, streamsResp] = await Promise.all([
+            lineId ? apiGet<{ items: LineLookupItem[] }>("/api/lines") : Promise.resolve({ items: [] as LineLookupItem[] }),
+            streamId
+              ? apiGet<{ items: StreamLookupItem[] }>("/api/streams?include_disabled=1")
+              : Promise.resolve({ items: [] as StreamLookupItem[] })
+          ]);
+          if (lineId) {
+            lineUsername = linesResp.items?.find((x) => x.id === lineId)?.username ?? "";
+          }
+          if (streamId) {
+            streamName = streamsResp.items?.find((x) => x.id === streamId)?.name ?? "";
+          }
+        } catch {
+          // Revocarea a fost deja aplicata; lookup-ul este doar informativ.
+        }
+      }
+      setRows((old) => [{
+        type: kind,
+        value: shortValue(savedValue),
+        fullValue: savedValue,
+        ttl,
+        lineId,
+        lineUsername,
+        streamId,
+        streamName
+      }, ...old]);
       setValue("");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to revoke";
@@ -160,6 +236,8 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
           <thead>
             <tr>
               <th>Type</th>
+              <th>User</th>
+              <th>Channel</th>
               <th>Value</th>
               <th>TTL</th>
             </tr>
@@ -167,13 +245,15 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={3}>No revocations yet.</td>
+                <td colSpan={5}>No revocations yet.</td>
               </tr>
             ) : (
               rows.map((row, idx) => (
                 <tr key={`${row.value}-${idx}`}>
                   <td>{row.type}</td>
-                  <td>{row.value}</td>
+                  <td>{row.lineUsername || (row.lineId ? `line #${row.lineId}` : "-")}</td>
+                  <td>{row.streamName || (row.streamId ? `stream #${row.streamId}` : "-")}</td>
+                  <td title={row.fullValue}>{row.value}</td>
                   <td>{row.ttl}s</td>
                 </tr>
               ))
