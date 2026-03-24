@@ -2766,14 +2766,30 @@ func (s *Server) handleAdminRevocations(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		JTI        string `json:"jti"`
 		Token      string `json:"token"`
+		Username   string `json:"username"`
+		LineID     int64  `json:"line_id"`
+		StreamID   int64  `json:"stream_id"`
 		TTLSeconds int    `json:"ttl_seconds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if strings.TrimSpace(req.JTI) == "" && strings.TrimSpace(req.Token) == "" {
-		http.Error(w, "jti or token is required", http.StatusBadRequest)
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username != "" {
+		line, lineErr := s.repo.GetLineByUsername(r.Context(), req.Username)
+		if lineErr != nil {
+			http.Error(w, "username not found", http.StatusBadRequest)
+			return
+		}
+		req.LineID = line.ID
+	}
+	if req.LineID > 0 && req.StreamID <= 0 {
+		http.Error(w, "stream_id is required when username/line_id is provided", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.JTI) == "" && strings.TrimSpace(req.Token) == "" && req.LineID <= 0 {
+		http.Error(w, "jti or token or username/line_id is required", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(s.cfg.MainLBRevokeURL) == "" || strings.TrimSpace(s.cfg.InternalAPIToken) == "" {
@@ -2802,7 +2818,10 @@ func (s *Server) handleAdminRevocations(w http.ResponseWriter, r *http.Request) 
 		r.UserAgent(),
 	)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "revoked",
+		"status":    "revoked",
+		"username":  req.Username,
+		"line_id":   req.LineID,
+		"stream_id": req.StreamID,
 	})
 }
 

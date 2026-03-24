@@ -97,6 +97,27 @@ func (a *PlaybackAuthorizer) Enforce(ctx context.Context, claims jwt.MapClaims, 
 }
 
 func (a *PlaybackAuthorizer) IsRevoked(ctx context.Context, claims jwt.MapClaims, tokenString string) (bool, error) {
+	lineID, lineErr := readInt64Claim(claims, "line_id")
+	if lineErr == nil && lineID > 0 {
+		streamID := readInt64ClaimOrDefault(claims, "stream_id", 0)
+		if streamID > 0 {
+			exists, err := a.rdb.Exists(ctx, fmt.Sprintf("revoked:line_stream:%d:%d", lineID, streamID)).Result()
+			if err != nil {
+				return false, err
+			}
+			if exists > 0 {
+				return true, nil
+			}
+		}
+		exists, err := a.rdb.Exists(ctx, fmt.Sprintf("revoked:line:%d", lineID)).Result()
+		if err != nil {
+			return false, err
+		}
+		if exists > 0 {
+			return true, nil
+		}
+	}
+
 	if jti, _ := claims["jti"].(string); strings.TrimSpace(jti) != "" {
 		exists, err := a.rdb.Exists(ctx, "revoked:jti:"+jti).Result()
 		if err != nil {
@@ -146,6 +167,20 @@ func (a *PlaybackAuthorizer) RevokeToken(ctx context.Context, tokenString string
 	key := "revoked:token:" + hex.EncodeToString(hash[:])
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
+	}
+	return a.rdb.Set(ctx, key, "1", ttl).Err()
+}
+
+func (a *PlaybackAuthorizer) RevokeLineStream(ctx context.Context, lineID, streamID int64, ttl time.Duration) error {
+	if lineID <= 0 {
+		return fmt.Errorf("line_id is required")
+	}
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	key := fmt.Sprintf("revoked:line:%d", lineID)
+	if streamID > 0 {
+		key = fmt.Sprintf("revoked:line_stream:%d:%d", lineID, streamID)
 	}
 	return a.rdb.Set(ctx, key, "1", ttl).Err()
 }

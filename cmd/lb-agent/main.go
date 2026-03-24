@@ -370,6 +370,8 @@ func main() {
 		var req struct {
 			JTI        string `json:"jti"`
 			Token      string `json:"token"`
+			LineID     int64  `json:"line_id"`
+			StreamID   int64  `json:"stream_id"`
 			TTLSeconds int    `json:"ttl_seconds"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -377,9 +379,15 @@ func main() {
 			return
 		}
 		ttl := time.Duration(req.TTLSeconds) * time.Second
-		if strings.TrimSpace(req.JTI) == "" && strings.TrimSpace(req.Token) == "" {
-			http.Error(w, "jti or token is required", http.StatusBadRequest)
+		if strings.TrimSpace(req.JTI) == "" && strings.TrimSpace(req.Token) == "" && req.LineID <= 0 {
+			http.Error(w, "jti or token or line_id is required", http.StatusBadRequest)
 			return
+		}
+		if req.LineID > 0 {
+			if err := authz.RevokeLineStream(r.Context(), req.LineID, req.StreamID, ttl); err != nil {
+				http.Error(w, "failed to revoke line/stream", http.StatusInternalServerError)
+				return
+			}
 		}
 		if strings.TrimSpace(req.JTI) != "" {
 			if err := authz.RevokeJTI(r.Context(), req.JTI, ttl); err != nil {
