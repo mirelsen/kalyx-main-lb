@@ -2837,10 +2837,14 @@ func (s *Server) postRevocationToLBBySSH(ctx context.Context, lbID int64, payloa
 	bodyB64 := base64.StdEncoding.EncodeToString(payload)
 	quotedToken := shellSingleQuote(strings.TrimSpace(s.cfg.InternalAPIToken))
 	quotedBody := shellSingleQuote(bodyB64)
+	innerBody := "set -e; BODY_JSON=$(printf %s \"$BODY_B64\" | base64 -d); " +
+		"wget -q -O /dev/null --timeout=8 " +
+		"--header \"Authorization: Bearer $TOKEN\" " +
+		"--header \"Content-Type: application/json\" " +
+		"--post-data \"$BODY_JSON\" " +
+		"\"http://127.0.0.1:8080/internal/revoke\""
 	remoteBody := "set -e; TOKEN=" + quotedToken + "; BODY_B64=" + quotedBody + "; " +
-		"BODY_JSON=$(printf %s \"$BODY_B64\" | base64 -d); " +
-		"curl -fsS --max-time 8 -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" " +
-		"-X POST \"http://127.0.0.1:8080/internal/revoke\" --data \"$BODY_JSON\" >/dev/null"
+		"docker exec -e TOKEN=\"$TOKEN\" -e BODY_B64=\"$BODY_B64\" kalyx-lb-agent sh -lc " + shellSingleQuote(innerBody)
 	_, err := s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 15*time.Second)
 	return err
 }
