@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
-import { apiGet, apiPatch, apiPost } from "../lib/api";
+import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type Line = {
@@ -215,6 +215,22 @@ export default function UserEditPage() {
     }
   };
 
+  const onDeleteUser = async () => {
+    if (!line) return;
+    const ok = await showConfirmDialog(`Delete user "${line.username}" permanently?`);
+    if (!ok) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiDelete(`/api/lines/${line.id}`);
+      navigate("/lines");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete user");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title={line ? `Edit User: ${line.username}` : "Edit User"} />
@@ -348,6 +364,9 @@ export default function UserEditPage() {
               </button>
               <button className="btn btn-secondary" type="button" onClick={() => navigate("/lines")} disabled={busy}>
                 Cancel
+              </button>
+              <button className="btn btn-danger" type="button" onClick={() => void onDeleteUser()} disabled={busy}>
+                Delete User
               </button>
             </div>
           </form>
