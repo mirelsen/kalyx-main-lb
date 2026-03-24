@@ -80,8 +80,9 @@ export default function UserEditPage() {
         setMaxConnections(found.max_connections);
         setExpiresAt(found.expires_at ? found.expires_at.slice(0, 10) : "");
         setASNLockEnabled(Boolean(found.asn_lock_enabled));
-        const mode = String(found.playlist_lock_mode ?? "off").toLowerCase() as "off" | "soft" | "strict" | "isp";
-        setISPLockEnabled(Boolean(found.isp_lock_enabled) || mode === "isp");
+        const rawMode = String(found.playlist_lock_mode ?? "off").toLowerCase() as "off" | "soft" | "strict" | "isp";
+        const mode: "off" | "soft" | "strict" | "isp" = Boolean(found.isp_lock_enabled) ? "isp" : rawMode;
+        setISPLockEnabled(mode === "isp" || Boolean(found.isp_lock_enabled));
         setNotes(String(found.notes ?? ""));
         setPlaylistLockMode(mode);
         setAvailableBouquets((bouquetResp.items ?? []).filter((x) => x.status === "active"));
@@ -104,7 +105,7 @@ export default function UserEditPage() {
       setBusy(true);
       setError("");
       const effectivePlaylistLockMode: "off" | "soft" | "strict" | "isp" =
-        !ispLockEnabled && playlistLockMode === "isp" ? "off" : playlistLockMode;
+        ispLockEnabled ? "isp" : playlistLockMode === "isp" ? "off" : playlistLockMode;
       const payload: Record<string, unknown> = {
         username,
         status,
@@ -287,7 +288,15 @@ export default function UserEditPage() {
             </label>
             <label className="field">
               <span>Playlist Lock Mode</span>
-              <select value={playlistLockMode} onChange={(e) => setPlaylistLockMode(e.target.value as "off" | "soft" | "strict" | "isp")}>
+              <select
+                value={playlistLockMode}
+                onChange={(e) => {
+                  const nextMode = e.target.value as "off" | "soft" | "strict" | "isp";
+                  setPlaylistLockMode(nextMode);
+                  if (nextMode === "isp" && !ispLockEnabled) setISPLockEnabled(true);
+                  if (nextMode !== "isp" && ispLockEnabled) setISPLockEnabled(false);
+                }}
+              >
                 <option value="off">off - no playlist lock</option>
                 <option value="soft">soft - lock first country</option>
                 <option value="strict">strict - lock first IP</option>
