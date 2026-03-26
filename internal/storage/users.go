@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"kalyx/internal/security"
 
@@ -30,6 +31,9 @@ type UserAccount struct {
 	OwnerUserID     int64  `json:"owner_user_id"`
 	OwnerUsername   string `json:"owner_username_cache"`
 	Status          string `json:"status"`
+	Credits         float64    `json:"credits"`
+	CreditExpirationEnabled bool       `json:"credit_expiration_enabled"`
+	CreditExpireAt          *time.Time `json:"credit_expire_at,omitempty"`
 }
 
 func (r *Repository) AuthenticateUser(ctx context.Context, username, password string) (AuthUser, error) {
@@ -182,20 +186,32 @@ func (r *Repository) ListUsers(ctx context.Context, role *string, ownerUserID *i
 		limit = 2000
 	}
 	query := `
-SELECT id, username, role, owner_reseller_id, owner_user_id, owner_username_cache, status
-FROM users
+SELECT
+	u.id,
+	u.username,
+	u.role,
+	u.owner_reseller_id,
+	u.owner_user_id,
+	u.owner_username_cache,
+	u.status,
+	COALESCE(uc.balance, 0)::float8 AS credits,
+	COALESCE(rs.credit_expiration_enabled, FALSE) AS credit_expiration_enabled,
+	rs.credit_expire_at
+FROM users u
+LEFT JOIN user_credits uc ON uc.user_id = u.id
+LEFT JOIN reseller_settings rs ON rs.user_id = u.id
 WHERE 1=1
 `
 	args := []any{}
 	if role != nil && strings.TrimSpace(*role) != "" {
-		query += fmt.Sprintf(" AND role = $%d", len(args)+1)
+		query += fmt.Sprintf(" AND u.role = $%d", len(args)+1)
 		args = append(args, strings.TrimSpace(strings.ToUpper(*role)))
 	}
 	if ownerUserID != nil && *ownerUserID > 0 {
-		query += fmt.Sprintf(" AND owner_user_id = $%d", len(args)+1)
+		query += fmt.Sprintf(" AND u.owner_user_id = $%d", len(args)+1)
 		args = append(args, *ownerUserID)
 	}
-	query += " ORDER BY id DESC"
+	query += " ORDER BY u.id DESC"
 	query += fmt.Sprintf(" LIMIT %d", limit)
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -208,7 +224,19 @@ WHERE 1=1
 		var ownerReseller sql.NullInt64
 		var ownerUser sql.NullInt64
 		var ownerUsername sql.NullString
-		if err := rows.Scan(&item.ID, &item.Username, &item.Role, &ownerReseller, &ownerUser, &ownerUsername, &item.Status); err != nil {
+		var creditExpireAt sql.NullTime
+		if err := rows.Scan(
+			&item.ID,
+			&item.Username,
+			&item.Role,
+			&ownerReseller,
+			&ownerUser,
+			&ownerUsername,
+			&item.Status,
+			&item.Credits,
+			&item.CreditExpirationEnabled,
+			&creditExpireAt,
+		); err != nil {
 			return nil, err
 		}
 		if ownerReseller.Valid {
@@ -219,6 +247,10 @@ WHERE 1=1
 		}
 		if ownerUsername.Valid {
 			item.OwnerUsername = ownerUsername.String
+		}
+		if creditExpireAt.Valid {
+			t := creditExpireAt.Time
+			item.CreditExpireAt = &t
 		}
 		out = append(out, item)
 	}
