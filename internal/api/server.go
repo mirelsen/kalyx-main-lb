@@ -6528,6 +6528,9 @@ func (s *Server) handleAdminLogsEndUsers(w http.ResponseWriter, r *http.Request)
 			items[i].Metadata = meta
 		}
 		lineID, _ := strconv.ParseInt(strings.TrimSpace(items[i].TargetID), 10, 64)
+		if lineID <= 0 {
+			lineID = parseAnyInt64(meta["line_id"])
+		}
 		if strings.TrimSpace(fmt.Sprintf("%v", meta["username"])) == "" {
 			if username := resolveLineUsername(lineID); username != "" {
 				meta["username"] = username
