@@ -241,6 +241,8 @@ export default function ResellersPage() {
     try {
       setBusy(true);
       setError("");
+      // Never show password modal during create flow.
+      setPasswordDialog(null);
       const isAutoPassword = !newManagedPassword.trim();
       const resolvedPassword = isAutoPassword ? generateSecurePassword(16) : newManagedPassword.trim();
       const payload: Record<string, unknown> = {
@@ -259,6 +261,7 @@ export default function ResellersPage() {
       setNewManagedUsername("");
       setNewManagedPassword("");
       await loadManagedUsers(targetRole);
+      setPasswordDialog(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create managed user");
     } finally {
