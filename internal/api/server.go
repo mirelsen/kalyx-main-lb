@@ -6449,6 +6449,116 @@ func (s *Server) handleAdminLogsEndUsers(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "failed to list end-user logs", http.StatusInternalServerError)
 		return
 	}
+	lineUsernameByID := map[int64]string{}
+	streamNameByID := map[int64]string{}
+	resolveLineUsername := func(lineID int64) string {
+		if lineID <= 0 {
+			return ""
+		}
+		if cached, ok := lineUsernameByID[lineID]; ok {
+			return cached
+		}
+		ln, lineErr := s.repo.GetLineByID(r.Context(), lineID)
+		if lineErr != nil {
+			lineUsernameByID[lineID] = ""
+			return ""
+		}
+		name := strings.TrimSpace(ln.Username)
+		lineUsernameByID[lineID] = name
+		return name
+	}
+	resolveStreamName := func(streamID int64) string {
+		if streamID <= 0 {
+			return ""
+		}
+		if cached, ok := streamNameByID[streamID]; ok {
+			return cached
+		}
+		if baseSeriesID, seasonNo, episodeNo, isVirtualEpisode := parseSeriesEpisodeVirtualID(streamID); isVirtualEpisode {
+			baseName, ok := streamNameByID[baseSeriesID]
+			if !ok {
+				base, baseErr := s.repo.GetStreamByID(r.Context(), baseSeriesID)
+				if baseErr == nil {
+					baseName = strings.TrimSpace(base.Name)
+				}
+				streamNameByID[baseSeriesID] = baseName
+			}
+			name := ""
+			if baseName != "" {
+				name = fmt.Sprintf("%s S%02dE%02d", baseName, seasonNo, episodeNo)
+			} else {
+				name = fmt.Sprintf("Series S%02dE%02d", seasonNo, episodeNo)
+			}
+			streamNameByID[streamID] = name
+			return name
+		}
+		stream, streamErr := s.repo.GetStreamByID(r.Context(), streamID)
+		if streamErr != nil {
+			streamNameByID[streamID] = ""
+			return ""
+		}
+		name := strings.TrimSpace(stream.Name)
+		streamNameByID[streamID] = name
+		return name
+	}
+	parseAnyInt64 := func(v any) int64 {
+		switch t := v.(type) {
+		case float64:
+			return int64(t)
+		case int64:
+			return t
+		case int:
+			return int64(t)
+		case json.Number:
+			n, _ := t.Int64()
+			return n
+		case string:
+			n, _ := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
+			return n
+		default:
+			return 0
+		}
+	}
+	lastActionAt := map[string]time.Time{}
+	deduped := make([]storage.AuditLogEntry, 0, len(items))
+	for i := range items {
+		meta := items[i].Metadata
+		if meta == nil {
+			meta = map[string]any{}
+			items[i].Metadata = meta
+		}
+		lineID, _ := strconv.ParseInt(strings.TrimSpace(items[i].TargetID), 10, 64)
+		if strings.TrimSpace(fmt.Sprintf("%v", meta["username"])) == "" {
+			if username := resolveLineUsername(lineID); username != "" {
+				meta["username"] = username
+			}
+		}
+		streamRaw := parseAnyInt64(meta["stream_id"])
+		if streamRaw <= 0 {
+			streamRaw = parseAnyInt64(meta["last_stream"])
+		}
+		if streamRaw > 0 {
+			if streamName := resolveStreamName(streamRaw); streamName != "" {
+				meta["last_stream"] = streamName
+			}
+		}
+		createdAt, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(items[i].CreatedAt))
+		if parseErr != nil {
+			deduped = append(deduped, items[i])
+			continue
+		}
+		actionKey := strings.TrimSpace(items[i].Action)
+		if actionKey == "" {
+			deduped = append(deduped, items[i])
+			continue
+		}
+		if prev, ok := lastActionAt[actionKey]; ok && prev.Sub(createdAt) <= 10*time.Second {
+			continue
+		}
+		lastActionAt[actionKey] = createdAt
+		deduped = append(deduped, items[i])
+	}
+	items = deduped
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 

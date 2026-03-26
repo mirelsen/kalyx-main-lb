@@ -484,7 +484,7 @@ export default function LogsPage() {
                       <tr key={`enduser-log-${row.id}`}>
                         <td>{fmt(row.created_at)}</td>
                         <td>{row.action}</td>
-                        <td>{String(meta.username ?? row.target_id ?? "-")}</td>
+                        <td>{String(meta.username ?? "-")}</td>
                         <td>{formatIP(row.ip)}</td>
                         <td>{String(meta.city ?? "-")}</td>
                         <td>{String(meta.country ?? "-")}</td>
