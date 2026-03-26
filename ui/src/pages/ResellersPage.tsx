@@ -360,7 +360,7 @@ export default function ResellersPage() {
   const onCopyManagedPassword = async () => {
     if (!passwordDialog) return;
     try {
-      await navigator.clipboard.writeText(passwordDialog.password);
+      await navigator.clipboard.writeText(passwordDialog.newPassword || passwordDialog.password);
     } catch {
       // noop
     }
@@ -833,9 +833,8 @@ export default function ResellersPage() {
               <h3>{`Password for user : ${passwordDialog.username}`}</h3>
             </div>
             <div className="modal-body">
-              <div className="secret-box">{passwordDialog.password}</div>
-              <label className="field" style={{ marginTop: 10 }}>
-                <span>New Password</span>
+              <label className="field">
+                <span>Password</span>
                 <input
                   type="text"
                   value={passwordDialog.newPassword}
