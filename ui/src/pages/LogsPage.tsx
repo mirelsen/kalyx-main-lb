@@ -97,6 +97,11 @@ export default function LogsPage() {
   }, [activeTab]);
 
   useEffect(() => {
+    if (activeTab !== "system") return;
+    void loadLogs("system");
+  }, [activeTab, systemKind, systemLBID, systemTail, systemErrorsOnly]);
+
+  useEffect(() => {
     void (async () => {
       try {
         const resp = await apiGet<{ items: ServerNodeItem[] }>("/api/admin/servers");
@@ -139,7 +144,7 @@ export default function LogsPage() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [activeTab]);
+  }, [activeTab, systemKind, systemLBID, systemTail, systemErrorsOnly]);
 
   const fmt = (raw: string) => {
     const d = new Date(raw);
