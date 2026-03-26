@@ -1944,7 +1944,11 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 			case "vod", "movie":
 				return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, idStr), nil
 			case "series":
-				return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, idStr), nil
+				playURL, err := s.buildPlaybackURL(ctx, line, idStr, targets, opts.UserAgent)
+				if err != nil {
+					return "", err
+				}
+				return playlistJWTLiveRootURL(playURL), nil
 			}
 		}
 		return s.buildPlaybackURL(ctx, line, idStr, targets, opts.UserAgent)
@@ -2110,9 +2114,11 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
 			return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, streamID), nil
 		case "series":
-			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
-			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
-			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
+			playURL, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
+			if err != nil {
+				return "", err
+			}
+			return playlistJWTLiveRootURL(playURL), nil
 		default:
 			playURL, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
 			if err != nil {
