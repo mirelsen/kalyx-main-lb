@@ -1592,6 +1592,9 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, redirectTS, http.StatusFound)
 		return
 	}
+	if mediaExt := normalizeDirectMediaExt(tokenExt); mediaExt != "" {
+		redirectURL = target + "/live/" + token + "/" + streamID + mediaExt
+	}
 	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
 		"line_id":        lineID,
 		"stream_id":      streamID,
@@ -1928,13 +1931,17 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 	}
 	buildURLByType := func(streamType string, streamID int64) (string, error) {
 		idStr := strconv.FormatInt(streamID, 10)
+		normType := normalizeContentType(streamType)
+		if normType == "vod" || normType == "movie" || normType == "series" {
+			return s.buildTokenizedDirectMediaURL(ctx, line, streamID, normType, targets, opts.UserAgent)
+		}
 		if strings.TrimSpace(opts.PublicBaseURL) != "" &&
 			strings.TrimSpace(opts.XtreamUsername) != "" &&
 			strings.TrimSpace(opts.XtreamPassword) != "" {
 			base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
 			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
 			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
-			switch normalizeContentType(streamType) {
+			switch normType {
 			case "vod", "movie":
 				return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, idStr), nil
 			case "series":
@@ -2091,11 +2098,14 @@ func writeInlineM3UResponse(w http.ResponseWriter, r *http.Request, playlist str
 }
 
 func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line, stream storage.PlayableStream, targets []storage.DeliveryTarget, opts playlistRenderOptions) (string, error) {
+	streamID := strconv.FormatInt(stream.ID, 10)
+	streamType := normalizeContentType(stream.Type)
+	if streamType == "vod" || streamType == "movie" || streamType == "series" {
+		return s.buildTokenizedDirectMediaURL(ctx, line, stream.ID, streamType, targets, opts.UserAgent)
+	}
 	if strings.TrimSpace(opts.PublicBaseURL) != "" &&
 		strings.TrimSpace(opts.XtreamUsername) != "" &&
 		strings.TrimSpace(opts.XtreamPassword) != "" {
-		streamID := strconv.FormatInt(stream.ID, 10)
-		streamType := normalizeContentType(stream.Type)
 		base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
 		switch streamType {
 		case "vod", "movie":
@@ -2115,7 +2125,6 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 			return playlistJWTLiveRootURL(playURL), nil
 		}
 	}
-	streamID := strconv.FormatInt(stream.ID, 10)
 	url, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
 	if err != nil {
 		return "", err
@@ -2123,7 +2132,6 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 	// Kalyx-layer playlist compatibility: expose token-first live URLs
 	// (<host>/<jwt>/<stream>.m3u8) instead of /live/<jwt>/<stream>.m3u8.
 	// Playback routing still resolves through handleRootPlaybackRedirect.
-	streamType := normalizeContentType(stream.Type)
 	if streamType != "vod" && streamType != "movie" && streamType != "series" {
 		url = playlistTokenRootURL(url)
 	}
@@ -2207,6 +2215,94 @@ func playlistJWTLiveTSURL(raw string) string {
 	}
 	u.Path = "/live/" + token + "/" + streamPart + ".ts"
 	return u.String()
+}
+
+func playlistJWTLiveAssetURL(raw string, assetExt string) string {
+	u, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil {
+		return raw
+	}
+	path := strings.TrimSpace(u.Path)
+	if !strings.HasPrefix(path, "/live/") {
+		return raw
+	}
+	rest := strings.TrimPrefix(path, "/live/")
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 {
+		return raw
+	}
+	token := strings.TrimSpace(parts[0])
+	streamPart := strings.TrimSpace(parts[1])
+	if token == "" || streamPart == "" {
+		return raw
+	}
+	if dot := strings.LastIndex(streamPart, "."); dot > 0 {
+		streamPart = strings.TrimSpace(streamPart[:dot])
+	}
+	if streamPart == "" {
+		return raw
+	}
+	normalized := normalizeDirectMediaExt(assetExt)
+	if normalized == "" {
+		normalized = ".mp4"
+	}
+	u.Path = "/live/" + token + "/" + streamPart + normalized
+	return u.String()
+}
+
+func normalizeDirectMediaExt(ext string) string {
+	e := strings.ToLower(strings.TrimSpace(ext))
+	if e == "" {
+		return ""
+	}
+	if !strings.HasPrefix(e, ".") {
+		e = "." + e
+	}
+	switch e {
+	case ".mp4", ".mkv", ".avi", ".mpg", ".mpeg", ".mov", ".m4v", ".webm":
+		return e
+	default:
+		return ""
+	}
+}
+
+func extractDirectMediaExtFromSourceURL(raw string) string {
+	candidate := strings.TrimSpace(raw)
+	if candidate == "" {
+		return ""
+	}
+	if parsed, err := neturl.Parse(candidate); err == nil && parsed != nil && strings.TrimSpace(parsed.Path) != "" {
+		candidate = parsed.Path
+	}
+	return normalizeDirectMediaExt(filepath.Ext(strings.TrimSpace(candidate)))
+}
+
+func (s *Server) resolveStreamDirectMediaExt(ctx context.Context, streamID int64, streamType string) string {
+	canonicalID := streamID
+	if normalizeContentType(streamType) == "series" {
+		if seriesID, _, _, ok := parseSeriesEpisodeVirtualID(streamID); ok && seriesID > 0 {
+			canonicalID = seriesID
+		}
+	}
+	if canonicalID > 0 {
+		if sources, err := s.repo.ListStreamSources(ctx, canonicalID); err == nil {
+			for _, src := range sources {
+				if ext := extractDirectMediaExtFromSourceURL(src.SourceURL); ext != "" {
+					return ext
+				}
+			}
+		}
+	}
+	return ".mp4"
+}
+
+func (s *Server) buildTokenizedDirectMediaURL(ctx context.Context, line storage.Line, streamID int64, streamType string, targets []storage.DeliveryTarget, userAgent string) (string, error) {
+	playURL, err := s.buildPlaybackURL(ctx, line, strconv.FormatInt(streamID, 10), targets, userAgent)
+	if err != nil {
+		return "", err
+	}
+	ext := s.resolveStreamDirectMediaExt(ctx, streamID, streamType)
+	return playlistJWTLiveAssetURL(playURL, ext), nil
 }
 
 func (s *Server) handleRootPlaybackRedirect(w http.ResponseWriter, r *http.Request) {
