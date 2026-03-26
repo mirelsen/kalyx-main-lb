@@ -34,3 +34,8 @@ id_user1*
 
 # Runtime-generated nginx config (reconcile-main.sh)
 deploy/nginx/main.generated.conf
+
+# UI build/typecheck generated artifacts
+ui/*.tsbuildinfo
+ui/vite.config.js
+ui/vite.config.d.ts

@@ -95,6 +95,40 @@ export default function ResellersPage() {
     return "";
   };
 
+  const randomInt = (maxExclusive: number) => {
+    if (maxExclusive <= 1) return 0;
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const arr = new Uint32Array(1);
+      crypto.getRandomValues(arr);
+      return arr[0] % maxExclusive;
+    }
+    return Math.floor(Math.random() * maxExclusive);
+  };
+
+  const generateSecurePassword = (length = 40) => {
+    const safeLength = Math.max(20, Math.min(128, Math.floor(length)));
+    const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const lower = "abcdefghijklmnopqrstuvwxyz";
+    const digits = "0123456789";
+    const symbols = "!@#$%^&*()-_=+[]{}|;:,.<>?/\\'\"`~";
+    const pools = [upper, lower, digits, symbols];
+    const allChars = pools.join("");
+    const chars: string[] = [];
+
+    // Guarantee minimum complexity: at least one from each class.
+    pools.forEach((pool) => {
+      chars.push(pool[randomInt(pool.length)]);
+    });
+    while (chars.length < safeLength) {
+      chars.push(allChars[randomInt(allChars.length)]);
+    }
+    for (let i = chars.length - 1; i > 0; i -= 1) {
+      const j = randomInt(i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join("");
+  };
+
   const creditExpiryLabel = (user: ManagedUser) => {
     if (!user.credit_expiration_enabled) return "Nu";
     if (!user.credit_expire_at) return "Da";
@@ -203,13 +237,15 @@ export default function ResellersPage() {
   }, [editingUser, settings, overrideDraft, settingsSnapshot]);
 
   const onCreateManagedUser = async (targetRole: "RESELLER" | "SUBRESELLER") => {
-    if (!newManagedUsername.trim() || !newManagedPassword.trim()) return;
+    if (!newManagedUsername.trim()) return;
     try {
       setBusy(true);
       setError("");
+      const isAutoPassword = !newManagedPassword.trim();
+      const resolvedPassword = isAutoPassword ? generateSecurePassword(48) : newManagedPassword.trim();
       const payload: Record<string, unknown> = {
         username: newManagedUsername.trim(),
-        password: newManagedPassword.trim(),
+        password: resolvedPassword,
         role: targetRole
       };
       if (targetRole === "SUBRESELLER" && role === "ADMIN") {
@@ -219,10 +255,18 @@ export default function ResellersPage() {
         }
         payload.owner_user_id = newSubOwnerUserID;
       }
-      await apiPost("/api/admin/users", payload);
+      const created = await apiPost<ManagedUser>("/api/admin/users", payload);
       setNewManagedUsername("");
       setNewManagedPassword("");
       await loadManagedUsers(targetRole);
+      if (isAutoPassword) {
+        setPasswordDialog({
+          userID: Number(created.id ?? 0),
+          username: String(created.username ?? newManagedUsername.trim()),
+          password: resolvedPassword,
+          newPassword: resolvedPassword
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create managed user");
     } finally {
@@ -520,7 +564,7 @@ export default function ResellersPage() {
           <h3 style={{ marginTop: 0 }}>Resellers</h3>
           <div className="inline-form">
             <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
-            <label className="field"><span>Password</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
+            <label className="field"><span>Password</span><input value={newManagedPassword} placeholder="Leave blank = auto secure password" onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
             <button className="btn btn-primary" onClick={() => void onCreateManagedUser("RESELLER")} disabled={busy}>Create Reseller</button>
             <button className="btn btn-secondary" onClick={() => void loadManagedUsers("RESELLER")} disabled={busy}>Refresh</button>
           </div>
@@ -559,7 +603,7 @@ export default function ResellersPage() {
           <h3 style={{ marginTop: 0 }}>Subresellers</h3>
           <div className="inline-form">
             <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
-            <label className="field"><span>Password</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
+            <label className="field"><span>Password</span><input value={newManagedPassword} placeholder="Leave blank = auto secure password" onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
             {role === "ADMIN" ? (
               <label className="field">
                 <span>Owner Reseller</span>
