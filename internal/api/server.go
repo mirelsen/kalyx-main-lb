@@ -1379,17 +1379,15 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := playlistRenderOptions{
-		EPGURL:    s.buildXMLTVURLWithUserFromRequest(r, line.Username, password),
-		UserAgent: r.UserAgent(),
+		EPGURL:         s.buildXMLTVURLWithUserFromRequest(r, line.Username, password),
+		PublicBaseURL:  s.buildRequestBaseURL(r),
+		XtreamUsername: line.Username,
+		XtreamPassword: strings.TrimSpace(password),
+		UserAgent:      r.UserAgent(),
 	}
 	compatMode := playlistCompatModeFromRequest(r)
 	if compatMode != "" {
 		opts.URLMode = compatMode
-		opts.PublicBaseURL = s.buildRequestBaseURL(r)
-		if compatMode == playlistURLModeXtreamTS {
-			opts.XtreamUsername = line.Username
-			opts.XtreamPassword = password
-		}
 	}
 	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, opts)
 	if err != nil {
@@ -1428,23 +1426,20 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	linePassword := ""
+	if pass, passErr := s.repo.GetLinePassword(r.Context(), line.ID, s.cfg.EncKey); passErr == nil {
+		linePassword = strings.TrimSpace(pass)
+	}
 	opts := playlistRenderOptions{
-		EPGURL:    s.buildXMLTVURLWithKeyFromRequest(r, key),
-		UserAgent: r.UserAgent(),
+		EPGURL:         s.buildXMLTVURLWithKeyFromRequest(r, key),
+		PublicBaseURL:  s.buildRequestBaseURL(r),
+		XtreamUsername: line.Username,
+		XtreamPassword: linePassword,
+		UserAgent:      r.UserAgent(),
 	}
 	compatMode := playlistCompatModeFromRequest(r)
 	if compatMode != "" {
 		opts.URLMode = compatMode
-		opts.PublicBaseURL = s.buildRequestBaseURL(r)
-		if compatMode == playlistURLModeXtreamTS {
-			pass, passErr := s.repo.GetLinePassword(r.Context(), line.ID, s.cfg.EncKey)
-			if passErr != nil {
-				http.Error(w, "playlist compatibility mode unavailable", http.StatusInternalServerError)
-				return
-			}
-			opts.XtreamUsername = line.Username
-			opts.XtreamPassword = strings.TrimSpace(pass)
-		}
 	}
 	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, opts)
 	if err != nil {
@@ -1933,8 +1928,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 	}
 	buildURLByType := func(streamType string, streamID int64) (string, error) {
 		idStr := strconv.FormatInt(streamID, 10)
-		if opts.URLMode == playlistURLModeXtreamTS &&
-			strings.TrimSpace(opts.PublicBaseURL) != "" &&
+		if strings.TrimSpace(opts.PublicBaseURL) != "" &&
 			strings.TrimSpace(opts.XtreamUsername) != "" &&
 			strings.TrimSpace(opts.XtreamPassword) != "" {
 			base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
@@ -1944,11 +1938,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 			case "vod", "movie":
 				return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, idStr), nil
 			case "series":
-				playURL, err := s.buildPlaybackURL(ctx, line, idStr, targets, opts.UserAgent)
-				if err != nil {
-					return "", err
-				}
-				return playlistJWTLiveRootURL(playURL), nil
+				return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, idStr), nil
 			}
 		}
 		return s.buildPlaybackURL(ctx, line, idStr, targets, opts.UserAgent)
@@ -2101,8 +2091,7 @@ func writeInlineM3UResponse(w http.ResponseWriter, r *http.Request, playlist str
 }
 
 func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line, stream storage.PlayableStream, targets []storage.DeliveryTarget, opts playlistRenderOptions) (string, error) {
-	if opts.URLMode == playlistURLModeXtreamTS &&
-		strings.TrimSpace(opts.PublicBaseURL) != "" &&
+	if strings.TrimSpace(opts.PublicBaseURL) != "" &&
 		strings.TrimSpace(opts.XtreamUsername) != "" &&
 		strings.TrimSpace(opts.XtreamPassword) != "" {
 		streamID := strconv.FormatInt(stream.ID, 10)
@@ -2114,12 +2103,11 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
 			return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, streamID), nil
 		case "series":
-			playURL, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
-			if err != nil {
-				return "", err
-			}
-			return playlistJWTLiveRootURL(playURL), nil
-		default:
+			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
+			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
+			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
+		}
+		if opts.URLMode == playlistURLModeXtreamTS {
 			playURL, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
 			if err != nil {
 				return "", err
