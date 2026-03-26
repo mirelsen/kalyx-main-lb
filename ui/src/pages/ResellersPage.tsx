@@ -105,12 +105,12 @@ export default function ResellersPage() {
     return Math.floor(Math.random() * maxExclusive);
   };
 
-  const generateSecurePassword = (length = 40) => {
-    const safeLength = Math.max(20, Math.min(128, Math.floor(length)));
+  const generateSecurePassword = (length = 16) => {
+    const safeLength = Math.max(12, Math.min(64, Math.floor(length)));
     const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     const lower = "abcdefghijklmnopqrstuvwxyz";
     const digits = "0123456789";
-    const symbols = "!@#$%^&*()-_=+[]{}|;:,.<>?/\\'\"`~";
+    const symbols = "!@#$%^&*()-_=+[]{}:,.?";
     const pools = [upper, lower, digits, symbols];
     const allChars = pools.join("");
     const chars: string[] = [];
@@ -242,7 +242,7 @@ export default function ResellersPage() {
       setBusy(true);
       setError("");
       const isAutoPassword = !newManagedPassword.trim();
-      const resolvedPassword = isAutoPassword ? generateSecurePassword(48) : newManagedPassword.trim();
+      const resolvedPassword = isAutoPassword ? generateSecurePassword(16) : newManagedPassword.trim();
       const payload: Record<string, unknown> = {
         username: newManagedUsername.trim(),
         password: resolvedPassword,
@@ -255,18 +255,10 @@ export default function ResellersPage() {
         }
         payload.owner_user_id = newSubOwnerUserID;
       }
-      const created = await apiPost<ManagedUser>("/api/admin/users", payload);
+      await apiPost<ManagedUser>("/api/admin/users", payload);
       setNewManagedUsername("");
       setNewManagedPassword("");
       await loadManagedUsers(targetRole);
-      if (isAutoPassword) {
-        setPasswordDialog({
-          userID: Number(created.id ?? 0),
-          username: String(created.username ?? newManagedUsername.trim()),
-          password: resolvedPassword,
-          newPassword: resolvedPassword
-        });
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create managed user");
     } finally {
