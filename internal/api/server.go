@@ -6531,7 +6531,14 @@ func (s *Server) handleAdminLogsEndUsers(w http.ResponseWriter, r *http.Request)
 		if lineID <= 0 {
 			lineID = parseAnyInt64(meta["line_id"])
 		}
-		if strings.TrimSpace(fmt.Sprintf("%v", meta["username"])) == "" {
+		existingUsername := ""
+		if rawUser, hasUser := meta["username"]; hasUser && rawUser != nil {
+			existingUsername = strings.TrimSpace(fmt.Sprintf("%v", rawUser))
+			if strings.EqualFold(existingUsername, "<nil>") {
+				existingUsername = ""
+			}
+		}
+		if existingUsername == "" {
 			if username := resolveLineUsername(lineID); username != "" {
 				meta["username"] = username
 			}
