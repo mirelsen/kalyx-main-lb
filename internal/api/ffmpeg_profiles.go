@@ -367,13 +367,13 @@ func (s *Server) fetchSystemLogs(ctx context.Context, kind string, lbID int64, t
 		remoteCmd := fmt.Sprintf("bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml logs --tail=%d nginx 2>&1 || true'", tail)
 		return s.runLBSSH(ctx, lbID, remoteCmd, 25*time.Second)
 	case "main_api":
-		cmd := fmt.Sprintf("cd /app && docker compose logs --tail=%d kalyx-api 2>&1 || true", tail)
+		cmd := fmt.Sprintf("cd /app && docker compose -f docker-compose.yml -p kalyx logs --tail=%d kalyx-api 2>&1 || true", tail)
 		return s.runMainLocalApply(ctx, cmd, 20*time.Second)
 	case "main_nginx":
-		cmd := fmt.Sprintf("cd /app && docker compose logs --tail=%d nginx 2>&1 || true", tail)
+		cmd := fmt.Sprintf("cd /app && docker compose -f docker-compose.yml -p kalyx logs --tail=%d nginx 2>&1 || true", tail)
 		return s.runMainLocalApply(ctx, cmd, 20*time.Second)
 	case "main_db":
-		cmd := fmt.Sprintf("cd /app && docker compose logs --tail=%d postgres 2>&1 || true", tail)
+		cmd := fmt.Sprintf("cd /app && docker compose -f docker-compose.yml -p kalyx logs --tail=%d postgres 2>&1 || true", tail)
 		return s.runMainLocalApply(ctx, cmd, 20*time.Second)
 	default:
 		return "", fmt.Errorf("unsupported kind")
