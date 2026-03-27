@@ -60,6 +60,7 @@ export default function DNSPoolPage() {
   const [certStatusByID, setCertStatusByID] = useState<Record<number, DNSEntryCertStatus>>({});
   const [uiPort, setUIPort] = useState("8443");
   const [streamDNS, setStreamDNS] = useState("");
+  const [activePoolTab, setActivePoolTab] = useState("main");
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const uiDNSDirtyRef = useRef(false);
 
@@ -200,6 +201,24 @@ export default function DNSPoolPage() {
     return nodes
       .map((node) => ({ node, entries: (out.get(node.id) ?? []).slice().sort((a, b) => a.hostname.localeCompare(b.hostname)) }));
   }, [filtered, nodes]);
+
+  const poolTabs = useMemo(
+    () => [
+      { id: "main", label: `MAIN (${mainPool.length})` },
+      ...lbGroups.map((group) => ({ id: `lb:${group.node.id}`, label: `${group.node.name} (${group.entries.length})` }))
+    ],
+    [mainPool.length, lbGroups]
+  );
+
+  useEffect(() => {
+    if (poolTabs.some((tab) => tab.id === activePoolTab)) return;
+    setActivePoolTab(poolTabs[0]?.id ?? "main");
+  }, [poolTabs, activePoolTab]);
+
+  const activeLBGroup = useMemo(
+    () => lbGroups.find((group) => `lb:${group.node.id}` === activePoolTab) ?? null,
+    [lbGroups, activePoolTab]
+  );
 
   const rotateBaseURL = useMemo(() => {
     const host = (uiDNSSaved || streamDNS || window.location.hostname).trim();
@@ -465,7 +484,19 @@ export default function DNSPoolPage() {
             <span className="pool-chip pool-chip-total">TOTAL: {filtered.length}</span>
           </div>
         </div>
-        <div className="dns-pools-grid">
+        <div className="inline-actions" style={{ marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
+          {poolTabs.map((tab) => (
+            <button
+              key={`dns-pool-tab-${tab.id}`}
+              className={`btn ${activePoolTab === tab.id ? "btn-primary" : "btn-secondary"}`}
+              onClick={() => setActivePoolTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {activePoolTab === "main" ? (
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -619,136 +650,139 @@ export default function DNSPoolPage() {
               </tbody>
             </table>
           </div>
-
-          {lbGroups.map((group) => {
-            const scope = resolveScope(group.node.id);
-            const timer = settingFor(scope);
-            const active = group.entries.find((item) => item.state === "ACTIVE");
-            return (
-              <div className="table-wrap" key={group.node.id}>
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th colSpan={5}>{`${group.node.name} DNS Pool`}</th>
+        ) : activeLBGroup ? (
+          <div className="table-wrap" key={activeLBGroup.node.id}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th colSpan={5}>{`${activeLBGroup.node.name} DNS Pool`}</th>
+                </tr>
+                <tr>
+                  <th colSpan={5}>
+                    <div className="pool-active-banner">
+                      <span>{`Active DNS: ${activeLBGroup.entries.find((item) => item.state === "ACTIVE")?.hostname ?? "-"}`}</span>
+                      <span>{`Node: ${activeLBGroup.node.name}`}</span>
+                    </div>
+                    <div className="pool-cmd-wrap">
+                      <span className="pool-cmd-label">
+                        {`Rotate one-liner (${activeLBGroup.node.name}):`}
+                        <button className="btn btn-secondary btn-mini" onClick={() => void onGenerateRotateToken()} disabled={rotateTokenBusy}>
+                          {rotateTokenBusy ? "..." : "Gen Token"}
+                        </button>
+                        <button
+                          className="btn btn-secondary btn-mini"
+                          onClick={() => void copyToClipboard(resolveScope(activeLBGroup.node.id), buildRotateCommand(`lb:${activeLBGroup.node.id}`))}
+                          disabled={rotateTokenBusy}
+                        >
+                          {copiedScope === resolveScope(activeLBGroup.node.id) ? "Copied" : "Copy"}
+                        </button>
+                      </span>
+                      <code className="pool-oneliner">{buildRotateCommand(`lb:${activeLBGroup.node.id}`)}</code>
+                    </div>
+                    <div className="inline-actions">
+                      <button className="btn btn-primary" onClick={() => void onRotateNow(`lb:${activeLBGroup.node.id}`)} disabled={busy}>
+                        Rotate Now
+                      </button>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={settingFor(resolveScope(activeLBGroup.node.id)).enabled}
+                          onChange={(e) => updateTimerDraft(resolveScope(activeLBGroup.node.id), { enabled: e.target.checked })}
+                        />
+                        Timer ON
+                      </label>
+                      <span className="timer-field">
+                        <input
+                          className="timer-input"
+                          type="number"
+                          min={0}
+                          value={settingFor(resolveScope(activeLBGroup.node.id)).hours}
+                          onChange={(e) => updateTimerDraft(resolveScope(activeLBGroup.node.id), { hours: Number(e.target.value || 0) })}
+                        />
+                        <span>h</span>
+                      </span>
+                      <span className="timer-field">
+                        <input
+                          className="timer-input"
+                          type="number"
+                          min={0}
+                          max={59}
+                          value={settingFor(resolveScope(activeLBGroup.node.id)).minutes}
+                          onChange={(e) => updateTimerDraft(resolveScope(activeLBGroup.node.id), { minutes: Number(e.target.value || 0) })}
+                        />
+                        <span>min</span>
+                      </span>
+                      <button className="btn btn-secondary" onClick={() => void onSaveTimer(resolveScope(activeLBGroup.node.id))} disabled={busy}>
+                        Save Timer
+                      </button>
+                    </div>
+                  </th>
+                </tr>
+                <tr>
+                  <th>Hostname</th>
+                  <th>State</th>
+                  <th>Node</th>
+                  <th>Cert</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeLBGroup.entries.length ? (
+                  activeLBGroup.entries.map((item) => (
+                    <tr key={item.id}>
+                      <td>{item.hostname}</td>
+                      <td>
+                        <span className={`status status-${String(item.state).toLowerCase()}`}>
+                          {String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                        </span>
+                      </td>
+                      <td>{activeLBGroup.node.name}</td>
+                      <td>
+                        <span className={certClassName(item)} title={certStatusByID[item.id]?.error || ""}>
+                          {certLabel(item)}
+                        </span>
+                      </td>
+                      <td className="actions">
+                        <button className="btn btn-secondary" onClick={() => void onSetState(item, "ACTIVE")} disabled={busy || item.state === "ACTIVE"}>
+                          Enable
+                        </button>
+                        <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
+                          Disable
+                        </button>
+                        <button
+                          className="btn btn-secondary"
+                          onClick={() => void onInstallCert(item)}
+                          disabled={busy || certBusyID === item.id || certStatusByID[item.id]?.installed === true}
+                        >
+                          {certBusyID === item.id ? "Installing cert..." : "Install cert"}
+                        </button>
+                        <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
+                          Delete
+                        </button>
+                      </td>
                     </tr>
-                    <tr>
-                      <th colSpan={5}>
-                        <div className="pool-active-banner">
-                          <span>{`Active DNS: ${active?.hostname ?? "-"}`}</span>
-                          <span>{`Node: ${group.node.name}`}</span>
-                        </div>
-                        <div className="pool-cmd-wrap">
-                          <span className="pool-cmd-label">
-                            {`Rotate one-liner (${group.node.name}):`}
-                            <button className="btn btn-secondary btn-mini" onClick={() => void onGenerateRotateToken()} disabled={rotateTokenBusy}>
-                              {rotateTokenBusy ? "..." : "Gen Token"}
-                            </button>
-                            <button
-                              className="btn btn-secondary btn-mini"
-                              onClick={() => void copyToClipboard(scope, buildRotateCommand(`lb:${group.node.id}`))}
-                              disabled={rotateTokenBusy}
-                            >
-                              {copiedScope === scope ? "Copied" : "Copy"}
-                            </button>
-                          </span>
-                          <code className="pool-oneliner">{buildRotateCommand(`lb:${group.node.id}`)}</code>
-                        </div>
-                        <div className="inline-actions">
-                          <button className="btn btn-primary" onClick={() => void onRotateNow(`lb:${group.node.id}`)} disabled={busy}>
-                            Rotate Now
-                          </button>
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={timer.enabled}
-                              onChange={(e) => updateTimerDraft(scope, { enabled: e.target.checked })}
-                            />
-                            Timer ON
-                          </label>
-                          <span className="timer-field">
-                            <input
-                              className="timer-input"
-                              type="number"
-                              min={0}
-                              value={timer.hours}
-                              onChange={(e) => updateTimerDraft(scope, { hours: Number(e.target.value || 0) })}
-                            />
-                            <span>h</span>
-                          </span>
-                          <span className="timer-field">
-                            <input
-                              className="timer-input"
-                              type="number"
-                              min={0}
-                              max={59}
-                              value={timer.minutes}
-                              onChange={(e) => updateTimerDraft(scope, { minutes: Number(e.target.value || 0) })}
-                            />
-                            <span>min</span>
-                          </span>
-                          <button className="btn btn-secondary" onClick={() => void onSaveTimer(scope)} disabled={busy}>
-                            Save Timer
-                          </button>
-                        </div>
-                      </th>
-                    </tr>
-                    <tr>
-                      <th>Hostname</th>
-                      <th>State</th>
-                      <th>Node</th>
-                      <th>Cert</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {group.entries.length ? (
-                      group.entries.map((item) => (
-                        <tr key={item.id}>
-                          <td>{item.hostname}</td>
-                          <td>
-                            <span className={`status status-${String(item.state).toLowerCase()}`}>
-                              {String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
-                            </span>
-                          </td>
-                          <td>{group.node.name}</td>
-                          <td>
-                            <span className={certClassName(item)} title={certStatusByID[item.id]?.error || ""}>
-                              {certLabel(item)}
-                            </span>
-                          </td>
-                          <td className="actions">
-                            <button className="btn btn-secondary" onClick={() => void onSetState(item, "ACTIVE")} disabled={busy || item.state === "ACTIVE"}>
-                              Enable
-                            </button>
-                            <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
-                              Disable
-                            </button>
-                            <button
-                              className="btn btn-secondary"
-                              onClick={() => void onInstallCert(item)}
-                              disabled={busy || certBusyID === item.id || certStatusByID[item.id]?.installed === true}
-                            >
-                              {certBusyID === item.id ? "Installing cert..." : "Install cert"}
-                            </button>
-                            <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
-                              Delete
-                            </button>
-                          </td>
-                        </tr>
-                      ))
-                    ) : (
-                      <tr>
-                        <td colSpan={5} className="muted-row">
-                          {`No DNS entries for ${group.node.name}.`}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            );
-          })}
-        </div>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={5} className="muted-row">
+                      {`No DNS entries for ${activeLBGroup.node.name}.`}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <tbody>
+                <tr>
+                  <td className="muted-row">Select a valid pool tab.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
       {dialogElement}
     </>
