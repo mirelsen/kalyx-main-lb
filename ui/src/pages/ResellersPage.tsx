@@ -24,6 +24,7 @@ type CreditLedgerItem = {
   amount: number;
   from_user_id?: number;
   to_user_id?: number;
+  metadata?: Record<string, unknown>;
   created_at: string;
 };
 
@@ -202,6 +203,43 @@ export default function ResellersPage() {
       .filter((item, idx, arr) => arr.findIndex((x) => x.id === item.id) === idx)
       .sort((a, b) => a.username.localeCompare(b.username));
   }, [role, resellers, subresellers, currentUserID]);
+
+  const userNameByID = useMemo(() => {
+    const map = new Map<number, string>();
+    const add = (id: number, username: string) => {
+      if (!Number.isFinite(id) || id <= 0) return;
+      const clean = String(username || "").trim();
+      if (!clean) return;
+      if (!map.has(id)) map.set(id, clean);
+    };
+    for (const user of resellers) add(user.id, user.username);
+    for (const user of subresellers) add(user.id, user.username);
+    for (const user of settingsTargets) add(user.id, user.username);
+    if (editingUser) add(editingUser.id, editingUser.username);
+    return map;
+  }, [resellers, subresellers, settingsTargets, editingUser]);
+
+  const resolveLedgerPartyName = (id?: number) => {
+    if (!Number.isFinite(Number(id)) || Number(id) <= 0) return "System";
+    const normalizedID = Number(id);
+    if (userNameByID.has(normalizedID)) return String(userNameByID.get(normalizedID));
+    if (currentUserID > 0 && normalizedID === currentUserID) return "My account";
+    return "Unknown user";
+  };
+
+  const ledgerFromLabel = (row: CreditLedgerItem) => {
+    return resolveLedgerPartyName(row.from_user_id);
+  };
+
+  const ledgerToLabel = (row: CreditLedgerItem) => {
+    const action = String(row.action || "").trim().toUpperCase();
+    if (action === "LINE_CREATE_DEBIT") {
+      const lineUsername = String(row.metadata?.line_username ?? "").trim();
+      if (lineUsername) return `Line: ${lineUsername}`;
+      return "Line";
+    }
+    return resolveLedgerPartyName(row.to_user_id);
+  };
 
   useEffect(() => {
     if (role !== "ADMIN") return;
@@ -510,6 +548,9 @@ export default function ResellersPage() {
     setActiveTab(tab);
   };
 
+  const showResellerDNSReadonly = role === "RESELLER" && !!editingUser && editingUser.id === currentUserID;
+  const showResellerDNSEditable = role === "ADMIN";
+
   const onOpenSettingsFromCredits = async () => {
     if (creditUserID <= 0) {
       setError("Select a valid user ID first.");
@@ -691,8 +732,8 @@ export default function ResellersPage() {
                     <td>{formatDateTimeUniversal(row.created_at)}</td>
                     <td>{row.action}</td>
                     <td>{Number(row.amount || 0).toFixed(2)}</td>
-                    <td>{row.from_user_id ?? "-"}</td>
-                    <td>{row.to_user_id ?? "-"}</td>
+                    <td>{ledgerFromLabel(row)}</td>
+                    <td>{ledgerToLabel(row)}</td>
                   </tr>
                 )) : (
                   <tr><td colSpan={5} className="muted-row">No credit logs.</td></tr>
@@ -770,7 +811,12 @@ export default function ResellersPage() {
             <label className="field"><span>Email Address</span><input value={settings.email} onChange={(e) => setSettings((old) => old ? { ...old, email: e.target.value } : old)} /></label>
             <label className="field"><span>Owner</span><input value={editingUser.owner_username_cache || String(editingUser.owner_user_id || "-")} readOnly /></label>
             <label className="field"><span>Member Group</span><input value={defaultMemberGroupForRole(editingUser.role)} readOnly /></label>
-            <label className="field"><span>Reseller DNS</span><input value={settings.reseller_dns} onChange={(e) => setSettings((old) => old ? { ...old, reseller_dns: e.target.value } : old)} /></label>
+            {showResellerDNSEditable ? (
+              <label className="field"><span>Reseller DNS</span><input value={settings.reseller_dns} onChange={(e) => setSettings((old) => old ? { ...old, reseller_dns: e.target.value } : old)} /></label>
+            ) : null}
+            {showResellerDNSReadonly ? (
+              <label className="field"><span>Assigned DNS</span><input value={settings.reseller_dns || "-"} readOnly /></label>
+            ) : null}
             <label className="field"><span>Credits</span><input value={settingsCredits.toFixed(2)} readOnly /></label>
             <label className="field"><span>Enable Credit Expiration</span><span className="checkbox-row"><input type="checkbox" checked={settings.credit_expiration_enabled} onChange={(e) => setSettings((old) => old ? { ...old, credit_expiration_enabled: e.target.checked } : old)} />Enabled</span></label>
             {settings.credit_expiration_enabled ? (
