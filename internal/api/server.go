@@ -1933,7 +1933,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 		idStr := strconv.FormatInt(streamID, 10)
 		normType := normalizeContentType(streamType)
 		if normType == "vod" || normType == "movie" || normType == "series" {
-			return s.buildTokenizedDirectMediaURL(ctx, line, streamID, normType, targets, opts.UserAgent)
+			return s.buildTokenizedDirectMediaURL(ctx, line, streamID, normType, targets, opts.UserAgent, opts.PublicBaseURL)
 		}
 		if strings.TrimSpace(opts.PublicBaseURL) != "" &&
 			strings.TrimSpace(opts.XtreamUsername) != "" &&
@@ -2101,7 +2101,7 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 	streamID := strconv.FormatInt(stream.ID, 10)
 	streamType := normalizeContentType(stream.Type)
 	if streamType == "vod" || streamType == "movie" || streamType == "series" {
-		return s.buildTokenizedDirectMediaURL(ctx, line, stream.ID, streamType, targets, opts.UserAgent)
+		return s.buildTokenizedDirectMediaURL(ctx, line, stream.ID, streamType, targets, opts.UserAgent, opts.PublicBaseURL)
 	}
 	if strings.TrimSpace(opts.PublicBaseURL) != "" &&
 		strings.TrimSpace(opts.XtreamUsername) != "" &&
@@ -2135,7 +2135,30 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 	if streamType != "vod" && streamType != "movie" && streamType != "series" {
 		url = playlistTokenRootURL(url)
 	}
+	url = rewritePlaylistURLWithPublicBase(url, opts.PublicBaseURL)
 	return url, nil
+}
+
+func rewritePlaylistURLWithPublicBase(raw string, publicBaseURL string) string {
+	trimmedRaw := strings.TrimSpace(raw)
+	trimmedBase := strings.TrimSpace(publicBaseURL)
+	if trimmedRaw == "" || trimmedBase == "" {
+		return raw
+	}
+	targetURL, err := neturl.Parse(trimmedRaw)
+	if err != nil || targetURL == nil {
+		return raw
+	}
+	baseURL, err := neturl.Parse(trimmedBase)
+	if err != nil || baseURL == nil {
+		return raw
+	}
+	if strings.TrimSpace(baseURL.Scheme) == "" || strings.TrimSpace(baseURL.Host) == "" {
+		return raw
+	}
+	targetURL.Scheme = baseURL.Scheme
+	targetURL.Host = baseURL.Host
+	return targetURL.String()
 }
 
 func playlistTokenRootURL(raw string) string {
@@ -2296,13 +2319,14 @@ func (s *Server) resolveStreamDirectMediaExt(ctx context.Context, streamID int64
 	return ".mp4"
 }
 
-func (s *Server) buildTokenizedDirectMediaURL(ctx context.Context, line storage.Line, streamID int64, streamType string, targets []storage.DeliveryTarget, userAgent string) (string, error) {
+func (s *Server) buildTokenizedDirectMediaURL(ctx context.Context, line storage.Line, streamID int64, streamType string, targets []storage.DeliveryTarget, userAgent string, publicBaseURL string) (string, error) {
 	playURL, err := s.buildPlaybackURL(ctx, line, strconv.FormatInt(streamID, 10), targets, userAgent)
 	if err != nil {
 		return "", err
 	}
 	ext := s.resolveStreamDirectMediaExt(ctx, streamID, streamType)
-	return playlistJWTLiveAssetURL(playURL, ext), nil
+	out := playlistJWTLiveAssetURL(playURL, ext)
+	return rewritePlaylistURLWithPublicBase(out, publicBaseURL), nil
 }
 
 func (s *Server) handleRootPlaybackRedirect(w http.ResponseWriter, r *http.Request) {
