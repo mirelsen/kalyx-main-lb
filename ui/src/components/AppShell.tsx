@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { apiGet } from "../lib/api";
-import { clearSession, getAdminIconDataURL, getAdminLogoutTimeoutMinutes, getRole, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
+import { clearSession, getAdminIconDataURL, getAdminLogoutTimeoutMinutes, getRole, getSession, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
 import { navItems } from "../lib/navigation";
 import kalyxLogo from "../assets/kalyx-logo.png";
 
@@ -18,6 +18,8 @@ export default function AppShell({ children }: AppShellProps) {
     if (role === "RESELLER" && path === "/resellers") return "Subreseller";
     return label;
   };
+  const session = getSession();
+  const accountLabel = String(session?.username || "").trim() || role;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [adminIcon, setAdminIcon] = useState(getAdminIconDataURL());
 
@@ -98,7 +100,7 @@ export default function AppShell({ children }: AppShellProps) {
         </nav>
         <div className="nav-actions">
           {role === "ADMIN" && adminIcon ? <img src={adminIcon} alt="admin icon" style={{ width: 26, height: 26, borderRadius: 6, objectFit: "cover" }} /> : null}
-          {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{role}</NavLink> : <span className="role-badge">{role}</span>}
+          {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{accountLabel}</NavLink> : <span className="role-badge">{accountLabel}</span>}
           <button className="btn btn-secondary" onClick={onLogout}>
             Logout
           </button>
@@ -126,7 +128,7 @@ export default function AppShell({ children }: AppShellProps) {
           ))}
         </nav>
         <div className="mobile-drawer-footer">
-          {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{role}</NavLink> : <span className="role-badge">{role}</span>}
+          {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{accountLabel}</NavLink> : <span className="role-badge">{accountLabel}</span>}
           <button className="btn btn-secondary" onClick={onLogout}>
             Logout
           </button>

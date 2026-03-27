@@ -30,7 +30,7 @@ export default function LoginPage() {
         throw new Error(text || "Invalid credentials");
       }
       const data = (await resp.json()) as {
-        user: { id: number; role: Role; owner_reseller_id: number };
+        user: { id: number; role: Role; owner_reseller_id: number; username?: string };
       };
       if (!data?.user?.role) {
         throw new Error("Missing role from API");
@@ -39,7 +39,8 @@ export default function LoginPage() {
         authorization,
         role: data.user.role,
         ownerResellerId: data.user.owner_reseller_id ?? 0,
-        userId: data.user.id ?? 0
+        userId: data.user.id ?? 0,
+        username: String(data.user.username ?? username).trim()
       });
       navigate("/dashboard");
     } catch (err) {

@@ -867,10 +867,10 @@ export default function LinesPage() {
                 <label className="field">
                   <span>Playlist Lock Mode</span>
                   <select value={newPlaylistLockMode} onChange={(e) => setNewPlaylistLockMode(e.target.value as "off" | "soft" | "strict" | "isp")}>
-                    <option value="off">off</option>
-                    <option value="soft">soft</option>
-                    <option value="strict">strict</option>
-                    <option value="isp">isp</option>
+                    <option value="off">off - no lock</option>
+                    <option value="soft">soft - lock first country</option>
+                    <option value="strict">strict - lock first IP</option>
+                    <option value="isp">isp - lock first ISP</option>
                   </select>
                 </label>
                 <button className="btn btn-primary" type="submit" disabled={busy}>Create</button>

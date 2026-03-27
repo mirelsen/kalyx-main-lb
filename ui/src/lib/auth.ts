@@ -5,6 +5,7 @@ export type Session = {
   role: Role;
   ownerResellerId: number;
   userId: number;
+  username?: string;
 };
 
 const SESSION_KEY = "kalyx_ui_session";
