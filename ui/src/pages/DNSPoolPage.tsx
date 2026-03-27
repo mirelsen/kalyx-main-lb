@@ -499,6 +499,25 @@ export default function DNSPoolPage() {
     }
   };
 
+  const onDeleteOwnership = async (item: DNSEntry) => {
+    if (!item.owner_user_id || item.owner_user_id <= 0) return;
+    const ok = await showConfirmDialog(`Sterg ownership pentru ${item.hostname}? DNS-ul va reveni la MAIN.`);
+    if (!ok) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiPatch(`/api/admin/dns-pool/${item.id}`, {
+        owner_user_id: null,
+        set_owner_user_id: true
+      });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove DNS ownership");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onSaveTimer = async (scope: string) => {
     const draft = settingFor(scope);
     const hours = Math.max(0, Math.floor(draft.hours || 0));
@@ -916,6 +935,7 @@ export default function DNSPoolPage() {
                   <th>State</th>
                   <th>Node</th>
                   <th>Owner</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -926,11 +946,20 @@ export default function DNSPoolPage() {
                       <td>{String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}</td>
                       <td>MAIN</td>
                       <td>{ownerLabel(item)}</td>
+                      <td className="actions">
+                        {item.owner_user_id && item.owner_user_id > 0 ? (
+                          <button className="btn btn-danger" onClick={() => void onDeleteOwnership(item)} disabled={busy}>
+                            Delete
+                          </button>
+                        ) : (
+                          <span className="muted-row">-</span>
+                        )}
+                      </td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={4} className="muted-row">No DNS ownership entries.</td>
+                    <td colSpan={5} className="muted-row">No DNS ownership entries.</td>
                   </tr>
                 )}
               </tbody>
