@@ -1431,7 +1431,7 @@ export default function SeriesPage() {
                 <th>Seasons</th>
                 <th>Episodes</th>
                 <th>Status</th>
-                <th>Actions</th>
+                {!isResellerViewOnly ? <th>Actions</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -1455,26 +1455,24 @@ export default function SeriesPage() {
                     <td>
                       <span className={`status ${row.status === "ACTIVE" ? "status-active" : "status-disabled"}`}>{row.status}</span>
                     </td>
-                    <td className="actions">
-                      <button className="btn btn-secondary" onClick={() => void toggleSeriesStatus(row)} disabled={loading || saving}>
-                        {row.status === "ACTIVE" ? "Disable" : "Enable"}
-                      </button>
-                      {!isResellerViewOnly ? (
-                        <>
-                          <button className="btn btn-secondary" onClick={() => void openSeries(row)} disabled={loading || saving}>
-                            Edit
-                          </button>
-                          <button className="btn btn-danger" onClick={() => void deleteSeries(row)} disabled={loading || saving}>
-                            Delete
-                          </button>
-                        </>
-                      ) : null}
-                    </td>
+                    {!isResellerViewOnly ? (
+                      <td className="actions">
+                        <button className="btn btn-secondary" onClick={() => void toggleSeriesStatus(row)} disabled={loading || saving}>
+                          {row.status === "ACTIVE" ? "Disable" : "Enable"}
+                        </button>
+                        <button className="btn btn-secondary" onClick={() => void openSeries(row)} disabled={loading || saving}>
+                          Edit
+                        </button>
+                        <button className="btn btn-danger" onClick={() => void deleteSeries(row)} disabled={loading || saving}>
+                          Delete
+                        </button>
+                      </td>
+                    ) : null}
                   </tr>
                 ))
               ) : (
                 <tr>
-                  <td colSpan={8} className="muted-row">
+                  <td colSpan={isResellerViewOnly ? 7 : 8} className="muted-row">
                     No SERIES entries found.
                   </td>
                 </tr>

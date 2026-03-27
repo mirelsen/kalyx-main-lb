@@ -1534,7 +1534,7 @@ export default function VodPage() {
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("bouquet")}>{`Bouquet ${sortArrow("bouquet")}`}</th>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("clients")}>{`Clients ${sortArrow("clients")}`}</th>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`Status ${sortArrow("status")}`}</th>
-                    <th>Actions</th>
+                    {!isResellerViewOnly ? <th>Actions</th> : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -1556,26 +1556,24 @@ export default function VodPage() {
                         <td>
                           <span className={`status ${movie.status === "ACTIVE" ? "status-active" : "status-disabled"}`}>{movie.status}</span>
                         </td>
-                        <td className="actions">
-                          <button className="btn btn-secondary" onClick={() => void toggleMovieStatus(movie)} disabled={loading || saving}>
-                            {movie.status === "ACTIVE" ? "Disable" : "Enable"}
-                          </button>
-                          {!isResellerViewOnly ? (
-                            <>
-                              <button className="btn btn-secondary" onClick={() => void openMovie(movie)} disabled={loading || saving}>
-                                Edit
-                              </button>
-                              <button className="btn btn-danger" onClick={() => void deleteMovie(movie)} disabled={loading || saving}>
-                                Delete
-                              </button>
-                            </>
-                          ) : null}
-                        </td>
+                        {!isResellerViewOnly ? (
+                          <td className="actions">
+                            <button className="btn btn-secondary" onClick={() => void toggleMovieStatus(movie)} disabled={loading || saving}>
+                              {movie.status === "ACTIVE" ? "Disable" : "Enable"}
+                            </button>
+                            <button className="btn btn-secondary" onClick={() => void openMovie(movie)} disabled={loading || saving}>
+                              Edit
+                            </button>
+                            <button className="btn btn-danger" onClick={() => void deleteMovie(movie)} disabled={loading || saving}>
+                              Delete
+                            </button>
+                          </td>
+                        ) : null}
                       </tr>
                     ))
                   ) : (
                     <tr>
-                      <td colSpan={6} className="muted-row">
+                      <td colSpan={isResellerViewOnly ? 5 : 6} className="muted-row">
                         No VOD entries match current filters.
                       </td>
                     </tr>
