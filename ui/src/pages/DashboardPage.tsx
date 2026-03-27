@@ -469,7 +469,11 @@ export default function DashboardPage() {
                     <td>
                       <StatusBadge value={linePlaybackStatus(line)} />
                     </td>
-                    <td>{lineTypeLabel(line)}</td>
+                    <td>
+                      <span className={`status ${lineTypeLabel(line) === "DEMO" ? "status-suspended" : "status-active"}`}>
+                        {lineTypeLabel(line)}
+                      </span>
+                    </td>
                     <td>{renderNote(line)}</td>
                     <td>{line.username}</td>
                     <td>
