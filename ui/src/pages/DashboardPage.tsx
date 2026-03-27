@@ -184,7 +184,7 @@ export default function DashboardPage() {
         { label: "Series", value: "0", to: "/series" },
         { label: "Episodes", value: "0", to: "/series" },
         { label: "Radio Stations", value: "0", to: "/catalog/radio" },
-        { label: role === "RESELLER" ? "Subresellers" : "My Account", value: role === "RESELLER" ? String(subresellerCount) : "-", to: "/resellers" }
+        { label: role === "RESELLER" ? "Subresellers" : "My Account", value: role === "RESELLER" ? String(subresellerCount) : "-", to: role === "RESELLER" ? "/resellers" : "/lines" }
       ];
     }
     return [

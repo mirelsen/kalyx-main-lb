@@ -79,7 +79,7 @@ function ProtectedApp() {
         <Route
           path="/resellers"
           element={
-            <RequireRole allowed={["ADMIN", "RESELLER", "SUBRESELLER"]}>
+            <RequireRole allowed={["ADMIN", "RESELLER"]}>
               <ResellersPage />
             </RequireRole>
           }

@@ -10,7 +10,7 @@ export const navItems: NavItem[] = [
   { label: "Dashboard", path: "/dashboard", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { label: "Streams", path: "/streams", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { label: "Users", path: "/lines", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
-  { label: "Resellers", path: "/resellers", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
+  { label: "Resellers", path: "/resellers", roles: ["ADMIN", "RESELLER"] },
   { label: "VOD", path: "/vod", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { label: "Series", path: "/series", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { label: "Radio", path: "/catalog/radio", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
