@@ -3634,10 +3634,15 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, ownerErr.Error(), http.StatusBadRequest)
 			return
 		}
+		if scopeErr := s.validateDNSOwnershipScope(r.Context(), 0, ownerUserID, req.LBNodeID); scopeErr != nil {
+			http.Error(w, scopeErr.Error(), http.StatusBadRequest)
+			return
+		}
 		item, err := s.repo.CreateDNSEntry(r.Context(), storage.UpsertDNSEntryInput{
 			Hostname:      strings.TrimSpace(req.Hostname),
 			LBNodeID:      req.LBNodeID,
 			OwnerUserID:   ownerUserID,
+			OwnerUserIDSet: req.OwnerUserID != nil,
 			Weight:        1,
 			State:         strings.ToUpper(strings.TrimSpace(req.State)),
 			CooldownUntil: req.CooldownUntil,
@@ -3676,6 +3681,25 @@ func (s *Server) normalizeDNSOwnerUserID(ctx context.Context, ownerUserID *int64
 	return &id, nil
 }
 
+func (s *Server) validateDNSOwnershipScope(ctx context.Context, entryID int64, ownerUserID *int64, lbNodeID *int64) error {
+	if ownerUserID == nil {
+		return nil
+	}
+	if lbNodeID != nil && *lbNodeID > 0 {
+		return fmt.Errorf("ownership can be set only on MAIN dns entries")
+	}
+	if entryID > 0 {
+		entry, err := s.repo.GetDNSEntryByID(ctx, entryID)
+		if err != nil {
+			return err
+		}
+		if entry.LBNodeID != nil && *entry.LBNodeID > 0 {
+			return fmt.Errorf("ownership can be set only on MAIN dns entries")
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -3703,6 +3727,7 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		Hostname      string     `json:"hostname"`
 		LBNodeID      *int64     `json:"lb_node_id"`
 		OwnerUserID   *int64     `json:"owner_user_id"`
+		SetOwnerUserID bool      `json:"set_owner_user_id"`
 		State         string     `json:"state"`
 		CooldownUntil *time.Time `json:"cooldown_until"`
 	}
@@ -3715,10 +3740,15 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, ownerErr.Error(), http.StatusBadRequest)
 		return
 	}
+	if scopeErr := s.validateDNSOwnershipScope(r.Context(), id, ownerUserID, req.LBNodeID); scopeErr != nil {
+		http.Error(w, scopeErr.Error(), http.StatusBadRequest)
+		return
+	}
 	normalizedState := strings.ToUpper(strings.TrimSpace(req.State))
 	isStateOnlyPatch := strings.TrimSpace(req.Hostname) == "" &&
 		req.LBNodeID == nil &&
 		req.OwnerUserID == nil &&
+		!req.SetOwnerUserID &&
 		req.CooldownUntil == nil &&
 		normalizedState != ""
 	if isStateOnlyPatch {
@@ -3749,6 +3779,7 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		Hostname:      strings.TrimSpace(req.Hostname),
 		LBNodeID:      req.LBNodeID,
 		OwnerUserID:   ownerUserID,
+		OwnerUserIDSet: req.SetOwnerUserID,
 		Weight:        1,
 		State:         normalizedState,
 		CooldownUntil: req.CooldownUntil,

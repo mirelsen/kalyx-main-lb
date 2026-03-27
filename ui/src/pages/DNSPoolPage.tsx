@@ -74,8 +74,7 @@ export default function DNSPoolPage() {
   const [activeViewTab, setActiveViewTab] = useState<"pools" | "ownership">("pools");
   const [ownershipTargets, setOwnershipTargets] = useState<ManagedUserLite[]>([]);
   const [ownershipTarget, setOwnershipTarget] = useState("main");
-  const [ownershipDNS, setOwnershipDNS] = useState("");
-  const [ownershipNodeTarget, setOwnershipNodeTarget] = useState("main");
+  const [ownershipDNSID, setOwnershipDNSID] = useState(0);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const uiDNSDirtyRef = useRef(false);
 
@@ -207,10 +206,23 @@ export default function DNSPoolPage() {
   const mainPool = useMemo(
     () =>
       filtered
-        .filter((entry) => !entry.lb_node_id)
+        .filter((entry) => !entry.lb_node_id && (!entry.owner_user_id || entry.owner_user_id <= 0))
         .slice()
         .sort((a, b) => a.hostname.localeCompare(b.hostname)),
     [filtered]
+  );
+
+  const ownershipAssignableMain = useMemo(
+    () =>
+      items
+        .filter((entry) => !entry.lb_node_id && (!entry.owner_user_id || entry.owner_user_id <= 0) && certStatusByID[entry.id]?.installed === true)
+        .sort((a, b) => a.hostname.localeCompare(b.hostname)),
+    [items, certStatusByID]
+  );
+
+  const ownershipRows = useMemo(
+    () => items.filter((entry) => !entry.lb_node_id).slice().sort((a, b) => a.hostname.localeCompare(b.hostname)),
+    [items]
   );
 
   const uiDNSOptions = useMemo(
@@ -464,20 +476,26 @@ export default function DNSPoolPage() {
 
   const nodeLabelWithOwner = (item: DNSEntry, nodeName: string) => `${nodeName} · ${ownerLabel(item)}`;
 
-  const onCreateOwnershipDNS = async () => {
-    if (!ownershipDNS.trim()) return;
+  const onAssignOwnershipDNS = async () => {
+    if (!Number.isFinite(ownershipDNSID) || ownershipDNSID <= 0) return;
     let ownerUserID = 0;
     if (ownershipTarget.startsWith("user:")) {
       const parsed = Number(ownershipTarget.replace("user:", "").trim());
       if (Number.isFinite(parsed) && parsed > 0) ownerUserID = parsed;
     }
-    const previousTarget = target;
     try {
-      setTarget(ownershipNodeTarget);
-      await onCreate("DISABLED", ownershipDNS.trim(), ownerUserID);
-      setOwnershipDNS("");
+      setBusy(true);
+      setError("");
+      await apiPatch(`/api/admin/dns-pool/${ownershipDNSID}`, {
+        owner_user_id: ownerUserID > 0 ? ownerUserID : null,
+        set_owner_user_id: true
+      });
+      setOwnershipDNSID(0);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to assign DNS ownership");
     } finally {
-      setTarget(previousTarget);
+      setBusy(false);
     }
   };
 
@@ -859,14 +877,15 @@ export default function DNSPoolPage() {
       ) : (
         <section className="card">
           <h3 style={{ marginTop: 0 }}>DNS Ownership</h3>
+          <p className="page-note">Assign existing MAIN DNS entries that already have valid certificate installed.</p>
           <div className="inline-form">
             <label className="field">
-              <span>Node Target</span>
-              <select value={ownershipNodeTarget} onChange={(e) => setOwnershipNodeTarget(e.target.value)} disabled={busy}>
-                <option value="main">MAIN</option>
-                {nodes.map((node) => (
-                  <option key={`ownership-node-${node.id}`} value={`lb:${node.id}`}>
-                    {node.name}
+              <span>MAIN DNS (cert valid)</span>
+              <select value={ownershipDNSID} onChange={(e) => setOwnershipDNSID(Number(e.target.value))} disabled={busy}>
+                <option value={0}>Select MAIN certified DNS</option>
+                {ownershipAssignableMain.map((entry) => (
+                  <option key={`ownership-dns-${entry.id}`} value={entry.id}>
+                    {entry.hostname}
                   </option>
                 ))}
               </select>
@@ -882,12 +901,8 @@ export default function DNSPoolPage() {
                 ))}
               </select>
             </label>
-            <label className="field">
-              <span>Hostname</span>
-              <input value={ownershipDNS} placeholder="ex: edge-owner.kalyx.click" onChange={(e) => setOwnershipDNS(e.target.value)} />
-            </label>
-            <button className="btn btn-primary" onClick={() => void onCreateOwnershipDNS()} disabled={busy || !ownershipDNS.trim()}>
-              Add Ownership DNS
+            <button className="btn btn-primary" onClick={() => void onAssignOwnershipDNS()} disabled={busy || ownershipDNSID <= 0}>
+              Assign DNS Owner
             </button>
             <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={busy}>
               Refresh
@@ -904,12 +919,12 @@ export default function DNSPoolPage() {
                 </tr>
               </thead>
               <tbody>
-                {items.length > 0 ? (
-                  items.map((item) => (
+                {ownershipRows.length > 0 ? (
+                  ownershipRows.map((item) => (
                     <tr key={`ownership-row-${item.id}`}>
                       <td>{item.hostname}</td>
                       <td>{String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}</td>
-                      <td>{item.lb_node_id ? (item.lb_node_name || `LB-${item.lb_node_id}`) : "MAIN"}</td>
+                      <td>MAIN</td>
                       <td>{ownerLabel(item)}</td>
                     </tr>
                   ))

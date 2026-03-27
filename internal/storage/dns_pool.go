@@ -27,6 +27,7 @@ type UpsertDNSEntryInput struct {
 	Hostname      string
 	LBNodeID      *int64
 	OwnerUserID   *int64
+	OwnerUserIDSet bool
 	Weight        int
 	State         string
 	CooldownUntil *time.Time
@@ -187,9 +188,9 @@ SET
     weight = COALESCE($4, weight),
     state = COALESCE(NULLIF($5, ''), state),
     cooldown_until = $6,
-    owner_user_id = COALESCE($7, owner_user_id)
+    owner_user_id = CASE WHEN $8 THEN $7 ELSE owner_user_id END
 WHERE id = $1
-`, id, in.Hostname, in.LBNodeID, in.Weight, in.State, in.CooldownUntil, in.OwnerUserID)
+`, id, in.Hostname, in.LBNodeID, in.Weight, in.State, in.CooldownUntil, in.OwnerUserID, in.OwnerUserIDSet)
 	return err
 }
 
