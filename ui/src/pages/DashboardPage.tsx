@@ -10,11 +10,13 @@ import type { CSSProperties } from "react";
 type Line = {
   id: number;
   owner_reseller_id: number;
+  owner_username?: string;
   username: string;
   status: string;
   expires_at?: string;
   max_connections: number;
   created_at?: string;
+  active_sessions?: number;
 };
 type IPPoolEntry = { state: string };
 type ServerItem = {
@@ -259,6 +261,21 @@ export default function DashboardPage() {
     return `${hoursLeft}h left`;
   };
 
+  const linePlaybackStatus = (line: Line) => {
+    return Number(line.active_sessions ?? 0) > 0 ? "ONLINE" : "OFFLINE";
+  };
+
+  const lineTypeLabel = (line: Line) => {
+    return String(line.status || "").toUpperCase() === "DEMO" ? "DEMO" : "PAID";
+  };
+
+  const lineOwnerLabel = (line: Line) => {
+    const ownerName = String(line.owner_username || "").trim();
+    if (ownerName) return ownerName;
+    if (Number(line.owner_reseller_id) > 0) return `#${line.owner_reseller_id}`;
+    return "System";
+  };
+
   const formatExpiration = (value?: string) => {
     return formatDateTimeUniversal(value);
   };
@@ -418,6 +435,7 @@ export default function DashboardPage() {
               <thead>
                 <tr>
                   <th>Status</th>
+                  <th>Type</th>
                   <th>Notes</th>
                   <th>Username</th>
                   <th>
@@ -441,7 +459,7 @@ export default function DashboardPage() {
                       ↓
                     </button>
                   </th>
-                  <th>Reseller</th>
+                  <th>Owner</th>
                   <th>Action</th>
                 </tr>
               </thead>
@@ -449,15 +467,16 @@ export default function DashboardPage() {
                 {overviewRows.map((line) => (
                   <tr key={line.id}>
                     <td>
-                      <StatusBadge value={line.status} />
+                      <StatusBadge value={linePlaybackStatus(line)} />
                     </td>
+                    <td>{lineTypeLabel(line)}</td>
                     <td>{renderNote(line)}</td>
                     <td>{line.username}</td>
                     <td>
                       <div>{formatExpiration(line.expires_at)}</div>
                       {expirationChip(line)}
                     </td>
-                    <td>{line.owner_reseller_id}</td>
+                    <td>{lineOwnerLabel(line)}</td>
                     <td className="actions">
                       <button className="btn btn-secondary" onClick={() => navigate(`/lines/${line.id}/edit`)} type="button">
                         Edit
@@ -467,7 +486,7 @@ export default function DashboardPage() {
                 ))}
                 {overviewRows.length === 0 ? (
                   <tr>
-                    <td colSpan={6}>No lines in this category.</td>
+                    <td colSpan={7}>No lines in this category.</td>
                   </tr>
                 ) : null}
               </tbody>
