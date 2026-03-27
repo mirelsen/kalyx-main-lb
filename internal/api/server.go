@@ -1379,8 +1379,8 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := playlistRenderOptions{
-		EPGURL:         s.buildXMLTVURLWithUserFromRequest(r, line.Username, password),
-		PublicBaseURL:  s.buildRequestBaseURL(r),
+		EPGURL:         s.buildXMLTVURLWithUserFromRequestWithOwner(r, line.Username, password, line.OwnerResellerID),
+		PublicBaseURL:  s.buildRequestBaseURLWithOwner(r, line.OwnerResellerID),
 		XtreamUsername: line.Username,
 		XtreamPassword: strings.TrimSpace(password),
 		UserAgent:      r.UserAgent(),
@@ -1431,8 +1431,8 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		linePassword = strings.TrimSpace(pass)
 	}
 	opts := playlistRenderOptions{
-		EPGURL:         s.buildXMLTVURLWithKeyFromRequest(r, key),
-		PublicBaseURL:  s.buildRequestBaseURL(r),
+		EPGURL:         s.buildXMLTVURLWithKeyFromRequestWithOwner(r, key, line.OwnerResellerID),
+		PublicBaseURL:  s.buildRequestBaseURLWithOwner(r, line.OwnerResellerID),
 		XtreamUsername: line.Username,
 		XtreamPassword: linePassword,
 		UserAgent:      r.UserAgent(),
@@ -3621,6 +3621,7 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Hostname      string     `json:"hostname"`
 			LBNodeID      *int64     `json:"lb_node_id"`
+			OwnerUserID   *int64     `json:"owner_user_id"`
 			State         string     `json:"state"`
 			CooldownUntil *time.Time `json:"cooldown_until"`
 		}
@@ -3628,9 +3629,15 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
+		ownerUserID, ownerErr := s.normalizeDNSOwnerUserID(r.Context(), req.OwnerUserID)
+		if ownerErr != nil {
+			http.Error(w, ownerErr.Error(), http.StatusBadRequest)
+			return
+		}
 		item, err := s.repo.CreateDNSEntry(r.Context(), storage.UpsertDNSEntryInput{
 			Hostname:      strings.TrimSpace(req.Hostname),
 			LBNodeID:      req.LBNodeID,
+			OwnerUserID:   ownerUserID,
 			Weight:        1,
 			State:         strings.ToUpper(strings.TrimSpace(req.State)),
 			CooldownUntil: req.CooldownUntil,
@@ -3651,6 +3658,22 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) normalizeDNSOwnerUserID(ctx context.Context, ownerUserID *int64) (*int64, error) {
+	if ownerUserID == nil || *ownerUserID <= 0 {
+		return nil, nil
+	}
+	owner, err := s.repo.GetUserByID(ctx, *ownerUserID)
+	if err != nil {
+		return nil, fmt.Errorf("owner user not found")
+	}
+	role := strings.ToUpper(strings.TrimSpace(owner.Role))
+	if role != string(RoleReseller) && role != string(RoleSubreseller) {
+		return nil, fmt.Errorf("owner must be reseller/subreseller")
+	}
+	id := owner.ID
+	return &id, nil
 }
 
 func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) {
@@ -3679,6 +3702,7 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Hostname      string     `json:"hostname"`
 		LBNodeID      *int64     `json:"lb_node_id"`
+		OwnerUserID   *int64     `json:"owner_user_id"`
 		State         string     `json:"state"`
 		CooldownUntil *time.Time `json:"cooldown_until"`
 	}
@@ -3686,9 +3710,15 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
+	ownerUserID, ownerErr := s.normalizeDNSOwnerUserID(r.Context(), req.OwnerUserID)
+	if ownerErr != nil {
+		http.Error(w, ownerErr.Error(), http.StatusBadRequest)
+		return
+	}
 	normalizedState := strings.ToUpper(strings.TrimSpace(req.State))
 	isStateOnlyPatch := strings.TrimSpace(req.Hostname) == "" &&
 		req.LBNodeID == nil &&
+		req.OwnerUserID == nil &&
 		req.CooldownUntil == nil &&
 		normalizedState != ""
 	if isStateOnlyPatch {
@@ -3718,6 +3748,7 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 	err = s.repo.UpdateDNSEntry(r.Context(), id, storage.UpsertDNSEntryInput{
 		Hostname:      strings.TrimSpace(req.Hostname),
 		LBNodeID:      req.LBNodeID,
+		OwnerUserID:   ownerUserID,
 		Weight:        1,
 		State:         normalizedState,
 		CooldownUntil: req.CooldownUntil,
@@ -3781,7 +3812,7 @@ func (s *Server) handleAdminDNSPoolRotate(w http.ResponseWriter, r *http.Request
 func (s *Server) rotateNextDNSEntryForScope(ctx context.Context, lbNodeID *int64) (storage.DNSEntry, *storage.DNSEntry, error) {
 	// LB rotate keeps existing behavior.
 	if lbNodeID != nil {
-		return s.repo.RotateNextDNSEntry(ctx, lbNodeID)
+		return s.repo.RotateNextDNSEntry(ctx, lbNodeID, nil)
 	}
 
 	// MAIN rotate must never select the DNS currently used for UI.
@@ -3802,6 +3833,9 @@ func (s *Server) rotateNextDNSEntryForScope(ctx context.Context, lbNodeID *int64
 	for i := range entries {
 		item := entries[i]
 		if item.LBNodeID != nil {
+			continue
+		}
+		if item.OwnerUserID != nil {
 			continue
 		}
 		scopeItems = append(scopeItems, item)
@@ -3871,6 +3905,9 @@ func (s *Server) buildLBDNSAliasesCSV(ctx context.Context, lbID int64, preferred
 		if item.LBNodeID == nil || *item.LBNodeID != lbID {
 			continue
 		}
+		if item.OwnerUserID != nil {
+			continue
+		}
 		add(item.Hostname)
 	}
 	return strings.Join(out, ",")
@@ -3896,6 +3933,9 @@ func (s *Server) buildMainDNSAliasesCSV(ctx context.Context, preferredHost strin
 	add(preferredHost)
 	for _, item := range items {
 		if item.LBNodeID != nil {
+			continue
+		}
+		if item.OwnerUserID != nil {
 			continue
 		}
 		add(item.Hostname)
@@ -10496,7 +10536,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		playlist, err := s.renderLinePlaylistM3U(r.Context(), line, playlistRenderOptions{
-			EPGURL: s.buildXMLTVURLWithKeyFromRequest(r, keyPlain),
+			EPGURL: s.buildXMLTVURLWithKeyFromRequestWithOwner(r, keyPlain, line.OwnerResellerID),
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -10517,7 +10557,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"line_id":      lineID,
 			"playlist_key": keyPlain,
-			"playlist_url": s.buildPlaylistURLFromRequest(r, keyPlain),
+			"playlist_url": s.buildPlaylistURLFromRequestWithOwner(r, keyPlain, ownerID),
 		})
 		return
 	}
@@ -10534,7 +10574,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"line_id":      lineID,
 			"playlist_key": keyPlain,
-			"playlist_url": s.buildPlaylistURLFromRequest(r, keyPlain),
+			"playlist_url": s.buildPlaylistURLFromRequestWithOwner(r, keyPlain, ownerID),
 		})
 		return
 	}
@@ -11496,7 +11536,43 @@ func hasLocalCertForHost(host string) bool {
 	return false
 }
 
-func (s *Server) resolveStreamHostFromRequest(r *http.Request) string {
+func (s *Server) resolveOwnerAssignedStreamHost(ctx context.Context, ownerUserID int64, requireSSL bool, uiHost string) string {
+	if ownerUserID <= 0 {
+		return ""
+	}
+	entries, err := s.repo.ListDNSEntries(ctx)
+	if err != nil {
+		return ""
+	}
+	var firstOwned string
+	for _, entry := range entries {
+		if entry.LBNodeID != nil {
+			continue
+		}
+		if entry.OwnerUserID == nil || *entry.OwnerUserID != ownerUserID {
+			continue
+		}
+		host := strings.TrimSpace(entry.Hostname)
+		if host == "" {
+			continue
+		}
+		if strings.EqualFold(host, uiHost) {
+			continue
+		}
+		if requireSSL && !hasLocalCertForHost(host) {
+			continue
+		}
+		if firstOwned == "" {
+			firstOwned = host
+		}
+		if strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+			return host
+		}
+	}
+	return firstOwned
+}
+
+func (s *Server) resolveStreamHostFromRequestWithOwner(r *http.Request, ownerUserID int64) string {
 	mainCfg := s.readMainSettingsSnapshot()
 	streamHost := strings.TrimSpace(mainCfg.PublicDomain)
 	if streamHost == "" {
@@ -11507,6 +11583,9 @@ func (s *Server) resolveStreamHostFromRequest(r *http.Request) string {
 		if secret, err := s.repo.GetRuntimeSecret(r.Context(), "main_ui_dns"); err == nil {
 			uiHost = strings.TrimSpace(secret)
 		}
+	}
+	if ownerHost := s.resolveOwnerAssignedStreamHost(r.Context(), ownerUserID, mainCfg.EnableSSL, uiHost); ownerHost != "" {
+		return ownerHost
 	}
 	requestHost := normalizeHostFromRequest(r.Header.Get("X-Forwarded-Host"))
 	if requestHost == "" {
@@ -11519,6 +11598,9 @@ func (s *Server) resolveStreamHostFromRequest(r *http.Request) string {
 	if entries, err := s.repo.ListDNSEntries(r.Context()); err == nil {
 		for _, entry := range entries {
 			if entry.LBNodeID != nil {
+				continue
+			}
+			if entry.OwnerUserID != nil {
 				continue
 			}
 			host := strings.TrimSpace(entry.Hostname)
@@ -11547,7 +11629,11 @@ func (s *Server) resolveStreamHostFromRequest(r *http.Request) string {
 	return "localhost"
 }
 
-func (s *Server) buildRequestBaseURL(r *http.Request) string {
+func (s *Server) resolveStreamHostFromRequest(r *http.Request) string {
+	return s.resolveStreamHostFromRequestWithOwner(r, 0)
+}
+
+func (s *Server) buildRequestBaseURLWithOwner(r *http.Request, ownerUserID int64) string {
 	mainCfg := s.readMainSettingsSnapshot()
 	scheme := "http"
 	if mainCfg.EnableSSL {
@@ -11556,7 +11642,7 @@ func (s *Server) buildRequestBaseURL(r *http.Request) string {
 	if strings.EqualFold(strings.TrimSpace(strings.Split(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), ",")[0]), "http") {
 		scheme = "http"
 	}
-	host := s.resolveStreamHostFromRequest(r)
+	host := s.resolveStreamHostFromRequestWithOwner(r, ownerUserID)
 	port := strings.TrimSpace(mainCfg.StreamHTTPPort)
 	defaultPort := "80"
 	if scheme == "https" {
@@ -11572,23 +11658,39 @@ func (s *Server) buildRequestBaseURL(r *http.Request) string {
 	return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(host, port))
 }
 
-func (s *Server) buildPlaylistURLFromRequest(r *http.Request, key string) string {
-	return s.buildRequestBaseURL(r) + "/p/" + key
+func (s *Server) buildRequestBaseURL(r *http.Request) string {
+	return s.buildRequestBaseURLWithOwner(r, 0)
 }
 
-func (s *Server) buildXMLTVURLWithUserFromRequest(r *http.Request, username, password string) string {
-	base := s.buildRequestBaseURL(r) + "/xmltv.php"
+func (s *Server) buildPlaylistURLFromRequestWithOwner(r *http.Request, key string, ownerUserID int64) string {
+	return s.buildRequestBaseURLWithOwner(r, ownerUserID) + "/p/" + key
+}
+
+func (s *Server) buildPlaylistURLFromRequest(r *http.Request, key string) string {
+	return s.buildPlaylistURLFromRequestWithOwner(r, key, 0)
+}
+
+func (s *Server) buildXMLTVURLWithUserFromRequestWithOwner(r *http.Request, username, password string, ownerUserID int64) string {
+	base := s.buildRequestBaseURLWithOwner(r, ownerUserID) + "/xmltv.php"
 	q := neturl.Values{}
 	q.Set("username", strings.TrimSpace(username))
 	q.Set("password", strings.TrimSpace(password))
 	return base + "?" + q.Encode()
 }
 
-func (s *Server) buildXMLTVURLWithKeyFromRequest(r *http.Request, key string) string {
-	base := s.buildRequestBaseURL(r) + "/xmltv.php"
+func (s *Server) buildXMLTVURLWithUserFromRequest(r *http.Request, username, password string) string {
+	return s.buildXMLTVURLWithUserFromRequestWithOwner(r, username, password, 0)
+}
+
+func (s *Server) buildXMLTVURLWithKeyFromRequestWithOwner(r *http.Request, key string, ownerUserID int64) string {
+	base := s.buildRequestBaseURLWithOwner(r, ownerUserID) + "/xmltv.php"
 	q := neturl.Values{}
 	q.Set("key", strings.TrimSpace(key))
 	return base + "?" + q.Encode()
+}
+
+func (s *Server) buildXMLTVURLWithKeyFromRequest(r *http.Request, key string) string {
+	return s.buildXMLTVURLWithKeyFromRequestWithOwner(r, key, 0)
 }
 
 func (s *Server) runDNSRotateScheduler() {
@@ -11633,6 +11735,9 @@ func (s *Server) runDNSRotateSchedulerPass(ctx context.Context) {
 					continue
 				}
 				if lbNodeID == nil && item.LBNodeID == nil {
+					if item.OwnerUserID != nil {
+						continue
+					}
 					scopeActive = &item
 					break
 				}
@@ -11652,6 +11757,10 @@ func (s *Server) runDNSRotateSchedulerPass(ctx context.Context) {
 }
 
 func (s *Server) syncPublicDomainToDNSEntry(ctx context.Context, entry storage.DNSEntry) error {
+	if entry.OwnerUserID != nil && *entry.OwnerUserID > 0 {
+		// Ownership-only DNS entries must not mutate MAIN/LB PUBLIC_DOMAIN env.
+		return nil
+	}
 	hostname := strings.TrimSpace(strings.ToLower(entry.Hostname))
 	if hostname == "" {
 		return fmt.Errorf("empty hostname")

@@ -13,6 +13,9 @@ type DNSEntry struct {
 	Hostname      string     `json:"hostname"`
 	LBNodeID      *int64     `json:"lb_node_id,omitempty"`
 	LBNodeName    string     `json:"lb_node_name,omitempty"`
+	OwnerUserID   *int64     `json:"owner_user_id,omitempty"`
+	OwnerUsername string     `json:"owner_username_cache,omitempty"`
+	OwnerRole     string     `json:"owner_role,omitempty"`
 	Weight        int        `json:"weight"`
 	State         string     `json:"state"`
 	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
@@ -23,6 +26,7 @@ type DNSEntry struct {
 type UpsertDNSEntryInput struct {
 	Hostname      string
 	LBNodeID      *int64
+	OwnerUserID   *int64
 	Weight        int
 	State         string
 	CooldownUntil *time.Time
@@ -38,9 +42,10 @@ type DNSRotateSetting struct {
 
 func (r *Repository) ListDNSEntries(ctx context.Context) ([]DNSEntry, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
+SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.owner_user_id, COALESCE(u.username, ''), COALESCE(u.role, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
 FROM dns_entries d
 LEFT JOIN lb_nodes n ON n.id = d.lb_node_id
+LEFT JOIN users u ON u.id = d.owner_user_id
 ORDER BY d.id DESC
 `)
 	if err != nil {
@@ -52,6 +57,7 @@ ORDER BY d.id DESC
 	for rows.Next() {
 		var item DNSEntry
 		var lbNodeID sql.NullInt64
+		var ownerUserID sql.NullInt64
 		var cooldown sql.NullTime
 		var lastOK sql.NullTime
 		if err := rows.Scan(
@@ -59,6 +65,9 @@ ORDER BY d.id DESC
 			&item.Hostname,
 			&lbNodeID,
 			&item.LBNodeName,
+			&ownerUserID,
+			&item.OwnerUsername,
+			&item.OwnerRole,
 			&item.Weight,
 			&item.State,
 			&cooldown,
@@ -70,6 +79,10 @@ ORDER BY d.id DESC
 		if lbNodeID.Valid {
 			v := lbNodeID.Int64
 			item.LBNodeID = &v
+		}
+		if ownerUserID.Valid {
+			v := ownerUserID.Int64
+			item.OwnerUserID = &v
 		}
 		if cooldown.Valid {
 			t := cooldown.Time
@@ -90,18 +103,23 @@ func (r *Repository) GetDNSEntryByID(ctx context.Context, id int64) (DNSEntry, e
 	}
 	var item DNSEntry
 	var lbNodeID sql.NullInt64
+	var ownerUserID sql.NullInt64
 	var cooldown sql.NullTime
 	var lastOK sql.NullTime
 	err := r.db.QueryRowContext(ctx, `
-SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
+SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.owner_user_id, COALESCE(u.username, ''), COALESCE(u.role, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
 FROM dns_entries d
 LEFT JOIN lb_nodes n ON n.id = d.lb_node_id
+LEFT JOIN users u ON u.id = d.owner_user_id
 WHERE d.id = $1
 `, id).Scan(
 		&item.ID,
 		&item.Hostname,
 		&lbNodeID,
 		&item.LBNodeName,
+		&ownerUserID,
+		&item.OwnerUsername,
+		&item.OwnerRole,
 		&item.Weight,
 		&item.State,
 		&cooldown,
@@ -114,6 +132,10 @@ WHERE d.id = $1
 	if lbNodeID.Valid {
 		v := lbNodeID.Int64
 		item.LBNodeID = &v
+	}
+	if ownerUserID.Valid {
+		v := ownerUserID.Int64
+		item.OwnerUserID = &v
 	}
 	if cooldown.Valid {
 		t := cooldown.Time
@@ -138,41 +160,19 @@ func (r *Repository) CreateDNSEntry(ctx context.Context, in UpsertDNSEntryInput)
 	}
 
 	var out DNSEntry
-	var lbNodeID sql.NullInt64
-	var cooldown sql.NullTime
-	var lastOK sql.NullTime
 	err := r.db.QueryRowContext(ctx, `
-INSERT INTO dns_entries (hostname, lb_node_id, weight, state, cooldown_until)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
+INSERT INTO dns_entries (hostname, lb_node_id, owner_user_id, weight, state, cooldown_until)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id
 `,
-		in.Hostname, in.LBNodeID, in.Weight, in.State, in.CooldownUntil,
+		in.Hostname, in.LBNodeID, in.OwnerUserID, in.Weight, in.State, in.CooldownUntil,
 	).Scan(
 		&out.ID,
-		&out.Hostname,
-		&lbNodeID,
-		&out.Weight,
-		&out.State,
-		&cooldown,
-		&lastOK,
-		&out.FailCount,
 	)
 	if err != nil {
 		return DNSEntry{}, err
 	}
-	if lbNodeID.Valid {
-		v := lbNodeID.Int64
-		out.LBNodeID = &v
-	}
-	if cooldown.Valid {
-		t := cooldown.Time
-		out.CooldownUntil = &t
-	}
-	if lastOK.Valid {
-		t := lastOK.Time
-		out.LastOKAt = &t
-	}
-	return out, nil
+	return r.GetDNSEntryByID(ctx, out.ID)
 }
 
 func (r *Repository) UpdateDNSEntry(ctx context.Context, id int64, in UpsertDNSEntryInput) error {
@@ -186,9 +186,10 @@ SET
     lb_node_id = COALESCE($3, lb_node_id),
     weight = COALESCE($4, weight),
     state = COALESCE(NULLIF($5, ''), state),
-    cooldown_until = $6
+    cooldown_until = $6,
+    owner_user_id = COALESCE($7, owner_user_id)
 WHERE id = $1
-`, id, in.Hostname, in.LBNodeID, in.Weight, in.State, in.CooldownUntil)
+`, id, in.Hostname, in.LBNodeID, in.Weight, in.State, in.CooldownUntil, in.OwnerUserID)
 	return err
 }
 
@@ -214,15 +215,23 @@ func (r *Repository) ActivateDNSEntryUnique(ctx context.Context, id int64) error
 	defer tx.Rollback()
 
 	var scope int64
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(lb_node_id, 0) FROM dns_entries WHERE id = $1`, id).Scan(&scope)
+	var ownerScope sql.NullInt64
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(lb_node_id, 0), owner_user_id FROM dns_entries WHERE id = $1`, id).Scan(&scope, &ownerScope)
 	if err != nil {
 		return err
+	}
+	ownerID := int64(0)
+	if ownerScope.Valid {
+		ownerID = ownerScope.Int64
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE dns_entries
 SET state = 'DISABLED'
-WHERE COALESCE(lb_node_id, 0) = $1 AND id <> $2 AND state = 'ACTIVE'
-`, scope, id); err != nil {
+WHERE COALESCE(lb_node_id, 0) = $1
+  AND id <> $3
+  AND state = 'ACTIVE'
+  AND ((owner_user_id IS NULL AND $2 = 0) OR owner_user_id = $2)
+`, scope, ownerID, id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -235,7 +244,7 @@ WHERE id = $1
 	return tx.Commit()
 }
 
-func (r *Repository) RotateNextDNSEntry(ctx context.Context, lbNodeID *int64) (DNSEntry, *DNSEntry, error) {
+func (r *Repository) RotateNextDNSEntry(ctx context.Context, lbNodeID *int64, ownerUserID *int64) (DNSEntry, *DNSEntry, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return DNSEntry{}, nil, err
@@ -246,16 +255,22 @@ func (r *Repository) RotateNextDNSEntry(ctx context.Context, lbNodeID *int64) (D
 	if lbNodeID != nil {
 		scope = *lbNodeID
 	}
+	ownerScope := int64(0)
+	if ownerUserID != nil {
+		ownerScope = *ownerUserID
+	}
 
 	var current *DNSEntry
 	{
 		row := tx.QueryRowContext(ctx, `
 SELECT id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
 FROM dns_entries
-WHERE COALESCE(lb_node_id, 0) = $1 AND state = 'ACTIVE'
+WHERE COALESCE(lb_node_id, 0) = $1
+  AND ((owner_user_id IS NULL AND $2 = 0) OR owner_user_id = $2)
+  AND state = 'ACTIVE'
 ORDER BY id ASC
 LIMIT 1
-`, scope)
+`, scope, ownerScope)
 		item := DNSEntry{}
 		var lb sql.NullInt64
 		var cooldown sql.NullTime
@@ -330,18 +345,21 @@ LIMIT 1
 	next, err := scanEntry(tx.QueryRowContext(ctx, `
 SELECT id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
 FROM dns_entries
-WHERE COALESCE(lb_node_id, 0) = $1 AND id > $2
+WHERE COALESCE(lb_node_id, 0) = $1
+  AND ((owner_user_id IS NULL AND $3 = 0) OR owner_user_id = $3)
+  AND id > $2
 ORDER BY id ASC
 LIMIT 1
-`, scope, afterID))
+`, scope, afterID, ownerScope))
 	if err == sql.ErrNoRows {
 		next, err = scanEntry(tx.QueryRowContext(ctx, `
 SELECT id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
 FROM dns_entries
 WHERE COALESCE(lb_node_id, 0) = $1
+  AND ((owner_user_id IS NULL AND $2 = 0) OR owner_user_id = $2)
 ORDER BY id ASC
 LIMIT 1
-`, scope))
+`, scope, ownerScope))
 	}
 	if err != nil {
 		return DNSEntry{}, nil, fmt.Errorf("no dns entries available for selected node")

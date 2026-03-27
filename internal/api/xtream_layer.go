@@ -887,7 +887,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 	if line.ExpiresAt != nil {
 		expDate = strconv.FormatInt(line.ExpiresAt.Unix(), 10)
 	}
-	serverHost, serverPort, httpsPort, proto := s.xtreamServerInfoFromRequest(r)
+	serverHost, serverPort, httpsPort, proto := s.xtreamServerInfoFromRequest(r, line.OwnerResellerID)
 	serverInfo := xtreamServerInfo{
 		URL:            serverHost,
 		Port:           serverPort,
@@ -921,8 +921,8 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) xtreamServerInfoFromRequest(r *http.Request) (host, port, httpsPort, protocol string) {
-	host = s.resolveStreamHostFromRequest(r)
+func (s *Server) xtreamServerInfoFromRequest(r *http.Request, ownerUserID int64) (host, port, httpsPort, protocol string) {
+	host = s.resolveStreamHostFromRequestWithOwner(r, ownerUserID)
 	if host == "" {
 		host = "localhost"
 	}

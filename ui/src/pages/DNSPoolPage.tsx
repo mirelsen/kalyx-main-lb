@@ -9,6 +9,9 @@ type DNSEntry = {
   hostname: string;
   lb_node_id?: number;
   lb_node_name?: string;
+  owner_user_id?: number;
+  owner_username_cache?: string;
+  owner_role?: string;
   state: string;
 };
 
@@ -37,6 +40,13 @@ type MainSettingsLite = {
   ui_port?: string;
 };
 
+type ManagedUserLite = {
+  id: number;
+  username: string;
+  role: string;
+  status: string;
+};
+
 export default function DNSPoolPage() {
   const [items, setItems] = useState<DNSEntry[]>([]);
   const [nodes, setNodes] = useState<Node[]>([]);
@@ -61,6 +71,11 @@ export default function DNSPoolPage() {
   const [uiPort, setUIPort] = useState("8443");
   const [streamDNS, setStreamDNS] = useState("");
   const [activePoolTab, setActivePoolTab] = useState("main");
+  const [activeViewTab, setActiveViewTab] = useState<"pools" | "ownership">("pools");
+  const [ownershipTargets, setOwnershipTargets] = useState<ManagedUserLite[]>([]);
+  const [ownershipTarget, setOwnershipTarget] = useState("main");
+  const [ownershipDNS, setOwnershipDNS] = useState("");
+  const [ownershipNodeTarget, setOwnershipNodeTarget] = useState("main");
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const uiDNSDirtyRef = useRef(false);
 
@@ -117,6 +132,24 @@ export default function DNSPoolPage() {
 
   useEffect(() => {
     void loadAll();
+  }, []);
+
+  useEffect(() => {
+    const loadOwnershipTargets = async () => {
+      try {
+        const [resellersResp, subresellersResp] = await Promise.all([
+          apiGet<{ items: ManagedUserLite[] }>("/api/admin/users?role=RESELLER"),
+          apiGet<{ items: ManagedUserLite[] }>("/api/admin/users?role=SUBRESELLER")
+        ]);
+        const merged = [...(resellersResp.items ?? []), ...(subresellersResp.items ?? [])]
+          .filter((item) => String(item.status || "").toUpperCase() === "ACTIVE")
+          .sort((a, b) => `${a.role}-${a.username}`.localeCompare(`${b.role}-${b.username}`));
+        setOwnershipTargets(merged);
+      } catch {
+        // Keep DNS Pool usable even if ownership targets cannot be fetched.
+      }
+    };
+    void loadOwnershipTargets();
   }, []);
 
   useEffect(() => {
@@ -245,7 +278,7 @@ export default function DNSPoolPage() {
     }));
   };
 
-  const onCreate = async (desiredState: "ACTIVE" | "DISABLED", customHostname?: string) => {
+  const onCreate = async (desiredState: "ACTIVE" | "DISABLED", customHostname?: string, ownerUserID?: number) => {
     const host = String(customHostname ?? hostname).trim();
     if (!host) return;
     let lbNodeID: number | undefined;
@@ -259,6 +292,7 @@ export default function DNSPoolPage() {
       await apiPost("/api/admin/dns-pool", {
         hostname: host,
         lb_node_id: lbNodeID,
+        owner_user_id: ownerUserID && ownerUserID > 0 ? ownerUserID : null,
         state: desiredState
       });
       setHostname("");
@@ -421,6 +455,32 @@ export default function DNSPoolPage() {
     await onCreate("DISABLED", testHostname);
   };
 
+  const ownerLabel = (item: DNSEntry) => {
+    if (!item.owner_user_id || item.owner_user_id <= 0) return "MAIN";
+    const role = String(item.owner_role || "").toUpperCase();
+    const roleLabel = role === "SUBRESELLER" ? "SUBRESELLER" : "RESELLER";
+    return `${roleLabel}:${item.owner_username_cache || `#${item.owner_user_id}`}`;
+  };
+
+  const nodeLabelWithOwner = (item: DNSEntry, nodeName: string) => `${nodeName} · ${ownerLabel(item)}`;
+
+  const onCreateOwnershipDNS = async () => {
+    if (!ownershipDNS.trim()) return;
+    let ownerUserID = 0;
+    if (ownershipTarget.startsWith("user:")) {
+      const parsed = Number(ownershipTarget.replace("user:", "").trim());
+      if (Number.isFinite(parsed) && parsed > 0) ownerUserID = parsed;
+    }
+    const previousTarget = target;
+    try {
+      setTarget(ownershipNodeTarget);
+      await onCreate("DISABLED", ownershipDNS.trim(), ownerUserID);
+      setOwnershipDNS("");
+    } finally {
+      setTarget(previousTarget);
+    }
+  };
+
   const onSaveTimer = async (scope: string) => {
     const draft = settingFor(scope);
     const hours = Math.max(0, Math.floor(draft.hours || 0));
@@ -448,34 +508,45 @@ export default function DNSPoolPage() {
       <PageHeader title="DNS Pool" />
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
-        <select value={target} onChange={(e) => setTarget(e.target.value)} disabled={busy}>
-          <option value="main">Test target: MAIN</option>
-          {nodes.map((node) => (
-            <option key={node.id} value={`lb:${node.id}`}>
-              {`Test target: ${node.name}`}
-            </option>
-          ))}
-        </select>
-        <input placeholder="DNS (ex: edge1.kalyx.click)" value={hostname} onChange={(e) => setHostname(e.target.value)} />
-        <button className="btn btn-primary" onClick={() => void onCreate("DISABLED")} disabled={busy || !hostname.trim()}>
-          Add DNS
+        <button className={`btn ${activeViewTab === "pools" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveViewTab("pools")}>
+          DNS Pools
         </button>
-        <button className="btn btn-secondary" onClick={() => void onAddTestDNS()} disabled={busy}>
-          Add Test DNS
-        </button>
-        <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={busy}>
-          Refresh
+        <button className={`btn ${activeViewTab === "ownership" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveViewTab("ownership")}>
+          DNS Ownership
         </button>
       </FilterBar>
-      <FilterBar>
-        <input placeholder="Search hostname..." value={search} onChange={(e) => setSearch(e.target.value)} />
-        <select value={state} onChange={(e) => setState(e.target.value)}>
-          <option value="">All States</option>
-          <option value="ACTIVE">ENABLED</option>
-          <option value="DISABLED">DISABLED</option>
-        </select>
-      </FilterBar>
-      <section className="card">
+
+      {activeViewTab === "pools" ? (
+        <>
+          <FilterBar>
+            <select value={target} onChange={(e) => setTarget(e.target.value)} disabled={busy}>
+              <option value="main">Test target: MAIN</option>
+              {nodes.map((node) => (
+                <option key={node.id} value={`lb:${node.id}`}>
+                  {`Test target: ${node.name}`}
+                </option>
+              ))}
+            </select>
+            <input placeholder="DNS (ex: edge1.kalyx.click)" value={hostname} onChange={(e) => setHostname(e.target.value)} />
+            <button className="btn btn-primary" onClick={() => void onCreate("DISABLED")} disabled={busy || !hostname.trim()}>
+              Add DNS
+            </button>
+            <button className="btn btn-secondary" onClick={() => void onAddTestDNS()} disabled={busy}>
+              Add Test DNS
+            </button>
+            <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={busy}>
+              Refresh
+            </button>
+          </FilterBar>
+          <FilterBar>
+            <input placeholder="Search hostname..." value={search} onChange={(e) => setSearch(e.target.value)} />
+            <select value={state} onChange={(e) => setState(e.target.value)}>
+              <option value="">All States</option>
+              <option value="ACTIVE">ENABLED</option>
+              <option value="DISABLED">DISABLED</option>
+            </select>
+          </FilterBar>
+          <section className="card">
         <div className="row-between">
           <h3>DNS Pools Overview</h3>
           <div className="inline-actions">
@@ -614,7 +685,7 @@ export default function DNSPoolPage() {
                           {String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
                         </span>
                       </td>
-                      <td>MAIN</td>
+                      <td>{nodeLabelWithOwner(item, "MAIN")}</td>
                       <td>
                         <span className={certClassName(item)} title={certStatusByID[item.id]?.error || ""}>
                           {certLabel(item)}
@@ -736,7 +807,7 @@ export default function DNSPoolPage() {
                           {String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
                         </span>
                       </td>
-                      <td>{activeLBGroup.node.name}</td>
+                      <td>{nodeLabelWithOwner(item, activeLBGroup.node.name)}</td>
                       <td>
                         <span className={certClassName(item)} title={certStatusByID[item.id]?.error || ""}>
                           {certLabel(item)}
@@ -783,7 +854,75 @@ export default function DNSPoolPage() {
             </table>
           </div>
         )}
-      </section>
+          </section>
+        </>
+      ) : (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>DNS Ownership</h3>
+          <div className="inline-form">
+            <label className="field">
+              <span>Node Target</span>
+              <select value={ownershipNodeTarget} onChange={(e) => setOwnershipNodeTarget(e.target.value)} disabled={busy}>
+                <option value="main">MAIN</option>
+                {nodes.map((node) => (
+                  <option key={`ownership-node-${node.id}`} value={`lb:${node.id}`}>
+                    {node.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Owner</span>
+              <select value={ownershipTarget} onChange={(e) => setOwnershipTarget(e.target.value)} disabled={busy}>
+                <option value="main">MAIN</option>
+                {ownershipTargets.map((user) => (
+                  <option key={`ownership-target-${user.id}`} value={`user:${user.id}`}>
+                    {`${user.username} (${user.role})`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Hostname</span>
+              <input value={ownershipDNS} placeholder="ex: edge-owner.kalyx.click" onChange={(e) => setOwnershipDNS(e.target.value)} />
+            </label>
+            <button className="btn btn-primary" onClick={() => void onCreateOwnershipDNS()} disabled={busy || !ownershipDNS.trim()}>
+              Add Ownership DNS
+            </button>
+            <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={busy}>
+              Refresh
+            </button>
+          </div>
+          <div className="table-wrap" style={{ marginTop: 12 }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Hostname</th>
+                  <th>State</th>
+                  <th>Node</th>
+                  <th>Owner</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.length > 0 ? (
+                  items.map((item) => (
+                    <tr key={`ownership-row-${item.id}`}>
+                      <td>{item.hostname}</td>
+                      <td>{String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}</td>
+                      <td>{item.lb_node_id ? (item.lb_node_name || `LB-${item.lb_node_id}`) : "MAIN"}</td>
+                      <td>{ownerLabel(item)}</td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={4} className="muted-row">No DNS ownership entries.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       {dialogElement}
     </>
   );
