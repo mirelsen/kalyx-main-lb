@@ -11608,8 +11608,28 @@ func hasLocalCertForHost(host string) bool {
 	return false
 }
 
+func (s *Server) resolveEffectiveDNSOwnerUserID(ctx context.Context, ownerUserID int64) int64 {
+	if ownerUserID <= 0 {
+		return 0
+	}
+	owner, err := s.repo.GetUserByID(ctx, ownerUserID)
+	if err != nil {
+		return ownerUserID
+	}
+	role := strings.ToUpper(strings.TrimSpace(owner.Role))
+	// For subreseller-owned lines, always use parent reseller DNS ownership.
+	if role == string(RoleSubreseller) && owner.OwnerUserID > 0 {
+		return owner.OwnerUserID
+	}
+	return owner.ID
+}
+
 func (s *Server) resolveOwnerAssignedStreamHost(ctx context.Context, ownerUserID int64, requireSSL bool, uiHost string) string {
 	if ownerUserID <= 0 {
+		return ""
+	}
+	effectiveOwnerUserID := s.resolveEffectiveDNSOwnerUserID(ctx, ownerUserID)
+	if effectiveOwnerUserID <= 0 {
 		return ""
 	}
 	entries, err := s.repo.ListDNSEntries(ctx)
@@ -11621,7 +11641,7 @@ func (s *Server) resolveOwnerAssignedStreamHost(ctx context.Context, ownerUserID
 		if entry.LBNodeID != nil {
 			continue
 		}
-		if entry.OwnerUserID == nil || *entry.OwnerUserID != ownerUserID {
+		if entry.OwnerUserID == nil || *entry.OwnerUserID != effectiveOwnerUserID {
 			continue
 		}
 		host := strings.TrimSpace(entry.Hostname)
