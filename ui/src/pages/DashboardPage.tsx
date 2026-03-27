@@ -137,11 +137,15 @@ export default function DashboardPage() {
           setPool(poolResp.items ?? []);
           setServers(serversResp.items ?? []);
           setSubresellerCount(0);
-        } else if (role === "RESELLER") {
+        } else if (role === "RESELLER" || role === "SUBRESELLER") {
           try {
-            const subResp = await apiGet<{ items: Array<{ id: number }> }>("/api/admin/users?role=SUBRESELLER");
-            if (!mounted) return;
-            setSubresellerCount(Array.isArray(subResp.items) ? subResp.items.length : 0);
+            if (role === "RESELLER") {
+              const subResp = await apiGet<{ items: Array<{ id: number }> }>("/api/admin/users?role=SUBRESELLER");
+              if (!mounted) return;
+              setSubresellerCount(Array.isArray(subResp.items) ? subResp.items.length : 0);
+            } else {
+              setSubresellerCount(0);
+            }
           } catch {
             if (!mounted) return;
             setSubresellerCount(0);
@@ -169,7 +173,7 @@ export default function DashboardPage() {
     const onlineServers = servers.filter((server) => server.status === "ONLINE" || server.status === "ACTIVE").length;
     const offlineServers = Math.max(servers.length - onlineServers, 0);
     const activePool = pool.filter((entry) => entry.state === "ACTIVE").length;
-    if (role === "RESELLER") {
+    if (role === "RESELLER" || role === "SUBRESELLER") {
       return [
         { label: "Open Connections", value: String(activeLines), to: "/connections?view=open" },
         { label: "Online Users", value: String(activeLines), to: "/connections?view=users" },
@@ -180,7 +184,7 @@ export default function DashboardPage() {
         { label: "Series", value: "0", to: "/series" },
         { label: "Episodes", value: "0", to: "/series" },
         { label: "Radio Stations", value: "0", to: "/catalog/radio" },
-        { label: "Subresellers", value: String(subresellerCount), to: "/resellers" }
+        { label: role === "RESELLER" ? "Subresellers" : "My Account", value: role === "RESELLER" ? String(subresellerCount) : "-", to: "/resellers" }
       ];
     }
     return [

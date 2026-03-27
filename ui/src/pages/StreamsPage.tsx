@@ -115,7 +115,7 @@ const defaultSettings: StreamSettings = {
 
 export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = null }: StreamsPageProps) {
   const role = getRole();
-  const isResellerViewOnly = role === "RESELLER";
+  const isResellerViewOnly = role === "RESELLER" || role === "SUBRESELLER";
   const navigate = useNavigate();
   const { showConfirmDialog, showInfoDialog, dialogElement } = usePanelDialogs();
   const [loading, setLoading] = useState(false);

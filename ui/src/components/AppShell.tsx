@@ -15,7 +15,7 @@ export default function AppShell({ children }: AppShellProps) {
   const location = useLocation();
   const visibleItems = navItems.filter((item) => item.roles.includes(role));
   const navLabel = (path: string, label: string) => {
-    if (role === "RESELLER" && path === "/resellers") return "Subreseller";
+    if ((role === "RESELLER" || role === "SUBRESELLER") && path === "/resellers") return "Subreseller";
     return label;
   };
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);

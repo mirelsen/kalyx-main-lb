@@ -465,7 +465,7 @@ function newEpisode(index: number): SeasonEpisode {
 
 export default function SeriesPage() {
   const role = getRole();
-  const isResellerViewOnly = role === "RESELLER";
+  const isResellerViewOnly = role === "RESELLER" || role === "SUBRESELLER";
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const [mode, setMode] = useState<SeriesPageMode>("list");
   const [wizardTab, setWizardTab] = useState<SeriesWizardTab>("details");

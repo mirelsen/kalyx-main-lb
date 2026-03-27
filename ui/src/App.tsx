@@ -50,7 +50,7 @@ function ProtectedApp() {
         <Route
           path="/streams"
           element={
-            <RequireRole allowed={["ADMIN", "RESELLER"]}>
+            <RequireRole allowed={["ADMIN", "RESELLER", "SUBRESELLER"]}>
               <StreamsPage />
             </RequireRole>
           }
@@ -68,7 +68,7 @@ function ProtectedApp() {
         <Route
           path="/catalog/radio"
           element={
-            <RequireRole allowed={["ADMIN", "RESELLER"]}>
+            <RequireRole allowed={["ADMIN", "RESELLER", "SUBRESELLER"]}>
               <StreamsPage pageTitle="Radio" lockedStreamType="radio" />
             </RequireRole>
           }

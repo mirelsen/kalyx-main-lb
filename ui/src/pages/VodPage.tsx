@@ -472,7 +472,7 @@ function profileHasSubtitleOption(profile?: FFmpegProfileRef): boolean {
 
 export default function VodPage() {
   const role = getRole();
-  const isResellerViewOnly = role === "RESELLER";
+  const isResellerViewOnly = role === "RESELLER" || role === "SUBRESELLER";
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const [mode, setMode] = useState<VodPageMode>("list");
   const [wizardTab, setWizardTab] = useState<VodWizardTab>("details");
