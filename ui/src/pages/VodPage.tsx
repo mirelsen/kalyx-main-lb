@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
+import { getRole } from "../lib/auth";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type VodWizardTab = "details" | "information" | "advanced" | "server";
@@ -470,6 +471,8 @@ function profileHasSubtitleOption(profile?: FFmpegProfileRef): boolean {
 }
 
 export default function VodPage() {
+  const role = getRole();
+  const isResellerViewOnly = role === "RESELLER";
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const [mode, setMode] = useState<VodPageMode>("list");
   const [wizardTab, setWizardTab] = useState<VodWizardTab>("details");
@@ -790,7 +793,14 @@ export default function VodPage() {
     void loadAll();
   }, []);
 
+  useEffect(() => {
+    if (isResellerViewOnly && mode !== "list") {
+      setMode("list");
+    }
+  }, [isResellerViewOnly, mode]);
+
   const openMovie = async (movie: VodMovieRow) => {
+    if (isResellerViewOnly) return;
     try {
       setLoading(true);
       setError("");
@@ -861,6 +871,7 @@ export default function VodPage() {
   };
 
   const startNewMovie = () => {
+    if (isResellerViewOnly) return;
     setSelectedMovieID(null);
     setEditor({ ...emptyEditor });
     setTMDBItems([]);
@@ -870,6 +881,7 @@ export default function VodPage() {
   };
 
   const startImportMultiple = () => {
+    if (isResellerViewOnly) return;
     setMode("import_multiple");
     setError("");
     setImportSummary(null);
@@ -1449,12 +1461,16 @@ export default function VodPage() {
         <button className={`btn ${mode === "list" ? "btn-primary" : "btn-secondary"}`} onClick={() => setMode("list")}>
           View Movies
         </button>
-        <button className={`btn ${mode === "editor" ? "btn-primary" : "btn-secondary"}`} onClick={startNewMovie}>
-          Add Movie
-        </button>
-        <button className={`btn ${mode === "import_multiple" ? "btn-primary" : "btn-secondary"}`} onClick={startImportMultiple}>
-          Import Multiple
-        </button>
+        {!isResellerViewOnly ? (
+          <>
+            <button className={`btn ${mode === "editor" ? "btn-primary" : "btn-secondary"}`} onClick={startNewMovie}>
+              Add Movie
+            </button>
+            <button className={`btn ${mode === "import_multiple" ? "btn-primary" : "btn-secondary"}`} onClick={startImportMultiple}>
+              Import Multiple
+            </button>
+          </>
+        ) : null}
         <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={loading || saving}>
           Refresh
         </button>
@@ -1541,15 +1557,19 @@ export default function VodPage() {
                           <span className={`status ${movie.status === "ACTIVE" ? "status-active" : "status-disabled"}`}>{movie.status}</span>
                         </td>
                         <td className="actions">
-                          <button className="btn btn-secondary" onClick={() => void openMovie(movie)} disabled={loading || saving}>
-                            Edit
-                          </button>
                           <button className="btn btn-secondary" onClick={() => void toggleMovieStatus(movie)} disabled={loading || saving}>
                             {movie.status === "ACTIVE" ? "Disable" : "Enable"}
                           </button>
-                          <button className="btn btn-danger" onClick={() => void deleteMovie(movie)} disabled={loading || saving}>
-                            Delete
-                          </button>
+                          {!isResellerViewOnly ? (
+                            <>
+                              <button className="btn btn-secondary" onClick={() => void openMovie(movie)} disabled={loading || saving}>
+                                Edit
+                              </button>
+                              <button className="btn btn-danger" onClick={() => void deleteMovie(movie)} disabled={loading || saving}>
+                                Delete
+                              </button>
+                            </>
+                          ) : null}
                         </td>
                       </tr>
                     ))

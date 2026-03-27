@@ -4,6 +4,7 @@ import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
+import { getRole } from "../lib/auth";
 
 type StreamType = "live" | "radio" | "direct_source" | "ts_source";
 type EntityStatus = "active" | "disabled";
@@ -113,6 +114,8 @@ const defaultSettings: StreamSettings = {
 };
 
 export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = null }: StreamsPageProps) {
+  const role = getRole();
+  const isResellerViewOnly = role === "RESELLER";
   const navigate = useNavigate();
   const { showConfirmDialog, showInfoDialog, dialogElement } = usePanelDialogs();
   const [loading, setLoading] = useState(false);
@@ -278,22 +281,29 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
     try {
       setLoading(true);
       setError("");
-      const [streamResp, bouquetResp, serverResp, ffmpegResp] = await Promise.all([
+      const [streamResp, bouquetResp] = await Promise.all([
         apiGet<{ items: StreamListItem[] }>("/api/streams?include_disabled=1"),
-        apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1"),
-        apiGet<{ items: LBNode[] }>("/api/admin/servers"),
-        apiGet<{ profiles: FFmpegProfileRef[]; active_profile_id?: string }>("/api/admin/tools/ffmpeg/profiles")
+        apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1")
       ]);
       setStreams(Array.isArray(streamResp.items) ? streamResp.items : []);
       setBouquets(Array.isArray(bouquetResp.items) ? bouquetResp.items : []);
-      setNodes(
-        (Array.isArray(serverResp.items) ? serverResp.items : []).filter((item) => String(item.id).startsWith("lb:"))
-      );
-      setFFmpegProfiles(
-        Array.isArray(ffmpegResp.profiles)
-          ? ffmpegResp.profiles.map((p) => ({ id: String(p.id), name: String(p.name || p.id) }))
-          : []
-      );
+      if (!isResellerViewOnly) {
+        const [serverResp, ffmpegResp] = await Promise.all([
+          apiGet<{ items: LBNode[] }>("/api/admin/servers"),
+          apiGet<{ profiles: FFmpegProfileRef[]; active_profile_id?: string }>("/api/admin/tools/ffmpeg/profiles")
+        ]);
+        setNodes(
+          (Array.isArray(serverResp.items) ? serverResp.items : []).filter((item) => String(item.id).startsWith("lb:"))
+        );
+        setFFmpegProfiles(
+          Array.isArray(ffmpegResp.profiles)
+            ? ffmpegResp.profiles.map((p) => ({ id: String(p.id), name: String(p.name || p.id) }))
+            : []
+        );
+      } else {
+        setNodes([]);
+        setFFmpegProfiles([]);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load streams");
     } finally {
@@ -607,43 +617,47 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>
           Refresh
         </button>
-        <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
-          {lockedStreamType === "radio" ? "New radio channel" : "New stream"}
-        </button>
-        <button
-          className="btn btn-secondary"
-          type="button"
-          onClick={() => navigate(`/bouquets${lockedStreamType === "radio" ? "?content_type=radio" : ""}`)}
-          disabled={loading}
-        >
-          New bouquet
-        </button>
-        <button className={`btn ${activeTab === "overview" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("overview")}>
-          Overview
-        </button>
-        <button className={`btn ${activeTab === "sources" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("sources")}>
-          Sources
-        </button>
-        <button className={`btn ${activeTab === "delivery" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("delivery")}>
-          Delivery
-        </button>
-        <button
-          className={`btn ${activeTab === "nodes" ? "btn-primary" : "btn-secondary"}`}
-          onClick={() => setActiveTab("nodes")}
-          disabled={isDirectBypassMode}
-          title={isDirectBypassMode ? "Nodes disabled for direct mode streams" : undefined}
-        >
-          Nodes
-        </button>
-        <button className={`btn ${activeTab === "runtime" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("runtime")}>
-          Runtime
-        </button>
-        <button className="btn btn-primary" type="button" onClick={() => void saveStream()} disabled={loading}>
-          Save stream
-        </button>
-        <button className="btn btn-secondary" type="button" onClick={() => void restartStream()} disabled={loading}>
-          Restart stream
-        </button>
+        {!isResellerViewOnly ? (
+          <>
+            <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
+              {lockedStreamType === "radio" ? "New radio channel" : "New stream"}
+            </button>
+            <button
+              className="btn btn-secondary"
+              type="button"
+              onClick={() => navigate(`/bouquets${lockedStreamType === "radio" ? "?content_type=radio" : ""}`)}
+              disabled={loading}
+            >
+              New bouquet
+            </button>
+            <button className={`btn ${activeTab === "overview" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("overview")}>
+              Overview
+            </button>
+            <button className={`btn ${activeTab === "sources" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("sources")}>
+              Sources
+            </button>
+            <button className={`btn ${activeTab === "delivery" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("delivery")}>
+              Delivery
+            </button>
+            <button
+              className={`btn ${activeTab === "nodes" ? "btn-primary" : "btn-secondary"}`}
+              onClick={() => setActiveTab("nodes")}
+              disabled={isDirectBypassMode}
+              title={isDirectBypassMode ? "Nodes disabled for direct mode streams" : undefined}
+            >
+              Nodes
+            </button>
+            <button className={`btn ${activeTab === "runtime" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("runtime")}>
+              Runtime
+            </button>
+            <button className="btn btn-primary" type="button" onClick={() => void saveStream()} disabled={loading}>
+              Save stream
+            </button>
+            <button className="btn btn-secondary" type="button" onClick={() => void restartStream()} disabled={loading}>
+              Restart stream
+            </button>
+          </>
+        ) : null}
         <label className="field" style={{ minWidth: 190, maxWidth: 260, marginLeft: "auto" }}>
           <span>Search</span>
           <input
@@ -654,7 +668,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </label>
       </FilterBar>
 
-      {activeTab === "overview" ? (
+      {!isResellerViewOnly && activeTab === "overview" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>{selectedStreamID ? `Edit stream #${selectedStreamID}` : "Create stream"}</h3>
         <div className="inline-form">
@@ -724,7 +738,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </section>
       ) : null}
 
-      {activeTab === "sources" ? (
+      {!isResellerViewOnly && activeTab === "sources" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>Sources</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
@@ -783,7 +797,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </section>
       ) : null}
 
-      {activeTab === "delivery" ? (
+      {!isResellerViewOnly && activeTab === "delivery" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>Delivery Settings</h3>
         <div className="inline-form">
@@ -894,7 +908,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </section>
       ) : null}
 
-      {activeTab === "nodes" ? (
+      {!isResellerViewOnly && activeTab === "nodes" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>Primary / Backup Nodes</h3>
         {isDirectBypassMode ? (
@@ -964,7 +978,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </section>
       ) : null}
 
-      {activeTab === "runtime" ? (
+      {!isResellerViewOnly && activeTab === "runtime" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>Runtime Status</h3>
         <div className="table-wrap">
@@ -1035,11 +1049,11 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                 <th style={{ cursor: "pointer" }} onClick={() => toggleSort("name")}>{`Name ${sortArrow("name")}`}</th>
                 <th style={{ cursor: "pointer" }} onClick={() => toggleSort("stream_type")}>{`Type ${sortArrow("stream_type")}`}</th>
                 <th style={{ cursor: "pointer" }} onClick={() => toggleSort("bouquet_name")}>{`Bouquet ${sortArrow("bouquet_name")}`}</th>
-                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`Status ${sortArrow("status")}`}</th>
-                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("source_count")}>{`Sources ${sortArrow("source_count")}`}</th>
+                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`Status ${sortArrow("status")}`}</th> : null}
+                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("source_count")}>{`Sources ${sortArrow("source_count")}`}</th> : null}
                 <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_status")}>{`Runtime ${sortArrow("runtime_status")}`}</th>
                 <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_viewer_count")}>{`Viewers ${sortArrow("runtime_viewer_count")}`}</th>
-                <th>Actions</th>
+                {!isResellerViewOnly ? <th>Actions</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -1050,8 +1064,8 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                     <td>{row.name}</td>
                     <td>{row.stream_type.toUpperCase()}</td>
                     <td>{row.bouquet_name}</td>
-                    <td>{row.status}</td>
-                    <td>{row.source_count}</td>
+                    {!isResellerViewOnly ? <td>{row.status}</td> : null}
+                    {!isResellerViewOnly ? <td>{row.source_count}</td> : null}
                     <td>{renderRuntimeBadge(row)}</td>
                     <td>
                       {row.runtime_viewer_count > 0 ? (
@@ -1062,21 +1076,23 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                         0
                       )}
                     </td>
-                    <td>
-                      <div className="actions">
-                        <button className="btn btn-secondary" type="button" onClick={() => void openStream(row.id)} disabled={loading}>
-                          Open
-                        </button>
-                        <button className="btn btn-danger" type="button" onClick={() => void deleteStream(row.id)} disabled={loading}>
-                          Delete
-                        </button>
-                      </div>
-                    </td>
+                    {!isResellerViewOnly ? (
+                      <td>
+                        <div className="actions">
+                          <button className="btn btn-secondary" type="button" onClick={() => void openStream(row.id)} disabled={loading}>
+                            Open
+                          </button>
+                          <button className="btn btn-danger" type="button" onClick={() => void deleteStream(row.id)} disabled={loading}>
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    ) : null}
                   </tr>
                 ))
               ) : (
                 <tr>
-                  <td colSpan={9}>{noDataMessage}</td>
+                  <td colSpan={isResellerViewOnly ? 6 : 9}>{noDataMessage}</td>
                 </tr>
               )}
             </tbody>

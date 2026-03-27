@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
+import { getRole } from "../lib/auth";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type SeriesWizardTab = "details" | "information" | "advanced" | "server" | "seasons";
@@ -463,6 +464,8 @@ function newEpisode(index: number): SeasonEpisode {
 }
 
 export default function SeriesPage() {
+  const role = getRole();
+  const isResellerViewOnly = role === "RESELLER";
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const [mode, setMode] = useState<SeriesPageMode>("list");
   const [wizardTab, setWizardTab] = useState<SeriesWizardTab>("details");
@@ -717,7 +720,14 @@ export default function SeriesPage() {
     void loadAll();
   }, []);
 
+  useEffect(() => {
+    if (isResellerViewOnly && mode !== "list") {
+      setMode("list");
+    }
+  }, [isResellerViewOnly, mode]);
+
   const openSeries = async (row: SeriesRow) => {
+    if (isResellerViewOnly) return;
     try {
       setLoading(true);
       setError("");
@@ -772,6 +782,7 @@ export default function SeriesPage() {
   };
 
   const startNewSeries = () => {
+    if (isResellerViewOnly) return;
     setSelectedID(null);
     setEditor({ ...emptyEditor });
     setTMDBItems([]);
@@ -781,6 +792,7 @@ export default function SeriesPage() {
   };
 
   const startImportMultiple = () => {
+    if (isResellerViewOnly) return;
     setMode("import_multiple");
     setError("");
     setImportSummary(null);
@@ -1360,12 +1372,16 @@ export default function SeriesPage() {
         <button className={`btn ${mode === "list" ? "btn-primary" : "btn-secondary"}`} onClick={() => setMode("list")} disabled={loading || saving || importBusy}>
           View Series
         </button>
-        <button className={`btn ${mode === "editor" ? "btn-primary" : "btn-secondary"}`} onClick={startNewSeries} disabled={loading || saving || importBusy}>
-          Add Series
-        </button>
-        <button className={`btn ${mode === "import_multiple" ? "btn-primary" : "btn-secondary"}`} onClick={startImportMultiple} disabled={loading || saving || importBusy}>
-          Import Multiple
-        </button>
+        {!isResellerViewOnly ? (
+          <>
+            <button className={`btn ${mode === "editor" ? "btn-primary" : "btn-secondary"}`} onClick={startNewSeries} disabled={loading || saving || importBusy}>
+              Add Series
+            </button>
+            <button className={`btn ${mode === "import_multiple" ? "btn-primary" : "btn-secondary"}`} onClick={startImportMultiple} disabled={loading || saving || importBusy}>
+              Import Multiple
+            </button>
+          </>
+        ) : null}
         <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={loading || saving}>
           Refresh
         </button>
@@ -1440,15 +1456,19 @@ export default function SeriesPage() {
                       <span className={`status ${row.status === "ACTIVE" ? "status-active" : "status-disabled"}`}>{row.status}</span>
                     </td>
                     <td className="actions">
-                      <button className="btn btn-secondary" onClick={() => void openSeries(row)} disabled={loading || saving}>
-                        Edit
-                      </button>
                       <button className="btn btn-secondary" onClick={() => void toggleSeriesStatus(row)} disabled={loading || saving}>
                         {row.status === "ACTIVE" ? "Disable" : "Enable"}
                       </button>
-                      <button className="btn btn-danger" onClick={() => void deleteSeries(row)} disabled={loading || saving}>
-                        Delete
-                      </button>
+                      {!isResellerViewOnly ? (
+                        <>
+                          <button className="btn btn-secondary" onClick={() => void openSeries(row)} disabled={loading || saving}>
+                            Edit
+                          </button>
+                          <button className="btn btn-danger" onClick={() => void deleteSeries(row)} disabled={loading || saving}>
+                            Delete
+                          </button>
+                        </>
+                      ) : null}
                     </td>
                   </tr>
                 ))

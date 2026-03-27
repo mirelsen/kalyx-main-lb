@@ -533,7 +533,7 @@ export default function ResellersPage() {
 
   return (
     <>
-      <PageHeader title="Resellers" />
+      <PageHeader title={role === "RESELLER" ? "Subresellers" : "Resellers"} />
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
         {role === "ADMIN" ? (

@@ -110,6 +110,7 @@ export default function DashboardPage() {
   const [pool, setPool] = useState<IPPoolEntry[]>([]);
   const [servers, setServers] = useState<ServerItem[]>([]);
   const [streams, setStreams] = useState<StreamItem[]>([]);
+  const [subresellerCount, setSubresellerCount] = useState(0);
   const [error, setError] = useState("");
   const [overviewTab, setOverviewTab] = useState<OverviewTab>("expiring");
   const [expirationSort, setExpirationSort] = useState<SortDirection>("asc");
@@ -135,6 +136,16 @@ export default function DashboardPage() {
           if (!mounted) return;
           setPool(poolResp.items ?? []);
           setServers(serversResp.items ?? []);
+          setSubresellerCount(0);
+        } else if (role === "RESELLER") {
+          try {
+            const subResp = await apiGet<{ items: Array<{ id: number }> }>("/api/admin/users?role=SUBRESELLER");
+            if (!mounted) return;
+            setSubresellerCount(Array.isArray(subResp.items) ? subResp.items.length : 0);
+          } catch {
+            if (!mounted) return;
+            setSubresellerCount(0);
+          }
         }
       } catch (err) {
         if (!mounted) return;
@@ -158,6 +169,20 @@ export default function DashboardPage() {
     const onlineServers = servers.filter((server) => server.status === "ONLINE" || server.status === "ACTIVE").length;
     const offlineServers = Math.max(servers.length - onlineServers, 0);
     const activePool = pool.filter((entry) => entry.state === "ACTIVE").length;
+    if (role === "RESELLER") {
+      return [
+        { label: "Open Connections", value: String(activeLines), to: "/connections?view=open" },
+        { label: "Online Users", value: String(activeLines), to: "/connections?view=users" },
+        { label: "Online Streams", value: String(onlineStreams), to: "/streams?state=online" },
+        { label: "Offline Streams", value: String(offlineStreams), to: "/streams?state=offline" },
+        { label: "Lines", value: String(lines.length), hint: `${activeLines} active`, to: "/lines" },
+        { label: "Movies", value: "0", to: "/vod" },
+        { label: "Series", value: "0", to: "/series" },
+        { label: "Episodes", value: "0", to: "/series" },
+        { label: "Radio Stations", value: "0", to: "/catalog/radio" },
+        { label: "Subresellers", value: String(subresellerCount), to: "/resellers" }
+      ];
+    }
     return [
       { label: "Open Connections", value: String(activeLines), to: "/connections?view=open" },
       { label: "Online Users", value: String(activeLines), to: "/connections?view=users" },
@@ -176,7 +201,7 @@ export default function DashboardPage() {
       { label: "Restream URLs", value: "0", to: "/catalog/restreams" },
       { label: "IP Pool Active", value: String(activePool), to: "/infrastructure/ip-pool" }
     ];
-  }, [lines, streams, servers, pool]);
+  }, [lines, streams, servers, pool, role, subresellerCount]);
 
   const serverOverviewItems = useMemo(() => servers, [servers]);
   const overviewRows = useMemo(() => {
