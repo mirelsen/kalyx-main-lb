@@ -3966,12 +3966,25 @@ func (s *Server) buildMainDNSAliasesCSV(ctx context.Context, preferredHost strin
 		if item.LBNodeID != nil {
 			continue
 		}
-		if item.OwnerUserID != nil {
-			continue
-		}
 		add(item.Hostname)
 	}
 	return strings.Join(out, ",")
+}
+
+func (s *Server) syncMainDNSAliasesOnly(ctx context.Context) error {
+	mainCfg := s.readMainSettingsSnapshot()
+	preferredHost := strings.TrimSpace(strings.ToLower(mainCfg.PublicDomain))
+	if preferredHost == "" {
+		preferredHost = strings.TrimSpace(strings.ToLower(s.cfg.PublicDomain))
+	}
+	mainAliasesCSV := s.buildMainDNSAliasesCSV(ctx, preferredHost)
+	quotedMainAliases := shellSingleQuote(mainAliasesCSV)
+	mainBody := "set -e; cd /app; f=.env; " +
+		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+		"upsert MAIN_DNS_ALIASES \"${DNS_ALIASES}\"; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
+	mainCmd := "bash -lc " + shellSingleQuote("DNS_ALIASES="+quotedMainAliases+"; "+mainBody)
+	_, err := s.runMainLocalApply(ctx, mainCmd, 6*time.Minute)
+	return err
 }
 
 func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Request) {
@@ -4039,6 +4052,10 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 	out, runErr := s.runMainLocalApply(r.Context(), "bash -lc "+shellSingleQuote(mainCmd), 8*time.Minute)
 	if runErr != nil {
 		http.Error(w, "failed to install cert on main: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	if syncErr := s.syncMainDNSAliasesOnly(r.Context()); syncErr != nil {
+		http.Error(w, "cert installed but failed to refresh main aliases: "+syncErr.Error(), http.StatusBadGateway)
 		return
 	}
 	output = out
