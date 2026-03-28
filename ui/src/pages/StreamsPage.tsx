@@ -1051,8 +1051,8 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                 <th style={{ cursor: "pointer" }} onClick={() => toggleSort("bouquet_name")}>{`Bouquet ${sortArrow("bouquet_name")}`}</th>
                 {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`Status ${sortArrow("status")}`}</th> : null}
                 {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("source_count")}>{`Sources ${sortArrow("source_count")}`}</th> : null}
-                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_status")}>{`Runtime ${sortArrow("runtime_status")}`}</th>
-                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_viewer_count")}>{`Viewers ${sortArrow("runtime_viewer_count")}`}</th>
+                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_status")}>{`Runtime ${sortArrow("runtime_status")}`}</th> : null}
+                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_viewer_count")}>{`Viewers ${sortArrow("runtime_viewer_count")}`}</th> : null}
                 {!isResellerViewOnly ? <th>Actions</th> : null}
               </tr>
             </thead>
@@ -1066,16 +1066,18 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                     <td>{row.bouquet_name}</td>
                     {!isResellerViewOnly ? <td>{row.status}</td> : null}
                     {!isResellerViewOnly ? <td>{row.source_count}</td> : null}
-                    <td>{renderRuntimeBadge(row)}</td>
-                    <td>
-                      {row.runtime_viewer_count > 0 ? (
-                        <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(row)} disabled={loading}>
-                          {row.runtime_viewer_count}
-                        </button>
-                      ) : (
-                        0
-                      )}
-                    </td>
+                    {!isResellerViewOnly ? <td>{renderRuntimeBadge(row)}</td> : null}
+                    {!isResellerViewOnly ? (
+                      <td>
+                        {row.runtime_viewer_count > 0 ? (
+                          <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(row)} disabled={loading}>
+                            {row.runtime_viewer_count}
+                          </button>
+                        ) : (
+                          0
+                        )}
+                      </td>
+                    ) : null}
                     {!isResellerViewOnly ? (
                       <td>
                         <div className="actions">
@@ -1092,7 +1094,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                 ))
               ) : (
                 <tr>
-                  <td colSpan={isResellerViewOnly ? 6 : 9}>{noDataMessage}</td>
+                  <td colSpan={isResellerViewOnly ? 4 : 9}>{noDataMessage}</td>
                 </tr>
               )}
             </tbody>
