@@ -1425,7 +1425,10 @@ export default function SeriesPage() {
             <thead>
               <tr>
                 <th>ID</th>
+                <th>Poster</th>
                 <th>Name</th>
+                <th>Genre</th>
+                <th>Rating</th>
                 <th>Bouquet</th>
                 {!isResellerViewOnly ? <th>Clients</th> : null}
                 <th>Seasons</th>
@@ -1439,7 +1442,20 @@ export default function SeriesPage() {
                 filteredRows.map((row) => (
                   <tr key={`series-row-${row.id}`}>
                     <td>{row.id}</td>
+                    <td>
+                      {row.poster_url ? (
+                        <img
+                          src={row.poster_url}
+                          alt={row.name}
+                          style={{ width: 34, height: 50, objectFit: "cover", borderRadius: 6, display: "block" }}
+                        />
+                      ) : (
+                        <span className="muted-row">-</span>
+                      )}
+                    </td>
                     <td>{row.name}</td>
+                    <td>{row.genres || "-"}</td>
+                    <td>{row.rating || "-"}</td>
                     <td>{row.bouquet}</td>
                     {!isResellerViewOnly ? (
                       <td>
@@ -1474,7 +1490,7 @@ export default function SeriesPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={isResellerViewOnly ? 6 : 8} className="muted-row">
+                  <td colSpan={isResellerViewOnly ? 9 : 11} className="muted-row">
                     No SERIES entries found.
                   </td>
                 </tr>

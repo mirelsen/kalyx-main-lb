@@ -19,6 +19,11 @@ type Line = {
   active_sessions?: number;
 };
 type IPPoolEntry = { state: string };
+type Bouquet = {
+  id: number;
+  name: string;
+  content_type: "live" | "vod" | "series" | "radio";
+};
 type ServerItem = {
   id: string;
   name: string;
@@ -56,7 +61,20 @@ type OverviewTab = "expiring" | "expired" | "trial" | "restreaming";
 type SortDirection = "asc" | "desc";
 type StreamItem = {
   id: number;
+  name?: string;
+  stream_type?: string;
+  bouquet_id?: number;
+  logo_url?: string;
+  notes?: string;
   runtime_status?: string;
+};
+type DashboardMediaItem = {
+  id: number;
+  name: string;
+  poster_url: string;
+  description: string;
+  genres: string;
+  rating: string;
 };
 
 function clampPercent(value: number): number {
@@ -79,6 +97,41 @@ function parseMbps(raw?: string): number | null {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return null;
   return clampPercent(parsed);
+}
+
+function pickMetaString(...values: unknown[]): string {
+  for (const value of values) {
+    const candidate = String(value ?? "").trim();
+    if (candidate) return candidate;
+  }
+  return "";
+}
+
+function parseStreamNotesMeta(raw?: string): { description: string; genres: string; rating: string } {
+  const fallback = { description: "", genres: "", rating: "" };
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return fallback;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    let meta: Record<string, unknown> = parsed;
+    const nested = parsed?.metadata;
+    if (typeof nested === "string" && nested.trim()) {
+      try {
+        const nestedParsed = JSON.parse(nested) as Record<string, unknown>;
+        meta = { ...meta, ...nestedParsed };
+      } catch {
+        // keep parent metadata
+      }
+    } else if (nested && typeof nested === "object") {
+      meta = { ...meta, ...(nested as Record<string, unknown>) };
+    }
+    const description = pickMetaString(meta.plot, meta.overview, meta.description, meta.notes_text);
+    const genres = pickMetaString(meta.genres, meta.genre);
+    const rating = pickMetaString(meta.rating, meta.vote_average);
+    return { description, genres, rating };
+  } catch {
+    return fallback;
+  }
 }
 
 function UsageRing({
@@ -109,6 +162,7 @@ function UsageRing({
 export default function DashboardPage() {
   const navigate = useNavigate();
   const [lines, setLines] = useState<Line[]>([]);
+  const [bouquets, setBouquets] = useState<Bouquet[]>([]);
   const [pool, setPool] = useState<IPPoolEntry[]>([]);
   const [servers, setServers] = useState<ServerItem[]>([]);
   const [streams, setStreams] = useState<StreamItem[]>([]);
@@ -122,13 +176,15 @@ export default function DashboardPage() {
     let mounted = true;
     async function load() {
       try {
-        const [linesResp, streamsResp] = await Promise.all([
+        const [linesResp, streamsResp, bouquetsResp] = await Promise.all([
           apiGet<{ items: Line[] }>("/api/lines"),
-          apiGet<{ items: StreamItem[] }>("/api/streams?include_disabled=1")
+          apiGet<{ items: StreamItem[] }>("/api/streams?include_disabled=1"),
+          apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1")
         ]);
         if (!mounted) return;
         setLines(linesResp.items ?? []);
         setStreams(streamsResp.items ?? []);
+        setBouquets(bouquetsResp.items ?? []);
 
         if (role === "ADMIN") {
           const [poolResp, serversResp] = await Promise.all([
@@ -208,6 +264,56 @@ export default function DashboardPage() {
       { label: "IP Pool Active", value: String(activePool), to: "/infrastructure/ip-pool" }
     ];
   }, [lines, streams, servers, pool, role, subresellerCount]);
+
+  const latestMovies = useMemo<DashboardMediaItem[]>(() => {
+    const vodBouquetIDs = new Set(
+      bouquets
+        .filter((item) => String(item.content_type || "").toLowerCase() === "vod")
+        .map((item) => Number(item.id))
+        .filter((id) => Number.isFinite(id) && id > 0)
+    );
+    if (vodBouquetIDs.size <= 0) return [];
+    return [...streams]
+      .filter((item) => vodBouquetIDs.has(Number(item.bouquet_id)))
+      .sort((a, b) => Number(b.id || 0) - Number(a.id || 0))
+      .slice(0, 5)
+      .map((item) => {
+        const meta = parseStreamNotesMeta(item.notes);
+        return {
+          id: Number(item.id || 0),
+          name: String(item.name || `Movie #${item.id}`),
+          poster_url: String(item.logo_url || "").trim(),
+          description: meta.description || "No TMDB description",
+          genres: meta.genres || "-",
+          rating: meta.rating || "-"
+        };
+      });
+  }, [bouquets, streams]);
+
+  const latestSeries = useMemo<DashboardMediaItem[]>(() => {
+    const seriesBouquetIDs = new Set(
+      bouquets
+        .filter((item) => String(item.content_type || "").toLowerCase() === "series")
+        .map((item) => Number(item.id))
+        .filter((id) => Number.isFinite(id) && id > 0)
+    );
+    if (seriesBouquetIDs.size <= 0) return [];
+    return [...streams]
+      .filter((item) => seriesBouquetIDs.has(Number(item.bouquet_id)))
+      .sort((a, b) => Number(b.id || 0) - Number(a.id || 0))
+      .slice(0, 5)
+      .map((item) => {
+        const meta = parseStreamNotesMeta(item.notes);
+        return {
+          id: Number(item.id || 0),
+          name: String(item.name || `Series #${item.id}`),
+          poster_url: String(item.logo_url || "").trim(),
+          description: meta.description || "No TMDB description",
+          genres: meta.genres || "-",
+          rating: meta.rating || "-"
+        };
+      });
+  }, [bouquets, streams]);
 
   const serverOverviewItems = useMemo(() => servers, [servers]);
   const overviewRows = useMemo(() => {
@@ -498,6 +604,89 @@ export default function DashboardPage() {
           </div>
         </div>
       </section>
+      {(role === "RESELLER" || role === "SUBRESELLER") ? (
+        <section className="card" style={{ marginTop: 12 }}>
+          <h3 style={{ marginTop: 0 }}>Latest Movies & Series</h3>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <article>
+              <h4 style={{ marginTop: 0 }}>Last 5 Movies</h4>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Poster</th>
+                      <th>Title</th>
+                      <th>Description</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {latestMovies.length ? latestMovies.map((item) => (
+                      <tr key={`dash-movie-${item.id}`}>
+                        <td>
+                          {item.poster_url ? (
+                            <img
+                              src={item.poster_url}
+                              alt={item.name}
+                              style={{ width: 36, height: 54, objectFit: "cover", borderRadius: 6, display: "block" }}
+                            />
+                          ) : (
+                            <span className="muted-row">-</span>
+                          )}
+                        </td>
+                        <td>
+                          <strong>{item.name}</strong>
+                          <div className="muted-row">{`Genre: ${item.genres} | Rating: ${item.rating}`}</div>
+                        </td>
+                        <td>{item.description}</td>
+                      </tr>
+                    )) : (
+                      <tr><td colSpan={3} className="muted-row">No movies found.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </article>
+            <article>
+              <h4 style={{ marginTop: 0 }}>Last 5 Series</h4>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Poster</th>
+                      <th>Title</th>
+                      <th>Description</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {latestSeries.length ? latestSeries.map((item) => (
+                      <tr key={`dash-series-${item.id}`}>
+                        <td>
+                          {item.poster_url ? (
+                            <img
+                              src={item.poster_url}
+                              alt={item.name}
+                              style={{ width: 36, height: 54, objectFit: "cover", borderRadius: 6, display: "block" }}
+                            />
+                          ) : (
+                            <span className="muted-row">-</span>
+                          )}
+                        </td>
+                        <td>
+                          <strong>{item.name}</strong>
+                          <div className="muted-row">{`Genre: ${item.genres} | Rating: ${item.rating}`}</div>
+                        </td>
+                        <td>{item.description}</td>
+                      </tr>
+                    )) : (
+                      <tr><td colSpan={3} className="muted-row">No series found.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+      ) : null}
     </>
   );
 }

@@ -1530,7 +1530,10 @@ export default function VodPage() {
                 <thead>
                   <tr>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("id")}>{`ID ${sortArrow("id")}`}</th>
+                    <th>Poster</th>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("name")}>{`Name ${sortArrow("name")}`}</th>
+                    <th>Genre</th>
+                    <th>Rating</th>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("bouquet")}>{`Bouquet ${sortArrow("bouquet")}`}</th>
                     {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("clients")}>{`Clients ${sortArrow("clients")}`}</th> : null}
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`Status ${sortArrow("status")}`}</th>
@@ -1542,7 +1545,20 @@ export default function VodPage() {
                     filteredMovies.map((movie) => (
                       <tr key={`vod-row-${movie.id}`}>
                         <td>{movie.id}</td>
+                        <td>
+                          {movie.poster_url ? (
+                            <img
+                              src={movie.poster_url}
+                              alt={movie.name}
+                              style={{ width: 34, height: 50, objectFit: "cover", borderRadius: 6, display: "block" }}
+                            />
+                          ) : (
+                            <span className="muted-row">-</span>
+                          )}
+                        </td>
                         <td>{movie.name}</td>
+                        <td>{movie.genres || "-"}</td>
+                        <td>{movie.rating || "-"}</td>
                         <td>{movie.bouquet}</td>
                         {!isResellerViewOnly ? (
                           <td>
@@ -1575,7 +1591,7 @@ export default function VodPage() {
                     ))
                   ) : (
                     <tr>
-                      <td colSpan={isResellerViewOnly ? 4 : 6} className="muted-row">
+                      <td colSpan={isResellerViewOnly ? 7 : 9} className="muted-row">
                         No VOD entries match current filters.
                       </td>
                     </tr>
