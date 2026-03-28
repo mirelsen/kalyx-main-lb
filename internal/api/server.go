@@ -10730,8 +10730,12 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		}
 		isDemoLine := strings.EqualFold(strings.TrimSpace(lineInfo.Status), "DEMO")
 		promoteToActive := isDemoLine && (req.Months > 0 || req.Test24h)
+		effectivePackageCode := strings.TrimSpace(packageCode)
+		if effectivePackageCode == "" {
+			effectivePackageCode = resolveLineExtendPackageCode(req.Months, req.Test24h, connectionIncrement)
+		}
 		var debitedAmount float64
-		if packageCode != "" && !strings.EqualFold(packageCode, "demo_24h") {
+		if !strings.EqualFold(effectivePackageCode, "demo_24h") {
 			role, roleErr := s.repo.GetUserRole(r.Context(), ownerID)
 			if roleErr != nil {
 				http.Error(w, "invalid owner", http.StatusBadRequest)
@@ -10739,9 +10743,25 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			}
 			normalizedOwnerRole := strings.ToUpper(strings.TrimSpace(role))
 			if normalizedOwnerRole == string(RoleReseller) || normalizedOwnerRole == string(RoleSubreseller) {
-				price, priceErr := s.repo.GetLinePackagePrice(r.Context(), ownerID, packageCode)
-				if priceErr != nil {
-					http.Error(w, "failed to resolve extend package price", http.StatusInternalServerError)
+				price := 0.0
+				if effectivePackageCode != "" {
+					resolvedPrice, priceErr := s.repo.GetLinePackagePrice(r.Context(), ownerID, effectivePackageCode)
+					if priceErr != nil {
+						http.Error(w, "failed to resolve extend package price", http.StatusInternalServerError)
+						return
+					}
+					price = resolvedPrice
+				}
+				if price <= 0 {
+					basePrice, baseErr := s.repo.GetLinePrice(r.Context(), ownerID)
+					if baseErr != nil {
+						http.Error(w, "failed to resolve extend line price", http.StatusInternalServerError)
+						return
+					}
+					price = basePrice
+				}
+				if price <= 0 {
+					http.Error(w, "invalid extend price", http.StatusBadRequest)
 					return
 				}
 				var actorID *int64
@@ -10750,7 +10770,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 				}
 				if consumeErr := s.repo.ConsumeCreditsForLine(r.Context(), actorID, ownerID, price, "LINE_EXTEND_DEBIT", map[string]any{
 					"line_id":      lineID,
-					"package_code": packageCode,
+					"package_code": effectivePackageCode,
 				}); consumeErr != nil {
 					http.Error(w, consumeErr.Error(), http.StatusBadRequest)
 					return
@@ -10771,7 +10791,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			clientIP(r),
 			r.UserAgent(),
 		)
-		loggedPackageCode := packageCode
+		loggedPackageCode := effectivePackageCode
 		if strings.EqualFold(loggedPackageCode, "demo_24h") {
 			loggedPackageCode = "demo"
 		}
@@ -12082,6 +12102,46 @@ func resolveLineExtendPackage(code string) (months int, test24h bool, connection
 		return 12, false, 3, true
 	default:
 		return 0, false, 0, false
+	}
+}
+
+func resolveLineExtendPackageCode(months int, test24h bool, connectionIncrement int) string {
+	if test24h {
+		if connectionIncrement >= 2 {
+			return "add_2conn"
+		}
+		if connectionIncrement == 1 {
+			return "add_1conn"
+		}
+		return "full_24h"
+	}
+	switch {
+	case months == 1 && connectionIncrement == 2:
+		return "full_1m_2conn"
+	case months == 6 && connectionIncrement == 2:
+		return "full_6m_2conn"
+	case months == 6 && connectionIncrement == 3:
+		return "full_6m_3conn"
+	case months == 12 && connectionIncrement == 2:
+		return "full_1y_2conn"
+	case months == 12 && connectionIncrement == 3:
+		return "full_1y_3conn"
+	case months == 1:
+		return "full_1m"
+	case months == 2:
+		return "full_2m"
+	case months == 3:
+		return "full_3m"
+	case months == 6:
+		return "full_6m"
+	case months == 12:
+		return "full_1y"
+	case connectionIncrement >= 2:
+		return "add_2conn"
+	case connectionIncrement == 1:
+		return "add_1conn"
+	default:
+		return ""
 	}
 }
 
