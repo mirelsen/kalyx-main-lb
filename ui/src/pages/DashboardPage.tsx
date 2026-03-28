@@ -351,8 +351,7 @@ export default function DashboardPage() {
         if (!line.expires_at) return false;
         const expires = new Date(line.expires_at).getTime();
         if (!Number.isFinite(expires)) return false;
-        const status = normalizeStatus(line);
-        return expires >= now && expires <= in7d && (status === "ACTIVE" || status === "DEMO");
+        return expires >= now && expires <= in7d;
       });
     }
 
