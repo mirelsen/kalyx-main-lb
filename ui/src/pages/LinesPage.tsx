@@ -1057,7 +1057,9 @@ export default function LinesPage() {
                           >
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>Edit User</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); void ensureOwnerPackagePrices(line.owner_reseller_id); }} disabled={busy}>Extend user</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
+                            {role === "ADMIN" ? (
+                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
+                            ) : null}
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>Kill connection</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyPlaylistURL(line.id); }} disabled={busy}>Copy Playlist URL</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyXtreamLikeURL(line.id); }} disabled={busy}>Copy Xtream-like URL</button>

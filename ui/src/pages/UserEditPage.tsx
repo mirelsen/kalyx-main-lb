@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
+import { getRole } from "../lib/auth";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type Line = {
@@ -40,6 +41,8 @@ export default function UserEditPage() {
   const params = useParams();
   const navigate = useNavigate();
   const userId = Number(params.id);
+  const role = getRole();
+  const canEditMaxConnections = role === "ADMIN";
 
   const [line, setLine] = useState<Line | null>(null);
   const [username, setUsername] = useState("");
@@ -120,7 +123,6 @@ export default function UserEditPage() {
       const payload: Record<string, unknown> = {
         username,
         status,
-        max_connections: maxConnections,
         playlist_lock_mode: effectivePlaylistLockMode,
         asn_lock_enabled: asnLockEnabled,
         isp_lock_enabled: ispLockEnabled || effectivePlaylistLockMode === "isp",
@@ -128,6 +130,9 @@ export default function UserEditPage() {
         ua_lock_rebind_pending: uaLockMode === "temp_unlock",
         notes
       };
+      if (canEditMaxConnections) {
+        payload.max_connections = maxConnections;
+      }
       if (expiresAt) {
         payload.expires_at = `${expiresAt}T00:00:00Z`;
       }
@@ -265,15 +270,17 @@ export default function UserEditPage() {
                 <option value="BANNED">BANNED</option>
               </select>
             </label>
-            <label className="field">
-              <span>Max Connections</span>
-              <input
-                type="number"
-                min={1}
-                value={maxConnections}
-                onChange={(e) => setMaxConnections(Number(e.target.value) || 1)}
-              />
-            </label>
+            {canEditMaxConnections ? (
+              <label className="field">
+                <span>Max Connections</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={maxConnections}
+                  onChange={(e) => setMaxConnections(Number(e.target.value) || 1)}
+                />
+              </label>
+            ) : null}
             <label className="field">
               <span>Expiration Date</span>
               <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />

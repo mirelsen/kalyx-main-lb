@@ -121,6 +121,8 @@ const (
 	RoleClient      Role = "CLIENT"
 )
 
+const MaxConnectionsNonAdmin = 3
+
 type RequestUser struct {
 	ID              int64 `json:"id"`
 	Role            Role  `json:"role"`
@@ -10402,6 +10404,12 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "expires_at must be in the future", http.StatusBadRequest)
 			return
 		}
+		if req.MaxConnections <= 0 {
+			req.MaxConnections = 1
+		}
+		if user.Role != RoleAdmin && req.MaxConnections > MaxConnectionsNonAdmin {
+			req.MaxConnections = MaxConnectionsNonAdmin
+		}
 		ownerID := resolveOwnerResellerID(user, req.OwnerResellerID)
 		if user.Role == RoleReseller && ownerID != user.ID {
 			targetOwner, ownerErr := s.repo.GetUserByID(r.Context(), ownerID)
@@ -10703,6 +10711,23 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "months must be one of: 1,2,3,6,12", http.StatusBadRequest)
 			return
 		}
+		if user.Role != RoleAdmin && connectionIncrement > 0 {
+			lineInfo, lineErr := s.repo.GetLineByID(r.Context(), lineID)
+			if lineErr != nil {
+				http.Error(w, "failed to load line", http.StatusInternalServerError)
+				return
+			}
+			remaining := MaxConnectionsNonAdmin - lineInfo.MaxConnections
+			if remaining <= 0 {
+				if req.Months == 0 && !req.Test24h {
+					http.Error(w, fmt.Sprintf("max connections limit for reseller/subreseller is %d", MaxConnectionsNonAdmin), http.StatusBadRequest)
+					return
+				}
+				connectionIncrement = 0
+			} else if connectionIncrement > remaining {
+				connectionIncrement = remaining
+			}
+		}
 		var debitedAmount float64
 		if packageCode != "" && !strings.EqualFold(packageCode, "demo_24h") {
 			role, roleErr := s.repo.GetUserRole(r.Context(), ownerID)
@@ -10913,6 +10938,10 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		if req.MaxConnections != nil && *req.MaxConnections <= 0 {
 			http.Error(w, "max_connections must be > 0", http.StatusBadRequest)
 			return
+		}
+		if req.MaxConnections != nil && user.Role != RoleAdmin && *req.MaxConnections > MaxConnectionsNonAdmin {
+			limited := MaxConnectionsNonAdmin
+			req.MaxConnections = &limited
 		}
 		if req.ExpiresAt != nil && !isAllowedExpiry(*req.ExpiresAt) {
 			http.Error(w, "expires_at must be in the future", http.StatusBadRequest)
