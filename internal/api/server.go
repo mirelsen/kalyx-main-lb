@@ -11656,60 +11656,72 @@ func hasLocalCertForHost(host string) bool {
 	return false
 }
 
-func (s *Server) resolveEffectiveDNSOwnerUserID(ctx context.Context, ownerUserID int64) int64 {
+func (s *Server) resolveDNSOwnerCandidates(ctx context.Context, ownerUserID int64) []int64 {
 	if ownerUserID <= 0 {
-		return 0
+		return nil
 	}
 	owner, err := s.repo.GetUserByID(ctx, ownerUserID)
 	if err != nil {
-		return ownerUserID
+		return []int64{ownerUserID}
 	}
+	candidates := []int64{owner.ID}
 	role := strings.ToUpper(strings.TrimSpace(owner.Role))
-	// For subreseller-owned lines, always use parent reseller DNS ownership.
+	// For subreseller-owned lines, prefer own DNS, then fallback to parent reseller DNS.
 	if role == string(RoleSubreseller) && owner.OwnerUserID > 0 {
-		return owner.OwnerUserID
+		candidates = append(candidates, owner.OwnerUserID)
 	}
-	return owner.ID
+	return candidates
 }
 
 func (s *Server) resolveOwnerAssignedStreamHost(ctx context.Context, ownerUserID int64, requireSSL bool, uiHost string) string {
 	if ownerUserID <= 0 {
 		return ""
 	}
-	effectiveOwnerUserID := s.resolveEffectiveDNSOwnerUserID(ctx, ownerUserID)
-	if effectiveOwnerUserID <= 0 {
+	candidates := s.resolveDNSOwnerCandidates(ctx, ownerUserID)
+	if len(candidates) <= 0 {
 		return ""
 	}
 	entries, err := s.repo.ListDNSEntries(ctx)
 	if err != nil {
 		return ""
 	}
-	var firstOwned string
-	for _, entry := range entries {
-		if entry.LBNodeID != nil {
+	findOwnedHost := func(targetOwnerUserID int64) string {
+		var firstOwned string
+		for _, entry := range entries {
+			if entry.LBNodeID != nil {
+				continue
+			}
+			if entry.OwnerUserID == nil || *entry.OwnerUserID != targetOwnerUserID {
+				continue
+			}
+			host := strings.TrimSpace(entry.Hostname)
+			if host == "" {
+				continue
+			}
+			if strings.EqualFold(host, uiHost) {
+				continue
+			}
+			if requireSSL && !hasLocalCertForHost(host) {
+				continue
+			}
+			if firstOwned == "" {
+				firstOwned = host
+			}
+			if strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+				return host
+			}
+		}
+		return firstOwned
+	}
+	for _, candidate := range candidates {
+		if candidate <= 0 {
 			continue
 		}
-		if entry.OwnerUserID == nil || *entry.OwnerUserID != effectiveOwnerUserID {
-			continue
-		}
-		host := strings.TrimSpace(entry.Hostname)
-		if host == "" {
-			continue
-		}
-		if strings.EqualFold(host, uiHost) {
-			continue
-		}
-		if requireSSL && !hasLocalCertForHost(host) {
-			continue
-		}
-		if firstOwned == "" {
-			firstOwned = host
-		}
-		if strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+		if host := findOwnedHost(candidate); host != "" {
 			return host
 		}
 	}
-	return firstOwned
+	return ""
 }
 
 func (s *Server) resolveStreamHostFromRequestWithOwner(r *http.Request, ownerUserID int64) string {
