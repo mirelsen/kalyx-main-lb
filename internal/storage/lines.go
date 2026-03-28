@@ -597,7 +597,7 @@ func (r *Repository) GetLineUsername(ctx context.Context, lineID int64) (string,
 	return username, err
 }
 
-func (r *Repository) ExtendLine(ctx context.Context, lineID int64, months int, test24h bool, connectionIncrement int) error {
+func (r *Repository) ExtendLine(ctx context.Context, lineID int64, months int, test24h bool, connectionIncrement int, promoteToActive bool) error {
 	if connectionIncrement < 0 {
 		connectionIncrement = 0
 	}
@@ -606,9 +606,10 @@ func (r *Repository) ExtendLine(ctx context.Context, lineID int64, months int, t
 UPDATE lines
 SET expires_at = COALESCE(GREATEST(expires_at, NOW()), NOW()) + INTERVAL '24 hours',
     max_connections = GREATEST(1, COALESCE(max_connections, 1) + $2),
+    status = CASE WHEN $3 THEN 'ACTIVE' ELSE status END,
     updated_at = NOW()
 WHERE id = $1
-`, lineID, connectionIncrement)
+`, lineID, connectionIncrement, promoteToActive)
 		return err
 	}
 
@@ -616,9 +617,10 @@ WHERE id = $1
 UPDATE lines
 SET expires_at = COALESCE(GREATEST(expires_at, NOW()), NOW()) + make_interval(months => $2),
     max_connections = GREATEST(1, COALESCE(max_connections, 1) + $3),
+    status = CASE WHEN $4 THEN 'ACTIVE' ELSE status END,
     updated_at = NOW()
 WHERE id = $1
-`, lineID, months, connectionIncrement)
+`, lineID, months, connectionIncrement, promoteToActive)
 	return err
 }
 

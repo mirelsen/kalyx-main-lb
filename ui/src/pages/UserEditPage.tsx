@@ -43,6 +43,7 @@ export default function UserEditPage() {
   const userId = Number(params.id);
   const role = getRole();
   const canEditMaxConnections = role === "ADMIN";
+  const canEditExpirationDate = role === "ADMIN";
 
   const [line, setLine] = useState<Line | null>(null);
   const [username, setUsername] = useState("");
@@ -133,7 +134,7 @@ export default function UserEditPage() {
       if (canEditMaxConnections) {
         payload.max_connections = maxConnections;
       }
-      if (expiresAt) {
+      if (canEditExpirationDate && expiresAt) {
         payload.expires_at = `${expiresAt}T00:00:00Z`;
       }
       await apiPatch(`/api/lines/${line.id}`, payload);
@@ -281,10 +282,12 @@ export default function UserEditPage() {
                 />
               </label>
             ) : null}
-            <label className="field">
-              <span>Expiration Date</span>
-              <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
-            </label>
+            {canEditExpirationDate ? (
+              <label className="field">
+                <span>Expiration Date</span>
+                <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
+              </label>
+            ) : null}
             <label className="field lock-compact-field">
               <span className="lock-header-inline">
                 <span>First ASN</span>

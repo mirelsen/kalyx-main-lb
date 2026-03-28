@@ -10711,12 +10711,12 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "months must be one of: 1,2,3,6,12", http.StatusBadRequest)
 			return
 		}
+		lineInfo, lineErr := s.repo.GetLineByID(r.Context(), lineID)
+		if lineErr != nil {
+			http.Error(w, "failed to load line", http.StatusInternalServerError)
+			return
+		}
 		if user.Role != RoleAdmin && connectionIncrement > 0 {
-			lineInfo, lineErr := s.repo.GetLineByID(r.Context(), lineID)
-			if lineErr != nil {
-				http.Error(w, "failed to load line", http.StatusInternalServerError)
-				return
-			}
 			remaining := MaxConnectionsNonAdmin - lineInfo.MaxConnections
 			if remaining <= 0 {
 				if req.Months == 0 && !req.Test24h {
@@ -10728,6 +10728,8 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 				connectionIncrement = remaining
 			}
 		}
+		isDemoLine := strings.EqualFold(strings.TrimSpace(lineInfo.Status), "DEMO")
+		promoteToActive := isDemoLine && (req.Months > 0 || req.Test24h)
 		var debitedAmount float64
 		if packageCode != "" && !strings.EqualFold(packageCode, "demo_24h") {
 			role, roleErr := s.repo.GetUserRole(r.Context(), ownerID)
@@ -10756,7 +10758,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 				debitedAmount = price
 			}
 		}
-		if err := s.repo.ExtendLine(r.Context(), lineID, req.Months, req.Test24h, connectionIncrement); err != nil {
+		if err := s.repo.ExtendLine(r.Context(), lineID, req.Months, req.Test24h, connectionIncrement, promoteToActive); err != nil {
 			http.Error(w, "failed to extend line", http.StatusInternalServerError)
 			return
 		}
@@ -10942,6 +10944,10 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		if req.MaxConnections != nil && user.Role != RoleAdmin && *req.MaxConnections > MaxConnectionsNonAdmin {
 			limited := MaxConnectionsNonAdmin
 			req.MaxConnections = &limited
+		}
+		if req.ExpiresAt != nil && user.Role != RoleAdmin {
+			http.Error(w, "reseller/subreseller cannot edit expiration date directly; use Extend action", http.StatusForbidden)
+			return
 		}
 		if req.ExpiresAt != nil && !isAllowedExpiry(*req.ExpiresAt) {
 			http.Error(w, "expires_at must be in the future", http.StatusBadRequest)
