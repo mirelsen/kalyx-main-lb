@@ -7336,8 +7336,8 @@ func (s *Server) handleAdminCredits(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		if req.UserID <= 0 || req.Amount <= 0 {
-			http.Error(w, "user_id and amount are required", http.StatusBadRequest)
+		if req.UserID <= 0 || req.Amount == 0 {
+			http.Error(w, "user_id is required and amount must be non-zero", http.StatusBadRequest)
 			return
 		}
 		target, err := s.repo.GetUserByID(r.Context(), req.UserID)
@@ -7354,7 +7354,7 @@ func (s *Server) handleAdminCredits(w http.ResponseWriter, r *http.Request) {
 		if err := s.repo.AddCredits(r.Context(), &actorID, req.UserID, req.Amount, "ADMIN_CREDIT_TOPUP", map[string]any{
 			"target_role": role,
 		}); err != nil {
-			http.Error(w, "failed to add credits", http.StatusInternalServerError)
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CREDIT_TOPUP", "user", fmt.Sprintf("%d", req.UserID), clientIP(r), r.UserAgent(), map[string]any{
@@ -7385,8 +7385,8 @@ func (s *Server) handleAdminCreditsTransfer(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if req.ToUserID <= 0 || req.Amount <= 0 {
-		http.Error(w, "to_user_id and amount are required", http.StatusBadRequest)
+	if req.ToUserID <= 0 || req.Amount == 0 {
+		http.Error(w, "to_user_id is required and amount must be non-zero", http.StatusBadRequest)
 		return
 	}
 	target, err := s.repo.GetUserByID(r.Context(), req.ToUserID)
@@ -7410,16 +7410,28 @@ func (s *Server) handleAdminCreditsTransfer(w http.ResponseWriter, r *http.Reque
 		}
 		fromUserID = target.OwnerUserID
 	}
-	if err := s.repo.CreditTransfer(r.Context(), user.ID, fromUserID, req.ToUserID, req.Amount, map[string]any{
-		"mode": "reseller_to_subreseller",
+	transferAmount := req.Amount
+	transferFromUserID := fromUserID
+	transferToUserID := req.ToUserID
+	transferMode := "reseller_to_subreseller"
+	if transferAmount < 0 {
+		transferAmount = -transferAmount
+		transferFromUserID = req.ToUserID
+		transferToUserID = fromUserID
+		transferMode = "subreseller_to_reseller"
+	}
+	if err := s.repo.CreditTransfer(r.Context(), user.ID, transferFromUserID, transferToUserID, transferAmount, map[string]any{
+		"mode": transferMode,
+		"requested_amount": req.Amount,
 	}); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CREDIT_TRANSFER", "user", fmt.Sprintf("%d", req.ToUserID), clientIP(r), r.UserAgent(), map[string]any{
-		"from_user_id": fromUserID,
-		"to_user_id":   req.ToUserID,
+		"from_user_id": transferFromUserID,
+		"to_user_id":   transferToUserID,
 		"amount":       req.Amount,
+		"mode":         transferMode,
 	})
 	balanceTo, _ := s.repo.GetUserCredits(r.Context(), req.ToUserID)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "to_balance": balanceTo})

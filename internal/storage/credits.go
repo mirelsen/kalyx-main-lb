@@ -140,7 +140,7 @@ func (r *Repository) AddCredits(ctx context.Context, actorUserID *int64, userID 
 	if userID <= 0 {
 		return fmt.Errorf("invalid user id")
 	}
-	if amount <= 0 {
+	if amount == 0 {
 		return fmt.Errorf("invalid amount")
 	}
 	if strings.TrimSpace(action) == "" {
@@ -160,6 +160,13 @@ INSERT INTO user_credits (user_id, balance) VALUES ($1, 0)
 ON CONFLICT (user_id) DO NOTHING
 `, userID); err != nil {
 		return err
+	}
+	var balance float64
+	if err := tx.QueryRowContext(ctx, `SELECT balance::float8 FROM user_credits WHERE user_id = $1 FOR UPDATE`, userID).Scan(&balance); err != nil {
+		return err
+	}
+	if amount < 0 && balance < -amount {
+		return fmt.Errorf("insufficient credits")
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE user_credits SET balance = balance + $2, updated_at = NOW()

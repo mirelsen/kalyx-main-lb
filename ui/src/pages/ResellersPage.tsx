@@ -333,7 +333,7 @@ export default function ResellersPage() {
 
   const onAddCredits = async () => {
     const parsedAmount = Number.parseFloat(addCreditsAmountText.replace(",", "."));
-    if (role !== "ADMIN" || creditUserID <= 0 || !Number.isFinite(parsedAmount) || parsedAmount <= 0) return;
+    if (role !== "ADMIN" || creditUserID <= 0 || !Number.isFinite(parsedAmount) || parsedAmount === 0) return;
     try {
       setBusy(true);
       setError("");
@@ -361,7 +361,7 @@ export default function ResellersPage() {
   const onSaveCreditTransfer = async () => {
     if (!creditTransferDialog) return;
     const parsedAmount = Number.parseFloat(creditTransferDialog.amountText.replace(",", "."));
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    if (!Number.isFinite(parsedAmount) || parsedAmount === 0) {
       setError("Invalid credits amount.");
       return;
     }
@@ -742,21 +742,21 @@ export default function ResellersPage() {
           {role === "ADMIN" ? (
             <div className="inline-form" style={{ marginTop: 12 }}>
               <label className="field">
-                <span>Add Credits</span>
+                <span>Add / Remove Credits</span>
                 <input
                   type="text"
                   inputMode="decimal"
                   value={addCreditsAmountText}
                   onChange={(e) => setAddCreditsAmountText(e.target.value)}
-                  placeholder="0.50"
+                  placeholder="0.50 or -0.50"
                 />
               </label>
               <button
                 className="btn btn-primary"
                 onClick={() => void onAddCredits()}
-                disabled={busy || creditUserID <= 0 || !Number.isFinite(Number.parseFloat(addCreditsAmountText.replace(",", "."))) || Number.parseFloat(addCreditsAmountText.replace(",", ".")) <= 0}
+                disabled={busy || creditUserID <= 0 || !Number.isFinite(Number.parseFloat(addCreditsAmountText.replace(",", "."))) || Number.parseFloat(addCreditsAmountText.replace(",", ".")) === 0}
               >
-                Add Credits
+                Save Credits
               </button>
             </div>
           ) : null}
@@ -944,7 +944,7 @@ export default function ResellersPage() {
         <div className="modal-overlay" onClick={() => setCreditTransferDialog(null)}>
           <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>{`Add credits to: ${creditTransferDialog.username}`}</h3>
+              <h3>{`Transfer credits: ${creditTransferDialog.username}`}</h3>
             </div>
             <div className="modal-body">
               <label className="field">
@@ -954,10 +954,10 @@ export default function ResellersPage() {
                   inputMode="decimal"
                   value={creditTransferDialog.amountText}
                   onChange={(e) => setCreditTransferDialog((old) => (old ? { ...old, amountText: e.target.value } : old))}
-                  placeholder="0.50"
+                  placeholder="0.50 or -0.50"
                 />
               </label>
-              <small className="page-note">Credits are deducted from reseller balance.</small>
+              <small className="page-note">Positive = reseller to subreseller. Negative = return to reseller.</small>
             </div>
             <div className="actions">
               <button className="btn btn-primary" type="button" onClick={() => void onSaveCreditTransfer()} disabled={busy}>Save</button>
