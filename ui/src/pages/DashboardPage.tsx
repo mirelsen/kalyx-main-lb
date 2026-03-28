@@ -134,6 +134,25 @@ function parseStreamNotesMeta(raw?: string): { description: string; genres: stri
   }
 }
 
+function parseDateTimeMs(raw?: string): number | null {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return null;
+  const direct = Date.parse(trimmed);
+  if (Number.isFinite(direct)) return direct;
+  const spaced = trimmed.includes(" ") && !trimmed.includes("T")
+    ? trimmed.replace(" ", "T")
+    : trimmed;
+  const parsedSpaced = Date.parse(spaced);
+  if (Number.isFinite(parsedSpaced)) return parsedSpaced;
+  const hasTZ = /([zZ]|[+-]\d{2}:?\d{2})$/.test(spaced);
+  if (!hasTZ) {
+    const withZ = `${spaced}Z`;
+    const parsedWithZ = Date.parse(withZ);
+    if (Number.isFinite(parsedWithZ)) return parsedWithZ;
+  }
+  return null;
+}
+
 function UsageRing({
   percent,
   totalLabel,
@@ -332,16 +351,16 @@ export default function DashboardPage() {
       filtered = lines.filter((line) => {
         if (normalizeStatus(line) === "EXPIRED") return true;
         if (!line.expires_at) return false;
-        const expires = new Date(line.expires_at).getTime();
-        return Number.isFinite(expires) && expires < now;
+        const expires = parseDateTimeMs(line.expires_at);
+        return expires != null && expires < now;
       });
     } else if (overviewTab === "trial") {
       filtered = lines.filter((line) => {
         if (normalizeStatus(line) === "DEMO") return true;
         if (!line.created_at || !line.expires_at) return false;
-        const created = new Date(line.created_at).getTime();
-        const expires = new Date(line.expires_at).getTime();
-        if (!Number.isFinite(created) || !Number.isFinite(expires)) return false;
+        const created = parseDateTimeMs(line.created_at);
+        const expires = parseDateTimeMs(line.expires_at);
+        if (created == null || expires == null) return false;
         return expires > now && expires - created <= 24 * 60 * 60 * 1000;
       });
     } else if (overviewTab === "restreaming") {
@@ -349,15 +368,15 @@ export default function DashboardPage() {
     } else {
       filtered = lines.filter((line) => {
         if (!line.expires_at) return false;
-        const expires = new Date(line.expires_at).getTime();
-        if (!Number.isFinite(expires)) return false;
+        const expires = parseDateTimeMs(line.expires_at);
+        if (expires == null) return false;
         return expires >= now && expires <= in7d;
       });
     }
 
     return [...filtered].sort((a, b) => {
-      const left = a.expires_at ? new Date(a.expires_at).getTime() : Number.POSITIVE_INFINITY;
-      const right = b.expires_at ? new Date(b.expires_at).getTime() : Number.POSITIVE_INFINITY;
+      const left = parseDateTimeMs(a.expires_at) ?? Number.POSITIVE_INFINITY;
+      const right = parseDateTimeMs(b.expires_at) ?? Number.POSITIVE_INFINITY;
       return expirationSort === "asc" ? left - right : right - left;
     });
   }, [lines, overviewTab, expirationSort]);
@@ -378,7 +397,8 @@ export default function DashboardPage() {
   const renderNote = (line: Line) => {
     if (!line.expires_at) return "-";
     const now = Date.now();
-    const expires = new Date(line.expires_at).getTime();
+    const expires = parseDateTimeMs(line.expires_at);
+    if (expires == null) return "-";
     const hoursLeft = Math.floor((expires - now) / (1000 * 60 * 60));
     if (overviewTab === "expired") return "expired";
     if (hoursLeft <= 0) return "expiring now";
@@ -407,8 +427,8 @@ export default function DashboardPage() {
   const expirationChip = (line: Line) => {
     if (!line.expires_at) return null;
     const now = Date.now();
-    const expires = new Date(line.expires_at).getTime();
-    if (Number.isNaN(expires)) return null;
+    const expires = parseDateTimeMs(line.expires_at);
+    if (expires == null) return null;
     const diffHours = Math.ceil((expires - now) / (1000 * 60 * 60));
     if (diffHours <= 0 || line.status === "EXPIRED") {
       return <span className="time-left-chip expired">Expired</span>;
