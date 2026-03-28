@@ -326,18 +326,22 @@ export default function DashboardPage() {
   const overviewRows = useMemo(() => {
     const now = Date.now();
     const in72h = now + 72 * 60 * 60 * 1000;
+    const normalizeStatus = (line: Line) => String(line.status || "").trim().toUpperCase();
     let filtered: Line[];
     if (overviewTab === "expired") {
       filtered = lines.filter((line) => {
-        if (line.status === "EXPIRED") return true;
+        if (normalizeStatus(line) === "EXPIRED") return true;
         if (!line.expires_at) return false;
-        return new Date(line.expires_at).getTime() < now;
+        const expires = new Date(line.expires_at).getTime();
+        return Number.isFinite(expires) && expires < now;
       });
     } else if (overviewTab === "trial") {
       filtered = lines.filter((line) => {
+        if (normalizeStatus(line) === "DEMO") return true;
         if (!line.created_at || !line.expires_at) return false;
         const created = new Date(line.created_at).getTime();
         const expires = new Date(line.expires_at).getTime();
+        if (!Number.isFinite(created) || !Number.isFinite(expires)) return false;
         return expires > now && expires - created <= 24 * 60 * 60 * 1000;
       });
     } else if (overviewTab === "restreaming") {
@@ -346,7 +350,9 @@ export default function DashboardPage() {
       filtered = lines.filter((line) => {
         if (!line.expires_at) return false;
         const expires = new Date(line.expires_at).getTime();
-        return expires >= now && expires <= in72h && line.status === "ACTIVE";
+        if (!Number.isFinite(expires)) return false;
+        const status = normalizeStatus(line);
+        return expires >= now && expires <= in72h && (status === "ACTIVE" || status === "DEMO");
       });
     }
 
