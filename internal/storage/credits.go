@@ -178,10 +178,18 @@ WHERE user_id = $1
 	if actorUserID != nil {
 		actor = *actorUserID
 	}
+	ledgerAmount := amount
+	var fromUserID any = nil
+	var toUserID any = userID
+	if amount < 0 {
+		ledgerAmount = -amount
+		fromUserID = userID
+		toUserID = nil
+	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO credit_ledger (actor_user_id, from_user_id, to_user_id, amount, action, metadata)
-VALUES ($1, NULL, $2, $3, $4, $5::jsonb)
-`, actor, userID, amount, action, string(metaRaw)); err != nil {
+VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+`, actor, fromUserID, toUserID, ledgerAmount, action, string(metaRaw)); err != nil {
 		return err
 	}
 	return tx.Commit()

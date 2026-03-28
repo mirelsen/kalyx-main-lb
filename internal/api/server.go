@@ -7351,13 +7351,20 @@ func (s *Server) handleAdminCredits(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		actorID := user.ID
-		if err := s.repo.AddCredits(r.Context(), &actorID, req.UserID, req.Amount, "ADMIN_CREDIT_TOPUP", map[string]any{
+		action := "ADMIN_CREDIT_TOPUP"
+		auditAction := "CREDIT_TOPUP"
+		if req.Amount < 0 {
+			action = "ADMIN_CREDIT_DEBIT"
+			auditAction = "CREDIT_DEBIT"
+		}
+		if err := s.repo.AddCredits(r.Context(), &actorID, req.UserID, req.Amount, action, map[string]any{
 			"target_role": role,
+			"requested_amount": req.Amount,
 		}); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CREDIT_TOPUP", "user", fmt.Sprintf("%d", req.UserID), clientIP(r), r.UserAgent(), map[string]any{
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, auditAction, "user", fmt.Sprintf("%d", req.UserID), clientIP(r), r.UserAgent(), map[string]any{
 			"amount": req.Amount,
 		})
 		balance, _ := s.repo.GetUserCredits(r.Context(), req.UserID)
