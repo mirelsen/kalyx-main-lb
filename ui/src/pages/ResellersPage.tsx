@@ -61,6 +61,12 @@ type ManagedPasswordDialog = {
   newPassword: string;
 };
 
+type CreditTransferDialog = {
+  toUserID: number;
+  username: string;
+  amountText: string;
+};
+
 export default function ResellersPage() {
   const role = getRole();
   const session = getSession();
@@ -88,6 +94,7 @@ export default function ResellersPage() {
   const [packageCreditsList, setPackageCreditsList] = useState<PackageCredit[]>([]);
   const [packageDraft, setPackageDraft] = useState<Record<string, string>>({});
   const [passwordDialog, setPasswordDialog] = useState<ManagedPasswordDialog | null>(null);
+  const [creditTransferDialog, setCreditTransferDialog] = useState<CreditTransferDialog | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const defaultMemberGroupForRole = (rawRole?: string) => {
     const roleName = String(rawRole ?? "").trim().toUpperCase();
@@ -338,6 +345,40 @@ export default function ResellersPage() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to add credits");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onOpenCreditTransfer = (item: ManagedUser) => {
+    setCreditTransferDialog({
+      toUserID: item.id,
+      username: item.username,
+      amountText: "0.50"
+    });
+  };
+
+  const onSaveCreditTransfer = async () => {
+    if (!creditTransferDialog) return;
+    const parsedAmount = Number.parseFloat(creditTransferDialog.amountText.replace(",", "."));
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setError("Invalid credits amount.");
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/credits/transfer", {
+        to_user_id: creditTransferDialog.toUserID,
+        amount: parsedAmount
+      });
+      setCreditTransferDialog(null);
+      await Promise.all([loadManagedUsers("SUBRESELLER"), loadCredits()]);
+      if (editingUser && editingUser.id === creditTransferDialog.toUserID) {
+        setSettingsCredits((old) => old + parsedAmount);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to transfer credits");
     } finally {
       setBusy(false);
     }
@@ -665,6 +706,9 @@ export default function ResellersPage() {
                     <td>{u.owner_username_cache || u.owner_user_id || "-"}</td>
                     <td>{u.status}</td>
                     <td style={{ display: "flex", gap: 8 }}>
+                      {role === "RESELLER" ? (
+                        <button className="btn btn-primary" onClick={() => onOpenCreditTransfer(u)} disabled={busy}>Add Credits</button>
+                      ) : null}
                       <button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button>
                       <button className="btn btn-secondary" onClick={() => void onDeleteManagedUser(u)}>Delete</button>
                       <button className="btn btn-secondary" onClick={() => void onShowManagedPassword(u)}>Show Password</button>
@@ -892,6 +936,32 @@ export default function ResellersPage() {
               <button className="btn btn-secondary" type="button" onClick={() => void onCopyManagedPassword()}>Copy</button>
               <button className="btn btn-primary" type="button" onClick={() => void onSaveManagedPassword()} disabled={busy}>Save Password</button>
               <button className="btn btn-secondary" type="button" onClick={() => setPasswordDialog(null)}>Close</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+      {creditTransferDialog ? (
+        <div className="modal-overlay" onClick={() => setCreditTransferDialog(null)}>
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{`Add credits to: ${creditTransferDialog.username}`}</h3>
+            </div>
+            <div className="modal-body">
+              <label className="field">
+                <span>Amount</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={creditTransferDialog.amountText}
+                  onChange={(e) => setCreditTransferDialog((old) => (old ? { ...old, amountText: e.target.value } : old))}
+                  placeholder="0.50"
+                />
+              </label>
+              <small className="page-note">Credits are deducted from reseller balance.</small>
+            </div>
+            <div className="actions">
+              <button className="btn btn-primary" type="button" onClick={() => void onSaveCreditTransfer()} disabled={busy}>Save</button>
+              <button className="btn btn-secondary" type="button" onClick={() => setCreditTransferDialog(null)}>Close</button>
             </div>
           </section>
         </div>
