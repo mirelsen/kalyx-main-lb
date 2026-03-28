@@ -1427,7 +1427,7 @@ export default function SeriesPage() {
                 <th>ID</th>
                 <th>Name</th>
                 <th>Bouquet</th>
-                <th>Clients</th>
+                {!isResellerViewOnly ? <th>Clients</th> : null}
                 <th>Seasons</th>
                 <th>Episodes</th>
                 <th>Status</th>
@@ -1441,15 +1441,17 @@ export default function SeriesPage() {
                     <td>{row.id}</td>
                     <td>{row.name}</td>
                     <td>{row.bouquet}</td>
-                    <td>
-                      {row.clients > 0 ? (
-                        <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(row)} disabled={loading || saving}>
-                          {row.clients}
-                        </button>
-                      ) : (
-                        0
-                      )}
-                    </td>
+                    {!isResellerViewOnly ? (
+                      <td>
+                        {row.clients > 0 ? (
+                          <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(row)} disabled={loading || saving}>
+                            {row.clients}
+                          </button>
+                        ) : (
+                          0
+                        )}
+                      </td>
+                    ) : null}
                     <td>{row.seasons_count}</td>
                     <td>{row.episodes_count}</td>
                     <td>
@@ -1472,7 +1474,7 @@ export default function SeriesPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={isResellerViewOnly ? 7 : 8} className="muted-row">
+                  <td colSpan={isResellerViewOnly ? 6 : 8} className="muted-row">
                     No SERIES entries found.
                   </td>
                 </tr>

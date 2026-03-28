@@ -1532,7 +1532,7 @@ export default function VodPage() {
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("id")}>{`ID ${sortArrow("id")}`}</th>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("name")}>{`Name ${sortArrow("name")}`}</th>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("bouquet")}>{`Bouquet ${sortArrow("bouquet")}`}</th>
-                    <th style={{ cursor: "pointer" }} onClick={() => toggleSort("clients")}>{`Clients ${sortArrow("clients")}`}</th>
+                    {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("clients")}>{`Clients ${sortArrow("clients")}`}</th> : null}
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`Status ${sortArrow("status")}`}</th>
                     {!isResellerViewOnly ? <th>Actions</th> : null}
                   </tr>
@@ -1544,15 +1544,17 @@ export default function VodPage() {
                         <td>{movie.id}</td>
                         <td>{movie.name}</td>
                         <td>{movie.bouquet}</td>
-                        <td>
-                          {movie.clients > 0 ? (
-                            <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(movie)} disabled={loading || saving}>
-                              {movie.clients}
-                            </button>
-                          ) : (
-                            0
-                          )}
-                        </td>
+                        {!isResellerViewOnly ? (
+                          <td>
+                            {movie.clients > 0 ? (
+                              <button className="btn btn-secondary" type="button" onClick={() => void openViewersDialog(movie)} disabled={loading || saving}>
+                                {movie.clients}
+                              </button>
+                            ) : (
+                              0
+                            )}
+                          </td>
+                        ) : null}
                         <td>
                           <span className={`status ${movie.status === "ACTIVE" ? "status-active" : "status-disabled"}`}>{movie.status}</span>
                         </td>
@@ -1573,7 +1575,7 @@ export default function VodPage() {
                     ))
                   ) : (
                     <tr>
-                      <td colSpan={isResellerViewOnly ? 5 : 6} className="muted-row">
+                      <td colSpan={isResellerViewOnly ? 4 : 6} className="muted-row">
                         No VOD entries match current filters.
                       </td>
                     </tr>
