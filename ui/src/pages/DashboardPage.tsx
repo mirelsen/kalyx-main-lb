@@ -171,13 +171,14 @@ export default function DashboardPage() {
   const [overviewTab, setOverviewTab] = useState<OverviewTab>("expiring");
   const [expirationSort, setExpirationSort] = useState<SortDirection>("asc");
   const role = getRole();
+  const canViewRestreamingTab = role === "ADMIN";
 
   useEffect(() => {
     let mounted = true;
     async function load() {
       try {
         const [linesResp, streamsResp, bouquetsResp] = await Promise.all([
-          apiGet<{ items: Line[] }>("/api/lines"),
+          apiGet<{ items: Line[] }>("/api/lines?limit=all"),
           apiGet<{ items: StreamItem[] }>("/api/streams?include_disabled=1"),
           apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1")
         ]);
@@ -223,6 +224,12 @@ export default function DashboardPage() {
       window.clearInterval(timerID);
     };
   }, [role]);
+
+  useEffect(() => {
+    if (!canViewRestreamingTab && overviewTab === "restreaming") {
+      setOverviewTab("expiring");
+    }
+  }, [canViewRestreamingTab, overviewTab]);
 
   const metricCards = useMemo<MetricCard[]>(() => {
     const activeLines = lines.filter((line) => line.status === "ACTIVE").length;
@@ -350,12 +357,18 @@ export default function DashboardPage() {
     });
   }, [lines, overviewTab, expirationSort]);
 
-  const tabItems: Array<{ id: OverviewTab; label: string }> = [
-    { id: "expiring", label: "Expiring Lines" },
-    { id: "expired", label: "Expired Lines" },
-    { id: "trial", label: "Trial Lines" },
-    { id: "restreaming", label: "Restreaming Lines" }
-  ];
+  const tabItems: Array<{ id: OverviewTab; label: string }> = canViewRestreamingTab
+    ? [
+      { id: "expiring", label: "Expiring Lines" },
+      { id: "expired", label: "Expired Lines" },
+      { id: "trial", label: "Trial Lines" },
+      { id: "restreaming", label: "Restreaming Lines" }
+    ]
+    : [
+      { id: "expiring", label: "Expiring Lines" },
+      { id: "expired", label: "Expired Lines" },
+      { id: "trial", label: "Trial Lines" }
+    ];
 
   const renderNote = (line: Line) => {
     if (!line.expires_at) return "-";
