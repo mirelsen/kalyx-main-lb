@@ -325,7 +325,7 @@ export default function DashboardPage() {
   const serverOverviewItems = useMemo(() => servers, [servers]);
   const overviewRows = useMemo(() => {
     const now = Date.now();
-    const in72h = now + 72 * 60 * 60 * 1000;
+    const in7d = now + 7 * 24 * 60 * 60 * 1000;
     const normalizeStatus = (line: Line) => String(line.status || "").trim().toUpperCase();
     let filtered: Line[];
     if (overviewTab === "expired") {
@@ -352,7 +352,7 @@ export default function DashboardPage() {
         const expires = new Date(line.expires_at).getTime();
         if (!Number.isFinite(expires)) return false;
         const status = normalizeStatus(line);
-        return expires >= now && expires <= in72h && (status === "ACTIVE" || status === "DEMO");
+        return expires >= now && expires <= in7d && (status === "ACTIVE" || status === "DEMO");
       });
     }
 
