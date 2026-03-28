@@ -355,14 +355,7 @@ export default function DashboardPage() {
         return expires != null && expires < now;
       });
     } else if (overviewTab === "trial") {
-      filtered = lines.filter((line) => {
-        if (normalizeStatus(line) === "DEMO") return true;
-        if (!line.created_at || !line.expires_at) return false;
-        const created = parseDateTimeMs(line.created_at);
-        const expires = parseDateTimeMs(line.expires_at);
-        if (created == null || expires == null) return false;
-        return expires > now && expires - created <= 24 * 60 * 60 * 1000;
-      });
+      filtered = lines.filter((line) => normalizeStatus(line) === "DEMO");
     } else if (overviewTab === "restreaming") {
       filtered = [];
     } else {
