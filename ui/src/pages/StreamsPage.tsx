@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
@@ -443,7 +443,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
     }
   };
 
-  const saveStream = async (): Promise<number | null> => {
+  const saveStream = async (opts?: { closeAfterSave?: boolean }): Promise<number | null> => {
     try {
       setLoading(true);
       setError("");
@@ -471,7 +471,9 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         streamID = created?.stream?.id ?? null;
       }
       await load();
-      if (streamID) {
+      if (opts?.closeAfterSave) {
+        resetEditor();
+      } else if (streamID) {
         await openStream(streamID);
       } else {
         resetEditor();
@@ -593,6 +595,31 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
     });
   };
 
+  const editorActions = (
+    <div className="actions" style={{ marginBottom: 10, flexWrap: "wrap" }}>
+      <button className={`btn ${activeTab === "overview" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("overview")}>
+        Overview
+      </button>
+      <button className={`btn ${activeTab === "sources" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("sources")}>
+        Sources
+      </button>
+      <button className={`btn ${activeTab === "delivery" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("delivery")}>
+        Delivery
+      </button>
+      <button
+        className={`btn ${activeTab === "nodes" ? "btn-primary" : "btn-secondary"}`}
+        onClick={() => setActiveTab("nodes")}
+        disabled={isDirectBypassMode}
+        title={isDirectBypassMode ? "Nodes disabled for direct mode streams" : undefined}
+      >
+        Nodes
+      </button>
+      <button className={`btn ${activeTab === "runtime" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("runtime")}>
+        Runtime
+      </button>
+    </div>
+  );
+
   return (
     <>
       <PageHeader title={pageTitle} />
@@ -630,32 +657,17 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
             >
               New bouquet
             </button>
-            <button className={`btn ${activeTab === "overview" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("overview")}>
-              Overview
-            </button>
-            <button className={`btn ${activeTab === "sources" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("sources")}>
-              Sources
-            </button>
-            <button className={`btn ${activeTab === "delivery" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("delivery")}>
-              Delivery
-            </button>
-            <button
-              className={`btn ${activeTab === "nodes" ? "btn-primary" : "btn-secondary"}`}
-              onClick={() => setActiveTab("nodes")}
-              disabled={isDirectBypassMode}
-              title={isDirectBypassMode ? "Nodes disabled for direct mode streams" : undefined}
-            >
-              Nodes
-            </button>
-            <button className={`btn ${activeTab === "runtime" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("runtime")}>
-              Runtime
-            </button>
-            <button className="btn btn-primary" type="button" onClick={() => void saveStream()} disabled={loading}>
-              Save stream
-            </button>
-            <button className="btn btn-secondary" type="button" onClick={() => void restartStream()} disabled={loading}>
-              Restart stream
-            </button>
+            {selectedStreamID ? null : (
+              <>
+                {editorActions}
+                <button className="btn btn-primary" type="button" onClick={() => void saveStream()} disabled={loading}>
+                  Save stream
+                </button>
+                <button className="btn btn-secondary" type="button" onClick={() => void restartStream()} disabled={loading}>
+                  Restart stream
+                </button>
+              </>
+            )}
           </>
         ) : null}
         <label className="field" style={{ minWidth: 190, maxWidth: 260, marginLeft: "auto" }}>
@@ -668,7 +680,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </label>
       </FilterBar>
 
-      {!isResellerViewOnly && activeTab === "overview" ? (
+      {!isResellerViewOnly && !selectedStreamID && activeTab === "overview" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>{selectedStreamID ? `Edit stream #${selectedStreamID}` : "Create stream"}</h3>
         <div className="inline-form">
@@ -738,7 +750,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </section>
       ) : null}
 
-      {!isResellerViewOnly && activeTab === "sources" ? (
+      {!isResellerViewOnly && !selectedStreamID && activeTab === "sources" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>Sources</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
@@ -797,7 +809,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </section>
       ) : null}
 
-      {!isResellerViewOnly && activeTab === "delivery" ? (
+      {!isResellerViewOnly && !selectedStreamID && activeTab === "delivery" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>Delivery Settings</h3>
         <div className="inline-form">
@@ -908,7 +920,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </section>
       ) : null}
 
-      {!isResellerViewOnly && activeTab === "nodes" ? (
+      {!isResellerViewOnly && !selectedStreamID && activeTab === "nodes" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>Primary / Backup Nodes</h3>
         {isDirectBypassMode ? (
@@ -978,7 +990,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </section>
       ) : null}
 
-      {!isResellerViewOnly && activeTab === "runtime" ? (
+      {!isResellerViewOnly && !selectedStreamID && activeTab === "runtime" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>Runtime Status</h3>
         <div className="table-wrap">
@@ -1059,6 +1071,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
             <tbody>
               {filteredStreams.length ? (
                 filteredStreams.map((row) => (
+                  <Fragment key={row.id}>
                   <tr key={row.id}>
                     <td>{row.id}</td>
                     <td>{row.name}</td>
@@ -1081,7 +1094,18 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                     {!isResellerViewOnly ? (
                       <td>
                         <div className="actions">
-                          <button className="btn btn-secondary" type="button" onClick={() => void openStream(row.id)} disabled={loading}>
+                          <button
+                            className="btn btn-secondary"
+                            type="button"
+                            onClick={() => {
+                              if (selectedStreamID === row.id) {
+                                resetEditor();
+                                return;
+                              }
+                              void openStream(row.id);
+                            }}
+                            disabled={loading}
+                          >
                             Open
                           </button>
                           <button className="btn btn-danger" type="button" onClick={() => void deleteStream(row.id)} disabled={loading}>
@@ -1091,6 +1115,387 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                       </td>
                     ) : null}
                   </tr>
+                  {!isResellerViewOnly && selectedStreamID === row.id ? (
+                    <tr key={`inline-editor-${row.id}`}>
+                      <td colSpan={9}>
+                        <section className="card" style={{ margin: 0 }}>
+                          <div className="actions" style={{ marginBottom: 10, flexWrap: "wrap" }}>
+                            {editorActions}
+                            <button className="btn btn-primary" type="button" onClick={() => void saveStream({ closeAfterSave: true })} disabled={loading}>
+                              Save
+                            </button>
+                            <button className="btn btn-secondary" type="button" onClick={() => void restartStream()} disabled={loading}>
+                              Restart
+                            </button>
+                            <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
+                              Cancel
+                            </button>
+                          </div>
+
+                          {!isResellerViewOnly && activeTab === "overview" ? (
+                            <section className="card">
+                            <h3 style={{ marginTop: 0 }}>{selectedStreamID ? `Edit stream #${selectedStreamID}` : "Create stream"}</h3>
+                            <div className="inline-form">
+                              <label className="field">
+                                <span>Name</span>
+                                <input value={name} onChange={(e) => setName(e.target.value)} />
+                              </label>
+                              {lockedStreamType ? (
+                                <label className="field">
+                                  <span>Type</span>
+                                  <input value={lockedStreamType.toUpperCase()} disabled />
+                                </label>
+                              ) : (
+                                <label className="field">
+                                  <span>Type</span>
+                                  <select value={streamType} onChange={(e) => setStreamType(e.target.value as StreamType)}>
+                                    <option value="live">LIVE</option>
+                                    <option value="radio">RADIO</option>
+                                    <option value="direct_source">DIRECT_SOURCE</option>
+                                    <option value="ts_source">TS_SOURCE</option>
+                                  </select>
+                                </label>
+                              )}
+                              <label className="field">
+                                <span>Bouquet</span>
+                                <select value={bouquetID} onChange={(e) => setBouquetID(e.target.value ? Number(e.target.value) : "")}>
+                                  <option value="">Select bouquet</option>
+                                  {filteredBouquets.map((bq) => (
+                                    <option key={bq.id} value={bq.id}>
+                                      {`${bq.name} [${bq.content_type.toUpperCase()}]`}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            </div>
+                            <div className="inline-form">
+                              <label className="field">
+                                <span>Status</span>
+                                <select value={status} onChange={(e) => setStatus(e.target.value as EntityStatus)}>
+                                  <option value="active">active</option>
+                                  <option value="disabled">disabled</option>
+                                </select>
+                              </label>
+                              <label className="field">
+                                <span>Playback mode</span>
+                                <select
+                                  value={settings.on_demand ? "on_demand" : "online"}
+                                  onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.value === "on_demand" }))}
+                                >
+                                  <option value="online">online</option>
+                                  <option value="on_demand">on_demand</option>
+                                </select>
+                              </label>
+                              <label className="field">
+                                <span>Logo URL</span>
+                                <input value={logoURL} onChange={(e) => setLogoURL(e.target.value)} placeholder="https://..." />
+                              </label>
+                              <label className="field">
+                                <span>EPG ID</span>
+                                <input value={epgID} onChange={(e) => setEPGID(e.target.value)} />
+                              </label>
+                            </div>
+                            <label className="field">
+                              <span>Notes</span>
+                              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+                            </label>
+                            </section>
+                          ) : null}
+
+                          {!isResellerViewOnly && activeTab === "sources" ? (
+                            <section className="card">
+                            <h3 style={{ marginTop: 0 }}>Sources</h3>
+                            <div className="actions" style={{ marginBottom: 10 }}>
+                              <button className="btn btn-secondary" type="button" onClick={addSource} disabled={loading}>
+                                Add source
+                              </button>
+                            </div>
+                            <div className="table-wrap">
+                              <table className="table">
+                                <thead>
+                                  <tr>
+                                    <th>URL</th>
+                                    <th>Priority</th>
+                                    <th>Type</th>
+                                    <th>Active</th>
+                                    <th>Action</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {sources.map((src, idx) => (
+                                    <tr key={`src-inline-${idx}`}>
+                                      <td>
+                                        <input value={src.source_url} onChange={(e) => updateSource(idx, { source_url: e.target.value })} />
+                                      </td>
+                                      <td>
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          value={src.priority}
+                                          onChange={(e) => updateSource(idx, { priority: Number(e.target.value) || 1 })}
+                                        />
+                                      </td>
+                                      <td>
+                                        <select value={src.source_type} onChange={(e) => updateSource(idx, { source_type: e.target.value as SourceType })}>
+                                          <option value="http">http</option>
+                                          <option value="https">https</option>
+                                          <option value="udp">udp</option>
+                                          <option value="rtmp">rtmp</option>
+                                          <option value="rtp">rtp</option>
+                                          <option value="ts">ts</option>
+                                        </select>
+                                      </td>
+                                      <td>
+                                        <input type="checkbox" checked={src.is_active} onChange={(e) => updateSource(idx, { is_active: e.target.checked })} />
+                                      </td>
+                                      <td>
+                                        <button className="btn btn-danger" type="button" onClick={() => removeSource(idx)} disabled={loading}>
+                                          Remove
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                            </section>
+                          ) : null}
+
+                          {!isResellerViewOnly && activeTab === "delivery" ? (
+                            <section className="card">
+                            <h3 style={{ marginTop: 0 }}>Delivery Settings</h3>
+                            <div className="inline-form">
+                              <label className="field">
+                                <span>Delivery Mode</span>
+                                <select value={settings.delivery_mode} onChange={(e) => setSettings((p) => ({ ...p, delivery_mode: e.target.value as DeliveryMode }))}>
+                                  <option value="direct">direct</option>
+                                  <option value="hls">hls</option>
+                                  <option value="pts">pts</option>
+                                  <option value="ts">ts</option>
+                                </select>
+                              </label>
+                              <label className="field">
+                                <span>FFmpeg Profile (live)</span>
+                                <select
+                                  value={settings.ffmpeg_profile_id ?? ""}
+                                  onChange={(e) => setSettings((p) => ({ ...p, ffmpeg_profile_id: e.target.value }))}
+                                >
+                                  <option value="">Use global active profile</option>
+                                  {ffmpegProfiles.map((p) => (
+                                    <option key={`stream-inline-ff-${p.id}`} value={p.id}>
+                                      {p.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="field">
+                                <span>Probe timeout (sec)</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={settings.probe_timeout_sec}
+                                  onChange={(e) => setSettings((p) => ({ ...p, probe_timeout_sec: Number(e.target.value) || 1 }))}
+                                />
+                              </label>
+                              <label className="field">
+                                <span>Read timeout (sec)</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={settings.read_timeout_sec}
+                                  onChange={(e) => setSettings((p) => ({ ...p, read_timeout_sec: Number(e.target.value) || 1 }))}
+                                />
+                              </label>
+                            </div>
+                            <div className="inline-form">
+                              <label className="field">
+                                <span>
+                                  <input type="checkbox" checked={settings.on_demand} onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.checked }))} /> on_demand
+                                </span>
+                              </label>
+                              <label className="field">
+                                <span>
+                                  <input type="checkbox" checked={settings.use_cache} onChange={(e) => setSettings((p) => ({ ...p, use_cache: e.target.checked }))} /> use_cache
+                                </span>
+                              </label>
+                              <label className="field">
+                                <span>
+                                  <input
+                                    type="checkbox"
+                                    checked={settings.restart_on_fail}
+                                    onChange={(e) => setSettings((p) => ({ ...p, restart_on_fail: e.target.checked }))}
+                                  />{" "}
+                                  restart_on_fail
+                                </span>
+                              </label>
+                              <label className="field">
+                                <span>
+                                  <input
+                                    type="checkbox"
+                                    checked={settings.scheduled_restart_enabled}
+                                    onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_enabled: e.target.checked }))}
+                                  />{" "}
+                                  scheduled_restart_enabled
+                                </span>
+                              </label>
+                              <label className="field">
+                                <span>scheduled_restart_time</span>
+                                <input
+                                  value={settings.scheduled_restart_time ?? ""}
+                                  onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_time: e.target.value }))}
+                                  placeholder="03:30"
+                                />
+                              </label>
+                            </div>
+                            <div className="inline-form">
+                              <label className="field">
+                                <span>User-Agent</span>
+                                <input value={settings.user_agent ?? ""} onChange={(e) => setSettings((p) => ({ ...p, user_agent: e.target.value }))} />
+                              </label>
+                              <label className="field">
+                                <span>HTTP Referrer</span>
+                                <input value={settings.http_referrer ?? ""} onChange={(e) => setSettings((p) => ({ ...p, http_referrer: e.target.value }))} />
+                              </label>
+                              <label className="field">
+                                <span>Custom Header (key:value)</span>
+                                <input
+                                  placeholder="X-Token: abc"
+                                  onBlur={(e) => {
+                                    const raw = e.target.value;
+                                    const [k, ...rest] = raw.split(":");
+                                    setHeaderPair(k ?? "", rest.join(":"));
+                                    e.target.value = "";
+                                  }}
+                                />
+                              </label>
+                            </div>
+                            </section>
+                          ) : null}
+
+                          {!isResellerViewOnly && activeTab === "nodes" ? (
+                            <section className="card">
+                            <h3 style={{ marginTop: 0 }}>Primary / Backup Nodes</h3>
+                            {isDirectBypassMode ? (
+                              <p className="page-note" style={{ marginTop: 0 }}>
+                                Nodes are disabled for direct mode streams.
+                              </p>
+                            ) : null}
+                            {!isDirectBypassMode ? (
+                              <>
+                            <div className="actions" style={{ marginBottom: 10 }}>
+                              <button className="btn btn-secondary" type="button" onClick={addNode} disabled={loading}>
+                                Add node
+                              </button>
+                            </div>
+                            <div className="table-wrap">
+                              <table className="table">
+                                <thead>
+                                  <tr>
+                                    <th>Node</th>
+                                    <th>Role</th>
+                                    <th>Enabled</th>
+                                    <th>Action</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {streamNodes.length ? (
+                                    streamNodes.map((node, idx) => (
+                                      <tr key={`node-inline-${idx}`}>
+                                        <td>
+                                          <select value={node.node_id || ""} onChange={(e) => updateNode(idx, { node_id: Number(e.target.value) || 0 })}>
+                                            <option value="">Select node</option>
+                                            {nodes.map((n) => (
+                                              <option key={n.id} value={Number(String(n.id).replace("lb:", ""))}>
+                                                {n.name}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </td>
+                                        <td>
+                                          <select value={node.role} onChange={(e) => updateNode(idx, { role: e.target.value as NodeRole })}>
+                                            <option value="primary">primary</option>
+                                            <option value="backup">backup</option>
+                                          </select>
+                                        </td>
+                                        <td>
+                                          <input type="checkbox" checked={node.is_enabled} onChange={(e) => updateNode(idx, { is_enabled: e.target.checked })} />
+                                        </td>
+                                        <td>
+                                          <button className="btn btn-danger" type="button" onClick={() => removeNode(idx)} disabled={loading}>
+                                            Remove
+                                          </button>
+                                        </td>
+                                      </tr>
+                                    ))
+                                  ) : (
+                                    <tr>
+                                      <td colSpan={4} className="muted-row">
+                                        No nodes assigned.
+                                      </td>
+                                    </tr>
+                                  )}
+                                </tbody>
+                              </table>
+                            </div>
+                              </>
+                            ) : null}
+                            </section>
+                          ) : null}
+
+                          {!isResellerViewOnly && activeTab === "runtime" ? (
+                            <section className="card">
+                            <h3 style={{ marginTop: 0 }}>Runtime Status</h3>
+                            <div className="table-wrap">
+                              <table className="table">
+                                <thead>
+                                  <tr>
+                                    <th>Node</th>
+                                    <th>Status</th>
+                                    <th>Current Source</th>
+                                    <th>Viewers</th>
+                                    <th>Last Output</th>
+                                    <th>Restart Count</th>
+                                    <th>Source Fail Count</th>
+                                    <th>Last Switch</th>
+                                    <th>Last Error</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {runtimeRows.length ? (
+                                    runtimeRows.map((rt, idx) => (
+                                      <tr key={`rt-inline-${idx}`}>
+                                        <td>{rt.node_name}</td>
+                                        <td>{String(rt.runtime_status || (rt.is_running ? "running" : "offline")).toUpperCase()}</td>
+                                        <td title={rt.current_source || (rt.current_source_id ? `Source #${rt.current_source_id}` : "-")}>
+                                          <small style={{ display: "inline-block", maxWidth: 340, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                            {rt.current_source || (rt.current_source_id ? `#${rt.current_source_id}` : "-")}
+                                          </small>
+                                        </td>
+                                        <td>{rt.viewer_count}</td>
+                                        <td>{rt.last_output_at ? new Date(rt.last_output_at).toLocaleString() : "-"}</td>
+                                        <td>{rt.restart_count ?? 0}</td>
+                                        <td>{rt.source_fail_count ?? 0}</td>
+                                        <td>{rt.last_switch_at ? new Date(rt.last_switch_at).toLocaleString() : "-"}</td>
+                                        <td>{rt.last_error || "-"}</td>
+                                      </tr>
+                                    ))
+                                  ) : (
+                                    <tr>
+                                      <td colSpan={9} className="muted-row">
+                                        No runtime status yet.
+                                      </td>
+                                    </tr>
+                                  )}
+                                </tbody>
+                              </table>
+                            </div>
+                            </section>
+                          ) : null}
+                        </section>
+                      </td>
+                    </tr>
+                  ) : null}
+                  </Fragment>
                 ))
               ) : (
                 <tr>
