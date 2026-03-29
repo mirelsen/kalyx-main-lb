@@ -1161,13 +1161,36 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		}
 		desiredSet[key] = true
 		nextDesiredMeta[key] = item
+		sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
 		proc, exists := m.streams[key]
 		if exists {
 			proc.auto = true
-			proc.sourceOptions = normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
+			proc.sourceOptions = sources
+			nextSourceURL, nextSourceID, nextSourceIdx := pickDesiredSource(sources, 0)
+			nextSourceURL = strings.TrimSpace(nextSourceURL)
+			if nextSourceURL != "" && !strings.EqualFold(strings.TrimSpace(proc.source), nextSourceURL) {
+				// Apply desired source changes immediately for already-running streams.
+				// Needed when a stream is reassigned to a different per-LB input.
+				m.stopFFmpegProcess(key, proc, "desired_source_updated")
+				delete(m.streams, key)
+				delete(m.pendingStarts, key)
+				delete(m.restartBlockedUntil, key)
+				m.enqueueStartLocked(startRequest{
+					streamID:        key,
+					source:          nextSourceURL,
+					userAgent:       strings.TrimSpace(item.UserAgent),
+					httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
+					customHeaders:   item.CustomHeaders,
+					ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
+					auto:            true,
+					readyAt:         time.Now(),
+					sourceOptions:   sources,
+					sourceIndex:     nextSourceIdx,
+					currentSourceID: nextSourceID,
+				})
+			}
 			continue
 		}
-		sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
 		sourceURL, sourceID, sourceIdx := pickDesiredSource(sources, 0)
 		m.enqueueStartLocked(startRequest{
 			streamID:        key,

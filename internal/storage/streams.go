@@ -86,6 +86,17 @@ type StreamRuntime struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
+type StreamNodeSourceOverride struct {
+	ID         int64     `json:"id"`
+	StreamID   int64     `json:"stream_id"`
+	NodeID     int64     `json:"node_id"`
+	SourceURL  string    `json:"source_url"`
+	SourceType string    `json:"source_type"`
+	IsActive   bool      `json:"is_active"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
 type StreamRuntimeInput struct {
 	NodeID          int64
 	CurrentSourceID *int64
@@ -367,6 +378,56 @@ VALUES ($1,$2,$3,TRUE,$4,NOW(),NOW())
 		return err
 	}
 	return tx.Commit()
+}
+
+func (r *Repository) UpsertStreamNodeSourceOverride(ctx context.Context, streamID, nodeID int64, sourceURL, sourceType string, isActive bool) error {
+	sourceURL = strings.TrimSpace(sourceURL)
+	sourceType = strings.TrimSpace(sourceType)
+	if streamID <= 0 || nodeID <= 0 || sourceURL == "" {
+		return fmt.Errorf("invalid node source override")
+	}
+	if sourceType == "" {
+		sourceType = "http"
+	}
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO stream_node_source_overrides (stream_id, node_id, source_url, source_type, is_active, created_at, updated_at)
+VALUES ($1,$2,$3,$4,$5,NOW(),NOW())
+ON CONFLICT (stream_id, node_id) DO UPDATE SET
+    source_url = EXCLUDED.source_url,
+    source_type = EXCLUDED.source_type,
+    is_active = EXCLUDED.is_active,
+    updated_at = NOW()
+`, streamID, nodeID, sourceURL, sourceType, isActive)
+	return err
+}
+
+func (r *Repository) GetActiveStreamNodeSourceOverride(ctx context.Context, streamID, nodeID int64) (StreamNodeSourceOverride, bool, error) {
+	if streamID <= 0 || nodeID <= 0 {
+		return StreamNodeSourceOverride{}, false, nil
+	}
+	var out StreamNodeSourceOverride
+	err := r.db.QueryRowContext(ctx, `
+SELECT id, stream_id, node_id, source_url, source_type, is_active, created_at, updated_at
+FROM stream_node_source_overrides
+WHERE stream_id = $1 AND node_id = $2 AND is_active = TRUE
+LIMIT 1
+`, streamID, nodeID).Scan(
+		&out.ID,
+		&out.StreamID,
+		&out.NodeID,
+		&out.SourceURL,
+		&out.SourceType,
+		&out.IsActive,
+		&out.CreatedAt,
+		&out.UpdatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return StreamNodeSourceOverride{}, false, nil
+	}
+	if err != nil {
+		return StreamNodeSourceOverride{}, false, err
+	}
+	return out, true, nil
 }
 
 func (r *Repository) ListStreamSources(ctx context.Context, streamID int64) ([]StreamSource, error) {

@@ -2435,7 +2435,9 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to save heartbeat", http.StatusInternalServerError)
 		return
 	}
+	currentLBNodeID := int64(0)
 	if node, nodeErr := s.repo.GetLBNodeByName(r.Context(), strings.TrimSpace(req.Name)); nodeErr == nil {
+		currentLBNodeID = node.ID
 		if rawRuntime, ok := metadataMap["stream_runtime"]; ok {
 			type runtimeHeartbeatRow struct {
 				StreamID        string `json:"stream_id"`
@@ -2532,20 +2534,35 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 				}
 			}
 
-			sources, srcErr := s.repo.ListStreamSources(r.Context(), id)
-			if srcErr != nil {
-				log.Printf("warning: failed to list stream sources for stream_id=%d err=%v", id, srcErr)
-			} else {
-				for _, src := range sources {
-					if src.IsActive && strings.TrimSpace(src.SourceURL) != "" {
-						srcURL := strings.TrimSpace(src.SourceURL)
+			if currentLBNodeID > 0 {
+				if override, hasOverride, ovErr := s.repo.GetActiveStreamNodeSourceOverride(r.Context(), id, currentLBNodeID); ovErr == nil && hasOverride {
+					overrideURL := strings.TrimSpace(override.SourceURL)
+					if overrideURL != "" {
 						activeSources = append(activeSources, map[string]any{
-							"id":         src.ID,
-							"source_url": srcURL,
-							"priority":   src.Priority,
+							"id":         override.ID,
+							"source_url": overrideURL,
+							"priority":   1,
 						})
-						if len(activeSources) == 1 {
-							sourceURL = srcURL
+						sourceURL = overrideURL
+					}
+				}
+			}
+			if len(activeSources) == 0 {
+				sources, srcErr := s.repo.ListStreamSources(r.Context(), id)
+				if srcErr != nil {
+					log.Printf("warning: failed to list stream sources for stream_id=%d err=%v", id, srcErr)
+				} else {
+					for _, src := range sources {
+						if src.IsActive && strings.TrimSpace(src.SourceURL) != "" {
+							srcURL := strings.TrimSpace(src.SourceURL)
+							activeSources = append(activeSources, map[string]any{
+								"id":         src.ID,
+								"source_url": srcURL,
+								"priority":   src.Priority,
+							})
+							if len(activeSources) == 1 {
+								sourceURL = srcURL
+							}
 						}
 					}
 				}
@@ -10012,7 +10029,12 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		}
 		if sourceCloneMode != "nochange" {
 			templateURL := sourceTemplateURL
-			if sourceCloneMode == "append_primary_lb_template" || sourceCloneMode == "replace_primary_lb_template" {
+			isPrimaryLBCloneMode := sourceCloneMode == "append_primary_lb_template" || sourceCloneMode == "replace_primary_lb_template"
+			if isPrimaryLBCloneMode && targetLBID <= 0 {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "target lb node is required for primary lb source clone mode"})
+				continue
+			}
+			if isPrimaryLBCloneMode {
 				streamNodes, err := s.repo.ListStreamNodes(r.Context(), streamID)
 				if err != nil {
 					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to resolve primary lb node"})
@@ -10064,7 +10086,14 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "resolved source template URL is empty"})
 				continue
 			}
-			if sourceCloneMode == "append_template" || sourceCloneMode == "append_primary_lb_template" {
+			if isPrimaryLBCloneMode {
+				if err := s.repo.UpsertStreamNodeSourceOverride(r.Context(), streamID, targetLBID, templateURL, sourceTemplateType, true); err != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to save lb-specific source override"})
+					continue
+				}
+				resp.UpdatedSources++
+				sourcesTouched = true
+			} else if sourceCloneMode == "append_template" {
 				if err := s.repo.UpsertStreamSource(r.Context(), streamID, templateURL, sourceTemplateType); err != nil {
 					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to append template source"})
 					continue
