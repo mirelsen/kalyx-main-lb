@@ -229,6 +229,7 @@ function scoreEPGManualCandidate(cand: EPGMatchCandidate, query: string): number
 }
 
 export default function ToolsPage() {
+  const defaultPrimaryLBSourceTemplate = "https://{lb_host}/live/user/pass/{stream_id}.m3u8";
   const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -310,6 +311,14 @@ export default function ToolsPage() {
   const [epgShiftHours, setEPGShiftHours] = useState(0);
   const epgManualSearchTimersRef = useRef<Record<string, number>>({});
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
+
+  useEffect(() => {
+    if (bulkSourceCloneMode !== "append_primary_lb_template" && bulkSourceCloneMode !== "replace_primary_lb_template") return;
+    const current = String(bulkSourceTemplateURL || "").trim();
+    if (!current || !current.includes("{stream_id}") || !current.includes("{lb_host}")) {
+      setBulkSourceTemplateURL(defaultPrimaryLBSourceTemplate);
+    }
+  }, [bulkSourceCloneMode]);
 
   const loadAutoConfig = async () => {
     const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
@@ -1373,7 +1382,11 @@ export default function ToolsPage() {
       setError("Select an FFmpeg profile when mode is specific.");
       return;
     }
-    if (bulkSourceCloneMode !== "nochange" && !bulkSourceTemplateURL.includes("{stream_id}")) {
+    const effectiveSourceTemplateURL =
+      bulkSourceCloneMode === "append_primary_lb_template" || bulkSourceCloneMode === "replace_primary_lb_template"
+        ? String(bulkSourceTemplateURL || "").trim() || defaultPrimaryLBSourceTemplate
+        : String(bulkSourceTemplateURL || "").trim();
+    if (bulkSourceCloneMode !== "nochange" && !effectiveSourceTemplateURL.includes("{stream_id}")) {
       setError("Source template must include {stream_id}.");
       return;
     }
@@ -1409,7 +1422,7 @@ export default function ToolsPage() {
         target_lb_id: bulkTargetLBID || 0,
         target_lb_role: bulkTargetLBRole,
         source_clone_mode: bulkSourceCloneMode,
-        source_template_url: bulkSourceTemplateURL,
+        source_template_url: effectiveSourceTemplateURL,
         source_template_type: bulkSourceTemplateType
       });
       setBulkResult(resp);
@@ -2022,7 +2035,7 @@ export default function ToolsPage() {
               />
             </label>
             <small className="page-note">
-              {`Use {stream_id} in template. For primary-LB modes you can use {lb_host}, example: https://{lb_host}/live/user/pass/{stream_id}.m3u8`}
+              {`Use {stream_id} in template. For primary-LB modes it auto-fills to: ${defaultPrimaryLBSourceTemplate}`}
             </small>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>

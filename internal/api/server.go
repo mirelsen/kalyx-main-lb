@@ -9885,6 +9885,9 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid source_template_type", http.StatusBadRequest)
 		return
 	}
+	if (sourceCloneMode == "append_primary_lb_template" || sourceCloneMode == "replace_primary_lb_template") && sourceTemplateURL == "" {
+		sourceTemplateURL = "https://{lb_host}/live/user/pass/{stream_id}.m3u8"
+	}
 	if sourceCloneMode != "nochange" {
 		if sourceTemplateURL == "" {
 			http.Error(w, "source_template_url is required when source_clone_mode is set", http.StatusBadRequest)
