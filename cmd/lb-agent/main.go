@@ -336,6 +336,13 @@ func main() {
 			http.Error(w, "stream not ready", http.StatusNotFound)
 			return
 		}
+		if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
+			if err := serveClusterPlaylistWithToken(w, target, strings.TrimSpace(cfg.InternalAPIToken)); err != nil {
+				http.Error(w, "stream unavailable", http.StatusBadGateway)
+				return
+			}
+			return
+		}
 		http.ServeFile(w, r, target)
 	})
 	mux.HandleFunc("/cluster-live/", func(w http.ResponseWriter, r *http.Request) {
@@ -607,6 +614,34 @@ func extractClusterLivePathParts(uri string) (string, string) {
 		return "", ""
 	}
 	return streamID, asset
+}
+
+func serveClusterPlaylistWithToken(w http.ResponseWriter, playlistPath string, internalToken string) error {
+	raw, err := os.ReadFile(playlistPath)
+	if err != nil {
+		return err
+	}
+	token := neturl.QueryEscape(strings.TrimSpace(internalToken))
+	lines := strings.Split(string(raw), "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.Contains(strings.ToLower(trimmed), "internal_token=") {
+			continue
+		}
+		sep := "?"
+		if strings.Contains(trimmed, "?") {
+			sep = "&"
+		}
+		lines[i] = trimmed + sep + "internal_token=" + token
+	}
+	body := strings.Join(lines, "\n")
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Cache-Control", "no-store")
+	_, err = w.Write([]byte(body))
+	return err
 }
 
 type localHLSPlaylist struct {
