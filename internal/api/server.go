@@ -10057,21 +10057,21 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 				}
 				sourceLBNodeID := int64(0)
 				for _, n := range streamNodes {
-					if n.IsEnabled && strings.EqualFold(strings.TrimSpace(n.Role), "primary") {
+					if n.IsEnabled && n.NodeID != targetLBID && strings.EqualFold(strings.TrimSpace(n.Role), "primary") {
 						sourceLBNodeID = n.NodeID
 						break
 					}
 				}
 				if sourceLBNodeID <= 0 {
 					for _, n := range streamNodes {
-						if n.IsEnabled {
+						if n.IsEnabled && n.NodeID != targetLBID {
 							sourceLBNodeID = n.NodeID
 							break
 						}
 					}
 				}
 				if sourceLBNodeID <= 0 {
-					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "no enabled primary lb node found for source cloning"})
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "no enabled source lb found (different from target lb)"})
 					continue
 				}
 				sourceLBNode, err := s.repo.GetLBNodeByID(r.Context(), sourceLBNodeID)
