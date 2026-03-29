@@ -276,11 +276,17 @@ export default function ToolsPage() {
   const [bulkDeliveryMode, setBulkDeliveryMode] = useState<"nochange" | "direct" | "hls" | "pts" | "ts">("nochange");
   const [bulkReplaceFind, setBulkReplaceFind] = useState("");
   const [bulkReplaceWith, setBulkReplaceWith] = useState("");
+  const [bulkTargetLBID, setBulkTargetLBID] = useState<number | "">("");
+  const [bulkTargetLBRole, setBulkTargetLBRole] = useState<"primary" | "backup">("backup");
+  const [bulkSourceCloneMode, setBulkSourceCloneMode] = useState<"nochange" | "append_template" | "replace_template">("nochange");
+  const [bulkSourceTemplateURL, setBulkSourceTemplateURL] = useState("");
+  const [bulkSourceTemplateType, setBulkSourceTemplateType] = useState<"http" | "https" | "udp" | "rtmp" | "rtp" | "ts">("http");
   const [bulkResult, setBulkResult] = useState<{
     matched: number;
     deleted: number;
     updated_settings: number;
     updated_sources: number;
+    updated_nodes: number;
     errors: Array<{ stream_id: number; error: string }>;
   } | null>(null);
   const [epgSources, setEPGSources] = useState<EPGSourceItem[]>([]);
@@ -1365,8 +1371,18 @@ export default function ToolsPage() {
       setError("Select an FFmpeg profile when mode is specific.");
       return;
     }
-    if (bulkFFmpegMode === "nochange" && bulkDeliveryMode === "nochange" && !bulkReplaceFind) {
-      setError("Set FFmpeg mode, delivery mode, or source replace text.");
+    if (bulkSourceCloneMode !== "nochange" && !bulkSourceTemplateURL.includes("{stream_id}")) {
+      setError("Source template must include {stream_id}.");
+      return;
+    }
+    if (
+      bulkFFmpegMode === "nochange" &&
+      bulkDeliveryMode === "nochange" &&
+      !bulkReplaceFind &&
+      bulkSourceCloneMode === "nochange" &&
+      !bulkTargetLBID
+    ) {
+      setError("Set FFmpeg mode, delivery mode, source replace, target LB, or source template.");
       return;
     }
     if (!(await showConfirmDialog(`Apply bulk update to ${bulkSelectedIDs.length} stream(s)?`))) return;
@@ -1378,6 +1394,7 @@ export default function ToolsPage() {
         deleted: number;
         updated_settings: number;
         updated_sources: number;
+        updated_nodes: number;
         errors: Array<{ stream_id: number; error: string }>;
       }>("/api/admin/streams/bulk", {
         action: "update",
@@ -1386,7 +1403,12 @@ export default function ToolsPage() {
         ffmpeg_profile_id: bulkFFmpegMode === "specific" ? bulkFFmpegProfileID : "",
         delivery_mode: bulkDeliveryMode,
         source_replace_find: bulkReplaceFind,
-        source_replace_with: bulkReplaceWith
+        source_replace_with: bulkReplaceWith,
+        target_lb_id: bulkTargetLBID || 0,
+        target_lb_role: bulkTargetLBRole,
+        source_clone_mode: bulkSourceCloneMode,
+        source_template_url: bulkSourceTemplateURL,
+        source_template_type: bulkSourceTemplateType
       });
       setBulkResult(resp);
       await loadBulkStreams();
@@ -1411,6 +1433,7 @@ export default function ToolsPage() {
         deleted: number;
         updated_settings: number;
         updated_sources: number;
+        updated_nodes: number;
         errors: Array<{ stream_id: number; error: string }>;
       }>("/api/admin/streams/bulk", {
         action: "delete",
@@ -1930,6 +1953,64 @@ export default function ToolsPage() {
               <span>Replace with</span>
               <input value={bulkReplaceWith} onChange={(e) => setBulkReplaceWith(e.target.value)} placeholder="e.g. new-domain.com" />
             </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 240 }}>
+              <span>Target LB node</span>
+              <select value={bulkTargetLBID} onChange={(e) => setBulkTargetLBID(e.target.value ? Number(e.target.value) : "")}>
+                <option value="">No change</option>
+                {lbNodes.map((n) => (
+                  <option key={`bulk-target-lb-${n.id}`} value={String(n.id).replace("lb:", "")}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 180 }}>
+              <span>Target LB role</span>
+              <select value={bulkTargetLBRole} onChange={(e) => setBulkTargetLBRole(e.target.value as "primary" | "backup")}>
+                <option value="backup">backup</option>
+                <option value="primary">primary</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Source clone mode</span>
+              <select
+                value={bulkSourceCloneMode}
+                onChange={(e) => setBulkSourceCloneMode(e.target.value as "nochange" | "append_template" | "replace_template")}
+              >
+                <option value="nochange">No change</option>
+                <option value="append_template">Append template source</option>
+                <option value="replace_template">Replace all sources with template</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 180 }}>
+              <span>Template source type</span>
+              <select
+                value={bulkSourceTemplateType}
+                onChange={(e) => setBulkSourceTemplateType(e.target.value as "http" | "https" | "udp" | "rtmp" | "rtp" | "ts")}
+                disabled={bulkSourceCloneMode === "nochange"}
+              >
+                <option value="http">http</option>
+                <option value="https">https</option>
+                <option value="udp">udp</option>
+                <option value="rtmp">rtmp</option>
+                <option value="rtp">rtp</option>
+                <option value="ts">ts</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 420 }}>
+              <span>Source template URL</span>
+              <input
+                value={bulkSourceTemplateURL}
+                onChange={(e) => setBulkSourceTemplateURL(e.target.value)}
+                placeholder="https://my-lb/live/user/pass/{stream_id}.m3u8"
+                disabled={bulkSourceCloneMode === "nochange"}
+              />
+            </label>
+            <small className="page-note">{`Use {stream_id} in template. Example: https://lb1.my-domain/live/user/pass/{stream_id}.m3u8`}</small>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
             <button className="btn btn-primary" onClick={() => void onBulkApply()} disabled={busy || bulkSelectedIDs.length <= 0}>
               Apply to selected ({bulkSelectedIDs.length})
             </button>
@@ -1989,7 +2070,7 @@ export default function ToolsPage() {
           {bulkResult ? (
             <div className="card" style={{ marginTop: 10 }}>
               <p className="page-note" style={{ margin: 0 }}>
-                {`Matched: ${bulkResult.matched} | Deleted: ${bulkResult.deleted} | FFmpeg updated: ${bulkResult.updated_settings} | Sources updated: ${bulkResult.updated_sources} | Errors: ${bulkResult.errors.length}`}
+                {`Matched: ${bulkResult.matched} | Deleted: ${bulkResult.deleted} | FFmpeg updated: ${bulkResult.updated_settings} | Sources updated: ${bulkResult.updated_sources} | Nodes updated: ${bulkResult.updated_nodes} | Errors: ${bulkResult.errors.length}`}
               </p>
             </div>
           ) : null}

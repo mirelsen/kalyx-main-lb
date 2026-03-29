@@ -9771,6 +9771,11 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		DeliveryMode      string  `json:"delivery_mode"` // nochange | direct | hls | pts | ts
 		SourceReplaceFind string  `json:"source_replace_find"`
 		SourceReplaceWith string  `json:"source_replace_with"`
+		TargetLBID        int64   `json:"target_lb_id"`
+		TargetLBRole      string  `json:"target_lb_role"`    // primary | backup
+		SourceCloneMode   string  `json:"source_clone_mode"` // nochange | append_template | replace_template
+		SourceTemplateURL string  `json:"source_template_url"`
+		SourceTemplateType string `json:"source_template_type"` // http | https | udp | rtmp | rtp | ts
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -9840,7 +9845,61 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 
 	findText := req.SourceReplaceFind
 	hasReplace := findText != ""
-	if action == "update" && ffMode == "nochange" && deliveryModeRaw == "nochange" && !hasReplace {
+	targetLBID := req.TargetLBID
+	targetLBRole := strings.ToLower(strings.TrimSpace(req.TargetLBRole))
+	if targetLBRole == "" {
+		targetLBRole = "backup"
+	}
+	if targetLBRole != "primary" && targetLBRole != "backup" {
+		http.Error(w, "invalid target_lb_role", http.StatusBadRequest)
+		return
+	}
+	sourceCloneMode := strings.ToLower(strings.TrimSpace(req.SourceCloneMode))
+	if sourceCloneMode == "" {
+		sourceCloneMode = "nochange"
+	}
+	if sourceCloneMode != "nochange" && sourceCloneMode != "append_template" && sourceCloneMode != "replace_template" {
+		http.Error(w, "invalid source_clone_mode", http.StatusBadRequest)
+		return
+	}
+	sourceTemplateURL := strings.TrimSpace(req.SourceTemplateURL)
+	sourceTemplateType := strings.ToLower(strings.TrimSpace(req.SourceTemplateType))
+	if sourceTemplateType == "" {
+		sourceTemplateType = "http"
+	}
+	if sourceTemplateType != "http" && sourceTemplateType != "https" && sourceTemplateType != "udp" && sourceTemplateType != "rtmp" && sourceTemplateType != "rtp" && sourceTemplateType != "ts" {
+		http.Error(w, "invalid source_template_type", http.StatusBadRequest)
+		return
+	}
+	if sourceCloneMode != "nochange" {
+		if sourceTemplateURL == "" {
+			http.Error(w, "source_template_url is required when source_clone_mode is set", http.StatusBadRequest)
+			return
+		}
+		if !strings.Contains(sourceTemplateURL, "{stream_id}") {
+			http.Error(w, "source_template_url must include {stream_id}", http.StatusBadRequest)
+			return
+		}
+	}
+	if targetLBID > 0 {
+		lbNodes, lbErr := s.repo.ListLBNodes(r.Context())
+		if lbErr != nil {
+			http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
+			return
+		}
+		found := false
+		for _, n := range lbNodes {
+			if n.ID == targetLBID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			http.Error(w, "target lb node not found", http.StatusBadRequest)
+			return
+		}
+	}
+	if action == "update" && ffMode == "nochange" && deliveryModeRaw == "nochange" && !hasReplace && targetLBID <= 0 && sourceCloneMode == "nochange" {
 		http.Error(w, "nothing to update", http.StatusBadRequest)
 		return
 	}
@@ -9855,6 +9914,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		Deleted         int       `json:"deleted"`
 		UpdatedSettings int       `json:"updated_settings"`
 		UpdatedSources  int       `json:"updated_sources"`
+		UpdatedNodes    int       `json:"updated_nodes"`
 		Errors          []bulkErr `json:"errors"`
 	}{
 		Status:  "ok",
@@ -9933,8 +9993,75 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 				sourcesTouched = true
 			}
 		}
+		if sourceCloneMode != "nochange" {
+			templateURL := strings.ReplaceAll(sourceTemplateURL, "{stream_id}", strconv.FormatInt(streamID, 10))
+			templateURL = strings.ReplaceAll(templateURL, "{id}", strconv.FormatInt(streamID, 10))
+			templateURL = strings.ReplaceAll(templateURL, "{stream_name_slug}", normalizeSlug(fmt.Sprintf("stream-%d", streamID)))
+			templateURL = strings.TrimSpace(templateURL)
+			if templateURL == "" {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "resolved source template URL is empty"})
+				continue
+			}
+			if sourceCloneMode == "append_template" {
+				if err := s.repo.UpsertStreamSource(r.Context(), streamID, templateURL, sourceTemplateType); err != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to append template source"})
+					continue
+				}
+				resp.UpdatedSources++
+				sourcesTouched = true
+			} else {
+				normalized, normErr := normalizeStreamSourcesPayload([]storage.StreamSource{
+					{
+						SourceURL:  templateURL,
+						Priority:   1,
+						IsActive:   true,
+						SourceType: sourceTemplateType,
+					},
+				})
+				if normErr != nil || len(normalized) == 0 {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "invalid template source"})
+					continue
+				}
+				if err := s.repo.ReplaceStreamSources(r.Context(), streamID, normalized); err != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to replace sources with template"})
+					continue
+				}
+				resp.UpdatedSources++
+				sourcesTouched = true
+			}
+		}
+		nodesTouched := false
+		if targetLBID > 0 {
+			nodes, err := s.repo.ListStreamNodes(r.Context(), streamID)
+			if err != nil {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to load stream nodes"})
+				continue
+			}
+			found := false
+			for i := range nodes {
+				if nodes[i].NodeID == targetLBID {
+					nodes[i].IsEnabled = true
+					nodes[i].Role = targetLBRole
+					found = true
+					break
+				}
+			}
+			if !found {
+				nodes = append(nodes, storage.StreamNode{
+					NodeID:    targetLBID,
+					Role:      targetLBRole,
+					IsEnabled: true,
+				})
+			}
+			if err := s.repo.ReplaceStreamNodes(r.Context(), streamID, nodes); err != nil {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to update stream nodes"})
+				continue
+			}
+			resp.UpdatedNodes++
+			nodesTouched = true
+		}
 
-		if settingsTouched || sourcesTouched {
+		if settingsTouched || sourcesTouched || nodesTouched {
 			_, _ = s.reconcileStreamRuntime(r.Context(), streamID, false)
 		}
 	}
