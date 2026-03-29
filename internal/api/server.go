@@ -10035,6 +10035,21 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 				continue
 			}
 			if isPrimaryLBCloneMode {
+				// Safety guard: force internal relay template in primary-LB clone modes.
+				// This avoids accidental legacy /live/user/pass templates that cause 401.
+				templateLower := strings.ToLower(strings.TrimSpace(templateURL))
+				if templateLower == "" || strings.Contains(templateLower, "/live/user/pass/") {
+					templateURL = "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}"
+				}
+				if strings.Contains(templateURL, "/cluster-live/") && !strings.Contains(templateURL, "{internal_token}") && !strings.Contains(strings.ToLower(templateURL), "internal_token=") {
+					sep := "?"
+					if strings.Contains(templateURL, "?") {
+						sep = "&"
+					}
+					templateURL += sep + "internal_token={internal_token}"
+				}
+			}
+			if isPrimaryLBCloneMode {
 				streamNodes, err := s.repo.ListStreamNodes(r.Context(), streamID)
 				if err != nil {
 					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to resolve primary lb node"})

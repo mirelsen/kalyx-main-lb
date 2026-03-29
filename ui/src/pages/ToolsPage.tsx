@@ -315,7 +315,11 @@ export default function ToolsPage() {
   useEffect(() => {
     if (bulkSourceCloneMode !== "append_primary_lb_template" && bulkSourceCloneMode !== "replace_primary_lb_template") return;
     const current = String(bulkSourceTemplateURL || "").trim();
-    if (!current || !current.includes("{stream_id}") || !current.includes("{lb_host}")) {
+    const lower = current.toLowerCase();
+    const looksLegacyUserPass = lower.includes("/live/user/pass/");
+    const missingRequiredPrimaryPlaceholders =
+      !current.includes("{stream_id}") || !current.includes("{lb_host}") || !current.includes("{internal_token}");
+    if (!current || looksLegacyUserPass || missingRequiredPrimaryPlaceholders) {
       setBulkSourceTemplateURL(defaultPrimaryLBSourceTemplate);
     }
   }, [bulkSourceCloneMode]);
