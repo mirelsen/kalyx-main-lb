@@ -276,6 +276,20 @@ EOF
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
 
+    location /cluster-live/ {
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
     location = /_auth {
         internal;
         proxy_pass_request_body off;
@@ -311,6 +325,20 @@ server {
 
     location /live/ {
         auth_request /_auth;
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /cluster-live/ {
         proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
         proxy_buffering off;
@@ -365,6 +393,20 @@ EOF
 
     location /live/ {
         auth_request /_auth;
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /cluster-live/ {
         proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
         proxy_buffering off;
