@@ -4058,6 +4058,16 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 	output := ""
 	if entry.LBNodeID != nil && *entry.LBNodeID > 0 {
 		lbID := *entry.LBNodeID
+		node, nodeErr := s.repo.GetLBNodeByID(r.Context(), lbID)
+		if nodeErr != nil {
+			http.Error(w, "failed to load target lb node", http.StatusBadRequest)
+			return
+		}
+		nodeMeta := parseServerMetadata(node.Metadata)
+		if !nodeMeta.EnableSSL {
+			http.Error(w, "ssl is disabled on target lb; enable SSL in LB settings first, then install certificate", http.StatusBadRequest)
+			return
+		}
 		remoteCmd := "bash -lc " + shellSingleQuote("cd /root/kalyx; DNS_HOST="+dnsHostQuoted+"; "+certCommandBodyLB)
 		out, runErr := s.runLBSSH(r.Context(), lbID, remoteCmd, 8*time.Minute)
 		if runErr != nil {
