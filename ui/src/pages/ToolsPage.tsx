@@ -278,7 +278,9 @@ export default function ToolsPage() {
   const [bulkReplaceWith, setBulkReplaceWith] = useState("");
   const [bulkTargetLBID, setBulkTargetLBID] = useState<number | "">("");
   const [bulkTargetLBRole, setBulkTargetLBRole] = useState<"primary" | "backup">("backup");
-  const [bulkSourceCloneMode, setBulkSourceCloneMode] = useState<"nochange" | "append_template" | "replace_template">("nochange");
+  const [bulkSourceCloneMode, setBulkSourceCloneMode] = useState<
+    "nochange" | "append_template" | "replace_template" | "append_primary_lb_template" | "replace_primary_lb_template"
+  >("nochange");
   const [bulkSourceTemplateURL, setBulkSourceTemplateURL] = useState("");
   const [bulkSourceTemplateType, setBulkSourceTemplateType] = useState<"http" | "https" | "udp" | "rtmp" | "rtp" | "ts">("http");
   const [bulkResult, setBulkResult] = useState<{
@@ -1977,11 +1979,22 @@ export default function ToolsPage() {
               <span>Source clone mode</span>
               <select
                 value={bulkSourceCloneMode}
-                onChange={(e) => setBulkSourceCloneMode(e.target.value as "nochange" | "append_template" | "replace_template")}
+                onChange={(e) =>
+                  setBulkSourceCloneMode(
+                    e.target.value as
+                      | "nochange"
+                      | "append_template"
+                      | "replace_template"
+                      | "append_primary_lb_template"
+                      | "replace_primary_lb_template"
+                  )
+                }
               >
                 <option value="nochange">No change</option>
                 <option value="append_template">Append template source</option>
                 <option value="replace_template">Replace all sources with template</option>
+                <option value="append_primary_lb_template">Append source from current primary LB</option>
+                <option value="replace_primary_lb_template">Replace sources from current primary LB</option>
               </select>
             </label>
             <label className="field" style={{ minWidth: 180 }}>
@@ -2008,7 +2021,9 @@ export default function ToolsPage() {
                 disabled={bulkSourceCloneMode === "nochange"}
               />
             </label>
-            <small className="page-note">{`Use {stream_id} in template. Example: https://lb1.my-domain/live/user/pass/{stream_id}.m3u8`}</small>
+            <small className="page-note">
+              {`Use {stream_id} in template. For primary-LB modes you can use {lb_host}, example: https://{lb_host}/live/user/pass/{stream_id}.m3u8`}
+            </small>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <button className="btn btn-primary" onClick={() => void onBulkApply()} disabled={busy || bulkSelectedIDs.length <= 0}>

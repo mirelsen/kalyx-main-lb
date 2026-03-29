@@ -9783,7 +9783,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		SourceReplaceWith string  `json:"source_replace_with"`
 		TargetLBID        int64   `json:"target_lb_id"`
 		TargetLBRole      string  `json:"target_lb_role"`    // primary | backup
-		SourceCloneMode   string  `json:"source_clone_mode"` // nochange | append_template | replace_template
+		SourceCloneMode   string  `json:"source_clone_mode"` // nochange | append_template | replace_template | append_primary_lb_template | replace_primary_lb_template
 		SourceTemplateURL string  `json:"source_template_url"`
 		SourceTemplateType string `json:"source_template_type"` // http | https | udp | rtmp | rtp | ts
 	}
@@ -9868,7 +9868,11 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 	if sourceCloneMode == "" {
 		sourceCloneMode = "nochange"
 	}
-	if sourceCloneMode != "nochange" && sourceCloneMode != "append_template" && sourceCloneMode != "replace_template" {
+	if sourceCloneMode != "nochange" &&
+		sourceCloneMode != "append_template" &&
+		sourceCloneMode != "replace_template" &&
+		sourceCloneMode != "append_primary_lb_template" &&
+		sourceCloneMode != "replace_primary_lb_template" {
 		http.Error(w, "invalid source_clone_mode", http.StatusBadRequest)
 		return
 	}
@@ -10004,7 +10008,52 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		if sourceCloneMode != "nochange" {
-			templateURL := strings.ReplaceAll(sourceTemplateURL, "{stream_id}", strconv.FormatInt(streamID, 10))
+			templateURL := sourceTemplateURL
+			if sourceCloneMode == "append_primary_lb_template" || sourceCloneMode == "replace_primary_lb_template" {
+				streamNodes, err := s.repo.ListStreamNodes(r.Context(), streamID)
+				if err != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to resolve primary lb node"})
+					continue
+				}
+				sourceLBNodeID := int64(0)
+				for _, n := range streamNodes {
+					if n.IsEnabled && strings.EqualFold(strings.TrimSpace(n.Role), "primary") {
+						sourceLBNodeID = n.NodeID
+						break
+					}
+				}
+				if sourceLBNodeID <= 0 {
+					for _, n := range streamNodes {
+						if n.IsEnabled {
+							sourceLBNodeID = n.NodeID
+							break
+						}
+					}
+				}
+				if sourceLBNodeID <= 0 {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "no enabled primary lb node found for source cloning"})
+					continue
+				}
+				sourceLBNode, err := s.repo.GetLBNodeByID(r.Context(), sourceLBNodeID)
+				if err != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to load source primary lb node"})
+					continue
+				}
+				sourceLBMeta := parseServerMetadata(sourceLBNode.Metadata)
+				sourceLBHost := strings.TrimSpace(strings.ToLower(sourceLBMeta.PublicDomain))
+				if sourceLBHost == "" {
+					sourceLBHost = strings.TrimSpace(strings.ToLower(sourceLBNode.PublicIP))
+				}
+				if sourceLBHost == "" {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "source primary lb has no public domain/ip configured"})
+					continue
+				}
+				templateURL = strings.ReplaceAll(templateURL, "{lb_host}", sourceLBHost)
+				if strings.HasPrefix(templateURL, "/") {
+					templateURL = "http://" + sourceLBHost + templateURL
+				}
+			}
+			templateURL = strings.ReplaceAll(templateURL, "{stream_id}", strconv.FormatInt(streamID, 10))
 			templateURL = strings.ReplaceAll(templateURL, "{id}", strconv.FormatInt(streamID, 10))
 			templateURL = strings.ReplaceAll(templateURL, "{stream_name_slug}", normalizeSlug(fmt.Sprintf("stream-%d", streamID)))
 			templateURL = strings.TrimSpace(templateURL)
@@ -10012,7 +10061,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "resolved source template URL is empty"})
 				continue
 			}
-			if sourceCloneMode == "append_template" {
+			if sourceCloneMode == "append_template" || sourceCloneMode == "append_primary_lb_template" {
 				if err := s.repo.UpsertStreamSource(r.Context(), streamID, templateURL, sourceTemplateType); err != nil {
 					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to append template source"})
 					continue
