@@ -336,13 +336,6 @@ func main() {
 			http.Error(w, "stream not ready", http.StatusNotFound)
 			return
 		}
-		if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
-			if err := serveClusterPlaylistWithToken(w, target, strings.TrimSpace(cfg.InternalAPIToken)); err != nil {
-				http.Error(w, "stream unavailable", http.StatusBadGateway)
-				return
-			}
-			return
-		}
 		http.ServeFile(w, r, target)
 	})
 	mux.HandleFunc("/cluster-live/", func(w http.ResponseWriter, r *http.Request) {
@@ -399,6 +392,13 @@ func main() {
 		}
 		if _, err := os.Stat(target); err != nil {
 			http.Error(w, "stream not ready", http.StatusNotFound)
+			return
+		}
+		if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
+			if err := serveClusterPlaylistWithToken(w, target, strings.TrimSpace(cfg.InternalAPIToken)); err != nil {
+				http.Error(w, "stream unavailable", http.StatusBadGateway)
+				return
+			}
 			return
 		}
 		http.ServeFile(w, r, target)
