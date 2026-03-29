@@ -338,6 +338,64 @@ func main() {
 		}
 		http.ServeFile(w, r, target)
 	})
+	mux.HandleFunc("/cluster-live/", func(w http.ResponseWriter, r *http.Request) {
+		if !validateClusterInternalToken(r, cfg.InternalAPIToken) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		streamID, asset := extractClusterLivePathParts(r.URL.Path)
+		if streamID == "" || asset == "" {
+			http.Error(w, "invalid cluster live path", http.StatusBadRequest)
+			return
+		}
+		if !streams.IsDirectPlaybackStream(streamID) {
+			_ = streams.Touch(streamID, jwt.MapClaims{"stream_id": streamID})
+		}
+		asset = strings.TrimSpace(filepath.Base(asset))
+		if asset == "" || asset == "." || asset == ".." {
+			http.Error(w, "invalid asset", http.StatusBadRequest)
+			return
+		}
+		if directSource, ok := streams.ResolveDirectPlaybackSource(streamID); ok {
+			if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
+				ext := preferredDirectAssetExt(directSource)
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, "/cluster-live/"+streamID+"/index"+ext+"?internal_token="+neturl.QueryEscape(strings.TrimSpace(cfg.InternalAPIToken)), http.StatusFound)
+				return
+			}
+			if isDirectMediaAsset(asset) {
+				if serveDirectPlaybackSource(w, r, directSource, nil) {
+					return
+				}
+				http.Error(w, "stream unavailable", http.StatusBadGateway)
+				return
+			}
+		}
+		streamDir := filepath.Join(cfg.FFMPEGOutputRoot, streamID)
+		target := filepath.Join(streamDir, asset)
+		if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
+			target = filepath.Join(streamDir, "index.m3u8")
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			deadline := time.Now().Add(8 * time.Second)
+			for {
+				if _, err := os.Stat(target); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					http.Error(w, "stream not ready", http.StatusNotFound)
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		} else if strings.HasSuffix(strings.ToLower(asset), ".ts") {
+			w.Header().Set("Content-Type", "video/mp2t")
+		}
+		if _, err := os.Stat(target); err != nil {
+			http.Error(w, "stream not ready", http.StatusNotFound)
+			return
+		}
+		http.ServeFile(w, r, target)
+	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 		defer cancel()
@@ -525,6 +583,30 @@ func extractPlaybackPathParts(uri string) (string, string, string) {
 		}
 	}
 	return "", "", ""
+}
+
+func extractClusterLivePathParts(uri string) (string, string) {
+	trimmed := strings.TrimSpace(uri)
+	if trimmed == "" {
+		return "", ""
+	}
+	u, err := neturl.ParseRequestURI(trimmed)
+	if err == nil {
+		trimmed = u.Path
+	}
+	trimmed = strings.TrimPrefix(trimmed, "/")
+	parts := strings.Split(trimmed, "/")
+	// Expected cluster playlist path: /cluster-live/{stream_id}/index.m3u8
+	// Expected cluster segment path:  /cluster-live/{stream_id}/{segment.ts}
+	if len(parts) < 3 || parts[0] != "cluster-live" {
+		return "", ""
+	}
+	streamID := strings.TrimSpace(parts[1])
+	asset := strings.Join(parts[2:], "/")
+	if streamID == "" || strings.TrimSpace(asset) == "" {
+		return "", ""
+	}
+	return streamID, asset
 }
 
 type localHLSPlaylist struct {
@@ -2424,6 +2506,23 @@ func validateInternalToken(r *http.Request, expected string) bool {
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	return token != "" && token == expected
+}
+
+func validateClusterInternalToken(r *http.Request, expected string) bool {
+	expected = strings.TrimSpace(expected)
+	if expected == "" {
+		return false
+	}
+	queryToken := strings.TrimSpace(r.URL.Query().Get("internal_token"))
+	if queryToken != "" && queryToken == expected {
+		return true
+	}
+	headerToken := strings.TrimSpace(r.Header.Get("X-Internal-Token"))
+	if headerToken != "" && headerToken == expected {
+		return true
+	}
+	bearer := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	return bearer != "" && bearer == expected
 }
 
 func isPublicBind(bind string) bool {

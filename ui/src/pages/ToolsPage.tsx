@@ -229,7 +229,7 @@ function scoreEPGManualCandidate(cand: EPGMatchCandidate, query: string): number
 }
 
 export default function ToolsPage() {
-  const defaultPrimaryLBSourceTemplate = "https://{lb_host}/live/user/pass/{stream_id}.m3u8";
+  const defaultPrimaryLBSourceTemplate = "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}";
   const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -2035,7 +2035,7 @@ export default function ToolsPage() {
               />
             </label>
             <small className="page-note">
-              {`Use {stream_id} in template. For primary-LB modes it auto-fills to: ${defaultPrimaryLBSourceTemplate}`}
+              {`Use {stream_id} in template. Available placeholders: {lb_host}, {stream_id}, {internal_token}. For primary-LB modes it auto-fills to: ${defaultPrimaryLBSourceTemplate}`}
             </small>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>

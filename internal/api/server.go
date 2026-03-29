@@ -9903,7 +9903,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if (sourceCloneMode == "append_primary_lb_template" || sourceCloneMode == "replace_primary_lb_template") && sourceTemplateURL == "" {
-		sourceTemplateURL = "https://{lb_host}/live/user/pass/{stream_id}.m3u8"
+		sourceTemplateURL = "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}"
 	}
 	if sourceCloneMode != "nochange" {
 		if sourceTemplateURL == "" {
@@ -10081,6 +10081,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 			templateURL = strings.ReplaceAll(templateURL, "{stream_id}", strconv.FormatInt(streamID, 10))
 			templateURL = strings.ReplaceAll(templateURL, "{id}", strconv.FormatInt(streamID, 10))
 			templateURL = strings.ReplaceAll(templateURL, "{stream_name_slug}", normalizeSlug(fmt.Sprintf("stream-%d", streamID)))
+			templateURL = strings.ReplaceAll(templateURL, "{internal_token}", neturl.QueryEscape(strings.TrimSpace(s.cfg.InternalAPIToken)))
 			templateURL = strings.TrimSpace(templateURL)
 			if templateURL == "" {
 				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "resolved source template URL is empty"})
