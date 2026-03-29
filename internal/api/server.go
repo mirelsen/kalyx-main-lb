@@ -10104,6 +10104,20 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		}
 		nodes, _ := s.repo.ListStreamNodes(r.Context(), streamID)
 		runtimeRows, _ := s.repo.ListStreamRuntime(r.Context(), streamID)
+		if viewersByStream, viewersErr := s.getActiveViewerCountsByStreamCached(r.Context()); viewersErr == nil {
+			if viewers := viewersByStream[streamID]; viewers > 0 {
+				for i := range runtimeRows {
+					// Keep Runtime tab aligned with active viewer sessions from LB cache.
+					if viewers > runtimeRows[i].ViewerCount {
+						runtimeRows[i].ViewerCount = viewers
+					}
+					if strings.TrimSpace(runtimeRows[i].RuntimeStatus) == "" || strings.EqualFold(runtimeRows[i].RuntimeStatus, "offline") {
+						runtimeRows[i].RuntimeStatus = "running"
+					}
+					runtimeRows[i].IsRunning = true
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"stream":   item,
 			"sources":  sources,
@@ -11359,6 +11373,11 @@ func (s *Server) reconcileStreamRuntime(ctx context.Context, streamID int64, for
 	if err != nil {
 		return streamRuntimeDecision{}, err
 	}
+	existingRuntimeRows, _ := s.repo.ListStreamRuntime(ctx, streamID)
+	existingRuntimeByNodeID := make(map[int64]storage.StreamRuntime, len(existingRuntimeRows))
+	for _, row := range existingRuntimeRows {
+		existingRuntimeByNodeID[row.NodeID] = row
+	}
 
 	var activeSourceID *int64
 	for _, src := range sources {
@@ -11400,6 +11419,7 @@ func (s *Server) reconcileStreamRuntime(ctx context.Context, streamID int64, for
 		nodeRunning := running && node.IsEnabled
 		lastError := ""
 		runtimeStatus := "running"
+		prev := existingRuntimeByNodeID[node.NodeID]
 		if !nodeRunning {
 			if !node.IsEnabled {
 				lastError = "node disabled"
@@ -11417,6 +11437,15 @@ func (s *Server) reconcileStreamRuntime(ctx context.Context, streamID int64, for
 			lastOKAt = &t
 			lastOutputAt = &t
 		}
+		restartCount := prev.RestartCount
+		if forceRestart && node.IsEnabled {
+			restartCount++
+		}
+		sourceFailCount := prev.SourceFailCount
+		if node.IsEnabled && activeSourceID == nil {
+			sourceFailCount++
+		}
+		lastSwitchAt := prev.LastSwitchAt
 		runtimeRows = append(runtimeRows, storage.StreamRuntimeInput{
 			NodeID:          node.NodeID,
 			CurrentSourceID: activeSourceID,
@@ -11424,9 +11453,9 @@ func (s *Server) reconcileStreamRuntime(ctx context.Context, streamID int64, for
 			RuntimeStatus:   runtimeStatus,
 			LastOKAt:        lastOKAt,
 			LastOutputAt:    lastOutputAt,
-			RestartCount:    0,
-			SourceFailCount: 0,
-			LastSwitchAt:    nil,
+			RestartCount:    restartCount,
+			SourceFailCount: sourceFailCount,
+			LastSwitchAt:    lastSwitchAt,
 			LastError:       lastError,
 			LastSeenAt:      seenAt,
 		})
