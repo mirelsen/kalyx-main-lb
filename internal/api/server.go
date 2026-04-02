@@ -1589,12 +1589,16 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	redirectURL := target + "/live/" + token + "/" + streamID + ".m3u8"
+	tokenForTarget := token
+	if retargeted, retargetErr := s.signRetargetedPlaybackToken(r.Context(), claims, lineID, streamID, target); retargetErr == nil && strings.TrimSpace(retargeted) != "" {
+		tokenForTarget = retargeted
+	}
+	redirectURL := target + "/live/" + tokenForTarget + "/" + streamID + ".m3u8"
 	ip := clientIP(r)
 	geo := s.lookupGeoIPInfo(ip)
 	tokenExt := strings.ToLower(strings.TrimSpace(extractJWTLivePathExtension(r.URL.Path)))
 	if tokenExt == "" || tokenExt == "ts" {
-		redirectTS := target + "/live/" + token + "/" + streamID + ".ts"
+		redirectTS := target + "/live/" + tokenForTarget + "/" + streamID + ".ts"
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
 			"line_id":        lineID,
 			"stream_id":      streamID,
@@ -1612,7 +1616,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if mediaExt := normalizeDirectMediaExt(tokenExt); mediaExt != "" {
-		redirectURL = target + "/live/" + token + "/" + streamID + mediaExt
+		redirectURL = target + "/live/" + tokenForTarget + "/" + streamID + mediaExt
 	}
 	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
 		"line_id":        lineID,
@@ -13366,6 +13370,35 @@ func (s *Server) insertAuditEventAsync(actorID *int64, event, entityType, entity
 		defer cancel()
 		_ = s.repo.InsertAuditEvent(ctx, actorID, event, entityType, entityID, ip, userAgent, metadata)
 	}()
+}
+
+func (s *Server) signRetargetedPlaybackToken(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, targetBaseURL string) (string, error) {
+	targetBaseURL = strings.TrimSpace(targetBaseURL)
+	if lineID <= 0 || strings.TrimSpace(streamID) == "" || targetBaseURL == "" {
+		return "", fmt.Errorf("invalid retarget token input")
+	}
+	maxConn := 1
+	if lineID > 0 {
+		if line, err := s.repo.GetLineByID(ctx, lineID); err == nil && line.MaxConnections > 0 {
+			maxConn = line.MaxConnections
+		}
+	}
+	if maxConn <= 0 {
+		if claimMax, ok := int64Claim(claims, "max_connections"); ok && claimMax > 0 {
+			maxConn = int(claimMax)
+		}
+	}
+	uaHash, _ := claims["ua_hash"].(string)
+	return security.SignPlaybackJWT(
+		s.cfg.JWTSignKey,
+		lineID,
+		strings.TrimSpace(streamID),
+		maxConn,
+		"", // leave lb_id empty to avoid mismatch on stream-aware retarget
+		targetBaseURL,
+		strings.TrimSpace(uaHash),
+		time.Duration(s.cfg.PlaybackJWTTTLSec)*time.Second,
+	)
 }
 
 func int64Claim(claims map[string]any, key string) (int64, bool) {
