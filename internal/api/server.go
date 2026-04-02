@@ -9587,9 +9587,16 @@ func (s *Server) fetchLBLineMetricsRaw(ctx context.Context, lbID int64) (string,
 	if lbID <= 0 {
 		return "", fmt.Errorf("invalid lb id")
 	}
+	internalToken := strings.TrimSpace(s.cfg.InternalAPIToken)
+	if internalToken == "" {
+		return "", fmt.Errorf("missing internal api token")
+	}
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	remoteCmd := "bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc \"wget --header=\\\"Authorization: Bearer $INTERNAL_API_TOKEN\\\" -q -O- http://127.0.0.1:8080/internal/line-sessions 2>/dev/null || true\"'"
+	authHeader := "Authorization: Bearer " + internalToken
+	remoteBody := "cd /root/kalyx && docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc " +
+		shellSingleQuote("wget --header="+shellSingleQuote(authHeader)+" -q -O- http://127.0.0.1:8080/internal/line-sessions 2>/dev/null || true")
+	remoteCmd := "bash -lc " + shellSingleQuote(remoteBody)
 	return s.runLBSSH(cctx, lbID, remoteCmd, 8*time.Second)
 }
 
