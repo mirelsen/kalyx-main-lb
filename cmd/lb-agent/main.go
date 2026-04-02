@@ -214,15 +214,14 @@ func main() {
 			claim := strings.TrimSpace(lbClaim)
 			localID := strings.TrimSpace(cfg.LBID)
 			localName := strings.TrimSpace(cfg.LBNodeName)
-			// Enforce lb affinity only when this LB advertises at least one stable identifier.
+			// Soft lb affinity: MAIN is source-of-truth for stream-aware routing and may
+			// redirect a token to a different LB than the one originally encoded.
+			// Keep mismatch observable in logs, but do not hard-reject playback here.
 			if localID != "" || localName != "" {
 				idMatch := localID != "" && claim == localID
 				nameMatch := localName != "" && strings.EqualFold(claim, localName)
 				if !idMatch && !nameMatch {
-					log.Printf("auth reject: token lb mismatch claim=%q local_id=%q local_name=%q", claim, localID, localName)
-					rejectedSessions.Add(1)
-					http.Error(w, "token lb mismatch", http.StatusForbidden)
-					return
+					log.Printf("auth soft-mismatch: token lb claim=%q local_id=%q local_name=%q (allowed)", claim, localID, localName)
 				}
 			}
 		}
