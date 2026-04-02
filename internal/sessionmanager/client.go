@@ -3,6 +3,7 @@ package sessionmanager
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,7 +27,12 @@ func NewClient(baseURL, token string, timeout time.Duration) *Client {
 	return &Client{
 		baseURL: base,
 		token:   strings.TrimSpace(token),
-		http:    &http.Client{Timeout: timeout},
+		http: &http.Client{
+			Timeout: timeout,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // internal token-auth channel
+			},
+		},
 	}
 }
 

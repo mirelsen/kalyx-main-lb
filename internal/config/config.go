@@ -61,7 +61,7 @@ func Load() Config {
 		Env:                     getEnv("APP_ENV", "development"),
 		Port:                    getEnv("APP_PORT", "8080"),
 		SessionManagerPort:      getEnv("SESSION_MANAGER_PORT", "8091"),
-		SessionManagerURL:       getEnv("SESSION_MANAGER_URL", "http://kalyx-session-manager:8091/internal/sessions"),
+		SessionManagerURL:       getEnv("SESSION_MANAGER_URL", ""),
 		SessionManagerToken:     getEnv("SESSION_MANAGER_TOKEN", getEnv("INTERNAL_API_TOKEN", "")),
 		SessionManagerEnabled:   getEnvBool("SESSION_MANAGER_ENABLED", true),
 		SessionManagerEnforce:   getEnvBool("SESSION_MANAGER_ENFORCE", true),

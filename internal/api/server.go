@@ -158,7 +158,11 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		sessionToken = strings.TrimSpace(cfg.InternalAPIToken)
 	}
 	sessionTimeout := time.Duration(cfg.SessionManagerTimeoutMS) * time.Millisecond
-	s.sessionClient = sessionmanager.NewClient(strings.TrimSpace(cfg.SessionManagerURL), sessionToken, sessionTimeout)
+	sessionURL := strings.TrimSpace(cfg.SessionManagerURL)
+	if sessionURL == "" {
+		sessionURL = "http://kalyx-session-manager:8091/internal/sessions"
+	}
+	s.sessionClient = sessionmanager.NewClient(sessionURL, sessionToken, sessionTimeout)
 	s.routes()
 	go s.runDNSRotateScheduler()
 	go s.runGeoIPUpdateScheduler()
@@ -3695,13 +3699,13 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		item, err := s.repo.CreateDNSEntry(r.Context(), storage.UpsertDNSEntryInput{
-			Hostname:      strings.TrimSpace(req.Hostname),
-			LBNodeID:      req.LBNodeID,
-			OwnerUserID:   ownerUserID,
+			Hostname:       strings.TrimSpace(req.Hostname),
+			LBNodeID:       req.LBNodeID,
+			OwnerUserID:    ownerUserID,
 			OwnerUserIDSet: req.OwnerUserID != nil,
-			Weight:        1,
-			State:         strings.ToUpper(strings.TrimSpace(req.State)),
-			CooldownUntil: req.CooldownUntil,
+			Weight:         1,
+			State:          strings.ToUpper(strings.TrimSpace(req.State)),
+			CooldownUntil:  req.CooldownUntil,
 		})
 		if err != nil {
 			http.Error(w, "failed to create dns pool entry", http.StatusBadRequest)
@@ -3780,12 +3784,12 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		Hostname      string     `json:"hostname"`
-		LBNodeID      *int64     `json:"lb_node_id"`
-		OwnerUserID   *int64     `json:"owner_user_id"`
-		SetOwnerUserID bool      `json:"set_owner_user_id"`
-		State         string     `json:"state"`
-		CooldownUntil *time.Time `json:"cooldown_until"`
+		Hostname       string     `json:"hostname"`
+		LBNodeID       *int64     `json:"lb_node_id"`
+		OwnerUserID    *int64     `json:"owner_user_id"`
+		SetOwnerUserID bool       `json:"set_owner_user_id"`
+		State          string     `json:"state"`
+		CooldownUntil  *time.Time `json:"cooldown_until"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -3832,13 +3836,13 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	err = s.repo.UpdateDNSEntry(r.Context(), id, storage.UpsertDNSEntryInput{
-		Hostname:      strings.TrimSpace(req.Hostname),
-		LBNodeID:      req.LBNodeID,
-		OwnerUserID:   ownerUserID,
+		Hostname:       strings.TrimSpace(req.Hostname),
+		LBNodeID:       req.LBNodeID,
+		OwnerUserID:    ownerUserID,
 		OwnerUserIDSet: req.SetOwnerUserID,
-		Weight:        1,
-		State:         normalizedState,
-		CooldownUntil: req.CooldownUntil,
+		Weight:         1,
+		State:          normalizedState,
+		CooldownUntil:  req.CooldownUntil,
 	})
 	if err != nil {
 		http.Error(w, "failed to update dns pool entry", http.StatusInternalServerError)
@@ -7400,7 +7404,7 @@ func (s *Server) handleAdminCredits(w http.ResponseWriter, r *http.Request) {
 			auditAction = "CREDIT_DEBIT"
 		}
 		if err := s.repo.AddCredits(r.Context(), &actorID, req.UserID, req.Amount, action, map[string]any{
-			"target_role": role,
+			"target_role":      role,
 			"requested_amount": req.Amount,
 		}); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -7470,7 +7474,7 @@ func (s *Server) handleAdminCreditsTransfer(w http.ResponseWriter, r *http.Reque
 		transferMode = "subreseller_to_reseller"
 	}
 	if err := s.repo.CreditTransfer(r.Context(), user.ID, transferFromUserID, transferToUserID, transferAmount, map[string]any{
-		"mode": transferMode,
+		"mode":             transferMode,
 		"requested_amount": req.Amount,
 	}); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -9812,18 +9816,18 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		Action            string  `json:"action"` // update | delete
-		StreamIDs         []int64 `json:"stream_ids"`
-		FFmpegProfileMode string  `json:"ffmpeg_profile_mode"` // nochange | global | specific
-		FFmpegProfileID   string  `json:"ffmpeg_profile_id"`
-		DeliveryMode      string  `json:"delivery_mode"` // nochange | direct | hls | pts | ts
-		SourceReplaceFind string  `json:"source_replace_find"`
-		SourceReplaceWith string  `json:"source_replace_with"`
-		TargetLBID        int64   `json:"target_lb_id"`
-		TargetLBRole      string  `json:"target_lb_role"`    // primary | backup
-		SourceCloneMode   string  `json:"source_clone_mode"` // nochange | append_template | replace_template | append_primary_lb_template | replace_primary_lb_template
-		SourceTemplateURL string  `json:"source_template_url"`
-		SourceTemplateType string `json:"source_template_type"` // http | https | udp | rtmp | rtp | ts
+		Action             string  `json:"action"` // update | delete
+		StreamIDs          []int64 `json:"stream_ids"`
+		FFmpegProfileMode  string  `json:"ffmpeg_profile_mode"` // nochange | global | specific
+		FFmpegProfileID    string  `json:"ffmpeg_profile_id"`
+		DeliveryMode       string  `json:"delivery_mode"` // nochange | direct | hls | pts | ts
+		SourceReplaceFind  string  `json:"source_replace_find"`
+		SourceReplaceWith  string  `json:"source_replace_with"`
+		TargetLBID         int64   `json:"target_lb_id"`
+		TargetLBRole       string  `json:"target_lb_role"`    // primary | backup
+		SourceCloneMode    string  `json:"source_clone_mode"` // nochange | append_template | replace_template | append_primary_lb_template | replace_primary_lb_template
+		SourceTemplateURL  string  `json:"source_template_url"`
+		SourceTemplateType string  `json:"source_template_type"` // http | https | udp | rtmp | rtp | ts
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
