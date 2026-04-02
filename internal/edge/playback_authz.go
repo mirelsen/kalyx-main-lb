@@ -303,6 +303,63 @@ func (a *PlaybackAuthorizer) ActiveSessionsMetrics(ctx context.Context, perLineL
 	return total, top, nil
 }
 
+func (a *PlaybackAuthorizer) ActiveSessionsPerLine(ctx context.Context) (int, map[int64]int, error) {
+	var cursor uint64
+	perLineIdentities := map[int64]map[string]struct{}{}
+	for {
+		keys, nextCursor, err := a.rdb.Scan(ctx, cursor, "lease:*", 500).Result()
+		if err != nil {
+			return 0, nil, err
+		}
+		if len(keys) > 0 {
+			liveKeys, ttlErr := a.filterLiveLeaseKeys(ctx, keys)
+			if ttlErr != nil {
+				return 0, nil, ttlErr
+			}
+			if len(liveKeys) == 0 {
+				cursor = nextCursor
+				if cursor == 0 {
+					break
+				}
+				continue
+			}
+			values, valErr := a.rdb.MGet(ctx, liveKeys...).Result()
+			if valErr != nil {
+				return 0, nil, valErr
+			}
+			for i, key := range liveKeys {
+				lineID, ok := parseLineIDFromLeaseKey(key)
+				if !ok || lineID <= 0 {
+					continue
+				}
+				identity := sessionIdentityFromLease(key, values[i])
+				if identity == "" {
+					continue
+				}
+				if perLineIdentities[lineID] == nil {
+					perLineIdentities[lineID] = map[string]struct{}{}
+				}
+				perLineIdentities[lineID][identity] = struct{}{}
+			}
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+	perLine := map[int64]int{}
+	total := 0
+	for lineID, bucket := range perLineIdentities {
+		count := len(bucket)
+		if count <= 0 {
+			continue
+		}
+		perLine[lineID] = count
+		total += count
+	}
+	return total, perLine, nil
+}
+
 func (a *PlaybackAuthorizer) KillLineSessions(ctx context.Context, lineID int64) (int, error) {
 	if lineID <= 0 {
 		return 0, nil

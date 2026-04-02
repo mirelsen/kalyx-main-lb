@@ -432,6 +432,51 @@ func main() {
 				perLineMetrics.String(),
 		))
 	})
+	mux.HandleFunc("/internal/line-sessions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !validateInternalToken(r, cfg.InternalAPIToken) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 1200*time.Millisecond)
+		defer cancel()
+		_, perLine, err := authz.ActiveSessionsPerLine(ctx)
+		if err != nil {
+			http.Error(w, "auth backend unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		type kv struct {
+			lineID int64
+			count  int
+		}
+		pairs := make([]kv, 0, len(perLine))
+		for lineID, count := range perLine {
+			if lineID <= 0 || count <= 0 {
+				continue
+			}
+			pairs = append(pairs, kv{lineID: lineID, count: count})
+		}
+		sort.Slice(pairs, func(i, j int) bool {
+			if pairs[i].count == pairs[j].count {
+				return pairs[i].lineID < pairs[j].lineID
+			}
+			return pairs[i].count > pairs[j].count
+		})
+		var b strings.Builder
+		for _, item := range pairs {
+			b.WriteString("kalyx_lb_active_sessions_per_line{line_id=\"")
+			b.WriteString(strconv.FormatInt(item.lineID, 10))
+			b.WriteString("\"} ")
+			b.WriteString(strconv.Itoa(item.count))
+			b.WriteString("\n")
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(b.String()))
+	})
 	mux.HandleFunc("/internal/revoke", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

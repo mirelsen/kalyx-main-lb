@@ -9589,7 +9589,7 @@ func (s *Server) fetchLBLineMetricsRaw(ctx context.Context, lbID int64) (string,
 	}
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	remoteCmd := "bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc \"wget -q -O- http://127.0.0.1:8080/metrics 2>/dev/null || true\"'"
+	remoteCmd := "bash -lc 'cd /root/kalyx && docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc \"wget --header=\\\"Authorization: Bearer $INTERNAL_API_TOKEN\\\" -q -O- http://127.0.0.1:8080/internal/line-sessions 2>/dev/null || true\"'"
 	return s.runLBSSH(cctx, lbID, remoteCmd, 8*time.Second)
 }
 
