@@ -29,6 +29,7 @@ import (
 
 	"kalyx/internal/config"
 	"kalyx/internal/edge"
+	"kalyx/internal/sessionmanager"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -100,8 +101,48 @@ func main() {
 	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
 	gatewayPolicy := newGatewayPolicyClient(cfg)
 	lineActivity := newLineActivityClient(cfg)
+	sessionManagerURL := resolveSessionManagerURL(cfg)
+	sessionManagerToken := strings.TrimSpace(cfg.SessionManagerToken)
+	if sessionManagerToken == "" {
+		sessionManagerToken = strings.TrimSpace(cfg.InternalAPIToken)
+	}
+	sessionManagerTimeout := time.Duration(cfg.SessionManagerTimeoutMS) * time.Millisecond
+	sessionClient := sessionmanager.NewClient(sessionManagerURL, sessionManagerToken, sessionManagerTimeout)
 	defer authz.Close()
 	var rejectedSessions atomic.Int64
+	enforceSession := func(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (int, error) {
+		if cfg.SessionManagerEnabled && sessionClient != nil && sessionClient.Enabled() {
+			lineID, ok := lineIDFromClaims(claims)
+			if ok && lineID > 0 {
+				maxConn := readIntClaimOrDefault(claims, "max_connections", 1)
+				if maxConn <= 0 {
+					maxConn = 1
+				}
+				smInput := sessionmanager.OpenOrRefreshInput{
+					LineID:         lineID,
+					StreamID:       streamIDFromClaims(claims),
+					SessionID:      buildSessionID(claims, tokenString, clientIP, userAgent),
+					ClientIP:       strings.TrimSpace(clientIP),
+					UserAgent:      strings.TrimSpace(userAgent),
+					LBID:           strings.TrimSpace(cfg.LBID),
+					MaxConnections: maxConn,
+					TTL:            sessionTTL,
+				}
+				smResult, smErr := sessionClient.OpenOrRefresh(ctx, smInput)
+				if smErr != nil {
+					if cfg.SessionManagerShadow {
+						log.Printf("session-manager shadow error line_id=%d err=%v", lineID, smErr)
+					}
+					return 0, fmt.Errorf("session manager unavailable line_id=%d max=%d err=%w", lineID, maxConn, smErr)
+				}
+				if !smResult.Allowed {
+					return smResult.ActiveCount, fmt.Errorf("max connections exceeded line_id=%d active=%d max=%d", lineID, smResult.ActiveCount, maxConn)
+				}
+				return smResult.ActiveCount, nil
+			}
+		}
+		return authz.Enforce(ctx, claims, tokenString, clientIP, userAgent)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +194,22 @@ func main() {
 			http.Error(w, "user-agent locked", http.StatusForbidden)
 			return
 		}
+		if lbClaim, _ := claims["lb_id"].(string); strings.TrimSpace(lbClaim) != "" {
+			claim := strings.TrimSpace(lbClaim)
+			localID := strings.TrimSpace(cfg.LBID)
+			localName := strings.TrimSpace(cfg.LBNodeName)
+			// Enforce lb affinity only when this LB advertises at least one stable identifier.
+			if localID != "" || localName != "" {
+				idMatch := localID != "" && claim == localID
+				nameMatch := localName != "" && strings.EqualFold(claim, localName)
+				if !idMatch && !nameMatch {
+					log.Printf("auth reject: token lb mismatch claim=%q local_id=%q local_name=%q", claim, localID, localName)
+					rejectedSessions.Add(1)
+					http.Error(w, "token lb mismatch", http.StatusForbidden)
+					return
+				}
+			}
+		}
 		sessionKey := ""
 		if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
 			sessionKey = fmt.Sprintf("%d|%s", lineID, strings.TrimSpace(clientIP))
@@ -191,7 +248,7 @@ func main() {
 			http.Error(w, "token revoked", http.StatusForbidden)
 			return
 		}
-		if _, err := authz.Enforce(r.Context(), claims, token, clientIP, r.UserAgent()); err != nil {
+		if _, err := enforceSession(r.Context(), claims, token, clientIP, r.UserAgent()); err != nil {
 			log.Printf("auth reject: max connections uri=%q ip=%q err=%v", originalURI, clientIP, err)
 			rejectedSessions.Add(1)
 			http.Error(w, "max connections reached", http.StatusTooManyRequests)
@@ -208,22 +265,6 @@ func main() {
 		if lineActivity != nil {
 			if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
 				lineActivity.Touch(lineID, streamIDFromClaims(claims), clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
-			}
-		}
-		if lbClaim, _ := claims["lb_id"].(string); strings.TrimSpace(lbClaim) != "" {
-			claim := strings.TrimSpace(lbClaim)
-			localID := strings.TrimSpace(cfg.LBID)
-			localName := strings.TrimSpace(cfg.LBNodeName)
-			// Enforce lb affinity only when this LB advertises at least one stable identifier.
-			if localID != "" || localName != "" {
-				idMatch := localID != "" && claim == localID
-				nameMatch := localName != "" && strings.EqualFold(claim, localName)
-				if !idMatch && !nameMatch {
-					log.Printf("auth reject: token lb mismatch claim=%q local_id=%q local_name=%q", claim, localID, localName)
-					rejectedSessions.Add(1)
-					http.Error(w, "token lb mismatch", http.StatusForbidden)
-					return
-				}
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -273,7 +314,7 @@ func main() {
 		lineID, _ := lineIDFromClaims(claims)
 		claimStreamID := streamIDFromClaims(claims)
 		enforceLease := func() error {
-			_, enforceErr := authz.Enforce(r.Context(), claims, token, clientIP, r.UserAgent())
+			_, enforceErr := enforceSession(r.Context(), claims, token, clientIP, r.UserAgent())
 			if enforceErr == nil && lineActivity != nil && lineID > 0 {
 				lineActivity.Touch(lineID, claimStreamID, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
 			}
@@ -873,6 +914,75 @@ func heartbeatURLCandidates(cfg config.Config) []string {
 		items = append(items, raw)
 	}
 	return uniqueTrimmedStrings(items)
+}
+
+func resolveSessionManagerURL(cfg config.Config) string {
+	if explicit := strings.TrimSpace(cfg.SessionManagerURL); explicit != "" {
+		return strings.TrimRight(explicit, "/")
+	}
+	for _, heartbeatURL := range heartbeatURLCandidates(cfg) {
+		if derived := deriveSessionManagerURL(heartbeatURL); derived != "" {
+			return derived
+		}
+	}
+	return ""
+}
+
+func deriveSessionManagerURL(heartbeatURL string) string {
+	raw := strings.TrimSpace(heartbeatURL)
+	if raw == "" {
+		return ""
+	}
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.Path = "/api/internal/sessions"
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/")
+}
+
+func readIntClaimOrDefault(claims jwt.MapClaims, key string, fallback int) int {
+	v, ok := claims[key]
+	if !ok {
+		return fallback
+	}
+	switch t := v.(type) {
+	case float64:
+		return int(t)
+	case int64:
+		return int(t)
+	case int:
+		return t
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(t))
+		if err != nil {
+			return fallback
+		}
+		return parsed
+	default:
+		return fallback
+	}
+}
+
+func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent string) string {
+	if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 && strings.TrimSpace(clientIP) != "" {
+		ua := strings.TrimSpace(strings.ToLower(userAgent))
+		if ua == "" {
+			ua = "-"
+		}
+		sum := sha256.Sum256([]byte(ua))
+		return fmt.Sprintf("line:%d:ip:%s:ua:%s", lineID, strings.TrimSpace(clientIP), hex.EncodeToString(sum[:8]))
+	}
+	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
+		return strings.TrimSpace(sid)
+	}
+	if jti, _ := claims["jti"].(string); strings.TrimSpace(jti) != "" {
+		return strings.TrimSpace(jti) + ":" + strings.TrimSpace(clientIP)
+	}
+	sum := sha256.Sum256([]byte(strings.TrimSpace(tokenString) + "|" + strings.TrimSpace(clientIP)))
+	return hex.EncodeToString(sum[:16])
 }
 
 func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer, streams *streamManager) (heartbeatDesired, error) {

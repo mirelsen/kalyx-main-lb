@@ -180,7 +180,6 @@ function UsageRing({
 }
 
 export default function DashboardPage() {
-  const ONLINE_ACTIVITY_WINDOW_MS = 15_000;
   const navigate = useNavigate();
   const [lines, setLines] = useState<Line[]>([]);
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
@@ -254,6 +253,8 @@ export default function DashboardPage() {
 
   const metricCards = useMemo<MetricCard[]>(() => {
     const activeLines = lines.filter((line) => line.status === "ACTIVE").length;
+    const onlineLines = lines.filter((line) => Number(line.active_sessions ?? 0) > 0).length;
+    const openConnections = lines.reduce((sum, line) => sum + Math.max(0, Number(line.active_sessions ?? 0)), 0);
     const onlineStreams = streams.filter((item) => String(item.runtime_status || "").toLowerCase() === "running").length;
     const offlineStreams = Math.max(streams.length - onlineStreams, 0);
     const onlineServers = servers.filter((server) => server.status === "ONLINE" || server.status === "ACTIVE").length;
@@ -261,8 +262,8 @@ export default function DashboardPage() {
     const activePool = pool.filter((entry) => entry.state === "ACTIVE").length;
     if (role === "RESELLER" || role === "SUBRESELLER") {
       return [
-        { label: "Open Connections", value: String(activeLines), to: "/connections?view=open" },
-        { label: "Online Users", value: String(activeLines), to: "/connections?view=users" },
+        { label: "Open Connections", value: String(openConnections), to: "/connections?view=open" },
+        { label: "Online Users", value: String(onlineLines), to: "/connections?view=users" },
         { label: "Online Streams", value: String(onlineStreams), to: "/streams?state=online" },
         { label: "Offline Streams", value: String(offlineStreams), to: "/streams?state=offline" },
         { label: "Lines", value: String(lines.length), hint: `${activeLines} active`, to: "/lines" },
@@ -274,8 +275,8 @@ export default function DashboardPage() {
       ];
     }
     return [
-      { label: "Open Connections", value: String(activeLines), to: "/connections?view=open" },
-      { label: "Online Users", value: String(activeLines), to: "/connections?view=users" },
+      { label: "Open Connections", value: String(openConnections), to: "/connections?view=open" },
+      { label: "Online Users", value: String(onlineLines), to: "/connections?view=users" },
       { label: "Online Streams", value: String(onlineStreams), to: "/streams?state=online" },
       { label: "Offline Streams", value: String(offlineStreams), to: "/streams?state=offline" },
       { label: "Bandwidth Input", value: "0 Mbps", to: "/streams" },
@@ -401,9 +402,7 @@ export default function DashboardPage() {
   };
 
   const linePlaybackStatus = (line: Line) => {
-    const lastLoginMs = parseDateTimeMs(line.last_login_at);
-    if (lastLoginMs == null) return "OFFLINE";
-    return Date.now() - lastLoginMs <= ONLINE_ACTIVITY_WINDOW_MS ? "ONLINE" : "OFFLINE";
+    return Number(line.active_sessions ?? 0) > 0 ? "ONLINE" : "OFFLINE";
   };
 
   const lineTypeLabel = (line: Line) => {

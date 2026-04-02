@@ -39,6 +39,18 @@ services:
     depends_on:
       - postgres
       - redis
+      - kalyx-session-manager
+
+  kalyx-session-manager:
+    build:
+      context: .
+      dockerfile: services/session-manager/Dockerfile
+    container_name: kalyx-session-manager
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      - redis
 
   kalyx-worker:
     build:

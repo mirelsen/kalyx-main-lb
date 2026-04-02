@@ -35,6 +35,7 @@ import (
 	"kalyx/internal/edge"
 	"kalyx/internal/monitor"
 	"kalyx/internal/security"
+	"kalyx/internal/sessionmanager"
 	"kalyx/internal/storage"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -76,6 +77,7 @@ type Server struct {
 	streamViewers     map[int64]int
 	streamViewersAt   time.Time
 	statusMonitor     *monitor.Engine
+	sessionClient     *sessionmanager.Client
 	epgMu             sync.Mutex
 	epgRunning        map[int64]bool
 }
@@ -151,6 +153,12 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		streamViewers:     map[int64]int{},
 		epgRunning:        map[int64]bool{},
 	}
+	sessionToken := strings.TrimSpace(cfg.SessionManagerToken)
+	if sessionToken == "" {
+		sessionToken = strings.TrimSpace(cfg.InternalAPIToken)
+	}
+	sessionTimeout := time.Duration(cfg.SessionManagerTimeoutMS) * time.Millisecond
+	s.sessionClient = sessionmanager.NewClient(strings.TrimSpace(cfg.SessionManagerURL), sessionToken, sessionTimeout)
 	s.routes()
 	go s.runDNSRotateScheduler()
 	go s.runGeoIPUpdateScheduler()
@@ -208,6 +216,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/", s.handleRootPlaybackRedirect)
 	s.mux.HandleFunc("/api/internal/nodes/heartbeat", s.handleInternalNodeHeartbeat)
 	s.mux.HandleFunc("/api/internal/lines/activity", s.handleInternalLineActivity)
+	s.mux.HandleFunc("/api/internal/sessions/open-or-refresh", s.handleInternalSessionOpenOrRefresh)
+	s.mux.HandleFunc("/api/internal/sessions/close", s.handleInternalSessionClose)
+	s.mux.HandleFunc("/api/internal/sessions/counts", s.handleInternalSessionCounts)
+	s.mux.HandleFunc("/api/internal/sessions/presence", s.handleInternalSessionPresence)
 	s.mux.HandleFunc("/api/internal/ip-pool/rotate", s.handleInternalIPPoolRotate)
 	s.mux.HandleFunc("/api/internal/dns-pool/rotate", s.handleInternalDNSPoolRotate)
 	s.mux.Handle("/api/auth/me", s.authMiddleware(http.HandlerFunc(s.handleAuthMe)))
@@ -9633,12 +9645,13 @@ func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[i
 		return nil, err
 	}
 
-	perLine := map[int64]int{}
-	if lbPerLine, lbErr := s.getLBActiveSessionsByLineCached(ctx); lbErr == nil {
-		for lineID, count := range lbPerLine {
-			perLine[lineID] = count
+	lineIDs := make([]int64, 0, len(lines))
+	for _, line := range lines {
+		if line.ID > 0 {
+			lineIDs = append(lineIDs, line.ID)
 		}
 	}
+	perLine, _ := s.fetchSessionCounts(ctx, lineIDs)
 
 	viewers := map[int64]int{}
 	for _, line := range lines {
@@ -10251,12 +10264,16 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			}
 			lines = filtered
 		}
-		lbPerLine := map[int64]int{}
-		if len(lines) > 0 {
-			if lbCounts, err := s.getLBActiveSessionsByLineCached(r.Context()); err == nil {
-				lbPerLine = lbCounts
+		lineIDs := make([]int64, 0, len(lines))
+		for _, line := range lines {
+			if line.ID > 0 {
+				lineIDs = append(lineIDs, line.ID)
+			}
+		}
+		if len(lineIDs) > 0 {
+			if counts, err := s.fetchSessionCounts(r.Context(), lineIDs); err == nil {
 				for i := range lines {
-					lines[i].ActiveSessions = lbPerLine[lines[i].ID]
+					lines[i].ActiveSessions = counts[lines[i].ID]
 				}
 			}
 		}
@@ -10529,12 +10546,16 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 			lines = filtered
 		}
-		lbPerLine := map[int64]int{}
-		if len(lines) > 0 {
-			if lbCounts, err := s.getLBActiveSessionsByLineCached(r.Context()); err == nil {
-				lbPerLine = lbCounts
+		lineIDs := make([]int64, 0, len(lines))
+		for _, line := range lines {
+			if line.ID > 0 {
+				lineIDs = append(lineIDs, line.ID)
+			}
+		}
+		if len(lineIDs) > 0 {
+			if counts, err := s.fetchSessionCounts(r.Context(), lineIDs); err == nil {
 				for i := range lines {
-					lines[i].ActiveSessions = lbPerLine[lines[i].ID]
+					lines[i].ActiveSessions = counts[lines[i].ID]
 				}
 			}
 		}

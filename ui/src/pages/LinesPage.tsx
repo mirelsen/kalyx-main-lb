@@ -140,7 +140,6 @@ function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
 }
 
 export default function LinesPage() {
-  const ONLINE_ACTIVITY_WINDOW_MS = 15_000;
   const navigate = useNavigate();
   const role = getRole();
   const session = getSession();
@@ -199,11 +198,7 @@ export default function LinesPage() {
     return /^[A-Z]{2}$/.test(code) ? code : "";
   };
   const isLineOnline = (line: Line) => {
-    const raw = String(line.last_login_at ?? "").trim();
-    if (!raw) return false;
-    const parsed = Date.parse(raw);
-    if (!Number.isFinite(parsed)) return false;
-    return Date.now() - parsed <= ONLINE_ACTIVITY_WINDOW_MS;
+    return Number(line.active_sessions ?? 0) > 0;
   };
   const resetCreateLineForm = () => {
     setNewUsername("");

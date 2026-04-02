@@ -8,10 +8,12 @@ import { formatDateTimeUniversal } from "../lib/datetime";
 type Line = {
   id: number;
   username: string;
+  owner_username?: string;
   status: string;
   max_connections: number;
   owner_reseller_id: number;
   expires_at?: string;
+  active_sessions?: number;
 };
 
 export default function ConnectionsPage() {
@@ -34,28 +36,30 @@ export default function ConnectionsPage() {
       }
     }
     void load();
+    const timerID = window.setInterval(() => {
+      void load();
+    }, 3000);
     return () => {
       mounted = false;
+      window.clearInterval(timerID);
     };
   }, []);
 
-  const activeItems = useMemo(() => items.filter((item) => item.status === "ACTIVE"), [items]);
+  const activeItems = useMemo(() => items.filter((item) => Number(item.active_sessions ?? 0) > 0), [items]);
 
   return (
     <>
       <PageHeader title={title} />
       {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
-        <p className="page-note">
-          Live per-session connection feed will be wired to playback telemetry. Until then, active lines are shown as
-          current connected users.
-        </p>
+        <p className="page-note">Conexiunile active sunt calculate live din sesiuni, global cross-LB.</p>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
                 <th>Username</th>
                 <th>Status</th>
+                <th>Active</th>
                 <th>Max Connections</th>
                 <th>Owner</th>
                 <th>Expires</th>
@@ -66,16 +70,17 @@ export default function ConnectionsPage() {
                 <tr key={line.id}>
                   <td>{line.username}</td>
                   <td>
-                    <StatusBadge value={line.status} />
+                    <StatusBadge value={Number(line.active_sessions ?? 0) > 0 ? "ONLINE" : "OFFLINE"} />
                   </td>
+                  <td>{Number(line.active_sessions ?? 0)}</td>
                   <td>{line.max_connections}</td>
-                  <td>{line.owner_reseller_id}</td>
+                  <td>{String(line.owner_username || "").trim() || line.owner_reseller_id}</td>
                   <td>{formatDateTimeUniversal(line.expires_at)}</td>
                 </tr>
               ))}
               {activeItems.length === 0 ? (
                 <tr>
-                  <td colSpan={5}>No active connections right now.</td>
+                  <td colSpan={6}>No active connections right now.</td>
                 </tr>
               ) : null}
             </tbody>
