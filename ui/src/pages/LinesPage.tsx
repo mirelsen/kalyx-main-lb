@@ -140,6 +140,7 @@ function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
 }
 
 export default function LinesPage() {
+  const ONLINE_ACTIVITY_WINDOW_MS = 15_000;
   const navigate = useNavigate();
   const role = getRole();
   const session = getSession();
@@ -196,6 +197,13 @@ export default function LinesPage() {
   const normalizeCountryCode = (raw?: string) => {
     const code = String(raw ?? "").trim().toUpperCase();
     return /^[A-Z]{2}$/.test(code) ? code : "";
+  };
+  const isLineOnline = (line: Line) => {
+    const raw = String(line.last_login_at ?? "").trim();
+    if (!raw) return false;
+    const parsed = Date.parse(raw);
+    if (!Number.isFinite(parsed)) return false;
+    return Date.now() - parsed <= ONLINE_ACTIVITY_WINDOW_MS;
   };
   const resetCreateLineForm = () => {
     setNewUsername("");
@@ -322,8 +330,7 @@ export default function LinesPage() {
     () =>
       items.filter((line) => {
         const matchesStatus = !status || line.status === status;
-        const activeSessions = Number(line.active_sessions ?? 0);
-        const isOnline = activeSessions > 0;
+        const isOnline = isLineOnline(line);
         const matchesSession = !sessionState || (sessionState === "ONLINE" ? isOnline : !isOnline);
         const q = search.trim().toLowerCase();
         const matchesSearch = !q || line.username.toLowerCase().includes(q);
@@ -933,7 +940,7 @@ export default function LinesPage() {
                       <td>{line.max_connections}</td>
                       <td>{line.owner_username || `#${line.owner_reseller_id}`}</td>
                       <td>
-                        {Number(line.active_sessions ?? 0) > 0 ? (
+                        {isLineOnline(line) ? (
                           <div className="dns-cell">
                             <span>{line.last_channel || "Live stream"}</span>
                           </div>
@@ -1025,8 +1032,8 @@ export default function LinesPage() {
                       </td>
                       <td>{line.last_served_by || "-"}</td>
                       <td>
-                        <span className={`status ${Number(line.active_sessions ?? 0) > 0 ? "status-online" : "status-offline"}`}>
-                          {Number(line.active_sessions ?? 0) > 0 ? `ONLINE (${Number(line.active_sessions ?? 0)})` : "OFFLINE"}
+                        <span className={`status ${isLineOnline(line) ? "status-online" : "status-offline"}`}>
+                          {isLineOnline(line) ? "ONLINE" : "OFFLINE"}
                         </span>
                       </td>
                       <td>

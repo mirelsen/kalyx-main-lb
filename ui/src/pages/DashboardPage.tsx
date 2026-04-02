@@ -16,6 +16,7 @@ type Line = {
   expires_at?: string;
   max_connections: number;
   created_at?: string;
+  last_login_at?: string;
   active_sessions?: number;
 };
 type IPPoolEntry = { state: string };
@@ -179,6 +180,7 @@ function UsageRing({
 }
 
 export default function DashboardPage() {
+  const ONLINE_ACTIVITY_WINDOW_MS = 15_000;
   const navigate = useNavigate();
   const [lines, setLines] = useState<Line[]>([]);
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
@@ -399,7 +401,9 @@ export default function DashboardPage() {
   };
 
   const linePlaybackStatus = (line: Line) => {
-    return Number(line.active_sessions ?? 0) > 0 ? "ONLINE" : "OFFLINE";
+    const lastLoginMs = parseDateTimeMs(line.last_login_at);
+    if (lastLoginMs == null) return "OFFLINE";
+    return Date.now() - lastLoginMs <= ONLINE_ACTIVITY_WINDOW_MS ? "ONLINE" : "OFFLINE";
   };
 
   const lineTypeLabel = (line: Line) => {
