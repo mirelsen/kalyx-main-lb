@@ -1033,7 +1033,9 @@ export default function LinesPage() {
                       <td>{line.last_served_by || "-"}</td>
                       <td>
                         <span className={`status ${isLineOnline(line) ? "status-online" : "status-offline"}`}>
-                          {isLineOnline(line) ? "ONLINE" : "OFFLINE"}
+                          {isLineOnline(line)
+                            ? `ONLINE${Number(line.active_sessions ?? 0) > 0 ? ` (${Number(line.active_sessions ?? 0)})` : ""}`
+                            : "OFFLINE"}
                         </span>
                       </td>
                       <td>
