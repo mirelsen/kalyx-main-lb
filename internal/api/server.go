@@ -1563,14 +1563,15 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	}
 	lbClaim, _ := claims["lb_id"].(string)
 	lbBaseClaim, _ := claims["lb_base_url"].(string)
-	target := strings.TrimSpace(lbBaseClaim)
+	target, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim))
+	target = strings.TrimSpace(target)
+	if resolveErr != nil || target == "" {
+		// Backward fallback for older tokens when resolver cannot provide a target.
+		target = strings.TrimSpace(lbBaseClaim)
+	}
 	if target == "" {
-		var err error
-		target, err = s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim))
-		if err != nil {
-			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
-			return
-		}
+		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
+		return
 	}
 	redirectURL := target + "/live/" + token + "/" + streamID + ".m3u8"
 	ip := clientIP(r)
@@ -13451,14 +13452,6 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 		return scheme + "://" + addr, true
 	}
 
-	if fallbackKey := strings.ToLower(strings.TrimSpace(fallbackLBID)); fallbackKey != "" {
-		if node, ok := nodeByName[fallbackKey]; ok {
-			if out, okResolve := resolveFromNode(node); okResolve {
-				return out, nil
-			}
-		}
-	}
-
 	streamID, err := strconv.ParseInt(strings.TrimSpace(streamIDRaw), 10, 64)
 	if err != nil || streamID <= 0 {
 		return "", fmt.Errorf("invalid stream id")
@@ -13490,6 +13483,15 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 				continue
 			}
 			if out, ok := resolveFromNode(node); ok {
+				return out, nil
+			}
+		}
+	}
+
+	// Legacy fallback affinity only after stream-aware resolution paths.
+	if fallbackKey := strings.ToLower(strings.TrimSpace(fallbackLBID)); fallbackKey != "" {
+		if node, ok := nodeByName[fallbackKey]; ok {
+			if out, okResolve := resolveFromNode(node); okResolve {
 				return out, nil
 			}
 		}
