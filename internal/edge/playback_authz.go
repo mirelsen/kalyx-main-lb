@@ -781,16 +781,28 @@ func readInt64ClaimOrDefault(claims jwt.MapClaims, key string, fallback int64) i
 }
 
 func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent string) string {
-	// Prefer one logical session per (line_id, client_ip).
-	// This avoids duplicate leases when token-specific claims (jti/session_id)
-	// rotate while the user stays on the same IP.
+	// Prefer one logical session per (line_id, client_ip, ua, stream_id, token-hash).
+	// This keeps stability for segment refreshes, but also distinguishes multiple
+	// concurrent players behind same IP/UA when they hold different playback tokens.
 	if lineID, err := readInt64Claim(claims, "line_id"); err == nil && strings.TrimSpace(clientIP) != "" {
 		ua := strings.TrimSpace(strings.ToLower(userAgent))
 		if ua == "" {
 			ua = "-"
 		}
 		uaHash := sha256.Sum256([]byte(ua))
-		return fmt.Sprintf("line:%d:ip:%s:ua:%s", lineID, strings.TrimSpace(clientIP), hex.EncodeToString(uaHash[:8]))
+		streamID := strings.TrimSpace(fmt.Sprintf("%v", claims["stream_id"]))
+		if streamID == "" {
+			streamID = "-"
+		}
+		tokenHash := sha256.Sum256([]byte(strings.TrimSpace(tokenString)))
+		return fmt.Sprintf(
+			"line:%d:ip:%s:ua:%s:stream:%s:tok:%s",
+			lineID,
+			strings.TrimSpace(clientIP),
+			hex.EncodeToString(uaHash[:8]),
+			streamID,
+			hex.EncodeToString(tokenHash[:6]),
+		)
 	}
 	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
 		return sid
