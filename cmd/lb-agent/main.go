@@ -277,7 +277,13 @@ func main() {
 			}
 			sessionRefreshMu.Unlock()
 		}
-		active, err := authz.Enforce(ctx, claims, tokenString, clientIP, userAgent)
+		active := 1
+		var err error
+		if cfg.SessionManagerEnabled && sessionClient != nil && sessionClient.Enabled() {
+			err = authz.TouchSessionLease(ctx, claims, tokenString, clientIP, userAgent)
+		} else {
+			active, err = authz.Enforce(ctx, claims, tokenString, clientIP, userAgent)
+		}
 		if err == nil && strings.TrimSpace(cacheKey) != "" {
 			clearDeniedSession(cacheKey)
 			sessionRefreshMu.Lock()
@@ -421,7 +427,7 @@ func main() {
 		}
 		if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
 			liveSessions.Touch(
-				buildSessionID(claims, token, clientIP, r.UserAgent()),
+				buildLiveSessionKey(claims, clientIP, r.UserAgent()),
 				lineID,
 				streamIDFromClaims(claims),
 				clientIP,
@@ -481,7 +487,7 @@ func main() {
 			}
 			if enforceErr == nil && lineID > 0 {
 				liveSessions.Touch(
-					buildSessionID(claims, token, clientIP, r.UserAgent()),
+					buildLiveSessionKey(claims, clientIP, r.UserAgent()),
 					lineID,
 					claimStreamID,
 					clientIP,
@@ -1185,6 +1191,22 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 	}
 	sum := sha256.Sum256([]byte(strings.TrimSpace(tokenString) + "|" + strings.TrimSpace(clientIP)))
 	return hex.EncodeToString(sum[:16])
+}
+
+func buildLiveSessionKey(claims jwt.MapClaims, clientIP, userAgent string) string {
+	if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
+		ip := strings.TrimSpace(clientIP)
+		ua := strings.TrimSpace(strings.ToLower(userAgent))
+		if ua == "" {
+			ua = "-"
+		}
+		uaSum := sha256.Sum256([]byte(ua))
+		if ip != "" {
+			return fmt.Sprintf("live:%d:ip:%s:ua:%s", lineID, ip, hex.EncodeToString(uaSum[:8]))
+		}
+		return fmt.Sprintf("live:%d:ua:%s", lineID, hex.EncodeToString(uaSum[:8]))
+	}
+	return "live:" + buildSessionID(claims, "", clientIP, userAgent)
 }
 
 func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer, streams *streamManager) (heartbeatDesired, error) {

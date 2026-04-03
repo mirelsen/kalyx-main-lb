@@ -96,6 +96,28 @@ func (a *PlaybackAuthorizer) Enforce(ctx context.Context, claims jwt.MapClaims, 
 	return active + 1, nil
 }
 
+// TouchSessionLease refreshes only the current session lease TTL without
+// applying local max-connections checks. Global admission is handled by MAIN.
+func (a *PlaybackAuthorizer) TouchSessionLease(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP, userAgent string) error {
+	lineID, err := readInt64Claim(claims, "line_id")
+	if err != nil {
+		return fmt.Errorf("invalid line_id: %w", err)
+	}
+	if blocked, blockErr := a.isLineTokenBlocked(ctx, lineID, claims); blockErr != nil {
+		return blockErr
+	} else if blocked {
+		return fmt.Errorf("line sessions killed; re-auth required")
+	}
+	sessionID := buildSessionID(claims, tokenString, clientIP, userAgent)
+	leaseKey := fmt.Sprintf("lease:%d:%s", lineID, sessionID)
+	a.cleanupLegacyIPOnlyLeases(ctx, lineID, clientIP, leaseKey)
+	leaseValue := strings.TrimSpace(clientIP)
+	if leaseValue == "" {
+		leaseValue = "1"
+	}
+	return a.rdb.Set(ctx, leaseKey, leaseValue, a.ttl).Err()
+}
+
 func (a *PlaybackAuthorizer) IsRevoked(ctx context.Context, claims jwt.MapClaims, tokenString string) (bool, error) {
 	lineID, lineErr := readInt64Claim(claims, "line_id")
 	if lineErr == nil && lineID > 0 {
