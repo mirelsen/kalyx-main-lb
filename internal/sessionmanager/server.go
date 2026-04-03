@@ -34,6 +34,7 @@ func (s *HTTPServer) routes() {
 	s.mux.HandleFunc("/internal/sessions/close", s.handleClose)
 	s.mux.HandleFunc("/internal/sessions/counts", s.handleCounts)
 	s.mux.HandleFunc("/internal/sessions/presence", s.handlePresence)
+	s.mux.HandleFunc("/internal/sessions/slots", s.handleSlots)
 }
 
 func (s *HTTPServer) isAuthorized(r *http.Request) bool {
@@ -157,6 +158,26 @@ func (s *HTTPServer) handlePresence(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"presence": presence,
+	})
+}
+
+func (s *HTTPServer) handleSlots(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	lineIDs := parseLineIDs(r.URL.Query().Get("line_ids"))
+	slots, err := s.store.Slots(r.Context(), lineIDs)
+	if err != nil {
+		http.Error(w, "failed to read slots", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"slots": slots,
 	})
 }
 

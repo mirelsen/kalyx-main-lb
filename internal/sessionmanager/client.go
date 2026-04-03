@@ -153,6 +153,44 @@ func (c *Client) Presence(ctx context.Context, lineIDs []int64) (map[int64]Prese
 	return out, nil
 }
 
+func (c *Client) Slots(ctx context.Context, lineIDs []int64) (map[int64][]ConnectionSlot, error) {
+	if !c.Enabled() {
+		return nil, fmt.Errorf("session manager disabled")
+	}
+	clean := uniquePositiveLineIDs(lineIDs)
+	if len(clean) == 0 {
+		return map[int64][]ConnectionSlot{}, nil
+	}
+	q := make([]string, 0, len(clean))
+	for _, lineID := range clean {
+		q = append(q, strconv.FormatInt(lineID, 10))
+	}
+	path := "/slots?line_ids=" + neturl.QueryEscape(strings.Join(q, ","))
+	var resp struct {
+		Slots map[string][]ConnectionSlot `json:"slots"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	out := map[int64][]ConnectionSlot{}
+	for key, items := range resp.Slots {
+		lineID, err := strconv.ParseInt(strings.TrimSpace(key), 10, 64)
+		if err != nil || lineID <= 0 {
+			continue
+		}
+		for idx := range items {
+			items[idx].LineID = lineID
+			items[idx].SessionID = strings.TrimSpace(items[idx].SessionID)
+			items[idx].StreamID = strings.TrimSpace(items[idx].StreamID)
+			items[idx].ClientIP = strings.TrimSpace(items[idx].ClientIP)
+			items[idx].UserAgent = strings.TrimSpace(items[idx].UserAgent)
+			items[idx].LBID = strings.TrimSpace(items[idx].LBID)
+		}
+		out[lineID] = items
+	}
+	return out, nil
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, requestBody any, out any) error {
 	fullURL := c.baseURL + path
 	var bodyReader *bytes.Reader

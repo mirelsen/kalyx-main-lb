@@ -2,7 +2,8 @@ package sessionmanager
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -39,9 +40,11 @@ type OpenOrRefreshInput struct {
 }
 
 type OpenOrRefreshResult struct {
-	Allowed     bool  `json:"allowed"`
-	ActiveCount int   `json:"active_count"`
-	LineID      int64 `json:"line_id"`
+	Allowed     bool   `json:"allowed"`
+	ActiveCount int    `json:"active_count"`
+	LineID      int64  `json:"line_id"`
+	SessionID   string `json:"session_id"`
+	Reused      bool   `json:"reused"`
 }
 
 type PresenceEntry struct {
@@ -49,6 +52,16 @@ type PresenceEntry struct {
 	ActiveCount    int   `json:"active_count"`
 	Online         bool  `json:"online"`
 	LastSeenUnixMs int64 `json:"last_seen_unix_ms"`
+}
+
+type ConnectionSlot struct {
+	LineID         int64  `json:"line_id"`
+	SessionID      string `json:"session_id"`
+	StreamID       string `json:"stream_id"`
+	ClientIP       string `json:"client_ip"`
+	UserAgent      string `json:"user_agent"`
+	LBID           string `json:"lb_id"`
+	LastSeenUnixMs int64  `json:"last_seen_unix_ms"`
 }
 
 func NewStore(redisAddr string) *Store {
@@ -69,43 +82,107 @@ func sessionKey(lineID int64, sessionID string) string {
 	return "sm:session:" + strconv.FormatInt(lineID, 10) + ":" + strings.TrimSpace(sessionID)
 }
 
+func sessionPrefix(lineID int64) string {
+	return "sm:session:" + strconv.FormatInt(lineID, 10) + ":"
+}
+
+func sessionSeqKey(lineID int64) string {
+	return "sm:line:" + strconv.FormatInt(lineID, 10) + ":session_seq"
+}
+
 func lastSeenKey(lineID int64) string {
 	return "sm:line:" + strconv.FormatInt(lineID, 10) + ":last_seen_ms"
 }
 
 const openOrRefreshScript = `
 local lineKey = KEYS[1]
-local sessKey = KEYS[2]
+local candidateKey = KEYS[2]
 local lastSeenKey = KEYS[3]
+local seqKey = KEYS[4]
 local nowMs = tonumber(ARGV[1])
 local expMs = tonumber(ARGV[2])
 local ttlMs = tonumber(ARGV[3])
 local maxConn = tonumber(ARGV[4])
-local sessionID = ARGV[5]
-local payload = ARGV[6]
+local candidateSessionID = ARGV[5]
+local slotPrefix = ARGV[6]
+local lineID = ARGV[7]
+local streamID = ARGV[8]
+local clientIP = ARGV[9]
+local userAgent = ARGV[10]
+local lbID = ARGV[11]
+local fingerprint = ARGV[12]
+local zapWindowMs = tonumber(ARGV[13])
 
-redis.call("ZREMRANGEBYSCORE", lineKey, "-inf", nowMs)
-local exists = redis.call("EXISTS", sessKey)
-if exists == 1 then
-	redis.call("SET", sessKey, payload, "PX", ttlMs)
+local function slotKey(sessionID)
+	return slotPrefix .. sessionID
+end
+
+local function cleanupExpired()
+	local expired = redis.call("ZRANGEBYSCORE", lineKey, "-inf", nowMs)
+	for _, sid in ipairs(expired) do
+		redis.call("DEL", slotKey(sid))
+	end
+	redis.call("ZREMRANGEBYSCORE", lineKey, "-inf", nowMs)
+end
+
+local function writeSlot(sessionID)
+	local key = slotKey(sessionID)
+	redis.call("HSET", key,
+		"line_id", lineID,
+		"session_id", sessionID,
+		"stream_id", streamID,
+		"client_ip", clientIP,
+		"user_agent", userAgent,
+		"lb_id", lbID,
+		"last_seen_unix_ms", tostring(nowMs),
+		"expires_unix_ms", tostring(expMs),
+		"fingerprint", fingerprint
+	)
+	redis.call("PEXPIRE", key, ttlMs)
 	redis.call("ZADD", lineKey, expMs, sessionID)
 	redis.call("PEXPIRE", lineKey, ttlMs + 10000)
 	redis.call("SET", lastSeenKey, tostring(nowMs), "PX", 86400000)
+end
+
+cleanupExpired()
+
+if candidateSessionID ~= "" and redis.call("EXISTS", candidateKey) == 1 then
+	writeSlot(candidateSessionID)
 	local active = redis.call("ZCARD", lineKey)
-	return {1, active}
+	return {1, active, candidateSessionID, 1}
+end
+
+local reusable = ""
+local ids = redis.call("ZRANGE", lineKey, 0, -1)
+for _, sid in ipairs(ids) do
+	local key = slotKey(sid)
+	local fp = redis.call("HGET", key, "fingerprint")
+	if fp == fingerprint then
+		local lastSeenRaw = redis.call("HGET", key, "last_seen_unix_ms")
+		local lastSeen = tonumber(lastSeenRaw or "0")
+		if lastSeen > 0 and (nowMs - lastSeen) <= zapWindowMs then
+			reusable = sid
+			break
+		end
+	end
+end
+
+if reusable ~= "" then
+	writeSlot(reusable)
+	local active = redis.call("ZCARD", lineKey)
+	return {1, active, reusable, 1}
 end
 
 local activeBefore = redis.call("ZCARD", lineKey)
 if activeBefore >= maxConn then
-	return {0, activeBefore}
+	return {0, activeBefore, "", 0}
 end
 
-redis.call("SET", sessKey, payload, "PX", ttlMs)
-redis.call("ZADD", lineKey, expMs, sessionID)
-redis.call("PEXPIRE", lineKey, ttlMs + 10000)
-redis.call("SET", lastSeenKey, tostring(nowMs), "PX", 86400000)
+local seq = redis.call("INCR", seqKey)
+local newSessionID = lineID .. ":" .. tostring(nowMs) .. ":" .. tostring(seq)
+writeSlot(newSessionID)
 local activeAfter = redis.call("ZCARD", lineKey)
-return {1, activeAfter}
+return {1, activeAfter, newSessionID, 0}
 `
 
 const closeScript = `
@@ -146,34 +223,45 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 		LastSeenUnixMs: now.UnixMilli(),
 		ExpiresUnixMs:  exp.UnixMilli(),
 	}
-	raw, _ := json.Marshal(record)
 	ttlMs := in.TTL.Milliseconds()
 	if ttlMs < 1 {
 		ttlMs = 1
 	}
+	fingerprint := buildFingerprint(record.ClientIP, record.UserAgent)
+	const zapWindow = 3 * time.Second
 	args := []any{
 		now.UnixMilli(),
 		exp.UnixMilli(),
 		ttlMs,
 		in.MaxConnections,
 		record.SessionID,
-		string(raw),
+		sessionPrefix(in.LineID),
+		strconv.FormatInt(in.LineID, 10),
+		record.StreamID,
+		record.ClientIP,
+		record.UserAgent,
+		record.LBID,
+		fingerprint,
+		zapWindow.Milliseconds(),
 	}
 	cmd := s.rdb.Eval(ctx, openOrRefreshScript, []string{
 		lineZSetKey(in.LineID),
 		sessionKey(in.LineID, record.SessionID),
 		lastSeenKey(in.LineID),
+		sessionSeqKey(in.LineID),
 	}, args...)
 	res, err := cmd.Result()
 	if err != nil {
 		return OpenOrRefreshResult{}, err
 	}
 	items, ok := res.([]any)
-	if !ok || len(items) < 2 {
+	if !ok || len(items) < 4 {
 		return OpenOrRefreshResult{}, fmt.Errorf("invalid session manager response")
 	}
 	allowed := toInt64(items[0]) == 1
 	active := int(toInt64(items[1]))
+	slotID := strings.TrimSpace(fmt.Sprintf("%v", items[2]))
+	reused := toInt64(items[3]) == 1
 	if active < 0 {
 		active = 0
 	}
@@ -181,6 +269,8 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 		Allowed:     allowed,
 		ActiveCount: active,
 		LineID:      in.LineID,
+		SessionID:   slotID,
+		Reused:      reused,
 	}, nil
 }
 
@@ -275,6 +365,77 @@ func (s *Store) Presence(ctx context.Context, lineIDs []int64) (map[int64]Presen
 	return out, nil
 }
 
+func (s *Store) Slots(ctx context.Context, lineIDs []int64) (map[int64][]ConnectionSlot, error) {
+	out := map[int64][]ConnectionSlot{}
+	clean := uniquePositiveLineIDs(lineIDs)
+	if len(clean) == 0 {
+		return out, nil
+	}
+	now := time.Now().UTC().UnixMilli()
+	pipe := s.rdb.Pipeline()
+	lineSlots := map[int64]*redis.StringSliceCmd{}
+	for _, lineID := range clean {
+		key := lineZSetKey(lineID)
+		pipe.ZRemRangeByScore(ctx, key, "-inf", strconv.FormatInt(now, 10))
+		lineSlots[lineID] = pipe.ZRange(ctx, key, 0, -1)
+	}
+	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
+		return nil, err
+	}
+	slotPipe := s.rdb.Pipeline()
+	type slotMeta struct {
+		lineID    int64
+		sessionID string
+		cmd       *redis.MapStringStringCmd
+	}
+	metas := make([]slotMeta, 0, len(clean)*2)
+	for _, lineID := range clean {
+		slotIDs, err := lineSlots[lineID].Result()
+		if err != nil {
+			continue
+		}
+		for _, sessionID := range slotIDs {
+			sid := strings.TrimSpace(sessionID)
+			if sid == "" {
+				continue
+			}
+			cmd := slotPipe.HGetAll(ctx, sessionKey(lineID, sid))
+			metas = append(metas, slotMeta{
+				lineID:    lineID,
+				sessionID: sid,
+				cmd:       cmd,
+			})
+		}
+	}
+	if len(metas) == 0 {
+		return out, nil
+	}
+	if _, err := slotPipe.Exec(ctx); err != nil && err != redis.Nil {
+		return nil, err
+	}
+	for _, meta := range metas {
+		values, err := meta.cmd.Result()
+		if err != nil || len(values) == 0 {
+			continue
+		}
+		lastSeen := parseInt64(values["last_seen_unix_ms"])
+		slot := ConnectionSlot{
+			LineID:         meta.lineID,
+			SessionID:      strings.TrimSpace(values["session_id"]),
+			StreamID:       strings.TrimSpace(values["stream_id"]),
+			ClientIP:       strings.TrimSpace(values["client_ip"]),
+			UserAgent:      strings.TrimSpace(values["user_agent"]),
+			LBID:           strings.TrimSpace(values["lb_id"]),
+			LastSeenUnixMs: lastSeen,
+		}
+		if slot.SessionID == "" {
+			slot.SessionID = meta.sessionID
+		}
+		out[meta.lineID] = append(out[meta.lineID], slot)
+	}
+	return out, nil
+}
+
 func uniquePositiveLineIDs(in []int64) []int64 {
 	if len(in) == 0 {
 		return nil
@@ -305,4 +466,19 @@ func toInt64(v any) int64 {
 	default:
 		return 0
 	}
+}
+
+func buildFingerprint(clientIP, userAgent string) string {
+	ip := strings.TrimSpace(clientIP)
+	ua := strings.TrimSpace(strings.ToLower(userAgent))
+	if ua == "" {
+		ua = "-"
+	}
+	sum := sha256.Sum256([]byte(ip + "|" + ua))
+	return hex.EncodeToString(sum[:16])
+}
+
+func parseInt64(raw string) int64 {
+	n, _ := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	return n
 }

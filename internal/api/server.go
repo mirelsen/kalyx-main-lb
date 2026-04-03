@@ -1596,8 +1596,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r)
 	tokenForTarget := token
-	clientPort := requestClientPort(r)
-	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, ip, clientPort, r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
+	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, ip, r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
 		tokenForTarget = leasedToken
 	} else if leaseErr != nil {
 		log.Printf("enduser reject: max connections line_id=%d stream_id=%s ip=%s err=%v", lineID, streamID, ip, leaseErr)
@@ -10540,6 +10539,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
+		includeConnectionSlots := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_connection_slots")), "1")
 		limit := 200
 		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 			if strings.EqualFold(raw, "all") {
@@ -10579,12 +10579,37 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			if counts, err := s.fetchSessionCounts(r.Context(), lineIDs); err == nil {
 				for i := range lines {
 					lines[i].ActiveSessions = counts[lines[i].ID]
+					lines[i].ActiveSlotCount = lines[i].ActiveSessions
 				}
 			}
 		}
 		for i := range lines {
 			if lines[i].ActiveSessions < 0 {
 				lines[i].ActiveSessions = 0
+			}
+			if lines[i].ActiveSlotCount < 0 {
+				lines[i].ActiveSlotCount = 0
+			}
+		}
+		if includeConnectionSlots && len(lineIDs) > 0 {
+			if slotsByLine, err := s.fetchSessionSlots(r.Context(), lineIDs); err == nil {
+				for i := range lines {
+					slotRows := slotsByLine[lines[i].ID]
+					if len(slotRows) == 0 {
+						continue
+					}
+					lines[i].ConnectionSlots = make([]storage.LineConnectionSlot, 0, len(slotRows))
+					for _, slot := range slotRows {
+						lines[i].ConnectionSlots = append(lines[i].ConnectionSlots, storage.LineConnectionSlot{
+							SessionID:      strings.TrimSpace(slot.SessionID),
+							StreamID:       strings.TrimSpace(slot.StreamID),
+							ClientIP:       normalizeDisplayIP(slot.ClientIP),
+							UserAgent:      strings.TrimSpace(slot.UserAgent),
+							ServedByLB:     strings.TrimSpace(slot.LBID),
+							LastSeenUnixMs: slot.LastSeenUnixMs,
+						})
+					}
+				}
 			}
 		}
 		streamNameCache := map[int64]string{}
@@ -13416,7 +13441,7 @@ func (s *Server) signRetargetedPlaybackToken(ctx context.Context, claims jwt.Map
 	)
 }
 
-func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, targetBaseURL string, clientIP string, clientPort string, userAgent string) (string, error) {
+func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, targetBaseURL string, clientIP string, userAgent string) (string, error) {
 	targetBaseURL = strings.TrimSpace(targetBaseURL)
 	if lineID <= 0 || strings.TrimSpace(streamID) == "" || targetBaseURL == "" {
 		return "", fmt.Errorf("invalid lease token input")
@@ -13430,8 +13455,8 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 	if maxConn <= 0 {
 		maxConn = 1
 	}
-	leaseTTL := 60 * time.Second
-	sessionID := s.buildMainSessionID(lineID, clientIP, clientPort, userAgent)
+	leaseTTL := 15 * time.Second
+	sessionID := s.buildMainSessionID(lineID, clientIP, userAgent)
 	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
 		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
 		defer cancel()
@@ -13451,6 +13476,9 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 		if !res.Allowed {
 			return "", fmt.Errorf("max connections reached")
 		}
+		if strings.TrimSpace(res.SessionID) != "" {
+			sessionID = strings.TrimSpace(res.SessionID)
+		}
 	}
 	uaHash, _ := claims["ua_hash"].(string)
 	return security.SignPlaybackJWTWithExtraClaims(
@@ -13463,47 +13491,23 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 		strings.TrimSpace(uaHash),
 		leaseTTL,
 		map[string]any{
-			"lease":       1,
-			"session_id":  sessionID,
-			"client_port": strings.TrimSpace(clientPort),
+			"lease":      1,
+			"session_id": sessionID,
 		},
 	)
 }
 
-func (s *Server) buildMainSessionID(lineID int64, clientIP string, clientPort string, userAgent string) string {
+func (s *Server) buildMainSessionID(lineID int64, clientIP string, userAgent string) string {
 	ip := strings.TrimSpace(clientIP)
-	port := strings.TrimSpace(clientPort)
 	ua := strings.TrimSpace(strings.ToLower(userAgent))
 	if ua == "" {
 		ua = "-"
 	}
 	uaHash := sha256.Sum256([]byte(ua))
 	if ip == "" {
-		if port == "" {
-			return fmt.Sprintf("line:%d:ua:%s", lineID, hex.EncodeToString(uaHash[:8]))
-		}
-		return fmt.Sprintf("line:%d:port:%s:ua:%s", lineID, port, hex.EncodeToString(uaHash[:8]))
-	}
-	if port != "" {
-		return fmt.Sprintf("line:%d:ip:%s:port:%s:ua:%s", lineID, ip, port, hex.EncodeToString(uaHash[:8]))
+		return fmt.Sprintf("line:%d:ua:%s", lineID, hex.EncodeToString(uaHash[:8]))
 	}
 	return fmt.Sprintf("line:%d:ip:%s:ua:%s", lineID, ip, hex.EncodeToString(uaHash[:8]))
-}
-
-func requestClientPort(r *http.Request) string {
-	raw := strings.TrimSpace(r.Header.Get("X-Client-Port"))
-	if raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			return strconv.Itoa(n)
-		}
-	}
-	host, port, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && strings.TrimSpace(host) != "" {
-		if n, convErr := strconv.Atoi(strings.TrimSpace(port)); convErr == nil && n > 0 {
-			return strconv.Itoa(n)
-		}
-	}
-	return ""
 }
 
 func int64Claim(claims map[string]any, key string) (int64, bool) {

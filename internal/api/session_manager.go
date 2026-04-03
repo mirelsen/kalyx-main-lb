@@ -196,6 +196,18 @@ func (s *Server) fetchSessionPresence(ctx context.Context, lineIDs []int64) (map
 	return presence, nil
 }
 
+func (s *Server) fetchSessionSlots(ctx context.Context, lineIDs []int64) (map[int64][]sessionmanager.ConnectionSlot, error) {
+	if len(lineIDs) == 0 {
+		return map[int64][]sessionmanager.ConnectionSlot{}, nil
+	}
+	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
+		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
+		defer cancel()
+		return s.sessionClient.Slots(cctx, lineIDs)
+	}
+	return map[int64][]sessionmanager.ConnectionSlot{}, nil
+}
+
 func parseLineIDsCSV(raw string) []int64 {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

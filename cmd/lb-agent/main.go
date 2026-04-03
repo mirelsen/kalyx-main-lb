@@ -116,14 +116,11 @@ func main() {
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	streams := newStreamManager(cfg)
 	sessionTTL := time.Duration(cfg.PlaybackSessionIdleSec) * time.Second
-	// Keep LB leases in a real-time window so ONLINE(n) reflects active devices,
-	// not long-lived historical sessions.
-	if sessionTTL < 12*time.Second {
-		sessionTTL = 12 * time.Second
+	// Connection slot profile: short TTL for responsive online/offline.
+	if sessionTTL <= 0 {
+		sessionTTL = 15 * time.Second
 	}
-	if sessionTTL > 18*time.Second {
-		sessionTTL = 18 * time.Second
-	}
+	sessionTTL = 15 * time.Second
 	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
 	gatewayPolicy := newGatewayPolicyClient(cfg)
 	lineActivity := newLineActivityClient(cfg)
@@ -1092,33 +1089,21 @@ func readIntClaimOrDefault(claims jwt.MapClaims, key string, fallback int) int {
 }
 
 func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent string) string {
+	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
+		return strings.TrimSpace(sid)
+	}
 	if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 && strings.TrimSpace(clientIP) != "" {
 		ua := strings.TrimSpace(strings.ToLower(userAgent))
 		if ua == "" {
 			ua = "-"
 		}
 		uaSum := sha256.Sum256([]byte(ua))
-		clientPort := strings.TrimSpace(fmt.Sprintf("%v", claims["client_port"]))
-		if clientPort != "" {
-			if portNum, convErr := strconv.Atoi(clientPort); convErr == nil && portNum > 0 {
-				return fmt.Sprintf(
-					"line:%d:ip:%s:port:%d:ua:%s",
-					lineID,
-					strings.TrimSpace(clientIP),
-					portNum,
-					hex.EncodeToString(uaSum[:8]),
-				)
-			}
-		}
 		return fmt.Sprintf(
 			"line:%d:ip:%s:ua:%s",
 			lineID,
 			strings.TrimSpace(clientIP),
 			hex.EncodeToString(uaSum[:8]),
 		)
-	}
-	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
-		return strings.TrimSpace(sid)
 	}
 	if jti, _ := claims["jti"].(string); strings.TrimSpace(jti) != "" {
 		return strings.TrimSpace(jti) + ":" + strings.TrimSpace(clientIP)

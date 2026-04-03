@@ -781,6 +781,9 @@ func readInt64ClaimOrDefault(claims jwt.MapClaims, key string, fallback int64) i
 }
 
 func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent string) string {
+	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
+		return strings.TrimSpace(sid)
+	}
 	// Keep one logical session per (line_id, client_ip, ua) so channel zapping
 	// doesn't create transient extra sessions that slow/deny playback.
 	if lineID, err := readInt64Claim(claims, "line_id"); err == nil && strings.TrimSpace(clientIP) != "" {
@@ -789,27 +792,12 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 			ua = "-"
 		}
 		uaHash := sha256.Sum256([]byte(ua))
-		clientPort := strings.TrimSpace(fmt.Sprintf("%v", claims["client_port"]))
-		if clientPort != "" {
-			if portNum, convErr := strconv.Atoi(clientPort); convErr == nil && portNum > 0 {
-				return fmt.Sprintf(
-					"line:%d:ip:%s:port:%d:ua:%s",
-					lineID,
-					strings.TrimSpace(clientIP),
-					portNum,
-					hex.EncodeToString(uaHash[:8]),
-				)
-			}
-		}
 		return fmt.Sprintf(
 			"line:%d:ip:%s:ua:%s",
 			lineID,
 			strings.TrimSpace(clientIP),
 			hex.EncodeToString(uaHash[:8]),
 		)
-	}
-	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
-		return sid
 	}
 	if jti, _ := claims["jti"].(string); strings.TrimSpace(jti) != "" {
 		return jti + ":" + strings.TrimSpace(clientIP)
