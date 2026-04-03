@@ -157,16 +157,22 @@ end
 local reusable = ""
 local sameFpNewest = ""
 local sameFpNewestSeen = 0
+local sameFpCount = 0
+local sameFpInWindow = ""
 local ids = redis.call("ZRANGE", lineKey, 0, -1)
 for _, sid in ipairs(ids) do
 	local key = slotKey(sid)
 	local fp = redis.call("HGET", key, "fingerprint")
 	if fp == fingerprint then
+		sameFpCount = sameFpCount + 1
 		local lastSeenRaw = redis.call("HGET", key, "last_seen_unix_ms")
 		local lastSeen = tonumber(lastSeenRaw or "0")
 		if lastSeen > sameFpNewestSeen then
 			sameFpNewestSeen = lastSeen
 			sameFpNewest = sid
+		end
+		if lastSeen > 0 and (nowMs - lastSeen) <= zapWindowMs and sameFpInWindow == "" then
+			sameFpInWindow = sid
 		end
 	end
 end
@@ -176,16 +182,19 @@ local function allocateSessionID()
 	return lineID .. ":" .. tostring(nowMs) .. ":" .. tostring(seq)
 end
 
--- MAIN admission path rotates the concrete session_id for same fingerprint
--- and replaces old lease atomically (old token/lease becomes stale).
-if sameFpNewest ~= "" then
+-- Fast zap path: reuse a matching fingerprint slot only inside zap window.
+if sameFpInWindow ~= "" then
+	reusable = sameFpInWindow
+end
+
+-- MAIN admission path rotates the concrete session_id for a reused slot and
+-- replaces old lease atomically (old token/lease becomes stale).
+if reusable ~= "" then
 	if lbID == "" then
 		local replacementSessionID = allocateSessionID()
-		redis.call("DEL", slotKey(sameFpNewest))
-		redis.call("ZREM", lineKey, sameFpNewest)
+		redis.call("DEL", slotKey(reusable))
+		redis.call("ZREM", lineKey, reusable)
 		reusable = replacementSessionID
-	else
-		reusable = sameFpNewest
 	end
 	writeSlot(reusable)
 	local active = redis.call("ZCARD", lineKey)
@@ -194,6 +203,21 @@ end
 
 local activeBefore = redis.call("ZCARD", lineKey)
 if activeBefore >= maxConn then
+	-- When full, allow non-ambiguous same-fingerprint replacement to avoid
+	-- false rejects for the same device/player outside zap window.
+	if sameFpCount == 1 and sameFpNewest ~= "" then
+		if lbID == "" then
+			local replacementSessionID = allocateSessionID()
+			redis.call("DEL", slotKey(sameFpNewest))
+			redis.call("ZREM", lineKey, sameFpNewest)
+			writeSlot(replacementSessionID)
+			local active = redis.call("ZCARD", lineKey)
+			return {1, active, replacementSessionID, 1}
+		end
+		writeSlot(sameFpNewest)
+		local active = redis.call("ZCARD", lineKey)
+		return {1, active, sameFpNewest, 1}
+	end
 	-- At capacity and no reusable slot => strict reject.
 	return {0, activeBefore, "", 0}
 end
