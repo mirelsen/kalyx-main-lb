@@ -138,12 +138,16 @@ func main() {
 		ActiveCount  int
 		RefreshUntil time.Time
 	}
+	type smKeepaliveEntry struct {
+		RefreshUntil time.Time
+	}
 	type deniedSessionEntry struct {
 		Until  time.Time
 		Reason string
 	}
 	var sessionRefreshMu sync.Mutex
 	sessionRefreshCache := map[string]sessionRefreshEntry{}
+	smKeepaliveCache := map[string]smKeepaliveEntry{}
 	deniedSessionCache := map[string]deniedSessionEntry{}
 	sessionRefreshWindow := 5 * time.Second
 	deniedSessionWindow := 8 * time.Second
@@ -175,6 +179,7 @@ func main() {
 		}
 		sessionRefreshMu.Lock()
 		delete(sessionRefreshCache, sessionKey)
+		delete(smKeepaliveCache, sessionKey)
 		deniedSessionCache[sessionKey] = deniedSessionEntry{
 			Until:  time.Now().Add(deniedSessionWindow),
 			Reason: strings.TrimSpace(reason),
@@ -200,7 +205,7 @@ func main() {
 		now := time.Now()
 		if strings.TrimSpace(cacheKey) != "" {
 			sessionRefreshMu.Lock()
-			if hit, ok := sessionRefreshCache[cacheKey]; ok && now.Before(hit.RefreshUntil) {
+			if hit, ok := smKeepaliveCache[cacheKey]; ok && now.Before(hit.RefreshUntil) {
 				sessionRefreshMu.Unlock()
 				return
 			}
@@ -243,10 +248,7 @@ func main() {
 			}
 			clearDeniedSession(sessionKey)
 			sessionRefreshMu.Lock()
-			sessionRefreshCache[sessionKey] = sessionRefreshEntry{
-				ActiveCount:  smResult.ActiveCount,
-				RefreshUntil: time.Now().Add(sessionRefreshWindow),
-			}
+			smKeepaliveCache[sessionKey] = smKeepaliveEntry{RefreshUntil: time.Now().Add(sessionRefreshWindow)}
 			sessionRefreshMu.Unlock()
 		}(cacheKey)
 	}
