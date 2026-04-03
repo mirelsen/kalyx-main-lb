@@ -154,6 +154,14 @@ func (a *PlaybackAuthorizer) HasActiveSession(ctx context.Context, claims jwt.Ma
 	return exists > 0, nil
 }
 
+func (a *PlaybackAuthorizer) DropSessionLease(ctx context.Context, lineID int64, sessionID string) error {
+	if lineID <= 0 || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	leaseKey := fmt.Sprintf("lease:%d:%s", lineID, strings.TrimSpace(sessionID))
+	return a.rdb.Del(ctx, leaseKey).Err()
+}
+
 func (a *PlaybackAuthorizer) RevokeJTI(ctx context.Context, jti string, ttl time.Duration) error {
 	key := "revoked:jti:" + strings.TrimSpace(jti)
 	if ttl <= 0 {

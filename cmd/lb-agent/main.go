@@ -138,9 +138,63 @@ func main() {
 		ActiveCount  int
 		RefreshUntil time.Time
 	}
+	type deniedSessionEntry struct {
+		Until  time.Time
+		Reason string
+	}
 	var sessionRefreshMu sync.Mutex
 	sessionRefreshCache := map[string]sessionRefreshEntry{}
+	deniedSessionCache := map[string]deniedSessionEntry{}
 	sessionRefreshWindow := 5 * time.Second
+	deniedSessionWindow := 8 * time.Second
+	isDeniedSession := func(sessionKey string) (string, bool) {
+		sessionKey = strings.TrimSpace(sessionKey)
+		if sessionKey == "" {
+			return "", false
+		}
+		now := time.Now()
+		sessionRefreshMu.Lock()
+		defer sessionRefreshMu.Unlock()
+		entry, ok := deniedSessionCache[sessionKey]
+		if !ok {
+			return "", false
+		}
+		if now.After(entry.Until) {
+			delete(deniedSessionCache, sessionKey)
+			return "", false
+		}
+		return strings.TrimSpace(entry.Reason), true
+	}
+	setDeniedSession := func(sessionKey string, lineID int64, reason string) {
+		sessionKey = strings.TrimSpace(sessionKey)
+		if sessionKey == "" {
+			return
+		}
+		if strings.TrimSpace(reason) == "" {
+			reason = "max connections reached"
+		}
+		sessionRefreshMu.Lock()
+		delete(sessionRefreshCache, sessionKey)
+		deniedSessionCache[sessionKey] = deniedSessionEntry{
+			Until:  time.Now().Add(deniedSessionWindow),
+			Reason: strings.TrimSpace(reason),
+		}
+		sessionRefreshMu.Unlock()
+		go func(line int64, sid string) {
+			cctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+			defer cancel()
+			_ = authz.DropSessionLease(cctx, line, sid)
+		}(lineID, sessionKey)
+	}
+	clearDeniedSession := func(sessionKey string) {
+		sessionKey = strings.TrimSpace(sessionKey)
+		if sessionKey == "" {
+			return
+		}
+		sessionRefreshMu.Lock()
+		delete(deniedSessionCache, sessionKey)
+		sessionRefreshMu.Unlock()
+	}
 	refreshSessionKeepalive := func(claims jwt.MapClaims, tokenString, clientIP, userAgent string) {
 		cacheKey := buildSessionID(claims, tokenString, clientIP, userAgent)
 		now := time.Now()
@@ -183,6 +237,11 @@ func main() {
 				}
 				return
 			}
+			if !smResult.Allowed {
+				setDeniedSession(sessionKey, lineID, "max connections reached")
+				return
+			}
+			clearDeniedSession(sessionKey)
 			sessionRefreshMu.Lock()
 			sessionRefreshCache[sessionKey] = sessionRefreshEntry{
 				ActiveCount:  smResult.ActiveCount,
@@ -194,6 +253,12 @@ func main() {
 
 	enforceLocalLease := func(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (int, error) {
 		cacheKey := buildSessionID(claims, tokenString, clientIP, userAgent)
+		if reason, denied := isDeniedSession(cacheKey); denied {
+			if strings.TrimSpace(reason) == "" {
+				reason = "max connections exceeded"
+			}
+			return 0, errors.New(strings.TrimSpace(reason))
+		}
 		now := time.Now()
 		if strings.TrimSpace(cacheKey) != "" {
 			sessionRefreshMu.Lock()
@@ -205,6 +270,7 @@ func main() {
 		}
 		active, err := authz.Enforce(ctx, claims, tokenString, clientIP, userAgent)
 		if err == nil && strings.TrimSpace(cacheKey) != "" {
+			clearDeniedSession(cacheKey)
 			sessionRefreshMu.Lock()
 			sessionRefreshCache[cacheKey] = sessionRefreshEntry{
 				ActiveCount:  active,
