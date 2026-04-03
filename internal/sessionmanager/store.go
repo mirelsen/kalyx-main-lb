@@ -61,6 +61,7 @@ type ConnectionSlot struct {
 	ClientIP       string `json:"client_ip"`
 	UserAgent      string `json:"user_agent"`
 	LBID           string `json:"lb_id"`
+	State          string `json:"state"`
 	LastSeenUnixMs int64  `json:"last_seen_unix_ms"`
 }
 
@@ -134,6 +135,7 @@ local function writeSlot(sessionID)
 		"client_ip", clientIP,
 		"user_agent", userAgent,
 		"lb_id", lbID,
+		"state", "ACTIVE",
 		"last_seen_unix_ms", tostring(nowMs),
 		"expires_unix_ms", tostring(expMs),
 		"fingerprint", fingerprint
@@ -155,27 +157,36 @@ end
 local reusable = ""
 local sameFpNewest = ""
 local sameFpNewestSeen = 0
-local sameFpCount = 0
 local ids = redis.call("ZRANGE", lineKey, 0, -1)
 for _, sid in ipairs(ids) do
 	local key = slotKey(sid)
 	local fp = redis.call("HGET", key, "fingerprint")
 	if fp == fingerprint then
-		sameFpCount = sameFpCount + 1
 		local lastSeenRaw = redis.call("HGET", key, "last_seen_unix_ms")
 		local lastSeen = tonumber(lastSeenRaw or "0")
 		if lastSeen > sameFpNewestSeen then
 			sameFpNewestSeen = lastSeen
 			sameFpNewest = sid
 		end
-		if lastSeen > 0 and (nowMs - lastSeen) <= zapWindowMs then
-			reusable = sid
-			break
-		end
 	end
 end
 
-if reusable ~= "" then
+local function allocateSessionID()
+	local seq = redis.call("INCR", seqKey)
+	return lineID .. ":" .. tostring(nowMs) .. ":" .. tostring(seq)
+end
+
+-- MAIN admission path rotates the concrete session_id for same fingerprint
+-- and replaces old lease atomically (old token/lease becomes stale).
+if sameFpNewest ~= "" then
+	if lbID == "" then
+		local replacementSessionID = allocateSessionID()
+		redis.call("DEL", slotKey(sameFpNewest))
+		redis.call("ZREM", lineKey, sameFpNewest)
+		reusable = replacementSessionID
+	else
+		reusable = sameFpNewest
+	end
 	writeSlot(reusable)
 	local active = redis.call("ZCARD", lineKey)
 	return {1, active, reusable, 1}
@@ -183,18 +194,11 @@ end
 
 local activeBefore = redis.call("ZCARD", lineKey)
 if activeBefore >= maxConn then
-	-- When line is at capacity, allow stable zapping for the same device
-	-- only if there is exactly one matching fingerprint slot (non-ambiguous).
-	if sameFpCount == 1 and sameFpNewest ~= "" then
-		writeSlot(sameFpNewest)
-		local active = redis.call("ZCARD", lineKey)
-		return {1, active, sameFpNewest, 1}
-	end
+	-- At capacity and no reusable slot => strict reject.
 	return {0, activeBefore, "", 0}
 end
 
-local seq = redis.call("INCR", seqKey)
-local newSessionID = lineID .. ":" .. tostring(nowMs) .. ":" .. tostring(seq)
+local newSessionID = allocateSessionID()
 writeSlot(newSessionID)
 local activeAfter = redis.call("ZCARD", lineKey)
 return {1, activeAfter, newSessionID, 0}
@@ -441,10 +445,14 @@ func (s *Store) Slots(ctx context.Context, lineIDs []int64) (map[int64][]Connect
 			ClientIP:       strings.TrimSpace(values["client_ip"]),
 			UserAgent:      strings.TrimSpace(values["user_agent"]),
 			LBID:           strings.TrimSpace(values["lb_id"]),
+			State:          strings.TrimSpace(values["state"]),
 			LastSeenUnixMs: lastSeen,
 		}
 		if slot.SessionID == "" {
 			slot.SessionID = meta.sessionID
+		}
+		if slot.State == "" {
+			slot.State = "ACTIVE"
 		}
 		out[meta.lineID] = append(out[meta.lineID], slot)
 	}

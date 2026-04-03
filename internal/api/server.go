@@ -10622,6 +10622,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 							ClientIP:       normalizeDisplayIP(slot.ClientIP),
 							UserAgent:      strings.TrimSpace(slot.UserAgent),
 							ServedByLB:     strings.TrimSpace(slot.LBID),
+							State:          strings.TrimSpace(slot.State),
 							LastSeenUnixMs: slot.LastSeenUnixMs,
 						})
 					}

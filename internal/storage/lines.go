@@ -57,6 +57,7 @@ type LineConnectionSlot struct {
 	ClientIP       string `json:"client_ip"`
 	UserAgent      string `json:"user_agent"`
 	ServedByLB     string `json:"served_by_lb"`
+	State          string `json:"state"`
 	LastSeenUnixMs int64  `json:"last_seen_unix_ms"`
 }
 

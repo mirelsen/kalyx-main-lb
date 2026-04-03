@@ -246,6 +246,13 @@ func main() {
 				setDeniedSession(sessionKey, lineID, "max connections reached")
 				return
 			}
+			smSessionID := strings.TrimSpace(smResult.SessionID)
+			if strings.TrimSpace(sessionKey) != "" && smSessionID != "" && smSessionID != strings.TrimSpace(sessionKey) {
+				// MAIN rotated/replaced this slot. Mark current lease stale so old token
+				// is invalidated quickly and does not keep consuming a connection.
+				setDeniedSession(sessionKey, lineID, "session replaced")
+				return
+			}
 			clearDeniedSession(sessionKey)
 			sessionRefreshMu.Lock()
 			smKeepaliveCache[sessionKey] = smKeepaliveEntry{RefreshUntil: time.Now().Add(sessionRefreshWindow)}
