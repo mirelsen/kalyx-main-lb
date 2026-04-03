@@ -977,14 +977,12 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 		if streamID == "" {
 			streamID = "-"
 		}
-		tokenSum := sha256.Sum256([]byte(strings.TrimSpace(tokenString)))
 		return fmt.Sprintf(
-			"line:%d:ip:%s:ua:%s:stream:%s:tok:%s",
+			"line:%d:ip:%s:ua:%s:stream:%s",
 			lineID,
 			strings.TrimSpace(clientIP),
 			hex.EncodeToString(uaSum[:8]),
 			streamID,
-			hex.EncodeToString(tokenSum[:6]),
 		)
 	}
 	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {

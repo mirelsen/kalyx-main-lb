@@ -781,9 +781,9 @@ func readInt64ClaimOrDefault(claims jwt.MapClaims, key string, fallback int64) i
 }
 
 func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent string) string {
-	// Prefer one logical session per (line_id, client_ip, ua, stream_id, token-hash).
-	// This keeps stability for segment refreshes, but also distinguishes multiple
-	// concurrent players behind same IP/UA when they hold different playback tokens.
+	// Keep one logical session per (line_id, client_ip, ua, stream_id).
+	// Do not include token hash here: MAIN may re-sign tokens on redirects and that
+	// would create artificial "new" sessions for the same active player.
 	if lineID, err := readInt64Claim(claims, "line_id"); err == nil && strings.TrimSpace(clientIP) != "" {
 		ua := strings.TrimSpace(strings.ToLower(userAgent))
 		if ua == "" {
@@ -794,14 +794,12 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 		if streamID == "" {
 			streamID = "-"
 		}
-		tokenHash := sha256.Sum256([]byte(strings.TrimSpace(tokenString)))
 		return fmt.Sprintf(
-			"line:%d:ip:%s:ua:%s:stream:%s:tok:%s",
+			"line:%d:ip:%s:ua:%s:stream:%s",
 			lineID,
 			strings.TrimSpace(clientIP),
 			hex.EncodeToString(uaHash[:8]),
 			streamID,
-			hex.EncodeToString(tokenHash[:6]),
 		)
 	}
 	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
