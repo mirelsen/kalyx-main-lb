@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -144,76 +143,57 @@ func (s *Server) fetchSessionCounts(ctx context.Context, lineIDs []int64) (map[i
 	if len(lineIDs) == 0 {
 		return map[int64]int{}, nil
 	}
-	trySessionManager := s.cfg.SessionManagerEnabled && s.cfg.SessionManagerPresence && s.sessionClient != nil && s.sessionClient.Enabled()
-	if trySessionManager {
+	legacy, legacyErr := s.getLBActiveSessionsByLineCached(ctx)
+	if legacyErr == nil {
+		out := map[int64]int{}
+		for _, lineID := range lineIDs {
+			if lineID <= 0 {
+				continue
+			}
+			count := legacy[lineID]
+			if count < 0 {
+				count = 0
+			}
+			out[lineID] = count
+		}
+		return out, nil
+	}
+
+	// Fallback: session-manager counts if LB live metrics are temporarily unavailable.
+	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
 		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
 		defer cancel()
 		counts, err := s.sessionClient.Counts(cctx, lineIDs)
 		if err == nil {
 			return counts, nil
 		}
-		// Presence mode is session-manager authoritative (live source of truth).
 		return map[int64]int{}, err
 	}
-	legacy, legacyErr := s.getLBActiveSessionsByLineCached(ctx)
-	if legacyErr != nil {
-		return map[int64]int{}, legacyErr
-	}
-	out := map[int64]int{}
-	for _, lineID := range lineIDs {
-		if lineID <= 0 {
-			continue
-		}
-		count := legacy[lineID]
-		if count < 0 {
-			count = 0
-		}
-		out[lineID] = count
-	}
-	if s.cfg.SessionManagerEnabled && s.cfg.SessionManagerShadow && s.sessionClient != nil && s.sessionClient.Enabled() {
-		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
-		defer cancel()
-		if counts, err := s.sessionClient.Counts(cctx, lineIDs); err == nil {
-			for _, lineID := range lineIDs {
-				if counts[lineID] != out[lineID] {
-					log.Printf("session-manager shadow drift line_id=%d sm=%d legacy=%d", lineID, counts[lineID], out[lineID])
-				}
-			}
-		}
-	}
-	return out, nil
+
+	return map[int64]int{}, legacyErr
 }
 
 func (s *Server) fetchSessionPresence(ctx context.Context, lineIDs []int64) (map[int64]sessionmanager.PresenceEntry, error) {
 	if len(lineIDs) == 0 {
 		return map[int64]sessionmanager.PresenceEntry{}, nil
 	}
-	if s.cfg.SessionManagerEnabled && s.cfg.SessionManagerPresence && s.sessionClient != nil && s.sessionClient.Enabled() {
-		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
-		defer cancel()
-		out, err := s.sessionClient.Presence(cctx, lineIDs)
-		if err == nil {
-			return out, nil
-		}
-		return map[int64]sessionmanager.PresenceEntry{}, err
-	}
 	counts, err := s.fetchSessionCounts(ctx, lineIDs)
 	if err != nil {
 		return nil, err
 	}
-	out := map[int64]sessionmanager.PresenceEntry{}
+	presence := map[int64]sessionmanager.PresenceEntry{}
 	for _, lineID := range lineIDs {
 		count := counts[lineID]
 		if count < 0 {
 			count = 0
 		}
-		out[lineID] = sessionmanager.PresenceEntry{
+		presence[lineID] = sessionmanager.PresenceEntry{
 			LineID:      lineID,
 			ActiveCount: count,
 			Online:      count > 0,
 		}
 	}
-	return out, nil
+	return presence, nil
 }
 
 func parseLineIDsCSV(raw string) []int64 {

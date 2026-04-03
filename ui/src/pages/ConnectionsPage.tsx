@@ -38,7 +38,7 @@ export default function ConnectionsPage() {
     void load();
     const timerID = window.setInterval(() => {
       void load();
-    }, 2000);
+    }, 3000);
     return () => {
       mounted = false;
       window.clearInterval(timerID);

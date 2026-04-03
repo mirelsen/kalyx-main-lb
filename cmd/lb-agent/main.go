@@ -84,6 +84,32 @@ type heartbeatDesired struct {
 	FFmpeg  desiredFFmpegConfig
 }
 
+type liveSessionEntry struct {
+	SessionID  string `json:"session_id"`
+	LineID     int64  `json:"line_id"`
+	StreamID   string `json:"stream_id"`
+	ClientIP   string `json:"client_ip"`
+	UserAgent  string `json:"user_agent"`
+	ServedByLB string `json:"served_by_lb"`
+	LastSeenAt string `json:"last_seen_at"`
+}
+
+type liveSessionTracker struct {
+	mu     sync.RWMutex
+	items  map[string]trackedLiveSession
+	ttl    time.Duration
+	lbName string
+}
+
+type trackedLiveSession struct {
+	SessionID string
+	LineID    int64
+	StreamID  string
+	ClientIP  string
+	UserAgent string
+	LastSeen  time.Time
+}
+
 func main() {
 	cfg := config.Load()
 	log.Printf("kalyx-lb-agent started env=%s", cfg.Env)
@@ -92,11 +118,11 @@ func main() {
 	sessionTTL := time.Duration(cfg.PlaybackSessionIdleSec) * time.Second
 	// Keep LB leases in a real-time window so ONLINE(n) reflects active devices,
 	// not long-lived historical sessions.
-	if sessionTTL < 4*time.Second {
-		sessionTTL = 4 * time.Second
+	if sessionTTL < 12*time.Second {
+		sessionTTL = 12 * time.Second
 	}
-	if sessionTTL > 8*time.Second {
-		sessionTTL = 8 * time.Second
+	if sessionTTL > 18*time.Second {
+		sessionTTL = 18 * time.Second
 	}
 	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
 	gatewayPolicy := newGatewayPolicyClient(cfg)
@@ -110,13 +136,14 @@ func main() {
 	sessionClient := sessionmanager.NewClient(sessionManagerURL, sessionManagerToken, sessionManagerTimeout)
 	defer authz.Close()
 	var rejectedSessions atomic.Int64
+	liveSessions := newLiveSessionTracker(sessionTTL, strings.TrimSpace(cfg.LBNodeName))
 	type sessionRefreshEntry struct {
 		ActiveCount  int
 		RefreshUntil time.Time
 	}
 	var sessionRefreshMu sync.Mutex
 	sessionRefreshCache := map[string]sessionRefreshEntry{}
-	sessionRefreshWindow := 2 * time.Second
+	sessionRefreshWindow := 5 * time.Second
 	refreshSessionKeepalive := func(claims jwt.MapClaims, tokenString, clientIP, userAgent string) {
 		cacheKey := buildSessionID(claims, tokenString, clientIP, userAgent)
 		now := time.Now()
@@ -320,6 +347,15 @@ func main() {
 				lineActivity.Touch(lineID, streamIDFromClaims(claims), clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
 			}
 		}
+		if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
+			liveSessions.Touch(
+				buildSessionID(claims, token, clientIP, r.UserAgent()),
+				lineID,
+				streamIDFromClaims(claims),
+				clientIP,
+				r.UserAgent(),
+			)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("/live/", func(w http.ResponseWriter, r *http.Request) {
@@ -370,6 +406,15 @@ func main() {
 			_, enforceErr := enforceLocalLease(r.Context(), claims, token, clientIP, r.UserAgent())
 			if enforceErr == nil && lineActivity != nil && lineID > 0 {
 				lineActivity.Touch(lineID, claimStreamID, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
+			}
+			if enforceErr == nil && lineID > 0 {
+				liveSessions.Touch(
+					buildSessionID(claims, token, clientIP, r.UserAgent()),
+					lineID,
+					claimStreamID,
+					clientIP,
+					r.UserAgent(),
+				)
 			}
 			if enforceErr == nil {
 				refreshSessionKeepalive(claims, token, clientIP, r.UserAgent())
@@ -501,17 +546,18 @@ func main() {
 		http.ServeFile(w, r, target)
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
-		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
-		defer cancel()
-		activeSessions, topLines, err := authz.ActiveSessionsMetrics(ctx, 20)
-		if err != nil {
-			log.Printf("metrics active sessions failed: %v", err)
-			activeSessions = 0
-			topLines = map[int64]int{}
+		perLineCounts := liveSessions.PerLineCounts(time.Now().UTC())
+		activeSessions := 0
+		for _, count := range perLineCounts {
+			if count > 0 {
+				activeSessions += count
+			}
 		}
-
 		var perLineMetrics strings.Builder
-		for lineID, count := range topLines {
+		for lineID, count := range perLineCounts {
+			if lineID <= 0 || count <= 0 {
+				continue
+			}
 			perLineMetrics.WriteString("kalyx_lb_active_sessions_per_line{line_id=\"")
 			perLineMetrics.WriteString(strconv.FormatInt(lineID, 10))
 			perLineMetrics.WriteString("\"} ")
@@ -538,13 +584,7 @@ func main() {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 1200*time.Millisecond)
-		defer cancel()
-		_, perLine, err := authz.ActiveSessionsPerLine(ctx)
-		if err != nil {
-			http.Error(w, "auth backend unavailable", http.StatusServiceUnavailable)
-			return
-		}
+		perLine := liveSessions.PerLineCounts(time.Now().UTC())
 		type kv struct {
 			lineID int64
 			count  int
@@ -573,6 +613,35 @@ func main() {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(b.String()))
+	})
+	mux.HandleFunc("/internal/live-sessions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !validateInternalToken(r, cfg.InternalAPIToken) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		sessions := liveSessions.Snapshot(time.Now().UTC())
+		perLine := map[string]int{}
+		for _, item := range sessions {
+			if item.LineID <= 0 {
+				continue
+			}
+			perLine[strconv.FormatInt(item.LineID, 10)]++
+		}
+		resp := map[string]any{
+			"lb":        strings.TrimSpace(cfg.LBNodeName),
+			"ttl_ms":    int(liveSessions.ttl / time.Millisecond),
+			"total":     len(sessions),
+			"per_line":  perLine,
+			"sessions":  sessions,
+			"generated": time.Now().UTC().Format(time.RFC3339),
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(resp)
 	})
 	mux.HandleFunc("/internal/revoke", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -2761,6 +2830,95 @@ func requestClientIP(r *http.Request) string {
 		return hostPart[0]
 	}
 	return ""
+}
+
+func newLiveSessionTracker(ttl time.Duration, lbName string) *liveSessionTracker {
+	if ttl <= 0 {
+		ttl = 15 * time.Second
+	}
+	return &liveSessionTracker{
+		items:  map[string]trackedLiveSession{},
+		ttl:    ttl,
+		lbName: strings.TrimSpace(lbName),
+	}
+}
+
+func (t *liveSessionTracker) Touch(sessionID string, lineID int64, streamID string, clientIP string, userAgent string) {
+	if t == nil || lineID <= 0 {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	now := time.Now().UTC()
+	t.mu.Lock()
+	t.pruneLocked(now)
+	t.items[sessionID] = trackedLiveSession{
+		SessionID: sessionID,
+		LineID:    lineID,
+		StreamID:  strings.TrimSpace(streamID),
+		ClientIP:  strings.TrimSpace(clientIP),
+		UserAgent: strings.TrimSpace(userAgent),
+		LastSeen:  now,
+	}
+	t.mu.Unlock()
+}
+
+func (t *liveSessionTracker) Snapshot(now time.Time) []liveSessionEntry {
+	if t == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	t.mu.Lock()
+	t.pruneLocked(now)
+	out := make([]liveSessionEntry, 0, len(t.items))
+	for _, item := range t.items {
+		out = append(out, liveSessionEntry{
+			SessionID:  item.SessionID,
+			LineID:     item.LineID,
+			StreamID:   item.StreamID,
+			ClientIP:   item.ClientIP,
+			UserAgent:  item.UserAgent,
+			ServedByLB: t.lbName,
+			LastSeenAt: item.LastSeen.Format(time.RFC3339),
+		})
+	}
+	t.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LineID == out[j].LineID {
+			return out[i].SessionID < out[j].SessionID
+		}
+		return out[i].LineID < out[j].LineID
+	})
+	return out
+}
+
+func (t *liveSessionTracker) PerLineCounts(now time.Time) map[int64]int {
+	sessions := t.Snapshot(now)
+	out := map[int64]int{}
+	for _, item := range sessions {
+		if item.LineID <= 0 {
+			continue
+		}
+		out[item.LineID]++
+	}
+	return out
+}
+
+func (t *liveSessionTracker) Total(now time.Time) int {
+	return len(t.Snapshot(now))
+}
+
+func (t *liveSessionTracker) pruneLocked(now time.Time) {
+	expireBefore := now.Add(-t.ttl)
+	for key, item := range t.items {
+		if item.LastSeen.Before(expireBefore) {
+			delete(t.items, key)
+		}
+	}
 }
 
 func validateInternalToken(r *http.Request, expected string) bool {

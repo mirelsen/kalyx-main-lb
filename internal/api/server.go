@@ -76,6 +76,9 @@ type Server struct {
 	streamViewersMu   sync.RWMutex
 	streamViewers     map[int64]int
 	streamViewersAt   time.Time
+	sessionCountsMu   sync.RWMutex
+	sessionCounts     map[int64]int
+	sessionCountsAt   map[int64]time.Time
 	statusMonitor     *monitor.Engine
 	sessionClient     *sessionmanager.Client
 	epgMu             sync.Mutex
@@ -151,6 +154,8 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		xtreamAuthCache:   map[string]xtreamAuthSession{},
 		liveRedirectCache: map[string]liveRedirectTargetCacheEntry{},
 		streamViewers:     map[int64]int{},
+		sessionCounts:     map[int64]int{},
+		sessionCountsAt:   map[int64]time.Time{},
 		epgRunning:        map[int64]bool{},
 	}
 	sessionToken := strings.TrimSpace(cfg.SessionManagerToken)
@@ -13425,7 +13430,7 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 	if maxConn <= 0 {
 		maxConn = 1
 	}
-	leaseTTL := 8 * time.Second
+	leaseTTL := 60 * time.Second
 	sessionID := s.buildMainSessionID(lineID, clientIP, clientPort, userAgent)
 	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
 		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
