@@ -152,6 +152,9 @@ func (s *Server) fetchSessionCounts(ctx context.Context, lineIDs []int64) (map[i
 		if err == nil {
 			return counts, nil
 		}
+		// Presence mode is session-manager authoritative; do not fall back to legacy
+		// LB scrape for UI counts to avoid inconsistent ONLINE(n) display.
+		return map[int64]int{}, err
 	}
 	legacy, legacyErr := s.getLBActiveSessionsByLineCached(ctx)
 	if legacyErr != nil {
@@ -186,13 +189,14 @@ func (s *Server) fetchSessionPresence(ctx context.Context, lineIDs []int64) (map
 	if len(lineIDs) == 0 {
 		return map[int64]sessionmanager.PresenceEntry{}, nil
 	}
-	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
+	if s.cfg.SessionManagerEnabled && s.cfg.SessionManagerPresence && s.sessionClient != nil && s.sessionClient.Enabled() {
 		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
 		defer cancel()
 		out, err := s.sessionClient.Presence(cctx, lineIDs)
 		if err == nil {
 			return out, nil
 		}
+		return map[int64]sessionmanager.PresenceEntry{}, err
 	}
 	counts, err := s.fetchSessionCounts(ctx, lineIDs)
 	if err != nil {

@@ -1594,6 +1594,12 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, ip, r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
 		tokenForTarget = leasedToken
 	} else if leaseErr != nil {
+		log.Printf("enduser reject: max connections line_id=%d stream_id=%s ip=%s err=%v", lineID, streamID, ip, leaseErr)
+		s.insertAuditEventAsync(nil, "ENDUSER_CONNECTION_LIMIT_REJECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
+			"line_id":   lineID,
+			"stream_id": streamID,
+			"reason":    strings.TrimSpace(leaseErr.Error()),
+		})
 		http.Error(w, "max connections reached", http.StatusTooManyRequests)
 		return
 	}
