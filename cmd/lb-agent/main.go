@@ -117,7 +117,58 @@ func main() {
 	var sessionRefreshMu sync.Mutex
 	sessionRefreshCache := map[string]sessionRefreshEntry{}
 	sessionRefreshWindow := 5 * time.Second
-	enforceSession := func(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (int, error) {
+	refreshSessionKeepalive := func(claims jwt.MapClaims, tokenString, clientIP, userAgent string) {
+		cacheKey := buildSessionID(claims, tokenString, clientIP, userAgent)
+		now := time.Now()
+		if strings.TrimSpace(cacheKey) != "" {
+			sessionRefreshMu.Lock()
+			if hit, ok := sessionRefreshCache[cacheKey]; ok && now.Before(hit.RefreshUntil) {
+				sessionRefreshMu.Unlock()
+				return
+			}
+			sessionRefreshMu.Unlock()
+		}
+		if !(cfg.SessionManagerEnabled && sessionClient != nil && sessionClient.Enabled()) {
+			return
+		}
+		lineID, ok := lineIDFromClaims(claims)
+		if !ok || lineID <= 0 {
+			return
+		}
+		maxConn := readIntClaimOrDefault(claims, "max_connections", 1)
+		if maxConn <= 0 {
+			maxConn = 1
+		}
+		smInput := sessionmanager.OpenOrRefreshInput{
+			LineID:         lineID,
+			StreamID:       streamIDFromClaims(claims),
+			SessionID:      cacheKey,
+			ClientIP:       strings.TrimSpace(clientIP),
+			UserAgent:      strings.TrimSpace(userAgent),
+			LBID:           strings.TrimSpace(cfg.LBID),
+			MaxConnections: maxConn,
+			TTL:            sessionTTL,
+		}
+		go func(sessionKey string) {
+			cctx, cancel := context.WithTimeout(context.Background(), sessionManagerTimeout)
+			defer cancel()
+			smResult, smErr := sessionClient.OpenOrRefresh(cctx, smInput)
+			if smErr != nil {
+				if cfg.SessionManagerShadow {
+					log.Printf("session-manager keepalive error line_id=%d err=%v", lineID, smErr)
+				}
+				return
+			}
+			sessionRefreshMu.Lock()
+			sessionRefreshCache[sessionKey] = sessionRefreshEntry{
+				ActiveCount:  smResult.ActiveCount,
+				RefreshUntil: time.Now().Add(sessionRefreshWindow),
+			}
+			sessionRefreshMu.Unlock()
+		}(cacheKey)
+	}
+
+	enforceLocalLease := func(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (int, error) {
 		cacheKey := buildSessionID(claims, tokenString, clientIP, userAgent)
 		now := time.Now()
 		if strings.TrimSpace(cacheKey) != "" {
@@ -127,52 +178,6 @@ func main() {
 				return hit.ActiveCount, nil
 			}
 			sessionRefreshMu.Unlock()
-		}
-		if cfg.SessionManagerEnabled && sessionClient != nil && sessionClient.Enabled() {
-			lineID, ok := lineIDFromClaims(claims)
-			if ok && lineID > 0 {
-				maxConn := readIntClaimOrDefault(claims, "max_connections", 1)
-				if maxConn <= 0 {
-					maxConn = 1
-				}
-				smInput := sessionmanager.OpenOrRefreshInput{
-					LineID:         lineID,
-					StreamID:       streamIDFromClaims(claims),
-					SessionID:      buildSessionID(claims, tokenString, clientIP, userAgent),
-					ClientIP:       strings.TrimSpace(clientIP),
-					UserAgent:      strings.TrimSpace(userAgent),
-					LBID:           strings.TrimSpace(cfg.LBID),
-					MaxConnections: maxConn,
-					TTL:            sessionTTL,
-				}
-				smResult, smErr := sessionClient.OpenOrRefresh(ctx, smInput)
-				if smErr != nil {
-					if cfg.SessionManagerShadow {
-						log.Printf("session-manager shadow error line_id=%d err=%v", lineID, smErr)
-					}
-					if strings.TrimSpace(cacheKey) != "" {
-						sessionRefreshMu.Lock()
-						if hit, ok := sessionRefreshCache[cacheKey]; ok && now.Before(hit.RefreshUntil) {
-							sessionRefreshMu.Unlock()
-							return hit.ActiveCount, nil
-						}
-						sessionRefreshMu.Unlock()
-					}
-					return 0, fmt.Errorf("session manager unavailable line_id=%d max=%d err=%w", lineID, maxConn, smErr)
-				}
-				if !smResult.Allowed {
-					return smResult.ActiveCount, fmt.Errorf("max connections exceeded line_id=%d active=%d max=%d", lineID, smResult.ActiveCount, maxConn)
-				}
-				if strings.TrimSpace(cacheKey) != "" {
-					sessionRefreshMu.Lock()
-					sessionRefreshCache[cacheKey] = sessionRefreshEntry{
-						ActiveCount:  smResult.ActiveCount,
-						RefreshUntil: time.Now().Add(sessionRefreshWindow),
-					}
-					sessionRefreshMu.Unlock()
-				}
-				return smResult.ActiveCount, nil
-			}
 		}
 		active, err := authz.Enforce(ctx, claims, tokenString, clientIP, userAgent)
 		if err == nil && strings.TrimSpace(cacheKey) != "" {
@@ -294,12 +299,13 @@ func main() {
 		assetLower := strings.ToLower(strings.TrimSpace(assetPath))
 		shouldRefreshSession := assetLower == "" || strings.HasSuffix(assetLower, ".m3u8") || strings.HasSuffix(assetLower, ".mp4") || strings.HasSuffix(assetLower, ".mkv")
 		if shouldRefreshSession {
-			if _, err := enforceSession(r.Context(), claims, token, clientIP, r.UserAgent()); err != nil {
+			if _, err := enforceLocalLease(r.Context(), claims, token, clientIP, r.UserAgent()); err != nil {
 				log.Printf("auth reject: max connections uri=%q ip=%q err=%v", originalURI, clientIP, err)
 				rejectedSessions.Add(1)
 				http.Error(w, "max connections reached", http.StatusTooManyRequests)
 				return
 			}
+			refreshSessionKeepalive(claims, token, clientIP, r.UserAgent())
 		}
 		if streamID != "" {
 			if !streams.IsDirectPlaybackStream(streamID) {
@@ -361,9 +367,12 @@ func main() {
 		lineID, _ := lineIDFromClaims(claims)
 		claimStreamID := streamIDFromClaims(claims)
 		enforceLease := func() error {
-			_, enforceErr := enforceSession(r.Context(), claims, token, clientIP, r.UserAgent())
+			_, enforceErr := enforceLocalLease(r.Context(), claims, token, clientIP, r.UserAgent())
 			if enforceErr == nil && lineActivity != nil && lineID > 0 {
 				lineActivity.Touch(lineID, claimStreamID, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
+			}
+			if enforceErr == nil {
+				refreshSessionKeepalive(claims, token, clientIP, r.UserAgent())
 			}
 			return enforceErr
 		}

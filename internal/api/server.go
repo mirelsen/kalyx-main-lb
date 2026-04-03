@@ -1589,12 +1589,15 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	ip := clientIP(r)
 	tokenForTarget := token
-	if retargeted, retargetErr := s.signRetargetedPlaybackToken(r.Context(), claims, lineID, streamID, target); retargetErr == nil && strings.TrimSpace(retargeted) != "" {
-		tokenForTarget = retargeted
+	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, ip, r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
+		tokenForTarget = leasedToken
+	} else if leaseErr != nil {
+		http.Error(w, "max connections reached", http.StatusTooManyRequests)
+		return
 	}
 	redirectURL := target + "/live/" + tokenForTarget + "/" + streamID + ".m3u8"
-	ip := clientIP(r)
 	geo := s.lookupGeoIPInfo(ip)
 	tokenExt := strings.ToLower(strings.TrimSpace(extractJWTLivePathExtension(r.URL.Path)))
 	if tokenExt == "" || tokenExt == "ts" {
@@ -13399,6 +13402,72 @@ func (s *Server) signRetargetedPlaybackToken(ctx context.Context, claims jwt.Map
 		strings.TrimSpace(uaHash),
 		time.Duration(s.cfg.PlaybackJWTTTLSec)*time.Second,
 	)
+}
+
+func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, targetBaseURL string, clientIP string, userAgent string) (string, error) {
+	targetBaseURL = strings.TrimSpace(targetBaseURL)
+	if lineID <= 0 || strings.TrimSpace(streamID) == "" || targetBaseURL == "" {
+		return "", fmt.Errorf("invalid lease token input")
+	}
+	maxConn := 1
+	if line, err := s.repo.GetLineByID(ctx, lineID); err == nil && line.MaxConnections > 0 {
+		maxConn = line.MaxConnections
+	} else if claimMax, ok := int64Claim(claims, "max_connections"); ok && claimMax > 0 {
+		maxConn = int(claimMax)
+	}
+	if maxConn <= 0 {
+		maxConn = 1
+	}
+	leaseTTL := 60 * time.Second
+	sessionID := s.buildMainSessionID(lineID, clientIP, userAgent)
+	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
+		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
+		defer cancel()
+		res, err := s.sessionClient.OpenOrRefresh(cctx, sessionmanager.OpenOrRefreshInput{
+			LineID:         lineID,
+			StreamID:       strings.TrimSpace(streamID),
+			SessionID:      sessionID,
+			ClientIP:       strings.TrimSpace(clientIP),
+			UserAgent:      strings.TrimSpace(userAgent),
+			LBID:           "",
+			MaxConnections: maxConn,
+			TTL:            leaseTTL,
+		})
+		if err != nil {
+			return "", fmt.Errorf("lease admission unavailable")
+		}
+		if !res.Allowed {
+			return "", fmt.Errorf("max connections reached")
+		}
+	}
+	uaHash, _ := claims["ua_hash"].(string)
+	return security.SignPlaybackJWTWithExtraClaims(
+		s.cfg.JWTSignKey,
+		lineID,
+		strings.TrimSpace(streamID),
+		maxConn,
+		"",
+		targetBaseURL,
+		strings.TrimSpace(uaHash),
+		leaseTTL,
+		map[string]any{
+			"lease":      1,
+			"session_id": sessionID,
+		},
+	)
+}
+
+func (s *Server) buildMainSessionID(lineID int64, clientIP string, userAgent string) string {
+	ip := strings.TrimSpace(clientIP)
+	ua := strings.TrimSpace(strings.ToLower(userAgent))
+	if ua == "" {
+		ua = "-"
+	}
+	uaHash := sha256.Sum256([]byte(ua))
+	if ip == "" {
+		return fmt.Sprintf("line:%d:ua:%s", lineID, hex.EncodeToString(uaHash[:8]))
+	}
+	return fmt.Sprintf("line:%d:ip:%s:ua:%s", lineID, ip, hex.EncodeToString(uaHash[:8]))
 }
 
 func int64Claim(claims map[string]any, key string) (int64, bool) {

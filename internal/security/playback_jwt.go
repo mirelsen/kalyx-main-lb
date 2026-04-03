@@ -11,6 +11,10 @@ import (
 )
 
 func SignPlaybackJWT(signKey string, lineID int64, streamID string, maxConnections int, lbID string, lbBaseURL string, uaHash string, ttl time.Duration) (string, error) {
+	return SignPlaybackJWTWithExtraClaims(signKey, lineID, streamID, maxConnections, lbID, lbBaseURL, uaHash, ttl, nil)
+}
+
+func SignPlaybackJWTWithExtraClaims(signKey string, lineID int64, streamID string, maxConnections int, lbID string, lbBaseURL string, uaHash string, ttl time.Duration, extraClaims map[string]any) (string, error) {
 	if signKey == "" {
 		return "", fmt.Errorf("missing JWT signing key")
 	}
@@ -32,6 +36,13 @@ func SignPlaybackJWT(signKey string, lineID int64, streamID string, maxConnectio
 	}
 	if strings.TrimSpace(uaHash) != "" {
 		claims["ua_hash"] = strings.TrimSpace(strings.ToLower(uaHash))
+	}
+	for key, value := range extraClaims {
+		k := strings.TrimSpace(key)
+		if k == "" {
+			continue
+		}
+		claims[k] = value
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString([]byte(signKey))
