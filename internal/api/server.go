@@ -76,6 +76,9 @@ type Server struct {
 	streamViewersMu   sync.RWMutex
 	streamViewers     map[int64]int
 	streamViewersAt   time.Time
+	sessionCountsMu   sync.RWMutex
+	sessionCounts     map[int64]int
+	sessionCountsAt   map[int64]time.Time
 	statusMonitor     *monitor.Engine
 	sessionClient     *sessionmanager.Client
 	epgMu             sync.Mutex
@@ -151,6 +154,8 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		xtreamAuthCache:   map[string]xtreamAuthSession{},
 		liveRedirectCache: map[string]liveRedirectTargetCacheEntry{},
 		streamViewers:     map[int64]int{},
+		sessionCounts:     map[int64]int{},
+		sessionCountsAt:   map[int64]time.Time{},
 		epgRunning:        map[int64]bool{},
 	}
 	sessionToken := strings.TrimSpace(cfg.SessionManagerToken)
@@ -1591,7 +1596,8 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r)
 	tokenForTarget := token
-	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, ip, r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
+	clientPort := requestClientPort(r)
+	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, ip, clientPort, r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
 		tokenForTarget = leasedToken
 	} else if leaseErr != nil {
 		log.Printf("enduser reject: max connections line_id=%d stream_id=%s ip=%s err=%v", lineID, streamID, ip, leaseErr)
@@ -13410,7 +13416,7 @@ func (s *Server) signRetargetedPlaybackToken(ctx context.Context, claims jwt.Map
 	)
 }
 
-func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, targetBaseURL string, clientIP string, userAgent string) (string, error) {
+func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, targetBaseURL string, clientIP string, clientPort string, userAgent string) (string, error) {
 	targetBaseURL = strings.TrimSpace(targetBaseURL)
 	if lineID <= 0 || strings.TrimSpace(streamID) == "" || targetBaseURL == "" {
 		return "", fmt.Errorf("invalid lease token input")
@@ -13425,7 +13431,7 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 		maxConn = 1
 	}
 	leaseTTL := 60 * time.Second
-	sessionID := s.buildMainSessionID(lineID, clientIP, userAgent)
+	sessionID := s.buildMainSessionID(lineID, clientIP, clientPort, userAgent)
 	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
 		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
 		defer cancel()
@@ -13457,23 +13463,47 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 		strings.TrimSpace(uaHash),
 		leaseTTL,
 		map[string]any{
-			"lease":      1,
-			"session_id": sessionID,
+			"lease":       1,
+			"session_id":  sessionID,
+			"client_port": strings.TrimSpace(clientPort),
 		},
 	)
 }
 
-func (s *Server) buildMainSessionID(lineID int64, clientIP string, userAgent string) string {
+func (s *Server) buildMainSessionID(lineID int64, clientIP string, clientPort string, userAgent string) string {
 	ip := strings.TrimSpace(clientIP)
+	port := strings.TrimSpace(clientPort)
 	ua := strings.TrimSpace(strings.ToLower(userAgent))
 	if ua == "" {
 		ua = "-"
 	}
 	uaHash := sha256.Sum256([]byte(ua))
 	if ip == "" {
-		return fmt.Sprintf("line:%d:ua:%s", lineID, hex.EncodeToString(uaHash[:8]))
+		if port == "" {
+			return fmt.Sprintf("line:%d:ua:%s", lineID, hex.EncodeToString(uaHash[:8]))
+		}
+		return fmt.Sprintf("line:%d:port:%s:ua:%s", lineID, port, hex.EncodeToString(uaHash[:8]))
+	}
+	if port != "" {
+		return fmt.Sprintf("line:%d:ip:%s:port:%s:ua:%s", lineID, ip, port, hex.EncodeToString(uaHash[:8]))
 	}
 	return fmt.Sprintf("line:%d:ip:%s:ua:%s", lineID, ip, hex.EncodeToString(uaHash[:8]))
+}
+
+func requestClientPort(r *http.Request) string {
+	raw := strings.TrimSpace(r.Header.Get("X-Client-Port"))
+	if raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return strconv.Itoa(n)
+		}
+	}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && strings.TrimSpace(host) != "" {
+		if n, convErr := strconv.Atoi(strings.TrimSpace(port)); convErr == nil && n > 0 {
+			return strconv.Itoa(n)
+		}
+	}
+	return ""
 }
 
 func int64Claim(claims map[string]any, key string) (int64, bool) {

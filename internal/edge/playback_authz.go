@@ -789,6 +789,18 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 			ua = "-"
 		}
 		uaHash := sha256.Sum256([]byte(ua))
+		clientPort := strings.TrimSpace(fmt.Sprintf("%v", claims["client_port"]))
+		if clientPort != "" {
+			if portNum, convErr := strconv.Atoi(clientPort); convErr == nil && portNum > 0 {
+				return fmt.Sprintf(
+					"line:%d:ip:%s:port:%d:ua:%s",
+					lineID,
+					strings.TrimSpace(clientIP),
+					portNum,
+					hex.EncodeToString(uaHash[:8]),
+				)
+			}
+		}
 		return fmt.Sprintf(
 			"line:%d:ip:%s:ua:%s",
 			lineID,

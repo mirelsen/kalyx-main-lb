@@ -274,6 +274,7 @@ EOF
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
 
     location /cluster-live/ {
@@ -288,6 +289,7 @@ EOF
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
 
     location = /_auth {
@@ -301,6 +303,7 @@ EOF
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
 
     location /metrics {
@@ -336,6 +339,7 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
 
     location /cluster-live/ {
@@ -350,6 +354,7 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
 
     location = /_auth {
@@ -363,6 +368,7 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
 
     location /metrics {
@@ -515,6 +521,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
         proxy_set_header X-Original-URI \$request_uri;
         proxy_set_header X-Original-Method \$request_method;
         proxy_set_header User-Agent \$http_user_agent;
@@ -561,6 +568,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
         proxy_set_header X-Original-URI \$request_uri;
         proxy_set_header X-Original-Method \$request_method;
         proxy_set_header User-Agent \$http_user_agent;
@@ -619,6 +627,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
         proxy_set_header X-Original-URI \$request_uri;
         proxy_set_header X-Original-Method \$request_method;
         proxy_set_header User-Agent \$http_user_agent;
@@ -636,6 +645,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
     location = /panel_api.php {
         auth_request /_gateway_auth;
@@ -645,6 +655,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
     location = /get.php {
         auth_request /_gateway_auth;
@@ -654,6 +665,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
     location = /get_xtream.php {
         auth_request /_gateway_auth;
@@ -663,6 +675,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
     location = /xmltv.php {
         auth_request /_gateway_auth;
@@ -672,6 +685,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
     location /p/ {
         auth_request /_gateway_auth;
@@ -681,6 +695,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
     location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ {
         proxy_pass \$api_upstream;
@@ -689,6 +704,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
     location /live/ {
         proxy_pass \$api_upstream;
@@ -697,6 +713,7 @@ server {
         proxy_set_header X-Real-IP \$kalyx_real_ip;
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
     }
     location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ {
         rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break;
