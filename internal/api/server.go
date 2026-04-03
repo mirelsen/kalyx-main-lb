@@ -1498,14 +1498,27 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		playURL, err := s.buildPlaybackURL(r.Context(), line, xtreamStreamID, targets, r.UserAgent())
-		if err != nil {
+		target := strings.TrimSpace(s.resolveLiveRedirectTargetFallback(r.Context(), line.ID, xtreamStreamID, targets))
+		if target == "" {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), jwt.MapClaims{}, line.ID, xtreamStreamID, target, ip, r.UserAgent())
+		if leaseErr != nil || strings.TrimSpace(leasedToken) == "" {
+			log.Printf("enduser reject: max connections line_id=%d stream_id=%s ip=%s err=%v source=xtream", line.ID, xtreamStreamID, ip, leaseErr)
+			s.insertAuditEventAsync(nil, "ENDUSER_CONNECTION_LIMIT_REJECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
+				"line_id":   line.ID,
+				"stream_id": xtreamStreamID,
+				"reason":    strings.TrimSpace(fmt.Sprintf("%v", leaseErr)),
+				"source":    "xtream_live_path",
+			})
+			http.Error(w, "max connections reached", http.StatusTooManyRequests)
+			return
+		}
+		redirectURL := target + "/live/" + leasedToken + "/" + xtreamStreamID + ".m3u8"
 		ext := strings.ToLower(strings.TrimSpace(extractXtreamLivePathExtension(r.URL.Path)))
 		if ext == "" || ext == "ts" {
-			redirectTS := playlistJWTLiveTSURL(playURL)
+			redirectTS := target + "/live/" + leasedToken + "/" + xtreamStreamID + ".ts"
 			s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 				"line_id":      line.ID,
 				"stream_id":    xtreamStreamID,
@@ -1520,10 +1533,13 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, redirectTS, http.StatusFound)
 			return
 		}
+		if mediaExt := normalizeDirectMediaExt(ext); mediaExt != "" {
+			redirectURL = target + "/live/" + leasedToken + "/" + xtreamStreamID + mediaExt
+		}
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 			"line_id":      line.ID,
 			"stream_id":    xtreamStreamID,
-			"redirect_url": playURL,
+			"redirect_url": redirectURL,
 			"source":       "xtream_live_path",
 			"country":      geo.Country,
 			"city":         geo.City,
@@ -1531,7 +1547,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			"asn":          geo.ASN,
 		})
 		w.Header().Set("Cache-Control", "no-store")
-		http.Redirect(w, r, playURL, http.StatusFound)
+		http.Redirect(w, r, redirectURL, http.StatusFound)
 		return
 	}
 
@@ -13360,6 +13376,23 @@ func (s *Server) resolveLiveRedirectTargetCached(ctx context.Context, streamIDRa
 	}
 	s.liveRedirectMu.Unlock()
 	return target, nil
+}
+
+func (s *Server) resolveLiveRedirectTargetFallback(ctx context.Context, lineID int64, streamID string, targets []storage.DeliveryTarget) string {
+	streamID = strings.TrimSpace(streamID)
+	if streamID == "" || len(targets) == 0 {
+		return ""
+	}
+	selected := selectStickyWeightedTarget(lineID, streamID, targets)
+	fallbackLBID := strings.TrimSpace(selected.LBID)
+	fallbackBase := strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(selected))
+	if resolved, err := s.resolveLiveRedirectTargetCached(ctx, streamID, fallbackLBID); err == nil && strings.TrimSpace(resolved) != "" {
+		return strings.TrimSpace(resolved)
+	}
+	if fallbackBase != "" {
+		return fallbackBase
+	}
+	return strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(targets[0]))
 }
 
 func (s *Server) filterPreferredDeliveryTargets(targets []storage.DeliveryTarget) []storage.DeliveryTarget {
