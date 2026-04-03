@@ -149,8 +149,8 @@ func main() {
 	sessionRefreshCache := map[string]sessionRefreshEntry{}
 	smKeepaliveCache := map[string]smKeepaliveEntry{}
 	deniedSessionCache := map[string]deniedSessionEntry{}
-	sessionRefreshWindow := 5 * time.Second
-	deniedSessionWindow := 8 * time.Second
+	sessionRefreshWindow := 2 * time.Second
+	deniedSessionWindow := 2 * time.Second
 	isDeniedSession := func(sessionKey string) (string, bool) {
 		sessionKey = strings.TrimSpace(sessionKey)
 		if sessionKey == "" {

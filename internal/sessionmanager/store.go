@@ -153,13 +153,21 @@ if candidateSessionID ~= "" and redis.call("EXISTS", candidateKey) == 1 then
 end
 
 local reusable = ""
+local sameFpNewest = ""
+local sameFpNewestSeen = 0
+local sameFpCount = 0
 local ids = redis.call("ZRANGE", lineKey, 0, -1)
 for _, sid in ipairs(ids) do
 	local key = slotKey(sid)
 	local fp = redis.call("HGET", key, "fingerprint")
 	if fp == fingerprint then
+		sameFpCount = sameFpCount + 1
 		local lastSeenRaw = redis.call("HGET", key, "last_seen_unix_ms")
 		local lastSeen = tonumber(lastSeenRaw or "0")
+		if lastSeen > sameFpNewestSeen then
+			sameFpNewestSeen = lastSeen
+			sameFpNewest = sid
+		end
 		if lastSeen > 0 and (nowMs - lastSeen) <= zapWindowMs then
 			reusable = sid
 			break
@@ -175,6 +183,13 @@ end
 
 local activeBefore = redis.call("ZCARD", lineKey)
 if activeBefore >= maxConn then
+	-- When line is at capacity, allow stable zapping for the same device
+	-- only if there is exactly one matching fingerprint slot (non-ambiguous).
+	if sameFpCount == 1 and sameFpNewest ~= "" then
+		writeSlot(sameFpNewest)
+		local active = redis.call("ZCARD", lineKey)
+		return {1, active, sameFpNewest, 1}
+	end
 	return {0, activeBefore, "", 0}
 end
 
