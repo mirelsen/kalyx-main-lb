@@ -110,7 +110,24 @@ func main() {
 	sessionClient := sessionmanager.NewClient(sessionManagerURL, sessionManagerToken, sessionManagerTimeout)
 	defer authz.Close()
 	var rejectedSessions atomic.Int64
+	type sessionRefreshEntry struct {
+		ActiveCount  int
+		RefreshUntil time.Time
+	}
+	var sessionRefreshMu sync.Mutex
+	sessionRefreshCache := map[string]sessionRefreshEntry{}
+	sessionRefreshWindow := 5 * time.Second
 	enforceSession := func(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (int, error) {
+		cacheKey := buildSessionID(claims, tokenString, clientIP, userAgent)
+		now := time.Now()
+		if strings.TrimSpace(cacheKey) != "" {
+			sessionRefreshMu.Lock()
+			if hit, ok := sessionRefreshCache[cacheKey]; ok && now.Before(hit.RefreshUntil) {
+				sessionRefreshMu.Unlock()
+				return hit.ActiveCount, nil
+			}
+			sessionRefreshMu.Unlock()
+		}
 		if cfg.SessionManagerEnabled && sessionClient != nil && sessionClient.Enabled() {
 			lineID, ok := lineIDFromClaims(claims)
 			if ok && lineID > 0 {
@@ -133,15 +150,40 @@ func main() {
 					if cfg.SessionManagerShadow {
 						log.Printf("session-manager shadow error line_id=%d err=%v", lineID, smErr)
 					}
+					if strings.TrimSpace(cacheKey) != "" {
+						sessionRefreshMu.Lock()
+						if hit, ok := sessionRefreshCache[cacheKey]; ok && now.Before(hit.RefreshUntil) {
+							sessionRefreshMu.Unlock()
+							return hit.ActiveCount, nil
+						}
+						sessionRefreshMu.Unlock()
+					}
 					return 0, fmt.Errorf("session manager unavailable line_id=%d max=%d err=%w", lineID, maxConn, smErr)
 				}
 				if !smResult.Allowed {
 					return smResult.ActiveCount, fmt.Errorf("max connections exceeded line_id=%d active=%d max=%d", lineID, smResult.ActiveCount, maxConn)
 				}
+				if strings.TrimSpace(cacheKey) != "" {
+					sessionRefreshMu.Lock()
+					sessionRefreshCache[cacheKey] = sessionRefreshEntry{
+						ActiveCount:  smResult.ActiveCount,
+						RefreshUntil: time.Now().Add(sessionRefreshWindow),
+					}
+					sessionRefreshMu.Unlock()
+				}
 				return smResult.ActiveCount, nil
 			}
 		}
-		return authz.Enforce(ctx, claims, tokenString, clientIP, userAgent)
+		active, err := authz.Enforce(ctx, claims, tokenString, clientIP, userAgent)
+		if err == nil && strings.TrimSpace(cacheKey) != "" {
+			sessionRefreshMu.Lock()
+			sessionRefreshCache[cacheKey] = sessionRefreshEntry{
+				ActiveCount:  active,
+				RefreshUntil: time.Now().Add(sessionRefreshWindow),
+			}
+			sessionRefreshMu.Unlock()
+		}
+		return active, err
 	}
 
 	mux := http.NewServeMux()
@@ -248,11 +290,16 @@ func main() {
 			http.Error(w, "token revoked", http.StatusForbidden)
 			return
 		}
-		if _, err := enforceSession(r.Context(), claims, token, clientIP, r.UserAgent()); err != nil {
-			log.Printf("auth reject: max connections uri=%q ip=%q err=%v", originalURI, clientIP, err)
-			rejectedSessions.Add(1)
-			http.Error(w, "max connections reached", http.StatusTooManyRequests)
-			return
+		_, _, assetPath := extractPlaybackPathParts(originalURI)
+		assetLower := strings.ToLower(strings.TrimSpace(assetPath))
+		shouldRefreshSession := assetLower == "" || strings.HasSuffix(assetLower, ".m3u8") || strings.HasSuffix(assetLower, ".mp4") || strings.HasSuffix(assetLower, ".mkv")
+		if shouldRefreshSession {
+			if _, err := enforceSession(r.Context(), claims, token, clientIP, r.UserAgent()); err != nil {
+				log.Printf("auth reject: max connections uri=%q ip=%q err=%v", originalURI, clientIP, err)
+				rejectedSessions.Add(1)
+				http.Error(w, "max connections reached", http.StatusTooManyRequests)
+				return
+			}
 		}
 		if streamID != "" {
 			if !streams.IsDirectPlaybackStream(streamID) {
@@ -973,16 +1020,11 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 			ua = "-"
 		}
 		uaSum := sha256.Sum256([]byte(ua))
-		streamID := strings.TrimSpace(streamIDFromClaims(claims))
-		if streamID == "" {
-			streamID = "-"
-		}
 		return fmt.Sprintf(
-			"line:%d:ip:%s:ua:%s:stream:%s",
+			"line:%d:ip:%s:ua:%s",
 			lineID,
 			strings.TrimSpace(clientIP),
 			hex.EncodeToString(uaSum[:8]),
-			streamID,
 		)
 	}
 	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
