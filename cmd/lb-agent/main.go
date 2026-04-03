@@ -92,11 +92,11 @@ func main() {
 	sessionTTL := time.Duration(cfg.PlaybackSessionIdleSec) * time.Second
 	// Keep LB leases in a real-time window so ONLINE(n) reflects active devices,
 	// not long-lived historical sessions.
-	if sessionTTL < 12*time.Second {
-		sessionTTL = 12 * time.Second
+	if sessionTTL < 4*time.Second {
+		sessionTTL = 4 * time.Second
 	}
-	if sessionTTL > 18*time.Second {
-		sessionTTL = 18 * time.Second
+	if sessionTTL > 8*time.Second {
+		sessionTTL = 8 * time.Second
 	}
 	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
 	gatewayPolicy := newGatewayPolicyClient(cfg)
@@ -116,7 +116,7 @@ func main() {
 	}
 	var sessionRefreshMu sync.Mutex
 	sessionRefreshCache := map[string]sessionRefreshEntry{}
-	sessionRefreshWindow := 5 * time.Second
+	sessionRefreshWindow := 2 * time.Second
 	refreshSessionKeepalive := func(claims jwt.MapClaims, tokenString, clientIP, userAgent string) {
 		cacheKey := buildSessionID(claims, tokenString, clientIP, userAgent)
 		now := time.Now()

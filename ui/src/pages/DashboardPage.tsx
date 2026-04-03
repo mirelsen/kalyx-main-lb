@@ -238,7 +238,7 @@ export default function DashboardPage() {
     void load();
     const timerID = window.setInterval(() => {
       void load();
-    }, 5000);
+    }, 2000);
     return () => {
       mounted = false;
       window.clearInterval(timerID);

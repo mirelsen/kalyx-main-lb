@@ -150,37 +150,9 @@ func (s *Server) fetchSessionCounts(ctx context.Context, lineIDs []int64) (map[i
 		defer cancel()
 		counts, err := s.sessionClient.Counts(cctx, lineIDs)
 		if err == nil {
-			now := time.Now().UTC()
-			s.sessionCountsMu.Lock()
-			for lineID, count := range counts {
-				if lineID <= 0 {
-					continue
-				}
-				if count < 0 {
-					count = 0
-				}
-				s.sessionCounts[lineID] = count
-				s.sessionCountsAt[lineID] = now
-			}
-			s.sessionCountsMu.Unlock()
 			return counts, nil
 		}
-		// Presence mode is session-manager authoritative. On transient errors, reuse
-		// last good session-manager snapshot to keep UI stable.
-		s.sessionCountsMu.RLock()
-		cached := map[int64]int{}
-		for _, lineID := range lineIDs {
-			if lineID <= 0 {
-				continue
-			}
-			if seenAt, ok := s.sessionCountsAt[lineID]; ok && time.Since(seenAt) <= 30*time.Second {
-				cached[lineID] = s.sessionCounts[lineID]
-			}
-		}
-		s.sessionCountsMu.RUnlock()
-		if len(cached) > 0 {
-			return cached, nil
-		}
+		// Presence mode is session-manager authoritative (live source of truth).
 		return map[int64]int{}, err
 	}
 	legacy, legacyErr := s.getLBActiveSessionsByLineCached(ctx)
