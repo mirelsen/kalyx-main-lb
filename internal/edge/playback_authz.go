@@ -659,16 +659,16 @@ func extractIPFromLeaseValue(raw any) string {
 }
 
 func sessionIdentityFromLease(key string, raw any) string {
-	if strings.Contains(strings.TrimSpace(key), ":ua:") {
-		return "key:" + strings.TrimSpace(key)
+	trimmedKey := strings.TrimSpace(key)
+	if trimmedKey == "" {
+		if ip := extractIPFromLeaseValue(raw); ip != "" {
+			return "ip:" + ip
+		}
+		return ""
 	}
-	if ip := extractIPFromLeaseValue(raw); ip != "" {
-		return "ip:" + ip
-	}
-	if ip := extractIPFromLeaseKey(key); ip != "" {
-		return "ip:" + ip
-	}
-	return "key:" + strings.TrimSpace(key)
+	// Slot-based leases use unique session IDs in the key. Counting by key keeps
+	// strict per-device/per-slot enforcement and avoids same-IP undercount.
+	return "key:" + trimmedKey
 }
 
 func (a *PlaybackAuthorizer) isLineTokenBlocked(ctx context.Context, lineID int64, claims jwt.MapClaims) (bool, error) {
