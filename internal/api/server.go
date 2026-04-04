@@ -15990,7 +15990,26 @@ func (s *Server) runProvisionProxy(jobID string, host string, sshPort int, newSS
 		}
 	}
 
-	if err := remoteSSH("install nginx", "bash -lc 'set -e; apt-get update >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y nginx curl >/dev/null 2>&1; systemctl enable nginx >/dev/null 2>&1 || true'"); err != nil {
+	installNginxCmd := strings.Join([]string{
+		"set -e",
+		"export DEBIAN_FRONTEND=noninteractive",
+		"apt_retry(){",
+		"  n=0",
+		"  until [ \"$n\" -ge 4 ]; do",
+		"    \"$@\" && return 0",
+		"    n=$((n+1))",
+		"    echo \"apt command failed (attempt ${n}); retrying in 5s...\"",
+		"    sleep 5",
+		"  done",
+		"  return 1",
+		"}",
+		"apt_retry apt-get -o Dpkg::Lock::Timeout=120 -y update",
+		"apt_retry apt-get -o Dpkg::Lock::Timeout=120 -y install nginx curl ca-certificates",
+		"systemctl enable nginx || true",
+		"systemctl restart nginx",
+		"nginx -t",
+	}, "; ")
+	if err := remoteSSH("install nginx", "bash -lc "+shellSingleQuote(installNginxCmd)); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
