@@ -4957,10 +4957,14 @@ func (s *Server) handleAdminDNSPoolCertStatus(w http.ResponseWriter, r *http.Req
 	}
 	out := make([]certStatusItem, 0, len(entries))
 	lbGroups := make(map[int64][]storage.DNSEntry)
+	proxyGroups := make(map[int64][]storage.DNSEntry)
 
 	for _, item := range entries {
 		scope := "main"
-		if item.LBNodeID != nil && *item.LBNodeID > 0 {
+		if item.ProxyNodeID != nil && *item.ProxyNodeID > 0 {
+			scope = fmt.Sprintf("proxy:%d", *item.ProxyNodeID)
+			proxyGroups[*item.ProxyNodeID] = append(proxyGroups[*item.ProxyNodeID], item)
+		} else if item.LBNodeID != nil && *item.LBNodeID > 0 {
 			scope = fmt.Sprintf("lb:%d", *item.LBNodeID)
 			lbGroups[*item.LBNodeID] = append(lbGroups[*item.LBNodeID], item)
 		}
@@ -5019,6 +5023,77 @@ func (s *Server) handleAdminDNSPoolCertStatus(w http.ResponseWriter, r *http.Req
 			"if [ -s \"deploy/letsencrypt/live/${h}/fullchain.pem\" ] && [ -s \"deploy/letsencrypt/live/${h}/privkey.pem\" ]; then echo \"${h}=1\"; else echo \"${h}=0\"; fi; " +
 			"done"
 		outText, runErr := s.runLBSSH(r.Context(), lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
+		if runErr != nil {
+			errText := runErr.Error()
+			if errText == "" {
+				errText = "failed to check cert"
+			}
+			for _, idx := range hostToIndexes {
+				for _, i := range idx {
+					out[i].Error = errText
+				}
+			}
+			continue
+		}
+		lines := strings.Split(outText, "\n")
+		for _, raw := range lines {
+			line := strings.TrimSpace(raw)
+			if line == "" {
+				continue
+			}
+			parts := strings.SplitN(line, "=", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			host := strings.ToLower(strings.TrimSpace(parts[0]))
+			has := strings.TrimSpace(parts[1]) == "1"
+			for _, i := range hostToIndexes[host] {
+				out[i].Installed = has
+				out[i].Error = ""
+			}
+		}
+	}
+	for proxyID, group := range proxyGroups {
+		hosts := make([]string, 0, len(group))
+		hostToIndexes := map[string][]int{}
+		scope := fmt.Sprintf("proxy:%d", proxyID)
+		for idx := range out {
+			if out[idx].Scope != scope {
+				continue
+			}
+			host := strings.ToLower(strings.TrimSpace(out[idx].Hostname))
+			if host == "" {
+				continue
+			}
+			hosts = append(hosts, host)
+			hostToIndexes[host] = append(hostToIndexes[host], idx)
+		}
+		if len(hosts) == 0 {
+			continue
+		}
+		node, nodeErr := s.repo.GetProxyNodeByID(r.Context(), proxyID)
+		if nodeErr != nil {
+			errText := "failed to find proxy node"
+			for _, idx := range hostToIndexes {
+				for _, i := range idx {
+					out[i].Error = errText
+				}
+			}
+			continue
+		}
+		quoted := make([]string, 0, len(hosts))
+		seen := map[string]struct{}{}
+		for _, h := range hosts {
+			if _, ok := seen[h]; ok {
+				continue
+			}
+			seen[h] = struct{}{}
+			quoted = append(quoted, shellSingleQuote(h))
+		}
+		remoteBody := "set -e; for h in " + strings.Join(quoted, " ") + "; do " +
+			"if [ -s \"/etc/letsencrypt/live/${h}/fullchain.pem\" ] && [ -s \"/etc/letsencrypt/live/${h}/privkey.pem\" ]; then echo \"${h}=1\"; else echo \"${h}=0\"; fi; " +
+			"done"
+		outText, runErr := s.runProxySSH(r.Context(), node, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 		if runErr != nil {
 			errText := runErr.Error()
 			if errText == "" {
