@@ -13424,6 +13424,10 @@ func (s *Server) runDNSRotateSchedulerPass(ctx context.Context) {
 }
 
 func (s *Server) syncPublicDomainToDNSEntry(ctx context.Context, entry storage.DNSEntry) error {
+	if entry.ProxyNodeID != nil && *entry.ProxyNodeID > 0 {
+		// Proxy DNS activation must never mutate MAIN/LB PUBLIC_DOMAIN env.
+		return nil
+	}
 	if entry.OwnerUserID != nil && *entry.OwnerUserID > 0 {
 		// Ownership-only DNS entries must not mutate MAIN/LB PUBLIC_DOMAIN env.
 		return nil
