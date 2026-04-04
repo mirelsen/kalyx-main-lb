@@ -438,7 +438,14 @@ export default function DNSPoolPage() {
     try {
       setCertBusyID(item.id);
       setError("");
-      await apiPost("/api/admin/dns-pool/install-cert", { dns_entry_id: item.id });
+      if (item.proxy_node_id && item.proxy_node_id > 0) {
+        await apiPost("/api/admin/proxies/install-cert", {
+          proxy_id: item.proxy_node_id,
+          dns_entry_id: item.id
+        });
+      } else {
+        await apiPost("/api/admin/dns-pool/install-cert", { dns_entry_id: item.id });
+      }
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to install certificate");
@@ -959,7 +966,9 @@ export default function DNSPoolPage() {
                       </td>
                       <td>{`PROXY ${activeProxyGroup.proxy.name}`}</td>
                       <td>
-                        <span className="status status-disabled">N/A</span>
+                        <span className={certClassName(item)} title={certStatusByID[item.id]?.error || ""}>
+                          {certLabel(item)}
+                        </span>
                       </td>
                       <td className="actions">
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "ACTIVE")} disabled={busy || item.state === "ACTIVE"}>
@@ -967,6 +976,13 @@ export default function DNSPoolPage() {
                         </button>
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
                           Disable
+                        </button>
+                        <button
+                          className="btn btn-secondary"
+                          onClick={() => void onInstallCert(item)}
+                          disabled={busy || certBusyID === item.id || certStatusByID[item.id]?.installed === true}
+                        >
+                          {certBusyID === item.id ? "Installing cert..." : "Install cert"}
                         </button>
                         <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
                           Delete

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
@@ -79,6 +79,7 @@ export default function ProxyPage() {
   const [settingsCertDNSEntryID, setSettingsCertDNSEntryID] = useState(0);
   const [actionLogs, setActionLogs] = useState<string[]>([]);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
+  const hydratedProxyIDRef = useRef(0);
 
   const selectedProxy = useMemo(
     () => items.find((item) => item.id === selectedProxyID) ?? null,
@@ -158,7 +159,12 @@ export default function ProxyPage() {
   }, [provisionJobID, provisionMirroredCount]);
 
   useEffect(() => {
-    if (!selectedProxy) return;
+    if (selectedProxyID <= 0) {
+      hydratedProxyIDRef.current = 0;
+      return;
+    }
+    if (!selectedProxy || selectedProxy.id !== selectedProxyID) return;
+    if (hydratedProxyIDRef.current === selectedProxyID) return;
     setSettingsName(selectedProxy.name || "");
     setSettingsHost(selectedProxy.host || "");
     setSettingsPublicIP(selectedProxy.public_ip || "");
@@ -166,7 +172,8 @@ export default function ProxyPage() {
     setSettingsStatus(String(selectedProxy.status || "OFFLINE").toUpperCase());
     setSettingsMainDNS(metadataMainDNS(selectedProxy.metadata));
     setSettingsCertDNSEntryID(0);
-  }, [selectedProxy]);
+    hydratedProxyIDRef.current = selectedProxyID;
+  }, [selectedProxyID, selectedProxy]);
 
   const onProvisionProxy = async () => {
     if (!provisionHost.trim() || !provisionRootPassword.trim()) {
