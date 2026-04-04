@@ -165,6 +165,7 @@ export default function LinesPage() {
   const [sessionState, setSessionState] = useState<"" | "ONLINE" | "OFFLINE">("");
   const [agentFilter, setAgentFilter] = useState("");
   const [servedByFilter, setServedByFilter] = useState("");
+  const [ownerFilterUserID, setOwnerFilterUserID] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState<"50" | "100" | "250" | "all">("50");
   const [items, setItems] = useState<Line[]>([]);
   const [error, setError] = useState("");
@@ -359,10 +360,39 @@ export default function LinesPage() {
         const matchesAgent = !ua || String(line.last_user_agent ?? "").toLowerCase().includes(ua);
         const served = servedByFilter.trim().toLowerCase();
         const matchesServedBy = !served || String(line.last_served_by ?? "").toLowerCase().includes(served);
-        return matchesStatus && matchesSearch && matchesSession && matchesAgent && matchesServedBy;
+        const matchesOwner = ownerFilterUserID <= 0 || Number(line.owner_reseller_id || 0) === ownerFilterUserID;
+        return matchesStatus && matchesSearch && matchesSession && matchesAgent && matchesServedBy && matchesOwner;
       }),
-    [items, search, status, sessionState, agentFilter, servedByFilter]
+    [items, search, status, sessionState, agentFilter, servedByFilter, ownerFilterUserID]
   );
+  const ownerFilterOptions = useMemo(() => {
+    const byID = new Map<number, string>();
+    for (const line of items) {
+      const id = Number(line.owner_reseller_id || 0);
+      if (id <= 0) continue;
+      if (byID.has(id)) continue;
+      const labelBase = String(line.owner_username || `#${id}`);
+      byID.set(id, labelBase);
+    }
+    for (const item of resellers) {
+      const id = Number(item.id || 0);
+      if (id <= 0) continue;
+      byID.set(id, byID.get(id) || item.username || `#${id}`);
+    }
+    for (const item of subresellers) {
+      const id = Number(item.id || 0);
+      if (id <= 0) continue;
+      byID.set(id, byID.get(id) || item.username || `#${id}`);
+    }
+    return [...byID.entries()]
+      .map(([id, base]) => {
+        const isReseller = resellers.some((x) => x.id === id);
+        const isSubreseller = subresellers.some((x) => x.id === id);
+        const prefix = isSubreseller ? "Subreseller" : isReseller ? "Reseller" : role === "ADMIN" && id === currentUserID ? "Admin" : "Owner";
+        return { id, label: `${prefix}: ${base}` };
+      })
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [items, resellers, subresellers, role, currentUserID]);
   const ownerOptions = useMemo(() => {
     if (role === "ADMIN") {
       return [
@@ -955,6 +985,14 @@ export default function LinesPage() {
             </select>
             <input placeholder="Filter user-agent..." value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)} />
             <input placeholder="Filter served by..." value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)} />
+            <select value={ownerFilterUserID} onChange={(e) => setOwnerFilterUserID(Number(e.target.value) || 0)}>
+              <option value={0}>All owners</option>
+              {ownerFilterOptions.map((opt) => (
+                <option key={`owner-filter-${opt.id}`} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
             <label className="field" style={{ marginLeft: "auto" }}>
               <span>Show</span>
               <select value={rowsPerPage} onChange={(e) => setRowsPerPage(e.target.value as "50" | "100" | "250" | "all")}>
