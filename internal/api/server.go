@@ -16023,16 +16023,33 @@ server {
     listen 80 default_server;
     listen [::]:80 default_server;
     server_name _;
+    client_max_body_size 10m;
+    client_body_buffer_size 128k;
+    client_body_timeout 12s;
+    keepalive_timeout 15s;
+    send_timeout 10s;
 
     location / {
         proxy_pass http://__UPSTREAM__;
+        proxy_redirect off;
         proxy_http_version 1.1;
-        proxy_set_header Host __UPSTREAM__;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Original-Scheme $scheme;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_connect_timeout 15s;
-        proxy_read_timeout 180s;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_pass_request_headers on;
+        proxy_max_temp_file_size 0;
+        proxy_connect_timeout 90s;
+        proxy_send_timeout 90s;
+        proxy_read_timeout 90s;
+        proxy_buffer_size 4k;
+        proxy_buffers 4 32k;
+        proxy_busy_buffers_size 64k;
+        proxy_temp_file_write_size 64k;
     }
 }
 EOF
