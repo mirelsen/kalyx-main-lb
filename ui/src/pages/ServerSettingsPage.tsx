@@ -47,6 +47,7 @@ export default function ServerSettingsPage() {
   const [execLogs, setExecLogs] = useState<string[]>([]);
 
   const [publicDomain, setPublicDomain] = useState("");
+  const [lbNodeName, setLBNodeName] = useState("");
   const [enableSSL, setEnableSSL] = useState(true);
   const [streamHTTPPort, setStreamHTTPPort] = useState("80");
   const [streamHTTPSPort, setStreamHTTPSPort] = useState("443");
@@ -84,6 +85,7 @@ export default function ServerSettingsPage() {
           setUIPort(resp.ui_port ?? "8443");
           setUIWhitelist(resp.ui_whitelist ?? "");
           setLBInfo(null);
+          setLBNodeName("");
           return;
         }
 
@@ -91,6 +93,7 @@ export default function ServerSettingsPage() {
         if (!mounted) return;
         const found = (lbs.items ?? []).find((x) => x.id === serverID) ?? null;
         setLBInfo(found);
+        setLBNodeName(found?.name ?? "");
 
         setPublicDomain(found?.public_domain ?? "");
         setEnableSSL(Boolean(found?.enable_ssl));
@@ -121,6 +124,7 @@ export default function ServerSettingsPage() {
       setError("");
       const resp = await apiPost<{ command: string }>("/api/admin/settings/command", {
         server_id: serverID,
+        lb_node_name: isMain ? "" : lbNodeName.trim(),
         public_domain: publicDomain,
         enable_ssl: enableSSL,
         stream_http_port: streamHTTPPort,
@@ -151,6 +155,7 @@ export default function ServerSettingsPage() {
         "/api/admin/settings/apply",
         {
           server_id: serverID,
+          lb_node_name: isMain ? "" : lbNodeName.trim(),
           public_domain: publicDomain,
           enable_ssl: enableSSL,
           stream_http_port: streamHTTPPort,
@@ -196,6 +201,13 @@ export default function ServerSettingsPage() {
         ) : null}
 
         <div className="inline-form">
+          {!isMain ? (
+            <label className="field">
+              <span>LB Name</span>
+              <input value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} placeholder="lb-1" />
+            </label>
+          ) : null}
+
           <label className="field">
             <span>DNS</span>
             <input value={publicDomain} onChange={(e) => setPublicDomain(e.target.value)} placeholder="kalyx.click" />

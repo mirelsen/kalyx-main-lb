@@ -166,6 +166,25 @@ WHERE name = $1
 	return nil
 }
 
+func (r *Repository) SetLBNodeNameByID(ctx context.Context, id int64, name string) error {
+	if id <= 0 {
+		return fmt.Errorf("invalid lb node id")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("name is required")
+	}
+	_, err := r.db.ExecContext(ctx, `
+UPDATE lb_nodes
+SET name = $2
+WHERE id = $1
+`, id, name)
+	if err != nil {
+		return fmt.Errorf("set lb name: %w", err)
+	}
+	return nil
+}
+
 func (r *Repository) DeleteLBNodeByID(ctx context.Context, id int64) error {
 	if id <= 0 {
 		return fmt.Errorf("invalid lb node id")

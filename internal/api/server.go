@@ -8550,6 +8550,7 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 	}
 	var req struct {
 		ServerID           string `json:"server_id"` // main | lb:<id>
+		LBNodeName         string `json:"lb_node_name"`
 		PublicDomain       string `json:"public_domain"`
 		EnableSSL          *bool  `json:"enable_ssl"`
 		StreamHTTPPort     string `json:"stream_http_port"`
@@ -8571,6 +8572,7 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 	}
 	upserts := buildSettingsUpserts(
 		target,
+		req.LBNodeName,
 		req.PublicDomain,
 		req.EnableSSL,
 		req.StreamHTTPPort,
@@ -8603,6 +8605,7 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	}
 	var req struct {
 		ServerID           string `json:"server_id"` // main | lb:<id>
+		LBNodeName         string `json:"lb_node_name"`
 		PublicDomain       string `json:"public_domain"`
 		EnableSSL          *bool  `json:"enable_ssl"`
 		StreamHTTPPort     string `json:"stream_http_port"`
@@ -8624,6 +8627,7 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	}
 	upserts := buildSettingsUpserts(
 		target,
+		req.LBNodeName,
 		req.PublicDomain,
 		req.EnableSSL,
 		req.StreamHTTPPort,
@@ -8691,6 +8695,11 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	if err := s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, metadataPatch); err != nil {
 		log.Printf("warning: failed to persist lb metadata after apply lb_id=%d err=%v", lbID, err)
 	}
+	if nextName := strings.TrimSpace(req.LBNodeName); nextName != "" {
+		if err := s.repo.SetLBNodeNameByID(r.Context(), lbID, nextName); err != nil {
+			log.Printf("warning: failed to persist lb name after apply lb_id=%d name=%q err=%v", lbID, nextName, err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":           "applied",
 		"mode":             "ssh",
@@ -8702,6 +8711,7 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 
 func buildSettingsUpserts(
 	target string,
+	lbNodeName string,
 	publicDomain string,
 	enableSSL *bool,
 	streamHTTPPort string,
@@ -8714,6 +8724,9 @@ func buildSettingsUpserts(
 	uiWhitelist string,
 ) map[string]string {
 	upserts := map[string]string{}
+	if target != "main" && strings.TrimSpace(lbNodeName) != "" {
+		upserts["LB_NODE_NAME"] = strings.TrimSpace(lbNodeName)
+	}
 	if strings.TrimSpace(publicDomain) != "" {
 		upserts["PUBLIC_DOMAIN"] = strings.TrimSpace(publicDomain)
 	}
