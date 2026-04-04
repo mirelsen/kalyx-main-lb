@@ -16015,34 +16015,34 @@ nginx -t
 	}
 
 	upstreamQuoted := shellSingleQuote(mainDNSUpstream)
-	nginxBody := strings.Join([]string{
-		"set -e",
-		"UPSTREAM_HOST=" + upstreamQuoted,
-		"cat >/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'",
-		"server {",
-		"    listen 80 default_server;",
-		"    listen [::]:80 default_server;",
-		"    server_name _;",
-		"",
-		"    location / {",
-		"        proxy_pass http://__UPSTREAM__;",
-		"        proxy_http_version 1.1;",
-		"        proxy_set_header Host __UPSTREAM__;",
-		"        proxy_set_header X-Real-IP $remote_addr;",
-		"        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
-		"        proxy_set_header X-Forwarded-Proto $scheme;",
-		"        proxy_connect_timeout 15s;",
-		"        proxy_read_timeout 180s;",
-		"    }",
-		"}",
-		"EOF",
-		"sed -i \"s|__UPSTREAM__|${UPSTREAM_HOST}|g\" /etc/nginx/sites-available/kalyx-proxy.conf",
-		"ln -sf /etc/nginx/sites-available/kalyx-proxy.conf /etc/nginx/sites-enabled/kalyx-proxy.conf",
-		"rm -f /etc/nginx/sites-enabled/default",
-		"nginx -t",
-		"systemctl restart nginx",
-		"echo PROXY_NGINX_OK",
-	}, "; ")
+	nginxBody := strings.TrimSpace(fmt.Sprintf(`
+set -e
+UPSTREAM_HOST=%s
+cat >/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    location / {
+        proxy_pass http://__UPSTREAM__;
+        proxy_http_version 1.1;
+        proxy_set_header Host __UPSTREAM__;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 15s;
+        proxy_read_timeout 180s;
+    }
+}
+EOF
+sed -i "s|__UPSTREAM__|${UPSTREAM_HOST}|g" /etc/nginx/sites-available/kalyx-proxy.conf
+ln -sf /etc/nginx/sites-available/kalyx-proxy.conf /etc/nginx/sites-enabled/kalyx-proxy.conf
+rm -f /etc/nginx/sites-enabled/default
+nginx -t
+systemctl restart nginx
+echo PROXY_NGINX_OK
+`, upstreamQuoted))
 	if err := remoteSSH("configure nginx reverse proxy", "bash -lc "+shellSingleQuote(nginxBody)); err != nil {
 		_ = s.repo.UpdateProxyNode(context.Background(), proxyNode.ID, storage.UpsertProxyNodeInput{
 			Name:     proxyName,
