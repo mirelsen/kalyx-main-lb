@@ -26,8 +26,15 @@ type ProvisionJob = {
 type DNSEntry = {
   id: number;
   hostname: string;
+  lb_node_id?: number;
   proxy_node_id?: number;
+  owner_user_id?: number;
   state?: string;
+};
+
+type DNSEntryCertStatus = {
+  dns_entry_id: number;
+  installed: boolean;
 };
 
 function parseMetadata(raw?: string): Record<string, unknown> {
@@ -50,6 +57,8 @@ function metadataMainDNS(raw?: string): string {
 export default function ProxyPage() {
   const [items, setItems] = useState<ProxyNode[]>([]);
   const [dnsItems, setDNSItems] = useState<DNSEntry[]>([]);
+  const [certStatusByID, setCertStatusByID] = useState<Record<number, DNSEntryCertStatus>>({});
+  const [uiDNS, setUIDNS] = useState("");
   const [error, setError] = useState("");
   const [busyRebootID, setBusyRebootID] = useState(0);
   const [busyDeleteID, setBusyDeleteID] = useState(0);
@@ -92,6 +101,20 @@ export default function ProxyPage() {
         .sort((a, b) => String(a.hostname || "").localeCompare(String(b.hostname || ""))),
     [dnsItems, selectedProxyID]
   );
+  const mainUpstreamOptions = useMemo(
+    () =>
+      dnsItems
+        .filter((item) => Number(item.lb_node_id || 0) <= 0)
+        .filter((item) => Number(item.proxy_node_id || 0) <= 0)
+        .filter((item) => Number(item.owner_user_id || 0) <= 0)
+        .filter((item) => String(item.state || "").toUpperCase() === "ACTIVE")
+        .filter((item) => certStatusByID[item.id]?.installed === true)
+        .filter((item) => String(item.hostname || "").trim().toLowerCase() !== uiDNS.trim().toLowerCase())
+        .map((item) => String(item.hostname || "").trim())
+        .filter((host, idx, arr) => !!host && arr.indexOf(host) === idx)
+        .sort((a, b) => a.localeCompare(b)),
+    [dnsItems, certStatusByID, uiDNS]
+  );
 
   const appendActionLog = (line: string) => {
     const stamp = formatLogTime();
@@ -101,12 +124,34 @@ export default function ProxyPage() {
   async function loadProxies(options?: { silent?: boolean }) {
     try {
       if (!options?.silent) setError("");
-      const [resp, dnsResp] = await Promise.all([
+      const [resp, dnsResp, uiDNSResp] = await Promise.all([
         apiGet<{ items: ProxyNode[] }>("/api/admin/proxies"),
-        apiGet<{ items: DNSEntry[] }>("/api/admin/dns-pool")
+        apiGet<{ items: DNSEntry[] }>("/api/admin/dns-pool"),
+        apiGet<{ ui_dns?: string }>("/api/admin/dns-pool/ui-dns")
       ]);
       setItems(resp.items ?? []);
-      setDNSItems(dnsResp.items ?? []);
+      const allDNSItems = dnsResp.items ?? [];
+      setDNSItems(allDNSItems);
+      setUIDNS(String(uiDNSResp.ui_dns ?? "").trim());
+      const ids = allDNSItems.map((item) => Number(item.id)).filter((id) => Number.isFinite(id) && id > 0);
+      if (ids.length > 0) {
+        try {
+          const certResp = await apiPost<{ items?: DNSEntryCertStatus[] }>("/api/admin/dns-pool/cert-status", {
+            dns_entry_ids: ids
+          });
+          const map: Record<number, DNSEntryCertStatus> = {};
+          for (const row of certResp.items ?? []) {
+            const id = Number(row.dns_entry_id);
+            if (!Number.isFinite(id) || id <= 0) continue;
+            map[id] = row;
+          }
+          setCertStatusByID(map);
+        } catch {
+          setCertStatusByID({});
+        }
+      } else {
+        setCertStatusByID({});
+      }
     } catch (err) {
       if (!options?.silent) {
         setError(err instanceof Error ? err.message : "Failed to load proxy nodes");
@@ -447,7 +492,14 @@ export default function ProxyPage() {
             </label>
             <label className="field">
               <span>Main DNS Upstream</span>
-              <input placeholder="main.example.com" value={provisionMainDNS} onChange={(e) => setProvisionMainDNS(e.target.value)} />
+              <select value={provisionMainDNS} onChange={(e) => setProvisionMainDNS(e.target.value)}>
+                <option value="">Select certified MAIN DNS</option>
+                {mainUpstreamOptions.map((host) => (
+                  <option key={`provision-main-dns-${host}`} value={host}>
+                    {host}
+                  </option>
+                ))}
+              </select>
             </label>
             <button className="btn btn-primary" onClick={() => void onProvisionProxy()}>
               Start Install
@@ -498,7 +550,17 @@ export default function ProxyPage() {
             </label>
             <label className="field">
               <span>Main DNS Upstream</span>
-              <input value={settingsMainDNS} onChange={(e) => setSettingsMainDNS(e.target.value)} placeholder="main.example.com" />
+              <select value={settingsMainDNS} onChange={(e) => setSettingsMainDNS(e.target.value)}>
+                <option value="">Select certified MAIN DNS</option>
+                {settingsMainDNS && !mainUpstreamOptions.includes(settingsMainDNS) ? (
+                  <option value={settingsMainDNS}>{`${settingsMainDNS} (not eligible now)`}</option>
+                ) : null}
+                {mainUpstreamOptions.map((host) => (
+                  <option key={`settings-main-dns-${host}`} value={host}>
+                    {host}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="field">
               <span>Proxy DNS for TLS cert</span>
