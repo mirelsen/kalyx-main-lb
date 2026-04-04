@@ -252,6 +252,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/servers/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerByID)))
 	s.mux.Handle("/api/admin/settings/main", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsMain)))
 	s.mux.Handle("/api/admin/settings/lb", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsLB)))
+	s.mux.Handle("/api/admin/settings/lb-name", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsLBName)))
 	s.mux.Handle("/api/admin/settings/command", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsCommand)))
 	s.mux.Handle("/api/admin/settings/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsApply)))
 	s.mux.Handle("/api/admin/tools/geoip/catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCatalog)))
@@ -8536,6 +8537,50 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (s *Server) handleAdminSettingsLBName(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ServerID   string `json:"server_id"`    // lb:<id>
+		LBNodeName string `json:"lb_node_name"` // required
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.TrimSpace(req.ServerID)
+	if target == "" || target == "main" {
+		http.Error(w, "invalid lb server id", http.StatusBadRequest)
+		return
+	}
+	lbID, err := parseLBServerID(target)
+	if err != nil {
+		http.Error(w, "invalid lb server id", http.StatusBadRequest)
+		return
+	}
+	nextName := strings.TrimSpace(req.LBNodeName)
+	if nextName == "" {
+		http.Error(w, "lb node name is required", http.StatusBadRequest)
+		return
+	}
+	if err := s.repo.SetLBNodeNameByID(r.Context(), lbID, nextName); err != nil {
+		http.Error(w, "failed to update lb name: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       "updated",
+		"server_id":    target,
+		"lb_node_name": nextName,
+	})
 }
 
 func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Request) {

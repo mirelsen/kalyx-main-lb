@@ -44,6 +44,7 @@ export default function ServerSettingsPage() {
 
   const [error, setError] = useState("");
   const [busyApply, setBusyApply] = useState(false);
+  const [busyRename, setBusyRename] = useState(false);
   const [execLogs, setExecLogs] = useState<string[]>([]);
 
   const [publicDomain, setPublicDomain] = useState("");
@@ -186,6 +187,32 @@ export default function ServerSettingsPage() {
     }
   };
 
+  const onSaveLBName = async () => {
+    if (isMain) return;
+    const next = lbNodeName.trim();
+    if (!next) {
+      setError("LB name is required");
+      return;
+    }
+    try {
+      setBusyRename(true);
+      setError("");
+      appendExecLog(`Save LB name for ${serverID}: ${next}`);
+      await apiPost<{ status: string; lb_node_name: string }>("/api/admin/settings/lb-name", {
+        server_id: serverID,
+        lb_node_name: next
+      });
+      setLBInfo((prev) => (prev ? { ...prev, name: next } : prev));
+      appendExecLog("LB name saved.");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to save LB name";
+      setError(message);
+      appendExecLog(`ERROR: ${message}`);
+    } finally {
+      setBusyRename(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title={title} />
@@ -204,7 +231,12 @@ export default function ServerSettingsPage() {
           {!isMain ? (
             <label className="field">
               <span>LB Name</span>
-              <input value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} placeholder="lb-1" />
+              <span className="actions">
+                <input value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} placeholder="lb-1" />
+                <button className="btn btn-secondary" type="button" onClick={() => void onSaveLBName()} disabled={busyRename}>
+                  Save Name
+                </button>
+              </span>
             </label>
           ) : null}
 
