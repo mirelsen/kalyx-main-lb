@@ -54,6 +54,19 @@ function metadataMainDNS(raw?: string): string {
   return value;
 }
 
+function metadataInt(raw: string | undefined, key: string, fallback: number): number {
+  const parsed = parseMetadata(raw);
+  const n = Number(parsed[key]);
+  if (Number.isFinite(n) && n >= 1 && n <= 65535) return Math.floor(n);
+  return fallback;
+}
+
+function metadataBool(raw: string | undefined, key: string): boolean {
+  const parsed = parseMetadata(raw);
+  const value = String(parsed[key] ?? "").trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes" || value === "on";
+}
+
 export default function ProxyPage() {
   const [items, setItems] = useState<ProxyNode[]>([]);
   const [dnsItems, setDNSItems] = useState<DNSEntry[]>([]);
@@ -71,6 +84,9 @@ export default function ProxyPage() {
   const [provisionProxyName, setProvisionProxyName] = useState("");
   const [provisionPublicIP, setProvisionPublicIP] = useState("");
   const [provisionMainDNS, setProvisionMainDNS] = useState("");
+  const [provisionUpstreamHTTPSPort, setProvisionUpstreamHTTPSPort] = useState(443);
+  const [provisionDisableHTTP, setProvisionDisableHTTP] = useState(false);
+  const [provisionHTTPSPort, setProvisionHTTPSPort] = useState(443);
   const [provisionJobID, setProvisionJobID] = useState("");
   const [provisionStatus, setProvisionStatus] = useState("");
   const [provisionError, setProvisionError] = useState("");
@@ -82,6 +98,9 @@ export default function ProxyPage() {
   const [settingsSSHPort, setSettingsSSHPort] = useState(22);
   const [settingsStatus, setSettingsStatus] = useState("OFFLINE");
   const [settingsMainDNS, setSettingsMainDNS] = useState("");
+  const [settingsUpstreamHTTPSPort, setSettingsUpstreamHTTPSPort] = useState(443);
+  const [settingsDisableHTTP, setSettingsDisableHTTP] = useState(false);
+  const [settingsHTTPSPort, setSettingsHTTPSPort] = useState(443);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsApplyBusy, setSettingsApplyBusy] = useState(false);
   const [settingsCertBusy, setSettingsCertBusy] = useState(false);
@@ -215,6 +234,9 @@ export default function ProxyPage() {
     setSettingsSSHPort(Number(selectedProxy.ssh_port || 22));
     setSettingsStatus(String(selectedProxy.status || "OFFLINE").toUpperCase());
     setSettingsMainDNS(metadataMainDNS(selectedProxy.metadata));
+    setSettingsUpstreamHTTPSPort(metadataInt(selectedProxy.metadata, "upstream_https_port", 443));
+    setSettingsDisableHTTP(metadataBool(selectedProxy.metadata, "disable_http_listener"));
+    setSettingsHTTPSPort(metadataInt(selectedProxy.metadata, "https_port", 443));
     setSettingsCertDNSEntryID(0);
     hydratedProxyIDRef.current = selectedProxyID;
   }, [selectedProxyID, selectedProxy]);
@@ -236,7 +258,10 @@ export default function ProxyPage() {
         root_password: provisionRootPassword,
         proxy_name: provisionProxyName.trim(),
         proxy_public_ip: provisionPublicIP.trim(),
-        main_dns_upstream: provisionMainDNS.trim()
+        main_dns_upstream: provisionMainDNS.trim(),
+        upstream_https_port: Number(provisionUpstreamHTTPSPort || 443),
+        disable_http_listener: provisionDisableHTTP,
+        https_port: Number(provisionHTTPSPort || 443)
       });
       setProvisionJobID(resp.job_id);
       setProvisionStatus(resp.status ?? "running");
@@ -261,7 +286,12 @@ export default function ProxyPage() {
         ssh_port: Number(settingsSSHPort || 22),
         status: settingsStatus.trim().toUpperCase(),
         set_main_dns_upstream: true,
-        main_dns_upstream: settingsMainDNS.trim()
+        main_dns_upstream: settingsMainDNS.trim(),
+        metadata: {
+          upstream_https_port: Number(settingsUpstreamHTTPSPort || 443),
+          disable_http_listener: settingsDisableHTTP,
+          https_port: Number(settingsHTTPSPort || 443)
+        }
       };
       await apiPatch<ProxyNode>(`/api/admin/proxies/${selectedProxy.id}`, payload);
       appendActionLog(`Settings saved for proxy ${selectedProxy.name}`);
@@ -281,7 +311,13 @@ export default function ProxyPage() {
       const resp = await apiPost<{ main_dns_upstream?: string; output?: string }>("/api/admin/proxies/apply-settings", {
         proxy_id: selectedProxy.id,
         use_main_stream_dns: useMainStreamDNS,
-        main_dns_upstream: useMainStreamDNS ? "" : settingsMainDNS.trim()
+        main_dns_upstream: useMainStreamDNS ? "" : settingsMainDNS.trim(),
+        set_upstream_https_port: true,
+        upstream_https_port: Number(settingsUpstreamHTTPSPort || 443),
+        set_disable_http_listener: true,
+        disable_http_listener: settingsDisableHTTP,
+        set_https_port: true,
+        https_port: Number(settingsHTTPSPort || 443)
       });
       if (resp.main_dns_upstream) {
         setSettingsMainDNS(String(resp.main_dns_upstream));
@@ -500,6 +536,33 @@ export default function ProxyPage() {
                 ))}
               </select>
             </label>
+            <label className="field">
+              <span>Upstream HTTPS Port</span>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={provisionUpstreamHTTPSPort}
+                onChange={(e) => setProvisionUpstreamHTTPSPort(Number(e.target.value) || 443)}
+              />
+            </label>
+            <label className="field">
+              <span>Proxy HTTPS Port</span>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={provisionHTTPSPort}
+                onChange={(e) => setProvisionHTTPSPort(Number(e.target.value) || 443)}
+              />
+            </label>
+            <label className="field">
+              <span>Disable HTTP :80 after TLS</span>
+              <select value={provisionDisableHTTP ? "yes" : "no"} onChange={(e) => setProvisionDisableHTTP(e.target.value === "yes")}>
+                <option value="no">No (keep 80)</option>
+                <option value="yes">Yes (HTTPS only)</option>
+              </select>
+            </label>
             <button className="btn btn-primary" onClick={() => void onProvisionProxy()}>
               Start Install
             </button>
@@ -559,6 +622,33 @@ export default function ProxyPage() {
                     {host}
                   </option>
                 ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Upstream HTTPS Port</span>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={settingsUpstreamHTTPSPort}
+                onChange={(e) => setSettingsUpstreamHTTPSPort(Number(e.target.value) || 443)}
+              />
+            </label>
+            <label className="field">
+              <span>Proxy HTTPS Port</span>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={settingsHTTPSPort}
+                onChange={(e) => setSettingsHTTPSPort(Number(e.target.value) || 443)}
+              />
+            </label>
+            <label className="field">
+              <span>Disable HTTP :80 after TLS</span>
+              <select value={settingsDisableHTTP ? "yes" : "no"} onChange={(e) => setSettingsDisableHTTP(e.target.value === "yes")}>
+                <option value="no">No (keep 80)</option>
+                <option value="yes">Yes (HTTPS only)</option>
               </select>
             </label>
             <label className="field">

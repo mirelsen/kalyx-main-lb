@@ -4085,13 +4085,16 @@ func (s *Server) handleAdminProvisionProxy(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		Host            string `json:"host"`
-		SSHPort         int    `json:"ssh_port"`
-		NewSSHPort      int    `json:"new_ssh_port"`
-		RootPass        string `json:"root_password"`
-		ProxyName       string `json:"proxy_name"`
-		ProxyPublicIP   string `json:"proxy_public_ip"`
-		MainDNSUpstream string `json:"main_dns_upstream"`
+		Host              string `json:"host"`
+		SSHPort           int    `json:"ssh_port"`
+		NewSSHPort        int    `json:"new_ssh_port"`
+		RootPass          string `json:"root_password"`
+		ProxyName         string `json:"proxy_name"`
+		ProxyPublicIP     string `json:"proxy_public_ip"`
+		MainDNSUpstream   string `json:"main_dns_upstream"`
+		UpstreamHTTPSPort int    `json:"upstream_https_port"`
+		DisableHTTP       bool   `json:"disable_http_listener"`
+		HTTPSPort         int    `json:"https_port"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -4128,12 +4131,17 @@ func (s *Server) handleAdminProvisionProxy(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "invalid main_dns_upstream", http.StatusBadRequest)
 		return
 	}
+	upstreamHTTPSPort := normalizePortOrDefault(req.UpstreamHTTPSPort, 443)
+	httpsPort := normalizePortOrDefault(req.HTTPSPort, 443)
 	job := s.newProvisionJob()
-	go s.runProvisionProxy(job.ID, req.Host, req.SSHPort, req.NewSSHPort, req.RootPass, req.ProxyName, req.ProxyPublicIP, upstreamHost)
+	go s.runProvisionProxy(job.ID, req.Host, req.SSHPort, req.NewSSHPort, req.RootPass, req.ProxyName, req.ProxyPublicIP, upstreamHost, upstreamHTTPSPort, req.DisableHTTP, httpsPort)
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"job_id":            job.ID,
-		"status":            job.Status,
-		"main_dns_upstream": upstreamHost,
+		"job_id":              job.ID,
+		"status":              job.Status,
+		"main_dns_upstream":   upstreamHost,
+		"upstream_https_port": upstreamHTTPSPort,
+		"disable_http":        req.DisableHTTP,
+		"https_port":          httpsPort,
 	})
 }
 
@@ -4258,9 +4266,15 @@ func (s *Server) handleAdminProxyApplySettings(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var req struct {
-		ProxyID          int64  `json:"proxy_id"`
-		MainDNSUpstream  string `json:"main_dns_upstream"`
-		UseMainStreamDNS bool   `json:"use_main_stream_dns"`
+		ProxyID              int64  `json:"proxy_id"`
+		MainDNSUpstream      string `json:"main_dns_upstream"`
+		UseMainStreamDNS     bool   `json:"use_main_stream_dns"`
+		UpstreamHTTPSPort    int    `json:"upstream_https_port"`
+		SetUpstreamHTTPSPort bool   `json:"set_upstream_https_port"`
+		DisableHTTPListener  bool   `json:"disable_http_listener"`
+		SetDisableHTTP       bool   `json:"set_disable_http_listener"`
+		HTTPSPort            int    `json:"https_port"`
+		SetHTTPSPort         bool   `json:"set_https_port"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -4292,6 +4306,21 @@ func (s *Server) handleAdminProxyApplySettings(w http.ResponseWriter, r *http.Re
 		return
 	}
 	metadata["main_dns_upstream"] = upstream
+	upstreamHTTPSPort := metadataInt(metadata, "upstream_https_port", 443)
+	if req.SetUpstreamHTTPSPort {
+		upstreamHTTPSPort = normalizePortOrDefault(req.UpstreamHTTPSPort, 443)
+	}
+	metadata["upstream_https_port"] = upstreamHTTPSPort
+	disableHTTP := metadataBool(metadata, "disable_http_listener", false)
+	if req.SetDisableHTTP {
+		disableHTTP = req.DisableHTTPListener
+	}
+	metadata["disable_http_listener"] = disableHTTP
+	httpsPort := metadataInt(metadata, "https_port", 443)
+	if req.SetHTTPSPort {
+		httpsPort = normalizePortOrDefault(req.HTTPSPort, 443)
+	}
+	metadata["https_port"] = httpsPort
 	tlsHost := strings.TrimSpace(fmt.Sprintf("%v", metadata["tls_dns_host"]))
 	if tlsHost == "<nil>" {
 		tlsHost = ""
@@ -4309,17 +4338,20 @@ func (s *Server) handleAdminProxyApplySettings(w http.ResponseWriter, r *http.Re
 		return
 	}
 	node, _ = s.repo.GetProxyNodeByID(r.Context(), node.ID)
-	out, runErr := s.applyProxyNginxConfig(r.Context(), node, upstream, tlsHost)
+	out, runErr := s.applyProxyNginxConfig(r.Context(), node, upstream, upstreamHTTPSPort, tlsHost, disableHTTP, httpsPort, false)
 	if runErr != nil {
 		http.Error(w, "failed to apply proxy settings: "+runErr.Error(), http.StatusBadGateway)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":            "ok",
-		"proxy_id":          node.ID,
-		"main_dns_upstream": upstream,
-		"tls_dns_host":      tlsHost,
-		"output":            out,
+		"status":                "ok",
+		"proxy_id":              node.ID,
+		"main_dns_upstream":     upstream,
+		"upstream_https_port":   upstreamHTTPSPort,
+		"disable_http_listener": disableHTTP,
+		"https_port":            httpsPort,
+		"tls_dns_host":          tlsHost,
+		"output":                out,
 	})
 }
 
@@ -4374,7 +4406,10 @@ func (s *Server) handleAdminProxyInstallCert(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "invalid proxy upstream", http.StatusBadRequest)
 		return
 	}
-	if _, runErr := s.applyProxyNginxConfig(r.Context(), node, upstream, ""); runErr != nil {
+	upstreamHTTPSPort := metadataInt(metadata, "upstream_https_port", 443)
+	disableHTTP := metadataBool(metadata, "disable_http_listener", false)
+	httpsPort := metadataInt(metadata, "https_port", 443)
+	if _, runErr := s.applyProxyNginxConfig(r.Context(), node, upstream, upstreamHTTPSPort, "", disableHTTP, httpsPort, true); runErr != nil {
 		http.Error(w, "failed to prepare nginx http config: "+runErr.Error(), http.StatusBadGateway)
 		return
 	}
@@ -4395,6 +4430,9 @@ certbot certonly --webroot -w /var/www/certbot -d "$HOST" --register-unsafely-wi
 		return
 	}
 	metadata["main_dns_upstream"] = upstream
+	metadata["upstream_https_port"] = upstreamHTTPSPort
+	metadata["disable_http_listener"] = disableHTTP
+	metadata["https_port"] = httpsPort
 	metadata["tls_dns_host"] = dnsHost
 	metadata["tls_enabled"] = true
 	metadataPayload, _ := json.Marshal(metadata)
@@ -4410,19 +4448,22 @@ certbot certonly --webroot -w /var/www/certbot -d "$HOST" --register-unsafely-wi
 		return
 	}
 	updatedNode, _ := s.repo.GetProxyNodeByID(r.Context(), node.ID)
-	applyOut, applyErr := s.applyProxyNginxConfig(r.Context(), updatedNode, upstream, dnsHost)
+	applyOut, applyErr := s.applyProxyNginxConfig(r.Context(), updatedNode, upstream, upstreamHTTPSPort, dnsHost, disableHTTP, httpsPort, false)
 	if applyErr != nil {
 		http.Error(w, "cert installed but failed to enable tls config: "+applyErr.Error(), http.StatusBadGateway)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":            "ok",
-		"proxy_id":          node.ID,
-		"dns_entry_id":      dnsEntry.ID,
-		"dns_host":          dnsHost,
-		"main_dns_upstream": upstream,
-		"cert_output":       out,
-		"apply_output":      applyOut,
+		"status":                "ok",
+		"proxy_id":              node.ID,
+		"dns_entry_id":          dnsEntry.ID,
+		"dns_host":              dnsHost,
+		"main_dns_upstream":     upstream,
+		"upstream_https_port":   upstreamHTTPSPort,
+		"disable_http_listener": disableHTTP,
+		"https_port":            httpsPort,
+		"cert_output":           out,
+		"apply_output":          applyOut,
 	})
 }
 
@@ -10362,7 +10403,7 @@ func (s *Server) runProxySSH(ctx context.Context, node storage.ProxyNode, remote
 	return msg, nil
 }
 
-func (s *Server) applyProxyNginxConfig(ctx context.Context, node storage.ProxyNode, upstreamHost string, tlsHost string) (string, error) {
+func (s *Server) applyProxyNginxConfig(ctx context.Context, node storage.ProxyNode, upstreamHost string, upstreamHTTPSPort int, tlsHost string, disableHTTP bool, httpsPort int, forceHTTP bool) (string, error) {
 	upstreamHost = strings.TrimSpace(upstreamHost)
 	if upstreamHost == "" {
 		upstreamHost = s.resolveDefaultProxyMainUpstream(ctx)
@@ -10371,12 +10412,19 @@ func (s *Server) applyProxyNginxConfig(ctx context.Context, node storage.ProxyNo
 	if err != nil {
 		return "", fmt.Errorf("invalid upstream host: %w", err)
 	}
+	upstreamHTTPSPort = normalizePortOrDefault(upstreamHTTPSPort, 443)
+	httpsPort = normalizePortOrDefault(httpsPort, 443)
 	tlsHost = strings.TrimSpace(tlsHost)
+	effectiveDisableHTTP := disableHTTP && tlsHost != "" && !forceHTTP
+	upstreamURL := fmt.Sprintf("https://%s:%d", upstreamHost, upstreamHTTPSPort)
 	script := strings.TrimSpace(fmt.Sprintf(`
 set -e
-UPSTREAM_HOST=%s
+UPSTREAM_URL=%s
 TLS_HOST=%s
+DISABLE_HTTP=%s
+HTTPS_PORT=%s
 mkdir -p /var/www/certbot
+if [ "$DISABLE_HTTP" != "1" ]; then
 cat >/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'
 server {
     listen 80 default_server;
@@ -10394,7 +10442,7 @@ server {
     }
 
     location / {
-        proxy_pass http://__UPSTREAM__;
+        proxy_pass __UPSTREAM_URL__;
         proxy_redirect off;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -10405,6 +10453,8 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Port $server_port;
+        proxy_ssl_server_name on;
+        proxy_ssl_name __UPSTREAM_SNI__;
         proxy_pass_request_headers on;
         proxy_max_temp_file_size 0;
         proxy_connect_timeout 90s;
@@ -10417,11 +10467,16 @@ server {
     }
 }
 EOF
+else
+cat >/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'
+# HTTP listener disabled by proxy settings.
+EOF
+fi
 if [ -n "$TLS_HOST" ] && [ -f "/etc/letsencrypt/live/${TLS_HOST}/fullchain.pem" ] && [ -f "/etc/letsencrypt/live/${TLS_HOST}/privkey.pem" ]; then
 cat >>/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'
 server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+    listen __HTTPS_PORT__ ssl http2;
+    listen [::]:__HTTPS_PORT__ ssl http2;
     server_name __TLS_HOST__;
     ssl_certificate /etc/letsencrypt/live/__TLS_HOST__/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/__TLS_HOST__/privkey.pem;
@@ -10430,7 +10485,7 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
 
     location / {
-        proxy_pass http://__UPSTREAM__;
+        proxy_pass __UPSTREAM_URL__;
         proxy_redirect off;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -10441,6 +10496,8 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Port $server_port;
+        proxy_ssl_server_name on;
+        proxy_ssl_name __UPSTREAM_SNI__;
         proxy_pass_request_headers on;
         proxy_max_temp_file_size 0;
         proxy_connect_timeout 90s;
@@ -10454,7 +10511,9 @@ server {
 }
 EOF
 fi
-sed -i "s|__UPSTREAM__|${UPSTREAM_HOST}|g" /etc/nginx/sites-available/kalyx-proxy.conf
+sed -i "s|__UPSTREAM_URL__|${UPSTREAM_URL}|g" /etc/nginx/sites-available/kalyx-proxy.conf
+sed -i "s|__UPSTREAM_SNI__|%s|g" /etc/nginx/sites-available/kalyx-proxy.conf
+sed -i "s|__HTTPS_PORT__|${HTTPS_PORT}|g" /etc/nginx/sites-available/kalyx-proxy.conf
 if [ -n "$TLS_HOST" ]; then
   sed -i "s|__TLS_HOST__|${TLS_HOST}|g" /etc/nginx/sites-available/kalyx-proxy.conf
 fi
@@ -10463,7 +10522,7 @@ rm -f /etc/nginx/sites-enabled/default
 nginx -t
 systemctl restart nginx
 echo PROXY_NGINX_OK
-`, shellSingleQuote(upstreamHost), shellSingleQuote(tlsHost)))
+`, shellSingleQuote(upstreamURL), shellSingleQuote(tlsHost), shellSingleQuote(boolToShellFlag(effectiveDisableHTTP)), shellSingleQuote(strconv.Itoa(httpsPort)), upstreamHost))
 	return s.runProxySSH(ctx, node, "bash -lc "+shellSingleQuote(script), 90*time.Second)
 }
 
@@ -10485,17 +10544,58 @@ func normalizeProxyUpstreamHost(raw string) (string, error) {
 		return "", fmt.Errorf("upstream host is required")
 	}
 	if !strings.Contains(value, "://") {
-		value = "http://" + value
+		value = "https://" + value
 	}
 	parsed, err := neturl.Parse(value)
 	if err != nil {
 		return "", err
 	}
-	host := strings.TrimSpace(parsed.Host)
+	host := strings.TrimSpace(parsed.Hostname())
 	if host == "" {
 		return "", fmt.Errorf("invalid upstream host")
 	}
 	return host, nil
+}
+
+func normalizePortOrDefault(raw int, fallback int) int {
+	if raw >= 1 && raw <= 65535 {
+		return raw
+	}
+	return fallback
+}
+
+func metadataInt(m map[string]any, key string, fallback int) int {
+	raw := strings.TrimSpace(fmt.Sprintf("%v", m[key]))
+	if raw == "" || raw == "<nil>" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return normalizePortOrDefault(v, fallback)
+}
+
+func metadataBool(m map[string]any, key string, fallback bool) bool {
+	raw := strings.TrimSpace(strings.ToLower(fmt.Sprintf("%v", m[key])))
+	if raw == "" || raw == "<nil>" {
+		return fallback
+	}
+	switch raw {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
+func boolToShellFlag(v bool) string {
+	if v {
+		return "1"
+	}
+	return "0"
 }
 
 func (s *Server) resolveDefaultProxyMainUpstream(ctx context.Context) string {
@@ -16226,7 +16326,7 @@ ENABLE_SSL=false
 	s.finalizeProvisionJob(jobID, nil)
 }
 
-func (s *Server) runProvisionProxy(jobID string, host string, sshPort int, newSSHPort int, rootPassword, proxyName, proxyPublicIP, mainDNSUpstream string) {
+func (s *Server) runProvisionProxy(jobID string, host string, sshPort int, newSSHPort int, rootPassword, proxyName, proxyPublicIP, mainDNSUpstream string, upstreamHTTPSPort int, disableHTTP bool, httpsPort int) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.finalizeProvisionJob(jobID, fmt.Errorf("panic: %v", r))
@@ -16251,8 +16351,11 @@ func (s *Server) runProvisionProxy(jobID string, host string, sshPort int, newSS
 	}
 
 	metadata := map[string]any{
-		"main_dns_upstream": strings.TrimSpace(mainDNSUpstream),
-		"provision_mode":    "proxy-to-main-stream",
+		"main_dns_upstream":     strings.TrimSpace(mainDNSUpstream),
+		"upstream_https_port":   normalizePortOrDefault(upstreamHTTPSPort, 443),
+		"disable_http_listener": disableHTTP,
+		"https_port":            normalizePortOrDefault(httpsPort, 443),
+		"provision_mode":        "proxy-to-main-stream",
 	}
 	metadataJSON, _ := json.Marshal(metadata)
 	proxyNode, err := s.repo.UpsertProxyNode(context.Background(), storage.UpsertProxyNodeInput{
@@ -16376,7 +16479,7 @@ nginx -t
 		return
 	}
 
-	if _, err := s.applyProxyNginxConfig(context.Background(), proxyNode, mainDNSUpstream, ""); err != nil {
+	if _, err := s.applyProxyNginxConfig(context.Background(), proxyNode, mainDNSUpstream, normalizePortOrDefault(upstreamHTTPSPort, 443), "", disableHTTP, normalizePortOrDefault(httpsPort, 443), false); err != nil {
 		_ = s.repo.UpdateProxyNode(context.Background(), proxyNode.ID, storage.UpsertProxyNodeInput{
 			Name:     proxyName,
 			Host:     host,
@@ -16390,9 +16493,12 @@ nginx -t
 	}
 
 	finalMetadata := map[string]any{
-		"main_dns_upstream": strings.TrimSpace(mainDNSUpstream),
-		"provision_mode":    "proxy-to-main-stream",
-		"provisioned_at":    time.Now().UTC().Format(time.RFC3339),
+		"main_dns_upstream":     strings.TrimSpace(mainDNSUpstream),
+		"upstream_https_port":   normalizePortOrDefault(upstreamHTTPSPort, 443),
+		"disable_http_listener": disableHTTP,
+		"https_port":            normalizePortOrDefault(httpsPort, 443),
+		"provision_mode":        "proxy-to-main-stream",
+		"provisioned_at":        time.Now().UTC().Format(time.RFC3339),
 	}
 	finalJSON, _ := json.Marshal(finalMetadata)
 	_ = s.repo.UpdateProxyNode(context.Background(), proxyNode.ID, storage.UpsertProxyNodeInput{
