@@ -23,6 +23,13 @@ type ProvisionJob = {
   error?: string;
 };
 
+type DNSEntry = {
+  id: number;
+  hostname: string;
+  proxy_node_id?: number;
+  state?: string;
+};
+
 function parseMetadata(raw?: string): Record<string, unknown> {
   if (!raw) return {};
   try {
@@ -42,6 +49,7 @@ function metadataMainDNS(raw?: string): string {
 
 export default function ProxyPage() {
   const [items, setItems] = useState<ProxyNode[]>([]);
+  const [dnsItems, setDNSItems] = useState<DNSEntry[]>([]);
   const [error, setError] = useState("");
   const [busyRebootID, setBusyRebootID] = useState(0);
   const [busyDeleteID, setBusyDeleteID] = useState(0);
@@ -66,12 +74,22 @@ export default function ProxyPage() {
   const [settingsStatus, setSettingsStatus] = useState("OFFLINE");
   const [settingsMainDNS, setSettingsMainDNS] = useState("");
   const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsApplyBusy, setSettingsApplyBusy] = useState(false);
+  const [settingsCertBusy, setSettingsCertBusy] = useState(false);
+  const [settingsCertDNSEntryID, setSettingsCertDNSEntryID] = useState(0);
   const [actionLogs, setActionLogs] = useState<string[]>([]);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const selectedProxy = useMemo(
     () => items.find((item) => item.id === selectedProxyID) ?? null,
     [items, selectedProxyID]
+  );
+  const selectedProxyDNSEntries = useMemo(
+    () =>
+      dnsItems
+        .filter((item) => Number(item.proxy_node_id || 0) === selectedProxyID)
+        .sort((a, b) => String(a.hostname || "").localeCompare(String(b.hostname || ""))),
+    [dnsItems, selectedProxyID]
   );
 
   const appendActionLog = (line: string) => {
@@ -82,8 +100,12 @@ export default function ProxyPage() {
   async function loadProxies(options?: { silent?: boolean }) {
     try {
       if (!options?.silent) setError("");
-      const resp = await apiGet<{ items: ProxyNode[] }>("/api/admin/proxies");
+      const [resp, dnsResp] = await Promise.all([
+        apiGet<{ items: ProxyNode[] }>("/api/admin/proxies"),
+        apiGet<{ items: DNSEntry[] }>("/api/admin/dns-pool")
+      ]);
       setItems(resp.items ?? []);
+      setDNSItems(dnsResp.items ?? []);
     } catch (err) {
       if (!options?.silent) {
         setError(err instanceof Error ? err.message : "Failed to load proxy nodes");
@@ -143,6 +165,7 @@ export default function ProxyPage() {
     setSettingsSSHPort(Number(selectedProxy.ssh_port || 22));
     setSettingsStatus(String(selectedProxy.status || "OFFLINE").toUpperCase());
     setSettingsMainDNS(metadataMainDNS(selectedProxy.metadata));
+    setSettingsCertDNSEntryID(0);
   }, [selectedProxy]);
 
   const onProvisionProxy = async () => {
@@ -196,6 +219,56 @@ export default function ProxyPage() {
       appendActionLog(`ERROR: ${err instanceof Error ? err.message : "Failed to save proxy settings"}`);
     } finally {
       setSettingsBusy(false);
+    }
+  };
+
+  const onApplySettings = async (useMainStreamDNS: boolean) => {
+    if (!selectedProxy) return;
+    try {
+      setSettingsApplyBusy(true);
+      appendActionLog(`Apply settings on proxy ${selectedProxy.name}`);
+      const resp = await apiPost<{ main_dns_upstream?: string; output?: string }>("/api/admin/proxies/apply-settings", {
+        proxy_id: selectedProxy.id,
+        use_main_stream_dns: useMainStreamDNS,
+        main_dns_upstream: useMainStreamDNS ? "" : settingsMainDNS.trim()
+      });
+      if (resp.main_dns_upstream) {
+        setSettingsMainDNS(String(resp.main_dns_upstream));
+        appendActionLog(`Applied MAIN upstream: ${resp.main_dns_upstream}`);
+      }
+      if (resp.output) appendActionLog(resp.output);
+      await loadProxies();
+    } catch (err) {
+      appendActionLog(`ERROR: ${err instanceof Error ? err.message : "Failed to apply proxy settings"}`);
+    } finally {
+      setSettingsApplyBusy(false);
+    }
+  };
+
+  const onInstallCert = async () => {
+    if (!selectedProxy) return;
+    if (settingsCertDNSEntryID <= 0) {
+      appendActionLog("ERROR: selecteaza un DNS de proxy pentru cert.");
+      return;
+    }
+    const selectedDNS = selectedProxyDNSEntries.find((item) => item.id === settingsCertDNSEntryID);
+    const dnsHost = selectedDNS?.hostname || `#${settingsCertDNSEntryID}`;
+    const ok = await showConfirmDialog(`Instalez cert Let's Encrypt pentru ${dnsHost} pe proxy ${selectedProxy.name}?`);
+    if (!ok) return;
+    try {
+      setSettingsCertBusy(true);
+      appendActionLog(`Install cert for proxy ${selectedProxy.name} dns=${dnsHost}`);
+      const resp = await apiPost<{ cert_output?: string; apply_output?: string }>("/api/admin/proxies/install-cert", {
+        proxy_id: selectedProxy.id,
+        dns_entry_id: settingsCertDNSEntryID
+      });
+      if (resp.cert_output) appendActionLog(resp.cert_output);
+      if (resp.apply_output) appendActionLog(resp.apply_output);
+      await loadProxies();
+    } catch (err) {
+      appendActionLog(`ERROR: ${err instanceof Error ? err.message : "Failed to install proxy cert"}`);
+    } finally {
+      setSettingsCertBusy(false);
     }
   };
 
@@ -420,8 +493,28 @@ export default function ProxyPage() {
               <span>Main DNS Upstream</span>
               <input value={settingsMainDNS} onChange={(e) => setSettingsMainDNS(e.target.value)} placeholder="main.example.com" />
             </label>
+            <label className="field">
+              <span>Proxy DNS for TLS cert</span>
+              <select value={settingsCertDNSEntryID} onChange={(e) => setSettingsCertDNSEntryID(Number(e.target.value) || 0)}>
+                <option value={0}>Select proxy DNS</option>
+                {selectedProxyDNSEntries.map((item) => (
+                  <option key={`proxy-cert-dns-${item.id}`} value={item.id}>
+                    {item.hostname}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button className="btn btn-primary" onClick={() => void onSaveSettings()} disabled={settingsBusy}>
               Save
+            </button>
+            <button className="btn btn-primary" onClick={() => void onApplySettings(false)} disabled={settingsApplyBusy}>
+              Apply Settings
+            </button>
+            <button className="btn btn-secondary" onClick={() => void onApplySettings(true)} disabled={settingsApplyBusy}>
+              Use MAIN Stream DNS
+            </button>
+            <button className="btn btn-secondary" onClick={() => void onInstallCert()} disabled={settingsCertBusy || settingsCertDNSEntryID <= 0}>
+              {settingsCertBusy ? "Installing cert..." : "Install Cert"}
             </button>
             <button className="btn btn-secondary" onClick={() => setSelectedProxyID(0)}>
               Close

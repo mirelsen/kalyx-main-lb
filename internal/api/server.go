@@ -256,6 +256,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/proxies/provision/", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionProxyByID)))
 	s.mux.Handle("/api/admin/proxies/reboot", s.authMiddleware(http.HandlerFunc(s.handleAdminProxyReboot)))
 	s.mux.Handle("/api/admin/proxies/exec-logs", s.authMiddleware(http.HandlerFunc(s.handleAdminProxyExecLogs)))
+	s.mux.Handle("/api/admin/proxies/apply-settings", s.authMiddleware(http.HandlerFunc(s.handleAdminProxyApplySettings)))
+	s.mux.Handle("/api/admin/proxies/install-cert", s.authMiddleware(http.HandlerFunc(s.handleAdminProxyInstallCert)))
 	s.mux.Handle("/api/admin/proxies/", s.authMiddleware(http.HandlerFunc(s.handleAdminProxyByID)))
 	s.mux.Handle("/api/admin/settings/main", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsMain)))
 	s.mux.Handle("/api/admin/settings/lb", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsLB)))
@@ -4242,6 +4244,185 @@ func (s *Server) handleAdminProxyExecLogs(w http.ResponseWriter, r *http.Request
 		"proxy_id": req.ProxyID,
 		"lines":    req.Lines,
 		"output":   out,
+	})
+}
+
+func (s *Server) handleAdminProxyApplySettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ProxyID          int64  `json:"proxy_id"`
+		MainDNSUpstream  string `json:"main_dns_upstream"`
+		UseMainStreamDNS bool   `json:"use_main_stream_dns"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if req.ProxyID <= 0 {
+		http.Error(w, "invalid proxy_id", http.StatusBadRequest)
+		return
+	}
+	node, err := s.repo.GetProxyNodeByID(r.Context(), req.ProxyID)
+	if err != nil {
+		http.Error(w, "proxy node not found", http.StatusNotFound)
+		return
+	}
+	metadata := parseProxyMetadata(node.Metadata)
+	upstream := strings.TrimSpace(req.MainDNSUpstream)
+	if req.UseMainStreamDNS {
+		upstream = s.resolveDefaultProxyMainUpstream(r.Context())
+	}
+	if upstream == "" {
+		upstream = strings.TrimSpace(fmt.Sprintf("%v", metadata["main_dns_upstream"]))
+	}
+	if upstream == "" {
+		upstream = s.resolveDefaultProxyMainUpstream(r.Context())
+	}
+	upstream, err = normalizeProxyUpstreamHost(upstream)
+	if err != nil {
+		http.Error(w, "invalid main_dns_upstream", http.StatusBadRequest)
+		return
+	}
+	metadata["main_dns_upstream"] = upstream
+	tlsHost := strings.TrimSpace(fmt.Sprintf("%v", metadata["tls_dns_host"]))
+	if tlsHost == "<nil>" {
+		tlsHost = ""
+	}
+	metadataPayload, _ := json.Marshal(metadata)
+	if err := s.repo.UpdateProxyNode(r.Context(), node.ID, storage.UpsertProxyNodeInput{
+		Name:     node.Name,
+		Host:     node.Host,
+		PublicIP: node.PublicIP,
+		SSHPort:  node.SSHPort,
+		Status:   node.Status,
+		Metadata: string(metadataPayload),
+	}); err != nil {
+		http.Error(w, "failed to persist proxy settings", http.StatusInternalServerError)
+		return
+	}
+	node, _ = s.repo.GetProxyNodeByID(r.Context(), node.ID)
+	out, runErr := s.applyProxyNginxConfig(r.Context(), node, upstream, tlsHost)
+	if runErr != nil {
+		http.Error(w, "failed to apply proxy settings: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":            "ok",
+		"proxy_id":          node.ID,
+		"main_dns_upstream": upstream,
+		"tls_dns_host":      tlsHost,
+		"output":            out,
+	})
+}
+
+func (s *Server) handleAdminProxyInstallCert(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ProxyID    int64 `json:"proxy_id"`
+		DNSEntryID int64 `json:"dns_entry_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if req.ProxyID <= 0 || req.DNSEntryID <= 0 {
+		http.Error(w, "proxy_id and dns_entry_id are required", http.StatusBadRequest)
+		return
+	}
+	node, err := s.repo.GetProxyNodeByID(r.Context(), req.ProxyID)
+	if err != nil {
+		http.Error(w, "proxy node not found", http.StatusNotFound)
+		return
+	}
+	dnsEntry, err := s.repo.GetDNSEntryByID(r.Context(), req.DNSEntryID)
+	if err != nil {
+		http.Error(w, "dns entry not found", http.StatusNotFound)
+		return
+	}
+	if dnsEntry.ProxyNodeID == nil || *dnsEntry.ProxyNodeID != req.ProxyID {
+		http.Error(w, "dns entry is not attached to selected proxy", http.StatusBadRequest)
+		return
+	}
+	dnsHost := strings.TrimSpace(dnsEntry.Hostname)
+	if !isLetsEncryptCapableHost(dnsHost) {
+		http.Error(w, "dns hostname is not valid for letsencrypt", http.StatusBadRequest)
+		return
+	}
+	metadata := parseProxyMetadata(node.Metadata)
+	upstream := strings.TrimSpace(fmt.Sprintf("%v", metadata["main_dns_upstream"]))
+	if upstream == "" || upstream == "<nil>" {
+		upstream = s.resolveDefaultProxyMainUpstream(r.Context())
+	}
+	upstream, err = normalizeProxyUpstreamHost(upstream)
+	if err != nil {
+		http.Error(w, "invalid proxy upstream", http.StatusBadRequest)
+		return
+	}
+	if _, runErr := s.applyProxyNginxConfig(r.Context(), node, upstream, ""); runErr != nil {
+		http.Error(w, "failed to prepare nginx http config: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	certCmd := strings.TrimSpace(fmt.Sprintf(`
+set -e
+export DEBIAN_FRONTEND=noninteractive
+HOST=%s
+if ! command -v certbot >/dev/null 2>&1; then
+  apt-get -o Dpkg::Lock::Timeout=120 -y update
+  apt-get -o Dpkg::Lock::Timeout=120 -y install certbot
+fi
+mkdir -p /var/www/certbot
+certbot certonly --webroot -w /var/www/certbot -d "$HOST" --register-unsafely-without-email --agree-tos --non-interactive --keep-until-expiring
+`, shellSingleQuote(dnsHost)))
+	out, runErr := s.runProxySSH(r.Context(), node, "bash -lc "+shellSingleQuote(certCmd), 3*time.Minute)
+	if runErr != nil {
+		http.Error(w, "failed to install cert: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	metadata["main_dns_upstream"] = upstream
+	metadata["tls_dns_host"] = dnsHost
+	metadata["tls_enabled"] = true
+	metadataPayload, _ := json.Marshal(metadata)
+	if err := s.repo.UpdateProxyNode(r.Context(), node.ID, storage.UpsertProxyNodeInput{
+		Name:     node.Name,
+		Host:     node.Host,
+		PublicIP: node.PublicIP,
+		SSHPort:  node.SSHPort,
+		Status:   node.Status,
+		Metadata: string(metadataPayload),
+	}); err != nil {
+		http.Error(w, "failed to persist cert metadata", http.StatusInternalServerError)
+		return
+	}
+	updatedNode, _ := s.repo.GetProxyNodeByID(r.Context(), node.ID)
+	applyOut, applyErr := s.applyProxyNginxConfig(r.Context(), updatedNode, upstream, dnsHost)
+	if applyErr != nil {
+		http.Error(w, "cert installed but failed to enable tls config: "+applyErr.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":            "ok",
+		"proxy_id":          node.ID,
+		"dns_entry_id":      dnsEntry.ID,
+		"dns_host":          dnsHost,
+		"main_dns_upstream": upstream,
+		"cert_output":       out,
+		"apply_output":      applyOut,
 	})
 }
 
@@ -10107,6 +10288,111 @@ func (s *Server) runProxySSH(ctx context.Context, node storage.ProxyNode, remote
 		return "", fmt.Errorf("%s", msg)
 	}
 	return msg, nil
+}
+
+func (s *Server) applyProxyNginxConfig(ctx context.Context, node storage.ProxyNode, upstreamHost string, tlsHost string) (string, error) {
+	upstreamHost = strings.TrimSpace(upstreamHost)
+	if upstreamHost == "" {
+		upstreamHost = s.resolveDefaultProxyMainUpstream(ctx)
+	}
+	upstreamHost, err := normalizeProxyUpstreamHost(upstreamHost)
+	if err != nil {
+		return "", fmt.Errorf("invalid upstream host: %w", err)
+	}
+	tlsHost = strings.TrimSpace(tlsHost)
+	script := strings.TrimSpace(fmt.Sprintf(`
+set -e
+UPSTREAM_HOST=%s
+TLS_HOST=%s
+mkdir -p /var/www/certbot
+cat >/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    client_max_body_size 10m;
+    client_body_buffer_size 128k;
+    client_body_timeout 12s;
+    keepalive_timeout 15s;
+    send_timeout 10s;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        try_files $uri =404;
+    }
+
+    location / {
+        proxy_pass http://__UPSTREAM__;
+        proxy_redirect off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Original-Scheme $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_pass_request_headers on;
+        proxy_max_temp_file_size 0;
+        proxy_connect_timeout 90s;
+        proxy_send_timeout 90s;
+        proxy_read_timeout 90s;
+        proxy_buffer_size 4k;
+        proxy_buffers 4 32k;
+        proxy_busy_buffers_size 64k;
+        proxy_temp_file_write_size 64k;
+    }
+}
+EOF
+if [ -n "$TLS_HOST" ] && [ -f "/etc/letsencrypt/live/${TLS_HOST}/fullchain.pem" ] && [ -f "/etc/letsencrypt/live/${TLS_HOST}/privkey.pem" ]; then
+cat >>/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name __TLS_HOST__;
+    ssl_certificate /etc/letsencrypt/live/__TLS_HOST__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__TLS_HOST__/privkey.pem;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:SSL:10m;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    location / {
+        proxy_pass http://__UPSTREAM__;
+        proxy_redirect off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Original-Scheme $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_pass_request_headers on;
+        proxy_max_temp_file_size 0;
+        proxy_connect_timeout 90s;
+        proxy_send_timeout 90s;
+        proxy_read_timeout 90s;
+        proxy_buffer_size 4k;
+        proxy_buffers 4 32k;
+        proxy_busy_buffers_size 64k;
+        proxy_temp_file_write_size 64k;
+    }
+}
+EOF
+fi
+sed -i "s|__UPSTREAM__|${UPSTREAM_HOST}|g" /etc/nginx/sites-available/kalyx-proxy.conf
+if [ -n "$TLS_HOST" ]; then
+  sed -i "s|__TLS_HOST__|${TLS_HOST}|g" /etc/nginx/sites-available/kalyx-proxy.conf
+fi
+ln -sf /etc/nginx/sites-available/kalyx-proxy.conf /etc/nginx/sites-enabled/kalyx-proxy.conf
+rm -f /etc/nginx/sites-enabled/default
+nginx -t
+systemctl restart nginx
+echo PROXY_NGINX_OK
+`, shellSingleQuote(upstreamHost), shellSingleQuote(tlsHost)))
+	return s.runProxySSH(ctx, node, "bash -lc "+shellSingleQuote(script), 90*time.Second)
 }
 
 func parseProxyMetadata(raw string) map[string]any {
@@ -16014,53 +16300,7 @@ nginx -t
 		return
 	}
 
-	upstreamQuoted := shellSingleQuote(mainDNSUpstream)
-	nginxBody := strings.TrimSpace(fmt.Sprintf(`
-set -e
-UPSTREAM_HOST=%s
-cat >/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'
-server {
-    listen 80 default_server;
-    listen [::]:80 default_server;
-    server_name _;
-    client_max_body_size 10m;
-    client_body_buffer_size 128k;
-    client_body_timeout 12s;
-    keepalive_timeout 15s;
-    send_timeout 10s;
-
-    location / {
-        proxy_pass http://__UPSTREAM__;
-        proxy_redirect off;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Original-Scheme $scheme;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-Host $host;
-        proxy_set_header X-Forwarded-Port $server_port;
-        proxy_pass_request_headers on;
-        proxy_max_temp_file_size 0;
-        proxy_connect_timeout 90s;
-        proxy_send_timeout 90s;
-        proxy_read_timeout 90s;
-        proxy_buffer_size 4k;
-        proxy_buffers 4 32k;
-        proxy_busy_buffers_size 64k;
-        proxy_temp_file_write_size 64k;
-    }
-}
-EOF
-sed -i "s|__UPSTREAM__|${UPSTREAM_HOST}|g" /etc/nginx/sites-available/kalyx-proxy.conf
-ln -sf /etc/nginx/sites-available/kalyx-proxy.conf /etc/nginx/sites-enabled/kalyx-proxy.conf
-rm -f /etc/nginx/sites-enabled/default
-nginx -t
-systemctl restart nginx
-echo PROXY_NGINX_OK
-`, upstreamQuoted))
-	if err := remoteSSH("configure nginx reverse proxy", "bash -lc "+shellSingleQuote(nginxBody)); err != nil {
+	if _, err := s.applyProxyNginxConfig(context.Background(), proxyNode, mainDNSUpstream, ""); err != nil {
 		_ = s.repo.UpdateProxyNode(context.Background(), proxyNode.ID, storage.UpsertProxyNodeInput{
 			Name:     proxyName,
 			Host:     host,
