@@ -2603,7 +2603,13 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 
 			if currentLBNodeID > 0 {
 				if override, hasOverride, ovErr := s.repo.GetActiveStreamNodeSourceOverride(r.Context(), id, currentLBNodeID); ovErr == nil && hasOverride {
-					overrideURL := strings.TrimSpace(override.SourceURL)
+					overrideURL := s.resolveDynamicRelaySourceURL(r.Context(), strings.TrimSpace(override.SourceURL), id)
+					if strings.Contains(strings.ToLower(overrideURL), "/cluster-live/") && !strings.Contains(overrideURL, "{lb_host}") {
+						sourceLBNodeID := s.resolveSourceLBNodeForStream(r.Context(), id, currentLBNodeID)
+						if sourceLBHost := s.resolveLBRelayHostByID(r.Context(), sourceLBNodeID); sourceLBHost != "" {
+							overrideURL = rewriteURLHost(overrideURL, sourceLBHost)
+						}
+					}
 					if overrideURL != "" {
 						activeSources = append(activeSources, map[string]any{
 							"id":         override.ID,
@@ -2621,7 +2627,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 				} else {
 					for _, src := range sources {
 						if src.IsActive && strings.TrimSpace(src.SourceURL) != "" {
-							srcURL := strings.TrimSpace(src.SourceURL)
+							srcURL := s.resolveDynamicRelaySourceURL(r.Context(), strings.TrimSpace(src.SourceURL), id)
 							activeSources = append(activeSources, map[string]any{
 								"id":         src.ID,
 								"source_url": srcURL,
@@ -2761,6 +2767,111 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		"desired_stream_catalog":       desiredCatalog,
 		"desired_ffmpeg":               s.currentDesiredFFmpegConfig(r.Context()),
 	})
+}
+
+const sourceLBIDMarkerParam = "k_source_lb_id"
+
+func addSourceLBIDMarker(raw string, sourceLBID int64) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || sourceLBID <= 0 {
+		return trimmed
+	}
+	u, err := neturl.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	q := u.Query()
+	q.Set(sourceLBIDMarkerParam, strconv.FormatInt(sourceLBID, 10))
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func (s *Server) resolveDynamicRelaySourceURL(ctx context.Context, raw string, streamID int64) string {
+	resolved := strings.TrimSpace(raw)
+	if resolved == "" {
+		return ""
+	}
+	sourceLBID := int64(0)
+	if u, err := neturl.Parse(resolved); err == nil {
+		q := u.Query()
+		if v := strings.TrimSpace(q.Get(sourceLBIDMarkerParam)); v != "" {
+			if parsedID, parseErr := strconv.ParseInt(v, 10, 64); parseErr == nil && parsedID > 0 {
+				sourceLBID = parsedID
+			}
+		}
+		if q.Has(sourceLBIDMarkerParam) {
+			q.Del(sourceLBIDMarkerParam)
+			u.RawQuery = q.Encode()
+			resolved = u.String()
+		}
+	}
+	if sourceLBID > 0 && strings.Contains(resolved, "{lb_host}") {
+		if sourceHost := s.resolveLBRelayHostByID(ctx, sourceLBID); sourceHost != "" {
+			resolved = strings.ReplaceAll(resolved, "{lb_host}", sourceHost)
+		}
+	}
+	if streamID > 0 {
+		resolved = strings.ReplaceAll(resolved, "{stream_id}", strconv.FormatInt(streamID, 10))
+		resolved = strings.ReplaceAll(resolved, "{id}", strconv.FormatInt(streamID, 10))
+	}
+	if strings.Contains(resolved, "{internal_token}") {
+		resolved = strings.ReplaceAll(resolved, "{internal_token}", neturl.QueryEscape(strings.TrimSpace(s.cfg.InternalAPIToken)))
+	}
+	return strings.TrimSpace(resolved)
+}
+
+func (s *Server) resolveLBRelayHostByID(ctx context.Context, lbNodeID int64) string {
+	if lbNodeID <= 0 {
+		return ""
+	}
+	node, err := s.repo.GetLBNodeByID(ctx, lbNodeID)
+	if err != nil {
+		return ""
+	}
+	meta := parseServerMetadata(node.Metadata)
+	host := strings.TrimSpace(strings.ToLower(meta.PublicDomain))
+	if host == "" {
+		host = strings.TrimSpace(strings.ToLower(node.PublicIP))
+	}
+	return host
+}
+
+func (s *Server) resolveSourceLBNodeForStream(ctx context.Context, streamID, targetLBID int64) int64 {
+	if streamID <= 0 {
+		return 0
+	}
+	nodes, err := s.repo.ListStreamNodes(ctx, streamID)
+	if err != nil {
+		return 0
+	}
+	for _, n := range nodes {
+		if n.IsEnabled && n.NodeID != targetLBID && strings.EqualFold(strings.TrimSpace(n.Role), "primary") {
+			return n.NodeID
+		}
+	}
+	for _, n := range nodes {
+		if n.IsEnabled && n.NodeID != targetLBID {
+			return n.NodeID
+		}
+	}
+	return 0
+}
+
+func rewriteURLHost(raw, host string) string {
+	trimmed := strings.TrimSpace(raw)
+	host = strings.TrimSpace(host)
+	if trimmed == "" || host == "" {
+		return trimmed
+	}
+	u, err := neturl.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	if u.Scheme == "" {
+		return trimmed
+	}
+	u.Host = host
+	return u.String()
 }
 
 func (s *Server) handleInternalLineActivity(w http.ResponseWriter, r *http.Request) {
@@ -10162,6 +10273,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		if sourceCloneMode != "nochange" {
 			templateURL := sourceTemplateURL
 			isPrimaryLBCloneMode := sourceCloneMode == "append_primary_lb_template" || sourceCloneMode == "replace_primary_lb_template"
+			sourceLBNodeID := int64(0)
 			if isPrimaryLBCloneMode && targetLBID <= 0 {
 				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "target lb node is required for primary lb source clone mode"})
 				continue
@@ -10187,7 +10299,6 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to resolve primary lb node"})
 					continue
 				}
-				sourceLBNodeID := int64(0)
 				for _, n := range streamNodes {
 					if n.IsEnabled && n.NodeID != targetLBID && strings.EqualFold(strings.TrimSpace(n.Role), "primary") {
 						sourceLBNodeID = n.NodeID
@@ -10220,15 +10331,20 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "source primary lb has no public domain/ip configured"})
 					continue
 				}
-				templateURL = strings.ReplaceAll(templateURL, "{lb_host}", sourceLBHost)
 				if strings.HasPrefix(templateURL, "/") {
-					templateURL = "http://" + sourceLBHost + templateURL
+					templateURL = "https://{lb_host}" + templateURL
+				}
+				if !strings.Contains(templateURL, "{lb_host}") {
+					templateURL = strings.ReplaceAll(templateURL, "{lb_host}", sourceLBHost)
 				}
 			}
 			templateURL = strings.ReplaceAll(templateURL, "{stream_id}", strconv.FormatInt(streamID, 10))
 			templateURL = strings.ReplaceAll(templateURL, "{id}", strconv.FormatInt(streamID, 10))
 			templateURL = strings.ReplaceAll(templateURL, "{stream_name_slug}", normalizeSlug(fmt.Sprintf("stream-%d", streamID)))
 			templateURL = strings.ReplaceAll(templateURL, "{internal_token}", neturl.QueryEscape(strings.TrimSpace(s.cfg.InternalAPIToken)))
+			if isPrimaryLBCloneMode && sourceLBNodeID > 0 {
+				templateURL = addSourceLBIDMarker(templateURL, sourceLBNodeID)
+			}
 			templateURL = strings.TrimSpace(templateURL)
 			if templateURL == "" {
 				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "resolved source template URL is empty"})
