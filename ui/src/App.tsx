@@ -7,6 +7,7 @@ import ConnectionsPage from "./pages/ConnectionsPage";
 import DashboardPage from "./pages/DashboardPage";
 import DNSPoolPage from "./pages/DNSPoolPage";
 import IPPoolPage from "./pages/IPPoolPage";
+import ProxyPage from "./pages/ProxyPage";
 import LinesPage from "./pages/LinesPage";
 import LoginPage from "./pages/LoginPage";
 import LogsPage from "./pages/LogsPage";
@@ -130,6 +131,14 @@ function ProtectedApp() {
           element={
             <RequireRole allowed={["ADMIN"]}>
               <DNSPoolPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/infrastructure/proxies"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <ProxyPage />
             </RequireRole>
           }
         />

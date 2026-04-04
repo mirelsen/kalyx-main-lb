@@ -9,6 +9,8 @@ type DNSEntry = {
   hostname: string;
   lb_node_id?: number;
   lb_node_name?: string;
+  proxy_node_id?: number;
+  proxy_node_name?: string;
   owner_user_id?: number;
   owner_username_cache?: string;
   owner_role?: string;
@@ -24,6 +26,11 @@ type DNSEntryCertStatus = {
 };
 
 type Node = {
+  id: number;
+  name: string;
+};
+
+type ProxyNode = {
   id: number;
   name: string;
 };
@@ -50,6 +57,7 @@ type ManagedUserLite = {
 export default function DNSPoolPage() {
   const [items, setItems] = useState<DNSEntry[]>([]);
   const [nodes, setNodes] = useState<Node[]>([]);
+  const [proxies, setProxies] = useState<ProxyNode[]>([]);
   const [settings, setSettings] = useState<RotateSetting[]>([]);
   const [rotateToken, setRotateToken] = useState("");
   const [error, setError] = useState("");
@@ -82,15 +90,17 @@ export default function DNSPoolPage() {
     const silent = options?.silent === true;
     try {
       if (!silent) setError("");
-      const [dnsResp, nodeResp, settingResp, tokenResp, mainSettings] = await Promise.all([
+      const [dnsResp, nodeResp, proxyResp, settingResp, tokenResp, mainSettings] = await Promise.all([
         apiGet<{ items: DNSEntry[] }>("/api/admin/dns-pool"),
         apiGet<{ items: Node[] }>("/api/admin/nodes"),
+        apiGet<{ items: ProxyNode[] }>("/api/admin/proxies"),
         apiGet<{ items: RotateSetting[] }>("/api/admin/dns-pool/rotate-settings"),
         apiGet<{ token?: string }>("/api/admin/ip-pool/rotate-token"),
         apiGet<MainSettingsLite>("/api/admin/settings/main")
       ]);
       setItems(dnsResp.items ?? []);
       setNodes(nodeResp.items ?? []);
+      setProxies((proxyResp.items ?? []).map((item) => ({ id: Number(item.id), name: String(item.name || `proxy-${item.id}`) })));
       setSettings(settingResp.items ?? []);
       setRotateToken(String(tokenResp.token ?? ""));
       setUIPort(String(mainSettings.ui_port ?? "8443").trim() || "8443");
@@ -152,13 +162,13 @@ export default function DNSPoolPage() {
   }, []);
 
   useEffect(() => {
-    if (nodes.length > 0 && target === "main") {
+    if ((nodes.length > 0 || proxies.length > 0) && target === "main") {
       return;
     }
-    if (nodes.length > 0 && !target) {
+    if ((nodes.length > 0 || proxies.length > 0) && !target) {
       setTarget("main");
     }
-  }, [nodes, target]);
+  }, [nodes, proxies, target]);
 
   useEffect(() => {
     const refreshFast = () => {
@@ -206,7 +216,7 @@ export default function DNSPoolPage() {
   const mainPool = useMemo(
     () =>
       filtered
-        .filter((entry) => !entry.lb_node_id && (!entry.owner_user_id || entry.owner_user_id <= 0))
+        .filter((entry) => !entry.lb_node_id && !entry.proxy_node_id && (!entry.owner_user_id || entry.owner_user_id <= 0))
         .slice()
         .sort((a, b) => a.hostname.localeCompare(b.hostname)),
     [filtered]
@@ -215,13 +225,13 @@ export default function DNSPoolPage() {
   const ownershipAssignableMain = useMemo(
     () =>
       items
-        .filter((entry) => !entry.lb_node_id && (!entry.owner_user_id || entry.owner_user_id <= 0) && certStatusByID[entry.id]?.installed === true)
+        .filter((entry) => !entry.lb_node_id && !entry.proxy_node_id && (!entry.owner_user_id || entry.owner_user_id <= 0) && certStatusByID[entry.id]?.installed === true)
         .sort((a, b) => a.hostname.localeCompare(b.hostname)),
     [items, certStatusByID]
   );
 
   const ownershipRows = useMemo(
-    () => items.filter((entry) => !entry.lb_node_id).slice().sort((a, b) => a.hostname.localeCompare(b.hostname)),
+    () => items.filter((entry) => !entry.lb_node_id && !entry.proxy_node_id).slice().sort((a, b) => a.hostname.localeCompare(b.hostname)),
     [items]
   );
 
@@ -247,12 +257,27 @@ export default function DNSPoolPage() {
       .map((node) => ({ node, entries: (out.get(node.id) ?? []).slice().sort((a, b) => a.hostname.localeCompare(b.hostname)) }));
   }, [filtered, nodes]);
 
+  const proxyGroups = useMemo(() => {
+    const out = new Map<number, DNSEntry[]>();
+    for (const entry of filtered) {
+      const id = Number(entry.proxy_node_id ?? 0);
+      if (!Number.isFinite(id) || id <= 0) continue;
+      if (!out.has(id)) out.set(id, []);
+      out.get(id)!.push(entry);
+    }
+    return proxies.map((proxy) => ({
+      proxy,
+      entries: (out.get(proxy.id) ?? []).slice().sort((a, b) => a.hostname.localeCompare(b.hostname))
+    }));
+  }, [filtered, proxies]);
+
   const poolTabs = useMemo(
     () => [
       { id: "main", label: `MAIN (${mainPool.length})` },
-      ...lbGroups.map((group) => ({ id: `lb:${group.node.id}`, label: `${group.node.name} (${group.entries.length})` }))
+      ...lbGroups.map((group) => ({ id: `lb:${group.node.id}`, label: `${group.node.name} (${group.entries.length})` })),
+      ...proxyGroups.map((group) => ({ id: `proxy:${group.proxy.id}`, label: `Proxy ${group.proxy.name} (${group.entries.length})` }))
     ],
-    [mainPool.length, lbGroups]
+    [mainPool.length, lbGroups, proxyGroups]
   );
 
   useEffect(() => {
@@ -263,6 +288,10 @@ export default function DNSPoolPage() {
   const activeLBGroup = useMemo(
     () => lbGroups.find((group) => `lb:${group.node.id}` === activePoolTab) ?? null,
     [lbGroups, activePoolTab]
+  );
+  const activeProxyGroup = useMemo(
+    () => proxyGroups.find((group) => `proxy:${group.proxy.id}` === activePoolTab) ?? null,
+    [proxyGroups, activePoolTab]
   );
 
   const rotateBaseURL = useMemo(() => {
@@ -294,9 +323,13 @@ export default function DNSPoolPage() {
     const host = String(customHostname ?? hostname).trim();
     if (!host) return;
     let lbNodeID: number | undefined;
+    let proxyNodeID: number | undefined;
     if (target.startsWith("lb:")) {
       const parsed = Number(target.replace("lb:", "").trim());
       if (Number.isFinite(parsed) && parsed > 0) lbNodeID = parsed;
+    } else if (target.startsWith("proxy:")) {
+      const parsed = Number(target.replace("proxy:", "").trim());
+      if (Number.isFinite(parsed) && parsed > 0) proxyNodeID = parsed;
     }
     try {
       setBusy(true);
@@ -304,6 +337,7 @@ export default function DNSPoolPage() {
       await apiPost("/api/admin/dns-pool", {
         hostname: host,
         lb_node_id: lbNodeID,
+        proxy_node_id: proxyNodeID,
         owner_user_id: ownerUserID && ownerUserID > 0 ? ownerUserID : null,
         state: desiredState
       });
@@ -392,7 +426,11 @@ export default function DNSPoolPage() {
   };
 
   const onInstallCert = async (item: DNSEntry) => {
-    const targetLabel = item.lb_node_id ? `LB ${item.lb_node_name || item.lb_node_id}` : "MAIN";
+    const targetLabel = item.proxy_node_id
+      ? `Proxy ${item.proxy_node_name || item.proxy_node_id}`
+      : item.lb_node_id
+        ? `LB ${item.lb_node_name || item.lb_node_id}`
+        : "MAIN";
     const ok = await showConfirmDialog(
       `Instalez certificat Let's Encrypt pentru ${item.hostname} pe ${targetLabel}? Operatiunea poate restarta nginx pentru scurt timp.`
     );
@@ -563,6 +601,11 @@ export default function DNSPoolPage() {
                   {`Test target: ${node.name}`}
                 </option>
               ))}
+              {proxies.map((proxy) => (
+                <option key={`proxy-target-${proxy.id}`} value={`proxy:${proxy.id}`}>
+                  {`Test target: Proxy ${proxy.name}`}
+                </option>
+              ))}
             </select>
             <input placeholder="DNS (ex: edge1.kalyx.click)" value={hostname} onChange={(e) => setHostname(e.target.value)} />
             <button className="btn btn-primary" onClick={() => void onCreate("DISABLED")} disabled={busy || !hostname.trim()}>
@@ -588,7 +631,8 @@ export default function DNSPoolPage() {
           <h3>DNS Pools Overview</h3>
           <div className="inline-actions">
             <span className="pool-chip pool-chip-main">MAIN: {mainPool.length}</span>
-            <span className="pool-chip pool-chip-lb">LB: {filtered.length - mainPool.length}</span>
+            <span className="pool-chip pool-chip-lb">LB: {filtered.filter((entry) => Number(entry.lb_node_id || 0) > 0).length}</span>
+            <span className="pool-chip pool-chip-lb">PROXY: {filtered.filter((entry) => Number(entry.proxy_node_id || 0) > 0).length}</span>
             <span className="pool-chip pool-chip-total">TOTAL: {filtered.length}</span>
           </div>
         </div>
@@ -874,6 +918,66 @@ export default function DNSPoolPage() {
                   <tr>
                     <td colSpan={5} className="muted-row">
                       {`No DNS entries for ${activeLBGroup.node.name}.`}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : activeProxyGroup ? (
+          <div className="table-wrap" key={`proxy-group-${activeProxyGroup.proxy.id}`}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th colSpan={5}>{`Proxy ${activeProxyGroup.proxy.name} DNS Pool`}</th>
+                </tr>
+                <tr>
+                  <th colSpan={5}>
+                    <div className="pool-active-banner">
+                      <span>{`Active DNS: ${activeProxyGroup.entries.find((item) => item.state === "ACTIVE")?.hostname ?? "-"}`}</span>
+                      <span>{`Node: Proxy ${activeProxyGroup.proxy.name}`}</span>
+                    </div>
+                  </th>
+                </tr>
+                <tr>
+                  <th>Hostname</th>
+                  <th>State</th>
+                  <th>Node</th>
+                  <th>Cert</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeProxyGroup.entries.length ? (
+                  activeProxyGroup.entries.map((item) => (
+                    <tr key={item.id}>
+                      <td>{item.hostname}</td>
+                      <td>
+                        <span className={`status status-${String(item.state).toLowerCase()}`}>
+                          {String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                        </span>
+                      </td>
+                      <td>{`PROXY ${activeProxyGroup.proxy.name}`}</td>
+                      <td>
+                        <span className="status status-disabled">N/A</span>
+                      </td>
+                      <td className="actions">
+                        <button className="btn btn-secondary" onClick={() => void onSetState(item, "ACTIVE")} disabled={busy || item.state === "ACTIVE"}>
+                          Enable
+                        </button>
+                        <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
+                          Disable
+                        </button>
+                        <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={5} className="muted-row">
+                      {`No DNS entries for Proxy ${activeProxyGroup.proxy.name}.`}
                     </td>
                   </tr>
                 )}

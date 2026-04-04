@@ -251,6 +251,12 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/servers/provision-lb", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLB)))
 	s.mux.Handle("/api/admin/servers/provision-lb/", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLBByID)))
 	s.mux.Handle("/api/admin/servers/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerByID)))
+	s.mux.Handle("/api/admin/proxies", s.authMiddleware(http.HandlerFunc(s.handleAdminProxies)))
+	s.mux.Handle("/api/admin/proxies/provision", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionProxy)))
+	s.mux.Handle("/api/admin/proxies/provision/", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionProxyByID)))
+	s.mux.Handle("/api/admin/proxies/reboot", s.authMiddleware(http.HandlerFunc(s.handleAdminProxyReboot)))
+	s.mux.Handle("/api/admin/proxies/exec-logs", s.authMiddleware(http.HandlerFunc(s.handleAdminProxyExecLogs)))
+	s.mux.Handle("/api/admin/proxies/", s.authMiddleware(http.HandlerFunc(s.handleAdminProxyByID)))
 	s.mux.Handle("/api/admin/settings/main", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsMain)))
 	s.mux.Handle("/api/admin/settings/lb", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsLB)))
 	s.mux.Handle("/api/admin/settings/lb-name", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsLBName)))
@@ -3889,6 +3895,356 @@ func (s *Server) handleAdminProvisionLBByID(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, job)
 }
 
+func (s *Server) handleAdminProxies(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		items, err := s.repo.ListProxyNodes(r.Context())
+		if err != nil {
+			http.Error(w, "failed to list proxy nodes", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodPost:
+		var req struct {
+			Name            string         `json:"name"`
+			Host            string         `json:"host"`
+			PublicIP        string         `json:"public_ip"`
+			SSHPort         int            `json:"ssh_port"`
+			Status          string         `json:"status"`
+			MainDNSUpstream string         `json:"main_dns_upstream"`
+			Metadata        map[string]any `json:"metadata"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		req.Name = strings.TrimSpace(req.Name)
+		req.Host = strings.TrimSpace(req.Host)
+		req.PublicIP = strings.TrimSpace(req.PublicIP)
+		req.MainDNSUpstream = strings.TrimSpace(req.MainDNSUpstream)
+		if req.Name == "" || req.Host == "" {
+			http.Error(w, "name and host are required", http.StatusBadRequest)
+			return
+		}
+		metadata := map[string]any{}
+		for k, v := range req.Metadata {
+			metadata[k] = v
+		}
+		if req.MainDNSUpstream != "" {
+			upstreamHost, err := normalizeProxyUpstreamHost(req.MainDNSUpstream)
+			if err != nil {
+				http.Error(w, "invalid main_dns_upstream", http.StatusBadRequest)
+				return
+			}
+			metadata["main_dns_upstream"] = upstreamHost
+		}
+		payload, _ := json.Marshal(metadata)
+		item, err := s.repo.UpsertProxyNode(r.Context(), storage.UpsertProxyNodeInput{
+			Name:     req.Name,
+			Host:     req.Host,
+			PublicIP: req.PublicIP,
+			SSHPort:  req.SSHPort,
+			Status:   strings.ToUpper(strings.TrimSpace(req.Status)),
+			Metadata: string(payload),
+		})
+		if err != nil {
+			http.Error(w, "failed to upsert proxy node", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusCreated, item)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminProxyByID(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	id, err := extractID(r.URL.Path, "/api/admin/proxies/")
+	if err != nil {
+		http.Error(w, "invalid id", http.StatusBadRequest)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		item, err := s.repo.GetProxyNodeByID(r.Context(), id)
+		if err != nil {
+			http.Error(w, "proxy node not found", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, item)
+	case http.MethodPatch:
+		item, err := s.repo.GetProxyNodeByID(r.Context(), id)
+		if err != nil {
+			http.Error(w, "proxy node not found", http.StatusNotFound)
+			return
+		}
+		var req struct {
+			Name               *string        `json:"name"`
+			Host               *string        `json:"host"`
+			PublicIP           *string        `json:"public_ip"`
+			SSHPort            *int           `json:"ssh_port"`
+			Status             *string        `json:"status"`
+			MainDNSUpstream    *string        `json:"main_dns_upstream"`
+			SetMainDNSUpstream bool           `json:"set_main_dns_upstream"`
+			Metadata           map[string]any `json:"metadata"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		metadata := parseProxyMetadata(item.Metadata)
+		for k, v := range req.Metadata {
+			metadata[k] = v
+		}
+		if req.SetMainDNSUpstream {
+			if req.MainDNSUpstream == nil || strings.TrimSpace(*req.MainDNSUpstream) == "" {
+				delete(metadata, "main_dns_upstream")
+			} else {
+				upstreamHost, err := normalizeProxyUpstreamHost(*req.MainDNSUpstream)
+				if err != nil {
+					http.Error(w, "invalid main_dns_upstream", http.StatusBadRequest)
+					return
+				}
+				metadata["main_dns_upstream"] = upstreamHost
+			}
+		}
+		metadataPayload, _ := json.Marshal(metadata)
+		next := storage.UpsertProxyNodeInput{
+			Name:     item.Name,
+			Host:     item.Host,
+			PublicIP: item.PublicIP,
+			SSHPort:  item.SSHPort,
+			Status:   item.Status,
+			Metadata: string(metadataPayload),
+		}
+		if req.Name != nil {
+			next.Name = strings.TrimSpace(*req.Name)
+		}
+		if req.Host != nil {
+			next.Host = strings.TrimSpace(*req.Host)
+		}
+		if req.PublicIP != nil {
+			next.PublicIP = strings.TrimSpace(*req.PublicIP)
+		}
+		if req.SSHPort != nil {
+			next.SSHPort = *req.SSHPort
+		}
+		if req.Status != nil {
+			next.Status = strings.ToUpper(strings.TrimSpace(*req.Status))
+		}
+		if err := s.repo.UpdateProxyNode(r.Context(), id, next); err != nil {
+			http.Error(w, "failed to update proxy node", http.StatusBadRequest)
+			return
+		}
+		updated, err := s.repo.GetProxyNodeByID(r.Context(), id)
+		if err != nil {
+			http.Error(w, "failed to read proxy node", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
+	case http.MethodDelete:
+		node, err := s.repo.GetProxyNodeByID(r.Context(), id)
+		if err != nil {
+			http.Error(w, "proxy node not found", http.StatusNotFound)
+			return
+		}
+		remoteBody := "set -e; systemctl stop nginx >/dev/null 2>&1 || true; rm -f /etc/nginx/sites-enabled/kalyx-proxy.conf /etc/nginx/sites-available/kalyx-proxy.conf; nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true; echo UNINSTALL_OK"
+		if _, runErr := s.runProxySSH(r.Context(), node, "bash -lc "+shellSingleQuote(remoteBody), 40*time.Second); runErr != nil {
+			http.Error(w, "uninstall via ssh failed: "+runErr.Error(), http.StatusBadGateway)
+			return
+		}
+		if err := s.repo.DeleteProxyNodeByID(r.Context(), id); err != nil {
+			http.Error(w, "failed to delete proxy node", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminProvisionProxy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		Host            string `json:"host"`
+		SSHPort         int    `json:"ssh_port"`
+		NewSSHPort      int    `json:"new_ssh_port"`
+		RootPass        string `json:"root_password"`
+		ProxyName       string `json:"proxy_name"`
+		ProxyPublicIP   string `json:"proxy_public_ip"`
+		MainDNSUpstream string `json:"main_dns_upstream"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.Host = strings.TrimSpace(req.Host)
+	req.RootPass = strings.TrimSpace(req.RootPass)
+	req.ProxyName = strings.TrimSpace(req.ProxyName)
+	req.ProxyPublicIP = strings.TrimSpace(req.ProxyPublicIP)
+	req.MainDNSUpstream = strings.TrimSpace(req.MainDNSUpstream)
+	if req.Host == "" || req.RootPass == "" {
+		http.Error(w, "host and root_password are required", http.StatusBadRequest)
+		return
+	}
+	if req.SSHPort <= 0 {
+		req.SSHPort = 22
+	}
+	if req.NewSSHPort < 0 || req.NewSSHPort > 65535 {
+		http.Error(w, "invalid new_ssh_port", http.StatusBadRequest)
+		return
+	}
+	if req.ProxyName == "" {
+		req.ProxyName = "proxy-" + strings.ReplaceAll(req.Host, ".", "-")
+	}
+	if req.ProxyPublicIP == "" {
+		req.ProxyPublicIP = req.Host
+	}
+	upstreamHost := strings.TrimSpace(req.MainDNSUpstream)
+	if upstreamHost == "" {
+		upstreamHost = s.resolveDefaultProxyMainUpstream(r.Context())
+	}
+	upstreamHost, err := normalizeProxyUpstreamHost(upstreamHost)
+	if err != nil {
+		http.Error(w, "invalid main_dns_upstream", http.StatusBadRequest)
+		return
+	}
+	job := s.newProvisionJob()
+	go s.runProvisionProxy(job.ID, req.Host, req.SSHPort, req.NewSSHPort, req.RootPass, req.ProxyName, req.ProxyPublicIP, upstreamHost)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job_id":            job.ID,
+		"status":            job.Status,
+		"main_dns_upstream": upstreamHost,
+	})
+}
+
+func (s *Server) handleAdminProvisionProxyByID(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/proxies/provision/"), "/")
+	if id == "" {
+		http.Error(w, "missing job id", http.StatusBadRequest)
+		return
+	}
+	job, found := s.getProvisionJob(id)
+	if !found {
+		http.Error(w, "job not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
+func (s *Server) handleAdminProxyReboot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ProxyID int64 `json:"proxy_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if req.ProxyID <= 0 {
+		http.Error(w, "invalid proxy_id", http.StatusBadRequest)
+		return
+	}
+	node, err := s.repo.GetProxyNodeByID(r.Context(), req.ProxyID)
+	if err != nil {
+		http.Error(w, "proxy node not found", http.StatusNotFound)
+		return
+	}
+	remoteBody := "nohup sh -c 'sleep 2; (systemctl reboot || reboot || shutdown -r now)' >/dev/null 2>&1 & echo reboot-scheduled"
+	out, runErr := s.runProxySSH(r.Context(), node, "bash -lc "+shellSingleQuote(remoteBody), 20*time.Second)
+	if runErr != nil && !isExpectedSSHDisconnect(runErr) {
+		http.Error(w, "failed to reboot proxy via ssh: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "queued",
+		"mode":             "ssh",
+		"message":          "Proxy reboot scheduled.",
+		"executed_command": remoteBody,
+		"output":           strings.TrimSpace(out),
+	})
+}
+
+func (s *Server) handleAdminProxyExecLogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ProxyID int64 `json:"proxy_id"`
+		Lines   int   `json:"lines"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if req.ProxyID <= 0 {
+		http.Error(w, "invalid proxy_id", http.StatusBadRequest)
+		return
+	}
+	if req.Lines <= 0 {
+		req.Lines = 120
+	}
+	if req.Lines > 2000 {
+		req.Lines = 2000
+	}
+	node, err := s.repo.GetProxyNodeByID(r.Context(), req.ProxyID)
+	if err != nil {
+		http.Error(w, "proxy node not found", http.StatusNotFound)
+		return
+	}
+	remoteBody := fmt.Sprintf("set -e; n=%d; echo '=== /var/log/nginx/error.log ==='; tail -n \"$n\" /var/log/nginx/error.log 2>/dev/null || true; echo; echo '=== /var/log/nginx/access.log ==='; tail -n \"$n\" /var/log/nginx/access.log 2>/dev/null || true", req.Lines)
+	out, runErr := s.runProxySSH(r.Context(), node, "bash -lc "+shellSingleQuote(remoteBody), 30*time.Second)
+	if runErr != nil {
+		http.Error(w, "failed to read proxy logs: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"proxy_id": req.ProxyID,
+		"lines":    req.Lines,
+		"output":   out,
+	})
+}
+
 func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -3907,6 +4263,7 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Hostname      string     `json:"hostname"`
 			LBNodeID      *int64     `json:"lb_node_id"`
+			ProxyNodeID   *int64     `json:"proxy_node_id"`
 			OwnerUserID   *int64     `json:"owner_user_id"`
 			State         string     `json:"state"`
 			CooldownUntil *time.Time `json:"cooldown_until"`
@@ -3920,13 +4277,14 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, ownerErr.Error(), http.StatusBadRequest)
 			return
 		}
-		if scopeErr := s.validateDNSOwnershipScope(r.Context(), 0, ownerUserID, req.LBNodeID); scopeErr != nil {
+		if scopeErr := s.validateDNSOwnershipScope(r.Context(), 0, ownerUserID, req.LBNodeID, req.ProxyNodeID); scopeErr != nil {
 			http.Error(w, scopeErr.Error(), http.StatusBadRequest)
 			return
 		}
 		item, err := s.repo.CreateDNSEntry(r.Context(), storage.UpsertDNSEntryInput{
 			Hostname:       strings.TrimSpace(req.Hostname),
 			LBNodeID:       req.LBNodeID,
+			ProxyNodeID:    req.ProxyNodeID,
 			OwnerUserID:    ownerUserID,
 			OwnerUserIDSet: req.OwnerUserID != nil,
 			Weight:         1,
@@ -3967,11 +4325,14 @@ func (s *Server) normalizeDNSOwnerUserID(ctx context.Context, ownerUserID *int64
 	return &id, nil
 }
 
-func (s *Server) validateDNSOwnershipScope(ctx context.Context, entryID int64, ownerUserID *int64, lbNodeID *int64) error {
+func (s *Server) validateDNSOwnershipScope(ctx context.Context, entryID int64, ownerUserID *int64, lbNodeID *int64, proxyNodeID *int64) error {
 	if ownerUserID == nil {
 		return nil
 	}
 	if lbNodeID != nil && *lbNodeID > 0 {
+		return fmt.Errorf("ownership can be set only on MAIN dns entries")
+	}
+	if proxyNodeID != nil && *proxyNodeID > 0 {
 		return fmt.Errorf("ownership can be set only on MAIN dns entries")
 	}
 	if entryID > 0 {
@@ -3979,7 +4340,7 @@ func (s *Server) validateDNSOwnershipScope(ctx context.Context, entryID int64, o
 		if err != nil {
 			return err
 		}
-		if entry.LBNodeID != nil && *entry.LBNodeID > 0 {
+		if (entry.LBNodeID != nil && *entry.LBNodeID > 0) || (entry.ProxyNodeID != nil && *entry.ProxyNodeID > 0) {
 			return fmt.Errorf("ownership can be set only on MAIN dns entries")
 		}
 	}
@@ -4012,6 +4373,7 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Hostname       string     `json:"hostname"`
 		LBNodeID       *int64     `json:"lb_node_id"`
+		ProxyNodeID    *int64     `json:"proxy_node_id"`
 		OwnerUserID    *int64     `json:"owner_user_id"`
 		SetOwnerUserID bool       `json:"set_owner_user_id"`
 		State          string     `json:"state"`
@@ -4026,13 +4388,14 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, ownerErr.Error(), http.StatusBadRequest)
 		return
 	}
-	if scopeErr := s.validateDNSOwnershipScope(r.Context(), id, ownerUserID, req.LBNodeID); scopeErr != nil {
+	if scopeErr := s.validateDNSOwnershipScope(r.Context(), id, ownerUserID, req.LBNodeID, req.ProxyNodeID); scopeErr != nil {
 		http.Error(w, scopeErr.Error(), http.StatusBadRequest)
 		return
 	}
 	normalizedState := strings.ToUpper(strings.TrimSpace(req.State))
 	isStateOnlyPatch := strings.TrimSpace(req.Hostname) == "" &&
 		req.LBNodeID == nil &&
+		req.ProxyNodeID == nil &&
 		req.OwnerUserID == nil &&
 		!req.SetOwnerUserID &&
 		req.CooldownUntil == nil &&
@@ -4064,6 +4427,7 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 	err = s.repo.UpdateDNSEntry(r.Context(), id, storage.UpsertDNSEntryInput{
 		Hostname:       strings.TrimSpace(req.Hostname),
 		LBNodeID:       req.LBNodeID,
+		ProxyNodeID:    req.ProxyNodeID,
 		OwnerUserID:    ownerUserID,
 		OwnerUserIDSet: req.SetOwnerUserID,
 		Weight:         1,
@@ -9708,6 +10072,100 @@ func (s *Server) runLBSSH(ctx context.Context, lbID int64, remoteCmd string, tim
 	return msg, nil
 }
 
+func (s *Server) runProxySSH(ctx context.Context, node storage.ProxyNode, remoteCmd string, timeout time.Duration) (string, error) {
+	host := strings.TrimSpace(node.PublicIP)
+	if host == "" {
+		host = strings.TrimSpace(node.Host)
+	}
+	if host == "" {
+		return "", fmt.Errorf("proxy host is missing")
+	}
+	sshPort := node.SSHPort
+	if sshPort <= 0 {
+		sshPort = 22
+	}
+	if _, err := os.Stat(s.provisionSSHKey); err != nil {
+		return "", fmt.Errorf("missing provisioning ssh key on main")
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(
+		cctx,
+		"ssh",
+		"-i", s.provisionSSHKey,
+		"-o", "StrictHostKeyChecking=no",
+		"-p", strconv.Itoa(sshPort),
+		"root@"+host,
+		remoteCmd,
+	)
+	out, err := cmd.CombinedOutput()
+	msg := strings.TrimSpace(string(out))
+	if err != nil {
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("%s", msg)
+	}
+	return msg, nil
+}
+
+func parseProxyMetadata(raw string) map[string]any {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil || out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func normalizeProxyUpstreamHost(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", fmt.Errorf("upstream host is required")
+	}
+	if !strings.Contains(value, "://") {
+		value = "http://" + value
+	}
+	parsed, err := neturl.Parse(value)
+	if err != nil {
+		return "", err
+	}
+	host := strings.TrimSpace(parsed.Host)
+	if host == "" {
+		return "", fmt.Errorf("invalid upstream host")
+	}
+	return host, nil
+}
+
+func (s *Server) resolveDefaultProxyMainUpstream(ctx context.Context) string {
+	entries, err := s.repo.ListDNSEntries(ctx)
+	if err == nil {
+		var fallback string
+		for _, item := range entries {
+			if item.LBNodeID != nil || item.ProxyNodeID != nil {
+				continue
+			}
+			hostname := strings.TrimSpace(item.Hostname)
+			if hostname == "" {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
+				return hostname
+			}
+			if fallback == "" {
+				fallback = hostname
+			}
+		}
+		if fallback != "" {
+			return fallback
+		}
+	}
+	return strings.TrimSpace(s.cfg.PublicDomain)
+}
+
 func (s *Server) runMainLocalApply(ctx context.Context, cmdLine string, timeout time.Duration) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -10955,13 +11413,38 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				lines[i].LastChannel = name
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		response := map[string]any{
 			"items": lines,
 			"scope": map[string]any{
 				"role":              user.Role,
 				"owner_reseller_id": user.OwnerResellerID,
 			},
-		})
+		}
+		if canManageLines(user) {
+			if dnsEntries, dnsErr := s.repo.ListDNSEntries(r.Context()); dnsErr == nil {
+				streamDNSOptions := make([]map[string]any, 0)
+				for _, entry := range dnsEntries {
+					if entry.ProxyNodeID == nil || *entry.ProxyNodeID <= 0 {
+						continue
+					}
+					if !strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+						continue
+					}
+					host := strings.TrimSpace(entry.Hostname)
+					if host == "" {
+						continue
+					}
+					streamDNSOptions = append(streamDNSOptions, map[string]any{
+						"id":            entry.ID,
+						"hostname":      host,
+						"proxy_node_id": *entry.ProxyNodeID,
+						"proxy_name":    strings.TrimSpace(entry.ProxyNodeName),
+					})
+				}
+				response["stream_dns_options"] = streamDNSOptions
+			}
+		}
+		writeJSON(w, http.StatusOK, response)
 	case http.MethodPost:
 		if !canManageLines(user) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -10978,6 +11461,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			PackageCode      string     `json:"package_code"`
 			BouquetIDs       []int64    `json:"bouquet_ids"`
 			PlaylistLockMode string     `json:"playlist_lock_mode"`
+			StreamDNSEntryID *int64     `json:"stream_dns_entry_id"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -11070,6 +11554,11 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		streamDNSEntryID, streamDNSErr := s.normalizeLineStreamDNSEntryID(r.Context(), req.StreamDNSEntryID, req.StreamDNSEntryID != nil)
+		if streamDNSErr != nil {
+			http.Error(w, streamDNSErr.Error(), http.StatusBadRequest)
+			return
+		}
 		line, playlistKey, err := s.repo.CreateLine(r.Context(), storage.CreateLineInput{
 			OwnerResellerID:  ownerID,
 			Username:         strings.TrimSpace(req.Username),
@@ -11078,6 +11567,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			MaxConnections:   req.MaxConnections,
 			Status:           lineStatus,
 			PlaylistLockMode: req.PlaylistLockMode,
+			StreamDNSEntryID: streamDNSEntryID,
 		}, s.cfg.EncKey)
 		if err != nil {
 			http.Error(w, "failed to create line", http.StatusInternalServerError)
@@ -11119,6 +11609,27 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) normalizeLineStreamDNSEntryID(ctx context.Context, streamDNSEntryID *int64, set bool) (*int64, error) {
+	if !set {
+		return nil, nil
+	}
+	if streamDNSEntryID == nil || *streamDNSEntryID <= 0 {
+		return nil, nil
+	}
+	entry, err := s.repo.GetDNSEntryByID(ctx, *streamDNSEntryID)
+	if err != nil {
+		return nil, fmt.Errorf("stream_dns_entry_id not found")
+	}
+	if entry.ProxyNodeID == nil || *entry.ProxyNodeID <= 0 {
+		return nil, fmt.Errorf("stream_dns_entry_id must reference a proxy DNS entry")
+	}
+	if !strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+		return nil, fmt.Errorf("stream_dns_entry_id must be ACTIVE")
+	}
+	id := entry.ID
+	return &id, nil
 }
 
 func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
@@ -11533,17 +12044,19 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			Username         *string    `json:"username"`
-			Status           *string    `json:"status"`
-			ExpiresAt        *time.Time `json:"expires_at"`
-			MaxConnections   *int       `json:"max_connections"`
-			AllowedASN       []int64    `json:"allowed_asn"`
-			Notes            *string    `json:"notes"`
-			ISPLockEnabled   *bool      `json:"isp_lock_enabled"`
-			ASNLockEnabled   *bool      `json:"asn_lock_enabled"`
-			UALockEnabled    *bool      `json:"ua_lock_enabled"`
-			UALockRebind     *bool      `json:"ua_lock_rebind_pending"`
-			PlaylistLockMode *string    `json:"playlist_lock_mode"`
+			Username            *string    `json:"username"`
+			Status              *string    `json:"status"`
+			ExpiresAt           *time.Time `json:"expires_at"`
+			MaxConnections      *int       `json:"max_connections"`
+			AllowedASN          []int64    `json:"allowed_asn"`
+			Notes               *string    `json:"notes"`
+			ISPLockEnabled      *bool      `json:"isp_lock_enabled"`
+			ASNLockEnabled      *bool      `json:"asn_lock_enabled"`
+			UALockEnabled       *bool      `json:"ua_lock_enabled"`
+			UALockRebind        *bool      `json:"ua_lock_rebind_pending"`
+			PlaylistLockMode    *string    `json:"playlist_lock_mode"`
+			StreamDNSEntryID    *int64     `json:"stream_dns_entry_id"`
+			SetStreamDNSEntryID bool       `json:"set_stream_dns_entry_id"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -11590,18 +12103,25 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			}
 			allowedASN = &clean
 		}
+		streamDNSEntryID, streamDNSErr := s.normalizeLineStreamDNSEntryID(r.Context(), req.StreamDNSEntryID, req.SetStreamDNSEntryID)
+		if streamDNSErr != nil {
+			http.Error(w, streamDNSErr.Error(), http.StatusBadRequest)
+			return
+		}
 		if err := s.repo.UpdateLine(r.Context(), lineID, storage.UpdateLineInput{
-			Username:         req.Username,
-			Status:           req.Status,
-			ExpiresAt:        req.ExpiresAt,
-			MaxConnections:   req.MaxConnections,
-			AllowedASN:       allowedASN,
-			Notes:            req.Notes,
-			ISPLockEnabled:   req.ISPLockEnabled,
-			ASNLockEnabled:   req.ASNLockEnabled,
-			UALockEnabled:    req.UALockEnabled,
-			UALockRebind:     req.UALockRebind,
-			PlaylistLockMode: req.PlaylistLockMode,
+			Username:          req.Username,
+			Status:            req.Status,
+			ExpiresAt:         req.ExpiresAt,
+			MaxConnections:    req.MaxConnections,
+			AllowedASN:        allowedASN,
+			Notes:             req.Notes,
+			ISPLockEnabled:    req.ISPLockEnabled,
+			ASNLockEnabled:    req.ASNLockEnabled,
+			UALockEnabled:     req.UALockEnabled,
+			UALockRebind:      req.UALockRebind,
+			PlaylistLockMode:  req.PlaylistLockMode,
+			StreamDNSEntryID:  streamDNSEntryID,
+			StreamDNSEntrySet: req.SetStreamDNSEntryID,
 		}); err != nil {
 			http.Error(w, "failed to update line", http.StatusInternalServerError)
 			return
@@ -13186,6 +13706,11 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 		scheme = "https"
 	}
 	address := s.resolvePublicAddress("", sslEnabled)
+	if !directTarget {
+		if streamHost, _, streamErr := s.repo.ResolveLineStreamDNSHost(ctx, line.ID); streamErr == nil && strings.TrimSpace(streamHost) != "" {
+			address = s.resolvePublicAddress(strings.TrimSpace(streamHost), sslEnabled)
+		}
+	}
 	if directTarget {
 		address = s.resolvePublicAddress(strings.TrimSpace(target.Address), sslEnabled)
 	}
@@ -15336,5 +15861,196 @@ ENABLE_SSL=false
 		return
 	}
 	s.appendProvisionLog(jobID, "LB provisioning completed successfully")
+	s.finalizeProvisionJob(jobID, nil)
+}
+
+func (s *Server) runProvisionProxy(jobID string, host string, sshPort int, newSSHPort int, rootPassword, proxyName, proxyPublicIP, mainDNSUpstream string) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.finalizeProvisionJob(jobID, fmt.Errorf("panic: %v", r))
+		}
+	}()
+
+	run := func(label string, args ...string) error {
+		s.appendProvisionLog(jobID, "$ "+label)
+		cmd := exec.Command(args[0], args[1:]...)
+		out, err := cmd.CombinedOutput()
+		if len(out) > 0 {
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				if strings.TrimSpace(line) != "" {
+					s.appendProvisionLog(jobID, line)
+				}
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("%s failed: %w", label, err)
+		}
+		return nil
+	}
+
+	metadata := map[string]any{
+		"main_dns_upstream": strings.TrimSpace(mainDNSUpstream),
+		"provision_mode":    "proxy-to-main-stream",
+	}
+	metadataJSON, _ := json.Marshal(metadata)
+	proxyNode, err := s.repo.UpsertProxyNode(context.Background(), storage.UpsertProxyNodeInput{
+		Name:     proxyName,
+		Host:     host,
+		PublicIP: proxyPublicIP,
+		SSHPort:  sshPort,
+		Status:   "PROVISIONING",
+		Metadata: string(metadataJSON),
+	})
+	if err != nil {
+		s.finalizeProvisionJob(jobID, fmt.Errorf("prepare proxy node: %w", err))
+		return
+	}
+
+	sshTarget := "root@" + host
+	sshPortStr := strconv.Itoa(sshPort)
+	effectiveSSHPort := sshPort
+	useKeyAuth := false
+
+	if err := os.MkdirAll("/app/deploy/ssh", 0o700); err != nil {
+		s.finalizeProvisionJob(jobID, fmt.Errorf("prepare ssh dir: %w", err))
+		return
+	}
+	if _, err := os.Stat(s.provisionSSHKey); os.IsNotExist(err) {
+		if err := run("generate provisioning ssh key", "ssh-keygen", "-t", "ed25519", "-N", "", "-f", s.provisionSSHKey); err != nil {
+			s.finalizeProvisionJob(jobID, err)
+			return
+		}
+	}
+	pubPath := s.provisionSSHKey + ".pub"
+
+	if err := run(
+		"connect by password",
+		"sshpass", "-p", rootPassword, "ssh", "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
+		"mkdir -p /root/.ssh && chmod 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys",
+	); err != nil {
+		_ = s.repo.UpdateProxyNode(context.Background(), proxyNode.ID, storage.UpsertProxyNodeInput{
+			Name:     proxyName,
+			Host:     host,
+			PublicIP: proxyPublicIP,
+			SSHPort:  effectiveSSHPort,
+			Status:   "ERROR",
+			Metadata: `{"last_error":"password auth failed"}`,
+		})
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"upload public key",
+		"sshpass", "-p", rootPassword, "scp", "-P", sshPortStr, "-o", "StrictHostKeyChecking=no", pubPath, sshTarget+":/tmp/kalyx_main.pub",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"activate key auth",
+		"sshpass", "-p", rootPassword, "ssh", "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
+		"cat /tmp/kalyx_main.pub >> /root/.ssh/authorized_keys && sort -u /root/.ssh/authorized_keys -o /root/.ssh/authorized_keys && rm -f /tmp/kalyx_main.pub",
+	); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+	if err := run(
+		"validate key auth",
+		"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes", "-p", sshPortStr, sshTarget,
+		"echo key-auth-ok",
+	); err == nil {
+		useKeyAuth = true
+	} else {
+		s.appendProvisionLog(jobID, "Key auth unavailable, continuing with password auth for this run")
+	}
+
+	remoteSSH := func(label string, remoteCmd string) error {
+		if useKeyAuth {
+			return run(label, "ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget, remoteCmd)
+		}
+		return run(label, "sshpass", "-p", rootPassword, "ssh", "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget, remoteCmd)
+	}
+
+	if newSSHPort > 0 && newSSHPort != sshPort {
+		newPortStr := strconv.Itoa(newSSHPort)
+		cmd := fmt.Sprintf("bash -lc 'set -e; p=%s; if command -v ufw >/dev/null 2>&1; then ufw allow ${p}/tcp >/dev/null 2>&1 || true; fi; if ! grep -qE \"^[[:space:]]*Port[[:space:]]+22[[:space:]]*$\" /etc/ssh/sshd_config; then echo \"Port 22\" >> /etc/ssh/sshd_config; fi; if ! grep -qE \"^[[:space:]]*Port[[:space:]]+${p}[[:space:]]*$\" /etc/ssh/sshd_config; then echo \"Port ${p}\" >> /etc/ssh/sshd_config; fi; systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || service ssh restart 2>/dev/null || true; sleep 2' ", newPortStr)
+		if err := remoteSSH("configure ssh port", cmd); err != nil {
+			s.appendProvisionLog(jobID, "SSH port change failed; continuing on original port")
+		} else if err := run(
+			"validate ssh on new port",
+			"ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes", "-p", newPortStr, sshTarget,
+			"echo ssh-port-ok",
+		); err == nil {
+			sshPortStr = newPortStr
+			effectiveSSHPort = newSSHPort
+			_ = s.repo.SetProxyNodeSSHPortByName(context.Background(), proxyName, newSSHPort)
+			s.appendProvisionLog(jobID, "SSH port updated; continuing on new port")
+		} else {
+			s.appendProvisionLog(jobID, "New SSH port not reachable with key; continuing on original port")
+		}
+	}
+
+	if err := remoteSSH("install nginx", "bash -lc 'set -e; apt-get update >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y nginx curl >/dev/null 2>&1; systemctl enable nginx >/dev/null 2>&1 || true'"); err != nil {
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+
+	upstreamQuoted := shellSingleQuote(mainDNSUpstream)
+	nginxBody := strings.Join([]string{
+		"set -e",
+		"UPSTREAM_HOST=" + upstreamQuoted,
+		"cat >/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'",
+		"server {",
+		"    listen 80 default_server;",
+		"    listen [::]:80 default_server;",
+		"    server_name _;",
+		"",
+		"    location / {",
+		"        proxy_pass http://__UPSTREAM__;",
+		"        proxy_http_version 1.1;",
+		"        proxy_set_header Host __UPSTREAM__;",
+		"        proxy_set_header X-Real-IP $remote_addr;",
+		"        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+		"        proxy_set_header X-Forwarded-Proto $scheme;",
+		"        proxy_connect_timeout 15s;",
+		"        proxy_read_timeout 180s;",
+		"    }",
+		"}",
+		"EOF",
+		"sed -i \"s|__UPSTREAM__|${UPSTREAM_HOST}|g\" /etc/nginx/sites-available/kalyx-proxy.conf",
+		"ln -sf /etc/nginx/sites-available/kalyx-proxy.conf /etc/nginx/sites-enabled/kalyx-proxy.conf",
+		"rm -f /etc/nginx/sites-enabled/default",
+		"nginx -t",
+		"systemctl restart nginx",
+		"echo PROXY_NGINX_OK",
+	}, "; ")
+	if err := remoteSSH("configure nginx reverse proxy", "bash -lc "+shellSingleQuote(nginxBody)); err != nil {
+		_ = s.repo.UpdateProxyNode(context.Background(), proxyNode.ID, storage.UpsertProxyNodeInput{
+			Name:     proxyName,
+			Host:     host,
+			PublicIP: proxyPublicIP,
+			SSHPort:  effectiveSSHPort,
+			Status:   "ERROR",
+			Metadata: `{"last_error":"nginx configure failed"}`,
+		})
+		s.finalizeProvisionJob(jobID, err)
+		return
+	}
+
+	finalMetadata := map[string]any{
+		"main_dns_upstream": strings.TrimSpace(mainDNSUpstream),
+		"provision_mode":    "proxy-to-main-stream",
+		"provisioned_at":    time.Now().UTC().Format(time.RFC3339),
+	}
+	finalJSON, _ := json.Marshal(finalMetadata)
+	_ = s.repo.UpdateProxyNode(context.Background(), proxyNode.ID, storage.UpsertProxyNodeInput{
+		Name:     proxyName,
+		Host:     host,
+		PublicIP: proxyPublicIP,
+		SSHPort:  effectiveSSHPort,
+		Status:   "ONLINE",
+		Metadata: string(finalJSON),
+	})
+	s.appendProvisionLog(jobID, "Proxy provisioning completed successfully")
 	s.finalizeProvisionJob(jobID, nil)
 }

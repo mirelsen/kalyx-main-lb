@@ -37,6 +37,8 @@ type Line struct {
 	ASNLockEnabled   bool                 `json:"asn_lock_enabled"`
 	AllowedASN       []int64              `json:"allowed_asn,omitempty"`
 	PlaylistLockMode string               `json:"playlist_lock_mode"`
+	StreamDNSEntryID *int64               `json:"stream_dns_entry_id,omitempty"`
+	StreamDNSHost    string               `json:"stream_dns_host,omitempty"`
 	LastLoginAt      *time.Time           `json:"last_login_at,omitempty"`
 	LastChannel      string               `json:"last_channel,omitempty"`
 	LastUserAgent    string               `json:"last_user_agent,omitempty"`
@@ -69,20 +71,23 @@ type CreateLineInput struct {
 	MaxConnections   int
 	Status           string
 	PlaylistLockMode string
+	StreamDNSEntryID *int64
 }
 
 type UpdateLineInput struct {
-	Username         *string
-	Status           *string
-	ExpiresAt        *time.Time
-	MaxConnections   *int
-	AllowedASN       *[]int64
-	Notes            *string
-	ISPLockEnabled   *bool
-	ASNLockEnabled   *bool
-	UALockEnabled    *bool
-	UALockRebind     *bool
-	PlaylistLockMode *string
+	Username          *string
+	Status            *string
+	ExpiresAt         *time.Time
+	MaxConnections    *int
+	AllowedASN        *[]int64
+	Notes             *string
+	ISPLockEnabled    *bool
+	ASNLockEnabled    *bool
+	UALockEnabled     *bool
+	UALockRebind      *bool
+	PlaylistLockMode  *string
+	StreamDNSEntryID  *int64
+	StreamDNSEntrySet bool
 }
 
 type Repository struct {
@@ -124,10 +129,11 @@ func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64, limi
 	query := `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
        l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
-       l.last_user_agent, l.last_served_by, l.notes,
+       l.last_user_agent, l.last_served_by, l.notes, l.stream_dns_entry_id, COALESCE(d.hostname, ''),
        l.created_at, l.updated_at
 FROM lines l
 LEFT JOIN users u ON u.id = l.owner_reseller_id
+LEFT JOIN dns_entries d ON d.id = l.stream_dns_entry_id
 `
 	args := []any{}
 	if ownerResellerID != nil {
@@ -171,6 +177,8 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 		var lastUserAgent sql.NullString
 		var lastServedBy sql.NullString
 		var notes sql.NullString
+		var streamDNSEntryID sql.NullInt64
+		var streamDNSHost sql.NullString
 		if err := rows.Scan(
 			&ln.ID,
 			&ln.OwnerResellerID,
@@ -198,6 +206,8 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 			&lastUserAgent,
 			&lastServedBy,
 			&notes,
+			&streamDNSEntryID,
+			&streamDNSHost,
 			&ln.CreatedAt,
 			&ln.UpdatedAt,
 		); err != nil {
@@ -256,6 +266,13 @@ LEFT JOIN users u ON u.id = l.owner_reseller_id
 		if notes.Valid {
 			ln.Notes = notes.String
 		}
+		if streamDNSEntryID.Valid {
+			v := streamDNSEntryID.Int64
+			ln.StreamDNSEntryID = &v
+		}
+		if streamDNSHost.Valid {
+			ln.StreamDNSHost = strings.TrimSpace(streamDNSHost.String)
+		}
 		out = append(out, ln)
 	}
 	return out, rows.Err()
@@ -282,6 +299,8 @@ func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, e
 	var lastUserAgent sql.NullString
 	var lastServedBy sql.NullString
 	var notes sql.NullString
+	var streamDNSEntryID sql.NullInt64
+	var streamDNSHost sql.NullString
 	if err := scanner.Scan(
 		&ln.ID,
 		&ln.OwnerResellerID,
@@ -309,6 +328,8 @@ func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, e
 		&lastUserAgent,
 		&lastServedBy,
 		&notes,
+		&streamDNSEntryID,
+		&streamDNSHost,
 		&ln.CreatedAt,
 		&ln.UpdatedAt,
 	); err != nil {
@@ -367,6 +388,13 @@ func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, e
 	if notes.Valid {
 		ln.Notes = notes.String
 	}
+	if streamDNSEntryID.Valid {
+		v := streamDNSEntryID.Int64
+		ln.StreamDNSEntryID = &v
+	}
+	if streamDNSHost.Valid {
+		ln.StreamDNSHost = strings.TrimSpace(streamDNSHost.String)
+	}
 	return ln, nil
 }
 
@@ -374,10 +402,11 @@ func (r *Repository) GetLineByID(ctx context.Context, lineID int64) (Line, error
 	row := r.db.QueryRowContext(ctx, `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
        l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
-       l.last_user_agent, l.last_served_by, l.notes,
+       l.last_user_agent, l.last_served_by, l.notes, l.stream_dns_entry_id, COALESCE(d.hostname, ''),
        l.created_at, l.updated_at
 FROM lines l
 LEFT JOIN users u ON u.id = l.owner_reseller_id
+LEFT JOIN dns_entries d ON d.id = l.stream_dns_entry_id
 WHERE l.id = $1
 `, lineID)
 	return scanLineWithOwnerRow(row)
@@ -387,10 +416,11 @@ func (r *Repository) GetLineByUsername(ctx context.Context, username string) (Li
 	row := r.db.QueryRowContext(ctx, `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
        l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
-       l.last_user_agent, l.last_served_by, l.notes,
+       l.last_user_agent, l.last_served_by, l.notes, l.stream_dns_entry_id, COALESCE(d.hostname, ''),
        l.created_at, l.updated_at
 FROM lines l
 LEFT JOIN users u ON u.id = l.owner_reseller_id
+LEFT JOIN dns_entries d ON d.id = l.stream_dns_entry_id
 WHERE LOWER(TRIM(l.username)) = LOWER(TRIM($1))
 `, strings.TrimSpace(username))
 	return scanLineWithOwnerRow(row)
@@ -401,11 +431,12 @@ func (r *Repository) GetLineByPlaylistKey(ctx context.Context, plainKey string) 
 	row := r.db.QueryRowContext(ctx, `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
        l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.last_login_at, l.last_channel,
-       l.last_user_agent, l.last_served_by, l.notes,
+       l.last_user_agent, l.last_served_by, l.notes, l.stream_dns_entry_id, COALESCE(d.hostname, ''),
        l.created_at, l.updated_at
 FROM playlist_keys pk
 JOIN lines l ON l.id = pk.line_id
 LEFT JOIN users u ON u.id = l.owner_reseller_id
+LEFT JOIN dns_entries d ON d.id = l.stream_dns_entry_id
 WHERE pk.key_hash = $1
 `, keyHash)
 	return scanLineWithOwnerRow(row)
@@ -454,12 +485,13 @@ func (r *Repository) CreateLine(ctx context.Context, in CreateLineInput, encKey 
 
 	var line Line
 	var createdExpires sql.NullTime
+	var streamDNSEntryID sql.NullInt64
 	err = r.db.QueryRowContext(ctx, `
-INSERT INTO lines (owner_reseller_id, username, password_hash, password_enc, enc_version, status, expires_at, max_connections, playlist_lock_mode)
-VALUES ($1, $2, $3, $4, 1, $5, $6, $7, $8)
-RETURNING id, owner_reseller_id, username, status, expires_at, max_connections, playlist_lock_mode, created_at, updated_at
+INSERT INTO lines (owner_reseller_id, username, password_hash, password_enc, enc_version, status, expires_at, max_connections, playlist_lock_mode, stream_dns_entry_id)
+VALUES ($1, $2, $3, $4, 1, $5, $6, $7, $8, $9)
+RETURNING id, owner_reseller_id, username, status, expires_at, max_connections, playlist_lock_mode, stream_dns_entry_id, created_at, updated_at
 `,
-		in.OwnerResellerID, in.Username, string(pwHash), pwEnc, status, expiresAt, in.MaxConnections, lockMode,
+		in.OwnerResellerID, in.Username, string(pwHash), pwEnc, status, expiresAt, in.MaxConnections, lockMode, in.StreamDNSEntryID,
 	).Scan(
 		&line.ID,
 		&line.OwnerResellerID,
@@ -468,6 +500,7 @@ RETURNING id, owner_reseller_id, username, status, expires_at, max_connections, 
 		&createdExpires,
 		&line.MaxConnections,
 		&line.PlaylistLockMode,
+		&streamDNSEntryID,
 		&line.CreatedAt,
 		&line.UpdatedAt,
 	)
@@ -477,6 +510,10 @@ RETURNING id, owner_reseller_id, username, status, expires_at, max_connections, 
 	if createdExpires.Valid {
 		t := createdExpires.Time
 		line.ExpiresAt = &t
+	}
+	if streamDNSEntryID.Valid {
+		v := streamDNSEntryID.Int64
+		line.StreamDNSEntryID = &v
 	}
 
 	playlistKey, err := randomURLSafeToken(24)
@@ -500,7 +537,7 @@ VALUES ($1, $2, $3, 'ACTIVE')
 }
 
 func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLineInput) error {
-	if in.Username == nil && in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.ASNLockEnabled == nil && in.UALockEnabled == nil && in.UALockRebind == nil && in.PlaylistLockMode == nil {
+	if in.Username == nil && in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.ASNLockEnabled == nil && in.UALockEnabled == nil && in.UALockRebind == nil && in.PlaylistLockMode == nil && !in.StreamDNSEntrySet {
 		return nil
 	}
 
@@ -540,6 +577,10 @@ func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLine
 			username = u
 		}
 	}
+	var streamDNSEntryID any = nil
+	if in.StreamDNSEntrySet {
+		streamDNSEntryID = in.StreamDNSEntryID
+	}
 
 	_, err := r.db.ExecContext(ctx, `
 UPDATE lines
@@ -558,9 +599,13 @@ SET
         WHEN COALESCE($11, ua_lock_enabled) = FALSE THEN FALSE
         ELSE COALESCE($12, ua_lock_rebind_pending)
     END,
+    stream_dns_entry_id = CASE
+        WHEN $13::boolean THEN $14
+        ELSE stream_dns_entry_id
+    END,
     updated_at = NOW()
 WHERE id = $1
-`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode, asnLockEnabled, uaLockEnabled, uaLockRebind)
+`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode, asnLockEnabled, uaLockEnabled, uaLockRebind, in.StreamDNSEntrySet, streamDNSEntryID)
 	return err
 }
 
@@ -644,6 +689,37 @@ SELECT password_enc FROM lines WHERE id = $1
 		return "", err
 	}
 	return security.DecryptString(payload, encKey)
+}
+
+func (r *Repository) ResolveLineStreamDNSHost(ctx context.Context, lineID int64) (string, *int64, error) {
+	if lineID <= 0 {
+		return "", nil, fmt.Errorf("invalid line id")
+	}
+	var host sql.NullString
+	var dnsID sql.NullInt64
+	err := r.db.QueryRowContext(ctx, `
+SELECT d.hostname, d.id
+FROM lines l
+JOIN dns_entries d ON d.id = l.stream_dns_entry_id
+WHERE l.id = $1
+  AND COALESCE(d.state, '') = 'ACTIVE'
+LIMIT 1
+`, lineID).Scan(&host, &dnsID)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return "", nil, nil
+		}
+		return "", nil, err
+	}
+	if !host.Valid || strings.TrimSpace(host.String) == "" {
+		return "", nil, nil
+	}
+	var outID *int64
+	if dnsID.Valid {
+		v := dnsID.Int64
+		outID = &v
+	}
+	return strings.TrimSpace(host.String), outID, nil
 }
 
 func (r *Repository) SetLinePassword(ctx context.Context, lineID int64, password string, encKey string) error {

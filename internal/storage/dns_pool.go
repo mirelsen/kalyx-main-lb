@@ -13,6 +13,8 @@ type DNSEntry struct {
 	Hostname      string     `json:"hostname"`
 	LBNodeID      *int64     `json:"lb_node_id,omitempty"`
 	LBNodeName    string     `json:"lb_node_name,omitempty"`
+	ProxyNodeID   *int64     `json:"proxy_node_id,omitempty"`
+	ProxyNodeName string     `json:"proxy_node_name,omitempty"`
 	OwnerUserID   *int64     `json:"owner_user_id,omitempty"`
 	OwnerUsername string     `json:"owner_username_cache,omitempty"`
 	OwnerRole     string     `json:"owner_role,omitempty"`
@@ -26,6 +28,7 @@ type DNSEntry struct {
 type UpsertDNSEntryInput struct {
 	Hostname      string
 	LBNodeID      *int64
+	ProxyNodeID   *int64
 	OwnerUserID   *int64
 	OwnerUserIDSet bool
 	Weight        int
@@ -43,9 +46,10 @@ type DNSRotateSetting struct {
 
 func (r *Repository) ListDNSEntries(ctx context.Context) ([]DNSEntry, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.owner_user_id, COALESCE(u.username, ''), COALESCE(u.role, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
+SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.proxy_node_id, COALESCE(p.name, ''), d.owner_user_id, COALESCE(u.username, ''), COALESCE(u.role, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
 FROM dns_entries d
 LEFT JOIN lb_nodes n ON n.id = d.lb_node_id
+LEFT JOIN proxy_nodes p ON p.id = d.proxy_node_id
 LEFT JOIN users u ON u.id = d.owner_user_id
 ORDER BY d.id DESC
 `)
@@ -58,6 +62,7 @@ ORDER BY d.id DESC
 	for rows.Next() {
 		var item DNSEntry
 		var lbNodeID sql.NullInt64
+		var proxyNodeID sql.NullInt64
 		var ownerUserID sql.NullInt64
 		var cooldown sql.NullTime
 		var lastOK sql.NullTime
@@ -66,6 +71,8 @@ ORDER BY d.id DESC
 			&item.Hostname,
 			&lbNodeID,
 			&item.LBNodeName,
+			&proxyNodeID,
+			&item.ProxyNodeName,
 			&ownerUserID,
 			&item.OwnerUsername,
 			&item.OwnerRole,
@@ -80,6 +87,10 @@ ORDER BY d.id DESC
 		if lbNodeID.Valid {
 			v := lbNodeID.Int64
 			item.LBNodeID = &v
+		}
+		if proxyNodeID.Valid {
+			v := proxyNodeID.Int64
+			item.ProxyNodeID = &v
 		}
 		if ownerUserID.Valid {
 			v := ownerUserID.Int64
@@ -104,13 +115,15 @@ func (r *Repository) GetDNSEntryByID(ctx context.Context, id int64) (DNSEntry, e
 	}
 	var item DNSEntry
 	var lbNodeID sql.NullInt64
+	var proxyNodeID sql.NullInt64
 	var ownerUserID sql.NullInt64
 	var cooldown sql.NullTime
 	var lastOK sql.NullTime
 	err := r.db.QueryRowContext(ctx, `
-SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.owner_user_id, COALESCE(u.username, ''), COALESCE(u.role, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
+SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.proxy_node_id, COALESCE(p.name, ''), d.owner_user_id, COALESCE(u.username, ''), COALESCE(u.role, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
 FROM dns_entries d
 LEFT JOIN lb_nodes n ON n.id = d.lb_node_id
+LEFT JOIN proxy_nodes p ON p.id = d.proxy_node_id
 LEFT JOIN users u ON u.id = d.owner_user_id
 WHERE d.id = $1
 `, id).Scan(
@@ -118,6 +131,8 @@ WHERE d.id = $1
 		&item.Hostname,
 		&lbNodeID,
 		&item.LBNodeName,
+		&proxyNodeID,
+		&item.ProxyNodeName,
 		&ownerUserID,
 		&item.OwnerUsername,
 		&item.OwnerRole,
@@ -133,6 +148,10 @@ WHERE d.id = $1
 	if lbNodeID.Valid {
 		v := lbNodeID.Int64
 		item.LBNodeID = &v
+	}
+	if proxyNodeID.Valid {
+		v := proxyNodeID.Int64
+		item.ProxyNodeID = &v
 	}
 	if ownerUserID.Valid {
 		v := ownerUserID.Int64
@@ -162,11 +181,11 @@ func (r *Repository) CreateDNSEntry(ctx context.Context, in UpsertDNSEntryInput)
 
 	var out DNSEntry
 	err := r.db.QueryRowContext(ctx, `
-INSERT INTO dns_entries (hostname, lb_node_id, owner_user_id, weight, state, cooldown_until)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO dns_entries (hostname, lb_node_id, proxy_node_id, owner_user_id, weight, state, cooldown_until)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id
 `,
-		in.Hostname, in.LBNodeID, in.OwnerUserID, in.Weight, in.State, in.CooldownUntil,
+		in.Hostname, in.LBNodeID, in.ProxyNodeID, in.OwnerUserID, in.Weight, in.State, in.CooldownUntil,
 	).Scan(
 		&out.ID,
 	)
@@ -185,12 +204,13 @@ UPDATE dns_entries
 SET
     hostname = COALESCE(NULLIF($2, ''), hostname),
     lb_node_id = COALESCE($3, lb_node_id),
-    weight = COALESCE($4, weight),
-    state = COALESCE(NULLIF($5, ''), state),
-    cooldown_until = $6,
-    owner_user_id = CASE WHEN $8 THEN $7 ELSE owner_user_id END
+    proxy_node_id = COALESCE($4, proxy_node_id),
+    weight = COALESCE($5, weight),
+    state = COALESCE(NULLIF($6, ''), state),
+    cooldown_until = $7,
+    owner_user_id = CASE WHEN $9 THEN $8 ELSE owner_user_id END
 WHERE id = $1
-`, id, in.Hostname, in.LBNodeID, in.Weight, in.State, in.CooldownUntil, in.OwnerUserID, in.OwnerUserIDSet)
+`, id, in.Hostname, in.LBNodeID, in.ProxyNodeID, in.Weight, in.State, in.CooldownUntil, in.OwnerUserID, in.OwnerUserIDSet)
 	return err
 }
 
@@ -217,7 +237,7 @@ func (r *Repository) ActivateDNSEntryUnique(ctx context.Context, id int64) error
 
 	var scope int64
 	var ownerScope sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(lb_node_id, 0), owner_user_id FROM dns_entries WHERE id = $1`, id).Scan(&scope, &ownerScope)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(lb_node_id, 0), owner_user_id FROM dns_entries WHERE id = $1 AND proxy_node_id IS NULL`, id).Scan(&scope, &ownerScope)
 	if err != nil {
 		return err
 	}
@@ -229,6 +249,7 @@ func (r *Repository) ActivateDNSEntryUnique(ctx context.Context, id int64) error
 UPDATE dns_entries
 SET state = 'DISABLED'
 WHERE COALESCE(lb_node_id, 0) = $1
+  AND proxy_node_id IS NULL
   AND id <> $3
   AND state = 'ACTIVE'
   AND ((owner_user_id IS NULL AND $2 = 0) OR owner_user_id = $2)
@@ -267,6 +288,7 @@ func (r *Repository) RotateNextDNSEntry(ctx context.Context, lbNodeID *int64, ow
 SELECT id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
 FROM dns_entries
 WHERE COALESCE(lb_node_id, 0) = $1
+  AND proxy_node_id IS NULL
   AND ((owner_user_id IS NULL AND $2 = 0) OR owner_user_id = $2)
   AND state = 'ACTIVE'
 ORDER BY id ASC
@@ -347,6 +369,7 @@ LIMIT 1
 SELECT id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
 FROM dns_entries
 WHERE COALESCE(lb_node_id, 0) = $1
+  AND proxy_node_id IS NULL
   AND ((owner_user_id IS NULL AND $3 = 0) OR owner_user_id = $3)
   AND id > $2
 ORDER BY id ASC
@@ -357,6 +380,7 @@ LIMIT 1
 SELECT id, hostname, lb_node_id, weight, state, cooldown_until, last_ok_at, fail_count
 FROM dns_entries
 WHERE COALESCE(lb_node_id, 0) = $1
+  AND proxy_node_id IS NULL
   AND ((owner_user_id IS NULL AND $2 = 0) OR owner_user_id = $2)
 ORDER BY id ASC
 LIMIT 1

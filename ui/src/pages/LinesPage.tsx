@@ -36,6 +36,8 @@ type Line = {
   notes?: string;
   active_sessions?: number;
   playlist_lock_mode?: "off" | "soft" | "strict" | "isp";
+  stream_dns_entry_id?: number;
+  stream_dns_host?: string;
 };
 
 type ManagedUser = {
@@ -69,6 +71,13 @@ type CreditLedgerItem = {
   created_at: string;
 };
 
+type StreamDNSOption = {
+  id: number;
+  hostname: string;
+  proxy_node_id?: number;
+  state: string;
+};
+
 type PasswordDialog = {
   lineId: number;
   username: string;
@@ -80,6 +89,12 @@ type NotesDialog = {
   lineId: number;
   username: string;
   notes: string;
+};
+
+type StreamDNSDialog = {
+  lineId: number;
+  username: string;
+  streamDNSEntryID: number;
 };
 
 type CreatePackageCode =
@@ -162,6 +177,8 @@ export default function LinesPage() {
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([]);
   const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
+  const [streamDNSOptions, setStreamDNSOptions] = useState<StreamDNSOption[]>([]);
+  const [newStreamDNSEntryID, setNewStreamDNSEntryID] = useState(0);
   const [openActionId, setOpenActionId] = useState<number | null>(null);
   const openActionButtonRef = useRef<HTMLButtonElement | null>(null);
   const openActionMenuRef = useRef<HTMLDivElement | null>(null);
@@ -170,6 +187,7 @@ export default function LinesPage() {
   const [packagePricesByOwner, setPackagePricesByOwner] = useState<Record<number, Record<string, number>>>({});
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const [notesDialog, setNotesDialog] = useState<NotesDialog | null>(null);
+  const [streamDNSDialog, setStreamDNSDialog] = useState<StreamDNSDialog | null>(null);
   const { showConfirmDialog, showInfoDialog, dialogElement, isDialogOpen } = usePanelDialogs();
   const [resellers, setResellers] = useState<ManagedUser[]>([]);
   const [subresellers, setSubresellers] = useState<ManagedUser[]>([]);
@@ -207,6 +225,7 @@ export default function LinesPage() {
     setNewOwnerResellerID(0);
     setNewBouquetIDs([]);
     setNewPlaylistLockMode("off");
+    setNewStreamDNSEntryID(0);
   };
   const onToggleCreate = () => {
     setShowCreate((old) => {
@@ -216,14 +235,21 @@ export default function LinesPage() {
     });
   };
   const isRefreshPaused = () =>
-    openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || isDialogOpen || showCreate;
+    openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || streamDNSDialog !== null || isDialogOpen || showCreate;
 
   async function loadLines(options?: { silent?: boolean }) {
     const silent = options?.silent === true;
     try {
       if (!silent) setError("");
-      const resp = await apiGet<{ items: Line[] }>(`/api/lines?limit=${rowsPerPage}`);
+      const resp = await apiGet<{ items: Line[]; stream_dns_options?: StreamDNSOption[] }>(`/api/lines?limit=${rowsPerPage}`);
       setItems(resp.items ?? []);
+      if (Array.isArray(resp.stream_dns_options)) {
+        setStreamDNSOptions(
+          (resp.stream_dns_options ?? [])
+            .filter((item) => Number(item.id || 0) > 0)
+            .sort((a, b) => String(a.hostname || "").localeCompare(String(b.hostname || "")))
+        );
+      }
     } catch (err) {
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load lines");
     }
@@ -293,7 +319,7 @@ export default function LinesPage() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, isDialogOpen, showCreate, rowsPerPage]);
+  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, streamDNSDialog, isDialogOpen, showCreate, rowsPerPage]);
 
   useEffect(() => {
     if (openActionId === null) {
@@ -410,6 +436,9 @@ export default function LinesPage() {
       bouquet_ids: newBouquetIDs,
       playlist_lock_mode: newPlaylistLockMode
     };
+    if (newStreamDNSEntryID > 0) {
+      payload.stream_dns_entry_id = newStreamDNSEntryID;
+    }
     if (selectedPackage.code === "demo_24h") {
       payload.demo = true;
     } else {
@@ -799,6 +828,29 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
+  const openStreamDNSEditor = (line: Line) => {
+    setStreamDNSDialog({
+      lineId: line.id,
+      username: line.username,
+      streamDNSEntryID: Number(line.stream_dns_entry_id ?? 0)
+    });
+  };
+  const saveStreamDNS = async () => {
+    if (!streamDNSDialog) return;
+    try {
+      setBusy(true);
+      await apiPatch(`/api/lines/${streamDNSDialog.lineId}`, {
+        set_stream_dns_entry_id: true,
+        stream_dns_entry_id: streamDNSDialog.streamDNSEntryID > 0 ? streamDNSDialog.streamDNSEntryID : null
+      });
+      setStreamDNSDialog(null);
+      await loadLines();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save stream DNS");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <>
@@ -875,6 +927,17 @@ export default function LinesPage() {
                     <option value="isp">isp - lock first ISP</option>
                   </select>
                 </label>
+                <label className="field">
+                  <span>Stream DNS (Proxy)</span>
+                  <select value={newStreamDNSEntryID} onChange={(e) => setNewStreamDNSEntryID(Number(e.target.value) || 0)}>
+                    <option value={0}>Default (MAIN / system)</option>
+                    {streamDNSOptions.map((item) => (
+                      <option key={`line-stream-dns-${item.id}`} value={item.id}>
+                        {item.hostname}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <button className="btn btn-primary" type="submit" disabled={busy}>Create</button>
               </form>
             </section>
@@ -912,6 +975,7 @@ export default function LinesPage() {
                     <th>Expires</th>
                     <th>Active</th>
                     <th>Owner</th>
+                    <th>Stream DNS</th>
                     <th>Watching</th>
                     <th>Country / City</th>
                     <th>ISP</th>
@@ -934,6 +998,7 @@ export default function LinesPage() {
                       <td>{formatDateTimeUniversal(line.expires_at)}</td>
                       <td>{line.max_connections}</td>
                       <td>{line.owner_username || `#${line.owner_reseller_id}`}</td>
+                      <td>{line.stream_dns_host || "-"}</td>
                       <td>
                         {isLineOnline(line) ? (
                           <div className="dns-cell">
@@ -1071,6 +1136,7 @@ export default function LinesPage() {
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3U(line); }} disabled={busy}>Download M3U</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>Regenerate Playlist Key</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>Notes</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); openStreamDNSEditor(line); }} disabled={busy}>Set Stream DNS</button>
                             {line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? (
                               <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onEnable(line.id); }} disabled={busy}>Enable user</button>
                             ) : (
@@ -1276,6 +1342,45 @@ export default function LinesPage() {
             <div className="actions">
               <button className="btn btn-secondary" type="button" onClick={() => setNotesDialog(null)} disabled={busy}>Cancel</button>
               <button className="btn btn-primary" type="button" onClick={() => void saveNotes()} disabled={busy}>Save</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {streamDNSDialog ? (
+        <div className="modal-overlay" onClick={() => !busy && setStreamDNSDialog(null)}>
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{`Stream DNS pentru ${streamDNSDialog.username}`}</h3>
+              <button className="btn btn-secondary" type="button" onClick={() => setStreamDNSDialog(null)} disabled={busy}>x</button>
+            </div>
+            <div className="modal-body">
+              <label className="field">
+                <span>Stream DNS (Proxy)</span>
+                <select
+                  value={streamDNSDialog.streamDNSEntryID}
+                  onChange={(e) =>
+                    setStreamDNSDialog((old) =>
+                      old ? { ...old, streamDNSEntryID: Number(e.target.value) || 0 } : old
+                    )
+                  }
+                >
+                  <option value={0}>Default (MAIN / system)</option>
+                  {streamDNSOptions.map((item) => (
+                    <option key={`line-edit-stream-dns-${item.id}`} value={item.id}>
+                      {item.hostname}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="actions">
+              <button className="btn btn-secondary" type="button" onClick={() => setStreamDNSDialog(null)} disabled={busy}>
+                Cancel
+              </button>
+              <button className="btn btn-primary" type="button" onClick={() => void saveStreamDNS()} disabled={busy}>
+                Save
+              </button>
             </div>
           </section>
         </div>
