@@ -95,6 +95,7 @@ export default function NodesPage() {
   const [items, setItems] = useState<Node[]>([]);
   const [error, setError] = useState("");
   const [busyServerID, setBusyServerID] = useState("");
+  const [busyRebootServerID, setBusyRebootServerID] = useState("");
   const [busyDeleteServerID, setBusyDeleteServerID] = useState("");
   const [showAddLB, setShowAddLB] = useState(false);
   const [lbHost, setLBHost] = useState("");
@@ -287,6 +288,34 @@ export default function NodesPage() {
     }
   };
 
+  const onRebootServer = async (serverID: string, serverName: string) => {
+    const ok = await showConfirmDialog(`Reboot "${serverName}" now?\n\nThis will interrupt streams on this server for a short period.`);
+    if (!ok) return;
+    try {
+      setBusyRebootServerID(serverID);
+      appendActionLog(`Start reboot for ${serverName} (${serverID})`);
+      const resp = await apiPost<{ status?: string; mode?: string; message?: string; command?: string; executed_command?: string; output?: string }>(
+        "/api/admin/servers/reboot",
+        { server_id: serverID }
+      );
+      if (resp.message) {
+        appendActionLog(resp.message);
+      }
+      const executed = resp.executed_command || resp.command;
+      if (executed) {
+        appendActionLog(`$ ${executed}`);
+      }
+      if (resp.output) {
+        appendActionLog(resp.output);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to reboot server";
+      appendActionLog(`ERROR: ${msg}`);
+    } finally {
+      setBusyRebootServerID("");
+    }
+  };
+
   return (
     <>
       <PageHeader
@@ -429,6 +458,13 @@ export default function NodesPage() {
                       disabled={busyServerID === node.id}
                     >
                       Update
+                    </button>
+                    <button
+                      className="btn btn-secondary"
+                      onClick={() => void onRebootServer(node.id, node.name)}
+                      disabled={busyRebootServerID === node.id}
+                    >
+                      Reboot
                     </button>
                     {node.role === "LB" ? (
                       <button

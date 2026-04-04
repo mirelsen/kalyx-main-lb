@@ -247,6 +247,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/servers", s.authMiddleware(http.HandlerFunc(s.handleAdminServers)))
 	s.mux.Handle("/api/admin/servers/ffmpeg/update", s.authMiddleware(http.HandlerFunc(s.handleAdminServerFFmpegUpdate)))
 	s.mux.Handle("/api/admin/servers/ffmpeg/update/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerFFmpegUpdateByID)))
+	s.mux.Handle("/api/admin/servers/reboot", s.authMiddleware(http.HandlerFunc(s.handleAdminServerReboot)))
 	s.mux.Handle("/api/admin/servers/provision-lb", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLB)))
 	s.mux.Handle("/api/admin/servers/provision-lb/", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLBByID)))
 	s.mux.Handle("/api/admin/servers/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerByID)))
@@ -3562,6 +3563,70 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 		"message": "Run the command on target server to apply ffmpeg binary update.",
 		"command": command,
 	})
+}
+
+func (s *Server) handleAdminServerReboot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ServerID string `json:"server_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.TrimSpace(req.ServerID)
+	if target == "" {
+		target = "main"
+	}
+	if target == "main" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "queued",
+			"mode":    "manual",
+			"message": "MAIN reboot must be executed on host. Run command below on MAIN host shell.",
+			"command": "sudo reboot",
+		})
+		return
+	}
+	lbID, err := parseLBServerID(target)
+	if err != nil {
+		http.Error(w, "invalid lb server id", http.StatusBadRequest)
+		return
+	}
+	remoteBody := "nohup sh -c 'sleep 2; (systemctl reboot || reboot || shutdown -r now)' >/dev/null 2>&1 & echo reboot-scheduled"
+	out, runErr := s.runLBSSH(r.Context(), lbID, "bash -lc "+shellSingleQuote(remoteBody), 20*time.Second)
+	if runErr != nil && !isExpectedSSHDisconnect(runErr) {
+		http.Error(w, "failed to reboot lb via ssh: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "queued",
+		"mode":             "ssh",
+		"message":          "LB reboot scheduled.",
+		"executed_command": remoteBody,
+		"output":           strings.TrimSpace(out),
+	})
+}
+
+func isExpectedSSHDisconnect(err error) bool {
+	if err == nil {
+		return false
+	}
+	raw := strings.ToLower(strings.TrimSpace(err.Error()))
+	if raw == "" {
+		return false
+	}
+	return strings.Contains(raw, "connection closed") ||
+		strings.Contains(raw, "connection reset by peer") ||
+		strings.Contains(raw, "broken pipe") ||
+		strings.Contains(raw, "exit status 255")
 }
 
 func (s *Server) selectLBTLSDomain(ctx context.Context, lbID int64) (string, bool, error) {
