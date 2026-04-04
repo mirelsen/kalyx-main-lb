@@ -2452,6 +2452,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 	}
 
 	var req struct {
+		LBID          string `json:"lb_id"`
 		Name          string `json:"name"`
 		PublicIP      string `json:"public_ip"`
 		Status        string `json:"status"`
@@ -2476,7 +2477,12 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	lbNodeID := int64(0)
+	if parsedID, parseErr := strconv.ParseInt(strings.TrimSpace(req.LBID), 10, 64); parseErr == nil && parsedID > 0 {
+		lbNodeID = parsedID
+	}
 	err := s.repo.UpsertLBHeartbeat(r.Context(), storage.HeartbeatInput{
+		LBNodeID:      lbNodeID,
 		Name:          strings.TrimSpace(req.Name),
 		PublicIP:      strings.TrimSpace(req.PublicIP),
 		Status:        strings.ToUpper(strings.TrimSpace(req.Status)),
@@ -2488,8 +2494,17 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	currentLBNodeID := int64(0)
-	if node, nodeErr := s.repo.GetLBNodeByName(r.Context(), strings.TrimSpace(req.Name)); nodeErr == nil {
-		currentLBNodeID = node.ID
+	if lbNodeID > 0 {
+		if node, nodeErr := s.repo.GetLBNodeByID(r.Context(), lbNodeID); nodeErr == nil {
+			currentLBNodeID = node.ID
+		}
+	}
+	if currentLBNodeID == 0 {
+		if node, nodeErr := s.repo.GetLBNodeByName(r.Context(), strings.TrimSpace(req.Name)); nodeErr == nil {
+			currentLBNodeID = node.ID
+		}
+	}
+	if currentLBNodeID > 0 {
 		if rawRuntime, ok := metadataMap["stream_runtime"]; ok {
 			type runtimeHeartbeatRow struct {
 				StreamID        string `json:"stream_id"`
@@ -2542,8 +2557,8 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 					if lastSeenAt == nil {
 						lastSeenAt = parseTime(row.LastOKAt)
 					}
-					_ = s.repo.UpsertNodeStreamRuntime(r.Context(), node.ID, storage.StreamRuntimeInput{
-						NodeID:          node.ID,
+					_ = s.repo.UpsertNodeStreamRuntime(r.Context(), currentLBNodeID, storage.StreamRuntimeInput{
+						NodeID:          currentLBNodeID,
 						CurrentSourceID: currentSourcePtr,
 						IsRunning:       status == "running",
 						RuntimeStatus:   status,
@@ -2556,7 +2571,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 						LastSeenAt:      lastSeenAt,
 					}, streamID)
 				}
-				_ = s.repo.MarkNodeRuntimeOfflineExcept(r.Context(), node.ID, keep, "missing in lb runtime heartbeat")
+				_ = s.repo.MarkNodeRuntimeOfflineExcept(r.Context(), currentLBNodeID, keep, "missing in lb runtime heartbeat")
 			}
 		}
 	}

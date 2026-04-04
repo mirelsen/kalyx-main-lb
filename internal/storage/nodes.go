@@ -9,6 +9,7 @@ import (
 )
 
 type HeartbeatInput struct {
+	LBNodeID      int64  `json:"lb_node_id"`
 	Name          string `json:"name"`
 	PublicIP      string `json:"public_ip"`
 	Status        string `json:"status"`
@@ -38,14 +39,26 @@ func (r *Repository) UpsertLBHeartbeat(ctx context.Context, in HeartbeatInput) e
 		in.Metadata = "{}"
 	}
 	_, err := r.db.ExecContext(ctx, `
-WITH by_name AS (
+WITH by_id AS (
 	UPDATE lb_nodes
 	SET public_ip = NULLIF($2, '')::inet,
 	    status = $3,
 	    last_heartbeat_at = NOW(),
 	    capacity_score = $4,
 	    metadata = COALESCE(lb_nodes.metadata, '{}'::jsonb) || $5::jsonb
-	WHERE name = $1
+	WHERE $6 > 0
+	  AND id = $6
+	RETURNING id
+),
+by_name AS (
+	UPDATE lb_nodes
+	SET public_ip = NULLIF($2, '')::inet,
+	    status = $3,
+	    last_heartbeat_at = NOW(),
+	    capacity_score = $4,
+	    metadata = COALESCE(lb_nodes.metadata, '{}'::jsonb) || $5::jsonb
+	WHERE NOT EXISTS (SELECT 1 FROM by_id)
+	  AND name = $1
 	RETURNING id
 ),
 by_ip AS (
@@ -61,9 +74,10 @@ by_ip AS (
 )
 INSERT INTO lb_nodes (name, public_ip, status, last_heartbeat_at, capacity_score, metadata)
 SELECT $1, NULLIF($2, '')::inet, $3, NOW(), $4, $5::jsonb
-WHERE NOT EXISTS (SELECT 1 FROM by_name)
+WHERE NOT EXISTS (SELECT 1 FROM by_id)
+  AND NOT EXISTS (SELECT 1 FROM by_name)
   AND NOT EXISTS (SELECT 1 FROM by_ip)
-`, in.Name, in.PublicIP, in.Status, in.CapacityScore, in.Metadata)
+`, in.Name, in.PublicIP, in.Status, in.CapacityScore, in.Metadata, in.LBNodeID)
 	if err != nil {
 		return fmt.Errorf("upsert lb heartbeat: %w", err)
 	}

@@ -1253,6 +1253,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		runtimeRows = streams.RuntimeSnapshot()
 	}
 	payload := map[string]any{
+		"lb_id":          strings.TrimSpace(cfg.LBID),
 		"name":           cfg.LBNodeName,
 		"public_ip":      cfg.LBPublicIP,
 		"status":         "ONLINE",
