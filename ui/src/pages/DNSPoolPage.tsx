@@ -222,16 +222,17 @@ export default function DNSPoolPage() {
     [filtered]
   );
 
-  const ownershipAssignableMain = useMemo(
+  const ownershipAssignableDNS = useMemo(
     () =>
       items
-        .filter((entry) => !entry.lb_node_id && !entry.proxy_node_id && (!entry.owner_user_id || entry.owner_user_id <= 0) && certStatusByID[entry.id]?.installed === true)
+        .filter((entry) => !entry.lb_node_id)
+        .filter((entry) => !entry.owner_user_id || entry.owner_user_id <= 0)
         .sort((a, b) => a.hostname.localeCompare(b.hostname)),
-    [items, certStatusByID]
+    [items]
   );
 
   const ownershipRows = useMemo(
-    () => items.filter((entry) => !entry.lb_node_id && !entry.proxy_node_id).slice().sort((a, b) => a.hostname.localeCompare(b.hostname)),
+    () => items.filter((entry) => !entry.lb_node_id).slice().sort((a, b) => a.hostname.localeCompare(b.hostname)),
     [items]
   );
 
@@ -1016,15 +1017,15 @@ export default function DNSPoolPage() {
       ) : (
         <section className="card">
           <h3 style={{ marginTop: 0 }}>DNS Ownership</h3>
-          <p className="page-note">Assign existing MAIN DNS entries that already have valid certificate installed.</p>
+          <p className="page-note">Assign available MAIN/PROXY DNS entries to reseller or subreseller.</p>
           <div className="inline-form">
             <label className="field">
-              <span>MAIN DNS (cert valid)</span>
+              <span>DNS Entry (MAIN/PROXY)</span>
               <select value={ownershipDNSID} onChange={(e) => setOwnershipDNSID(Number(e.target.value))} disabled={busy}>
-                <option value={0}>Select MAIN certified DNS</option>
-                {ownershipAssignableMain.map((entry) => (
+                <option value={0}>Select MAIN/PROXY DNS</option>
+                {ownershipAssignableDNS.map((entry) => (
                   <option key={`ownership-dns-${entry.id}`} value={entry.id}>
-                    {entry.hostname}
+                    {entry.proxy_node_id ? `[PROXY ${entry.proxy_node_name || entry.proxy_node_id}] ${entry.hostname}` : `[MAIN] ${entry.hostname}`}
                   </option>
                 ))}
               </select>
@@ -1064,7 +1065,7 @@ export default function DNSPoolPage() {
                     <tr key={`ownership-row-${item.id}`}>
                       <td>{item.hostname}</td>
                       <td>{String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}</td>
-                      <td>MAIN</td>
+                      <td>{item.proxy_node_id ? `PROXY ${item.proxy_node_name || item.proxy_node_id}` : "MAIN"}</td>
                       <td>{ownerLabel(item)}</td>
                       <td className="actions">
                         {item.owner_user_id && item.owner_user_id > 0 ? (

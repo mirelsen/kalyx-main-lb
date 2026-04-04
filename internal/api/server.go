@@ -4511,18 +4511,15 @@ func (s *Server) validateDNSOwnershipScope(ctx context.Context, entryID int64, o
 		return nil
 	}
 	if lbNodeID != nil && *lbNodeID > 0 {
-		return fmt.Errorf("ownership can be set only on MAIN dns entries")
-	}
-	if proxyNodeID != nil && *proxyNodeID > 0 {
-		return fmt.Errorf("ownership can be set only on MAIN dns entries")
+		return fmt.Errorf("ownership can be set only on MAIN/PROXY dns entries")
 	}
 	if entryID > 0 {
 		entry, err := s.repo.GetDNSEntryByID(ctx, entryID)
 		if err != nil {
 			return err
 		}
-		if (entry.LBNodeID != nil && *entry.LBNodeID > 0) || (entry.ProxyNodeID != nil && *entry.ProxyNodeID > 0) {
-			return fmt.Errorf("ownership can be set only on MAIN dns entries")
+		if entry.LBNodeID != nil && *entry.LBNodeID > 0 {
+			return fmt.Errorf("ownership can be set only on MAIN/PROXY dns entries")
 		}
 	}
 	return nil

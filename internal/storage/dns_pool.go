@@ -26,14 +26,14 @@ type DNSEntry struct {
 }
 
 type UpsertDNSEntryInput struct {
-	Hostname      string
-	LBNodeID      *int64
-	ProxyNodeID   *int64
-	OwnerUserID   *int64
+	Hostname       string
+	LBNodeID       *int64
+	ProxyNodeID    *int64
+	OwnerUserID    *int64
 	OwnerUserIDSet bool
-	Weight        int
-	State         string
-	CooldownUntil *time.Time
+	Weight         int
+	State          string
+	CooldownUntil  *time.Time
 }
 
 type DNSRotateSetting struct {
@@ -235,17 +235,42 @@ func (r *Repository) ActivateDNSEntryUnique(ctx context.Context, id int64) error
 	}
 	defer tx.Rollback()
 
-	var scope int64
+	var lbScope sql.NullInt64
+	var proxyScope sql.NullInt64
 	var ownerScope sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(lb_node_id, 0), owner_user_id FROM dns_entries WHERE id = $1 AND proxy_node_id IS NULL`, id).Scan(&scope, &ownerScope)
+	err = tx.QueryRowContext(ctx, `
+SELECT lb_node_id, proxy_node_id, owner_user_id
+FROM dns_entries
+WHERE id = $1
+`, id).Scan(&lbScope, &proxyScope, &ownerScope)
 	if err != nil {
 		return err
+	}
+	lbID := int64(0)
+	if lbScope.Valid {
+		lbID = lbScope.Int64
+	}
+	proxyID := int64(0)
+	if proxyScope.Valid {
+		proxyID = proxyScope.Int64
 	}
 	ownerID := int64(0)
 	if ownerScope.Valid {
 		ownerID = ownerScope.Int64
 	}
-	if _, err := tx.ExecContext(ctx, `
+	if proxyID > 0 {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE dns_entries
+SET state = 'DISABLED'
+WHERE proxy_node_id = $1
+  AND id <> $3
+  AND state = 'ACTIVE'
+  AND ((owner_user_id IS NULL AND $2 = 0) OR owner_user_id = $2)
+`, proxyID, ownerID, id); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
 UPDATE dns_entries
 SET state = 'DISABLED'
 WHERE COALESCE(lb_node_id, 0) = $1
@@ -253,8 +278,9 @@ WHERE COALESCE(lb_node_id, 0) = $1
   AND id <> $3
   AND state = 'ACTIVE'
   AND ((owner_user_id IS NULL AND $2 = 0) OR owner_user_id = $2)
-`, scope, ownerID, id); err != nil {
-		return err
+`, lbID, ownerID, id); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE dns_entries

@@ -107,7 +107,6 @@ export default function ProxyPage() {
         .filter((item) => Number(item.lb_node_id || 0) <= 0)
         .filter((item) => Number(item.proxy_node_id || 0) <= 0)
         .filter((item) => Number(item.owner_user_id || 0) <= 0)
-        .filter((item) => String(item.state || "").toUpperCase() === "ACTIVE")
         .filter((item) => certStatusByID[item.id]?.installed === true)
         .filter((item) => String(item.hostname || "").trim().toLowerCase() !== uiDNS.trim().toLowerCase())
         .map((item) => String(item.hostname || "").trim())
