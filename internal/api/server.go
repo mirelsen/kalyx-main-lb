@@ -11871,12 +11871,22 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				lines[i].LastChannel = name
 			}
 		}
+		defaultStreamDNS := strings.TrimSpace(s.readMainSettingsSnapshot().PublicDomain)
+		if defaultStreamDNS == "" {
+			defaultStreamDNS = strings.TrimSpace(s.cfg.PublicDomain)
+		}
+		for i := range lines {
+			if strings.TrimSpace(lines[i].StreamDNSHost) == "" {
+				lines[i].StreamDNSHost = defaultStreamDNS
+			}
+		}
 		response := map[string]any{
 			"items": lines,
 			"scope": map[string]any{
 				"role":              user.Role,
 				"owner_reseller_id": user.OwnerResellerID,
 			},
+			"default_stream_dns": defaultStreamDNS,
 		}
 		if canManageLines(user) {
 			if dnsEntries, dnsErr := s.repo.ListDNSEntries(r.Context()); dnsErr == nil {
