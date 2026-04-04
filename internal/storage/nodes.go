@@ -38,14 +38,31 @@ func (r *Repository) UpsertLBHeartbeat(ctx context.Context, in HeartbeatInput) e
 		in.Metadata = "{}"
 	}
 	_, err := r.db.ExecContext(ctx, `
+WITH by_name AS (
+	UPDATE lb_nodes
+	SET public_ip = NULLIF($2, '')::inet,
+	    status = $3,
+	    last_heartbeat_at = NOW(),
+	    capacity_score = $4,
+	    metadata = COALESCE(lb_nodes.metadata, '{}'::jsonb) || $5::jsonb
+	WHERE name = $1
+	RETURNING id
+),
+by_ip AS (
+	UPDATE lb_nodes
+	SET status = $3,
+	    last_heartbeat_at = NOW(),
+	    capacity_score = $4,
+	    metadata = COALESCE(lb_nodes.metadata, '{}'::jsonb) || $5::jsonb
+	WHERE NOT EXISTS (SELECT 1 FROM by_name)
+	  AND NULLIF($2, '') IS NOT NULL
+	  AND public_ip = NULLIF($2, '')::inet
+	RETURNING id
+)
 INSERT INTO lb_nodes (name, public_ip, status, last_heartbeat_at, capacity_score, metadata)
-VALUES ($1, NULLIF($2, '')::inet, $3, NOW(), $4, $5::jsonb)
-ON CONFLICT (name) DO UPDATE
-SET public_ip = EXCLUDED.public_ip,
-    status = EXCLUDED.status,
-    last_heartbeat_at = NOW(),
-    capacity_score = EXCLUDED.capacity_score,
-    metadata = COALESCE(lb_nodes.metadata, '{}'::jsonb) || EXCLUDED.metadata
+SELECT $1, NULLIF($2, '')::inet, $3, NOW(), $4, $5::jsonb
+WHERE NOT EXISTS (SELECT 1 FROM by_name)
+  AND NOT EXISTS (SELECT 1 FROM by_ip)
 `, in.Name, in.PublicIP, in.Status, in.CapacityScore, in.Metadata)
 	if err != nil {
 		return fmt.Errorf("upsert lb heartbeat: %w", err)
