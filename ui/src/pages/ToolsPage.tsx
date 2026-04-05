@@ -1302,7 +1302,7 @@ export default function ToolsPage() {
     }
   };
 
-  const monitorWatchdogApplyOnLBs = async (targetNonce: number) => {
+  const monitorWatchdogApplyOnLBs = async (targetNonce: number, applyRequestedAtMs: number) => {
     if (!Number.isFinite(targetNonce) || targetNonce <= 0) {
       appendWatchdogApplyLog("Cannot verify LB propagation: invalid apply nonce.");
       return;
@@ -1319,6 +1319,7 @@ export default function ToolsPage() {
             role: string;
             status?: string;
             heartbeat_online?: boolean;
+            last_heartbeat_at?: string;
             watchdog_apply_nonce?: number;
           }>;
         }>("/api/admin/servers");
@@ -1327,8 +1328,25 @@ export default function ToolsPage() {
           appendWatchdogApplyLog("No LB nodes found.");
           return;
         }
-        const pending = lbs.filter((row) => Number(row.watchdog_apply_nonce ?? 0) < targetNonce);
+        const appliedLegacy: string[] = [];
+        const pending = lbs.filter((row) => {
+          const nonce = Number(row.watchdog_apply_nonce ?? 0);
+          if (nonce >= targetNonce) return false;
+          const hbRaw = String(row.last_heartbeat_at || "").trim();
+          const hbMs = hbRaw ? Date.parse(hbRaw) : Number.NaN;
+          const hasFreshHeartbeatAfterApply = Number.isFinite(hbMs) && hbMs >= applyRequestedAtMs - 1000;
+          if (nonce <= 0 && hasFreshHeartbeatAfterApply) {
+            appliedLegacy.push(String(row.name || row.id));
+            return false;
+          }
+          return true;
+        });
         const applied = lbs.length - pending.length;
+        if (appliedLegacy.length > 0 && (i === 1 || i % 3 === 0)) {
+          appendWatchdogApplyLog(
+            `Legacy apply check used for: ${appliedLegacy.join(", ")} (LB heartbeat newer than Apply; nonce not reported by old agent).`
+          );
+        }
         if (pending.length <= 0) {
           appendWatchdogApplyLog(`Applied on all LB nodes (${applied}/${lbs.length}).`);
           return;
@@ -1355,12 +1373,13 @@ export default function ToolsPage() {
     try {
       setBusy(true);
       setError("");
+      const applyRequestedAtMs = Date.now();
       const resp = await apiPost<{ status?: string; apply_nonce?: number }>("/api/admin/tools/watchdog/apply-all", {});
       const targetNonce = Number(resp.apply_nonce ?? 0);
       appendWatchdogApplyLog(`Apply requested. Nonce=${targetNonce || 0}`);
       await loadWatchdogSettings();
       if (targetNonce > 0) {
-        await monitorWatchdogApplyOnLBs(targetNonce);
+        await monitorWatchdogApplyOnLBs(targetNonce, applyRequestedAtMs);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to apply watchdog settings for all LB");
