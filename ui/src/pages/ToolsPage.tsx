@@ -266,6 +266,7 @@ export default function ToolsPage() {
   const [streamToolsStatus, setStreamToolsStatus] = useState("active");
   const [streamToolsType, setStreamToolsType] = useState<"live" | "radio" | "direct_source" | "ts_source">("live");
   const [streamToolsMode, setStreamToolsMode] = useState<"online" | "on_demand" | "direct_source">("on_demand");
+  const [streamToolsTargetLBID, setStreamToolsTargetLBID] = useState<number | "">("");
   const [streamToolsFFmpegProfileID, setStreamToolsFFmpegProfileID] = useState("");
   const [streamToolsActivateGlobal, setStreamToolsActivateGlobal] = useState(false);
   const [streamToolsImportSummary, setStreamToolsImportSummary] = useState<{ created: number; updated: number; skipped: number; errors: Array<{ name?: string; error?: string }> } | null>(null);
@@ -420,6 +421,10 @@ export default function ToolsPage() {
     if (!ffmpegLBID && items.length > 0) {
       const firstID = String(items[0].id).replace("lb:", "");
       setFFmpegLBID(firstID);
+    }
+    if (!streamToolsTargetLBID && items.length > 0) {
+      const firstID = String(items[0].id).replace("lb:", "");
+      setStreamToolsTargetLBID(Number(firstID) || "");
     }
   };
 
@@ -1063,6 +1068,10 @@ export default function ToolsPage() {
       setError("Select bouquet or enter new bouquet name.");
       return;
     }
+    if (streamToolsMode !== "direct_source" && !streamToolsTargetLBID) {
+      setError("Select target LB for import.");
+      return;
+    }
     if (!(await showConfirmDialog("Import selected streams now?"))) return;
     try {
       setBusy(true);
@@ -1076,6 +1085,7 @@ export default function ToolsPage() {
           status: streamToolsStatus,
           stream_type: streamToolsType,
           mode: streamToolsMode,
+          target_lb_id: Number(streamToolsTargetLBID || 0),
           ffmpeg_profile_id: streamToolsFFmpegProfileID,
           activate_profile_globally: streamToolsActivateGlobal
         }
@@ -1952,6 +1962,17 @@ export default function ToolsPage() {
             </label>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 240 }}>
+              <span>Target LB (import)</span>
+              <select value={streamToolsTargetLBID} onChange={(e) => setStreamToolsTargetLBID(Number(e.target.value) || "")} disabled={streamToolsMode === "direct_source"}>
+                <option value="">Select LB</option>
+                {lbNodes.map((n) => (
+                  <option key={`st-import-lb-${n.id}`} value={String(n.id).replace("lb:", "")}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="field" style={{ minWidth: 260 }}>
               <span>FFmpeg Profile (live)</span>
               <select value={streamToolsFFmpegProfileID} onChange={(e) => setStreamToolsFFmpegProfileID(e.target.value)}>

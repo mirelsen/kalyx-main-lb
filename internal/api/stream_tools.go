@@ -68,9 +68,9 @@ func (s *Server) handleAdminToolsStreamToolsM3UPreview(w http.ResponseWriter, r 
 		return
 	}
 	var req struct {
-		M3UText string `json:"m3u_text"`
-		M3UURL  string `json:"m3u_url"`
-		BouquetID int64 `json:"bouquet_id"`
+		M3UText   string `json:"m3u_text"`
+		M3UURL    string `json:"m3u_url"`
+		BouquetID int64  `json:"bouquet_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -130,6 +130,7 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 		Mode                  string `json:"mode"` // online | on_demand | direct_source
 		FFmpegProfileID       string `json:"ffmpeg_profile_id"`
 		ActivateProfileGlobal bool   `json:"activate_profile_globally"`
+		TargetLBID            int64  `json:"target_lb_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -147,6 +148,7 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 	if mode != "online" && mode != "on_demand" && mode != "direct_source" {
 		mode = "on_demand"
 	}
+	targetLBID := req.TargetLBID
 	status := normalizeEntityStatus(req.Status)
 	if status == "" {
 		status = "active"
@@ -177,11 +179,14 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 		http.Error(w, "invalid bouquet_id", http.StatusBadRequest)
 		return
 	}
-
-	primaryNodeID := int64(0)
 	if mode != "direct_source" {
-		if id, err := s.pickPrimaryLBNodeID(r.Context()); err == nil {
-			primaryNodeID = id
+		if targetLBID <= 0 {
+			http.Error(w, "target_lb_id is required when mode is not direct_source", http.StatusBadRequest)
+			return
+		}
+		if _, err := s.repo.GetLBNodeByID(r.Context(), targetLBID); err != nil {
+			http.Error(w, "invalid target_lb_id", http.StatusBadRequest)
+			return
 		}
 	}
 
@@ -220,33 +225,59 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 			targetStream, getErr := s.repo.GetStreamByID(r.Context(), targetStreamID)
 			if getErr != nil {
 				errorRows = append(errorRows, map[string]any{
-					"name":            name,
-					"source_url":      sourceURL,
+					"name":             name,
+					"source_url":       sourceURL,
 					"target_stream_id": targetStreamID,
-					"error":           "target stream not found",
+					"error":            "target stream not found",
 				})
 				continue
 			}
 			if targetStream.BouquetID != bouquetID {
 				errorRows = append(errorRows, map[string]any{
-					"name":            name,
-					"source_url":      sourceURL,
+					"name":             name,
+					"source_url":       sourceURL,
 					"target_stream_id": targetStreamID,
-					"error":           "target stream is outside selected bouquet",
+					"error":            "target stream is outside selected bouquet",
 				})
 				continue
 			}
 			if err := s.addSourceToExistingStream(r.Context(), targetStreamID, sourceURL); err != nil {
 				errorRows = append(errorRows, map[string]any{
-					"name":            name,
-					"source_url":      sourceURL,
+					"name":             name,
+					"source_url":       sourceURL,
 					"target_stream_id": targetStreamID,
-					"error":           err.Error(),
+					"error":            err.Error(),
 				})
 				continue
 			}
+			if mode != "direct_source" && targetLBID > 0 {
+				if err := s.ensureStreamAssignedToLB(r.Context(), targetStreamID, targetLBID); err != nil {
+					errorRows = append(errorRows, map[string]any{
+						"name":             name,
+						"source_url":       sourceURL,
+						"target_stream_id": targetStreamID,
+						"error":            err.Error(),
+					})
+					continue
+				}
+			}
 			updatedCount++
 			continue
+		}
+		if mode != "direct_source" && targetLBID > 0 {
+			if existingOnLBID, findErr := s.findBestMatchingStreamOnLB(r.Context(), bouquetID, targetLBID, name); findErr == nil && existingOnLBID > 0 {
+				if err := s.addSourceToExistingStream(r.Context(), existingOnLBID, sourceURL); err != nil {
+					errorRows = append(errorRows, map[string]any{
+						"name":             name,
+						"source_url":       sourceURL,
+						"target_stream_id": existingOnLBID,
+						"error":            err.Error(),
+					})
+					continue
+				}
+				updatedCount++
+				continue
+			}
 		}
 
 		err := s.importOrUpdateOneStream(r.Context(), importStreamInput{
@@ -259,7 +290,7 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 			StreamType:      streamType,
 			Mode:            mode,
 			FFmpegProfileID: ffmpegProfileID,
-			PrimaryNodeID:   primaryNodeID,
+			PrimaryNodeID:   targetLBID,
 		}, &createdCount, &updatedCount)
 		if err != nil {
 			errorRows = append(errorRows, map[string]any{
@@ -516,6 +547,16 @@ func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInp
 		return err
 	}
 	creating := err == sql.ErrNoRows
+	if !creating && in.PrimaryNodeID > 0 && in.Mode != "direct_source" {
+		hasNode, hasNodeErr := s.streamHasEnabledLBNode(ctx, existing.ID, in.PrimaryNodeID)
+		if hasNodeErr != nil {
+			return hasNodeErr
+		}
+		// Avoid cross-LB pollution: exact source match on another LB should not update that stream.
+		if !hasNode {
+			creating = true
+		}
+	}
 
 	streamType := in.StreamType
 	deliveryMode := "direct"
@@ -588,43 +629,104 @@ func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInp
 	if err != nil {
 		return err
 	}
-	if err := s.repo.ReplaceStreamSources(ctx, streamID, sources); err != nil {
-		return err
+	if creating {
+		if err := s.repo.ReplaceStreamSources(ctx, streamID, sources); err != nil {
+			return err
+		}
+	} else {
+		if err := s.repo.UpsertStreamSource(ctx, streamID, in.SourceURL, inferSourceType(in.SourceURL)); err != nil {
+			return err
+		}
 	}
 	settings.StreamID = streamID
 	if err := s.repo.UpsertStreamSettings(ctx, settings); err != nil {
 		return err
 	}
 	if in.PrimaryNodeID > 0 && in.Mode != "direct_source" {
-		nodes, err := normalizeStreamNodesPayload([]storage.StreamNode{
-			{
-				NodeID:    in.PrimaryNodeID,
-				Role:      "primary",
-				IsEnabled: true,
-			},
-		})
-		if err == nil {
-			_ = s.repo.ReplaceStreamNodes(ctx, streamID, nodes)
+		if err := s.ensureStreamAssignedToLB(ctx, streamID, in.PrimaryNodeID); err != nil {
+			return err
 		}
 	}
 	_, _ = s.reconcileStreamRuntime(ctx, streamID, false)
 	return nil
 }
 
-func (s *Server) pickPrimaryLBNodeID(ctx context.Context) (int64, error) {
-	nodes, err := s.repo.ListLBNodes(ctx)
+func (s *Server) streamHasEnabledLBNode(ctx context.Context, streamID int64, lbNodeID int64) (bool, error) {
+	if streamID <= 0 || lbNodeID <= 0 {
+		return false, nil
+	}
+	nodes, err := s.repo.ListStreamNodes(ctx, streamID)
+	if err != nil {
+		return false, err
+	}
+	for _, n := range nodes {
+		if n.NodeID == lbNodeID && n.IsEnabled {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Server) ensureStreamAssignedToLB(ctx context.Context, streamID int64, lbNodeID int64) error {
+	if streamID <= 0 || lbNodeID <= 0 {
+		return fmt.Errorf("invalid stream or lb id")
+	}
+	nodes, err := s.repo.ListStreamNodes(ctx, streamID)
+	if err != nil {
+		return err
+	}
+	for i := range nodes {
+		if nodes[i].NodeID == lbNodeID {
+			nodes[i].IsEnabled = true
+			if strings.TrimSpace(nodes[i].Role) == "" {
+				nodes[i].Role = "backup"
+			}
+			return s.repo.ReplaceStreamNodes(ctx, streamID, nodes)
+		}
+	}
+	nodes = append(nodes, storage.StreamNode{
+		NodeID:    lbNodeID,
+		Role:      "backup",
+		IsEnabled: true,
+	})
+	return s.repo.ReplaceStreamNodes(ctx, streamID, nodes)
+}
+
+func (s *Server) findBestMatchingStreamOnLB(ctx context.Context, bouquetID int64, lbNodeID int64, streamName string) (int64, error) {
+	if bouquetID <= 0 || lbNodeID <= 0 {
+		return 0, nil
+	}
+	nameNorm := normalizeMatchName(streamName)
+	if nameNorm == "" {
+		return 0, nil
+	}
+	streams, err := s.repo.ListStreams(ctx, true)
 	if err != nil {
 		return 0, err
 	}
-	for _, n := range nodes {
-		if strings.EqualFold(strings.TrimSpace(n.Status), "ONLINE") {
-			return n.ID, nil
+	bestID := int64(0)
+	bestScore := 0
+	bestNameNorm := ""
+	for _, st := range streams {
+		if st.BouquetID != bouquetID {
+			continue
+		}
+		hasNode, nodeErr := s.streamHasEnabledLBNode(ctx, st.ID, lbNodeID)
+		if nodeErr != nil || !hasNode {
+			continue
+		}
+		candidateNorm := normalizeMatchName(st.Name)
+		score := scoreStreamNameMatch(nameNorm, candidateNorm)
+		if score > bestScore || (score == bestScore && score > 0 && isBetterNameMatch(nameNorm, candidateNorm, bestNameNorm)) {
+			bestID = st.ID
+			bestScore = score
+			bestNameNorm = candidateNorm
 		}
 	}
-	if len(nodes) == 0 {
-		return 0, fmt.Errorf("no lb nodes available")
+	if bestID > 0 && bestScore >= 75 {
+		return bestID, nil
 	}
-	return nodes[0].ID, nil
+	return 0, nil
 }
 
 func fetchRemoteM3U(ctx context.Context, rawURL string) (string, error) {
