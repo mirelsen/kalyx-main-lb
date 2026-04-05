@@ -11040,7 +11040,10 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		StreamIDs          []int64 `json:"stream_ids"`
 		FFmpegProfileMode  string  `json:"ffmpeg_profile_mode"` // nochange | global | specific
 		FFmpegProfileID    string  `json:"ffmpeg_profile_id"`
-		DeliveryMode       string  `json:"delivery_mode"` // nochange | direct | hls | pts | ts
+		DeliveryMode       string  `json:"delivery_mode"`        // nochange | direct | hls | pts | ts
+		OnDemandMode       string  `json:"on_demand_mode"`       // nochange | enable | disable
+		UseCacheMode       string  `json:"use_cache_mode"`       // nochange | enable | disable
+		RestartOnFailMode  string  `json:"restart_on_fail_mode"` // nochange | enable | disable
 		SourceReplaceFind  string  `json:"source_replace_find"`
 		SourceReplaceWith  string  `json:"source_replace_with"`
 		TargetLBID         int64   `json:"target_lb_id"`
@@ -11092,6 +11095,30 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 	}
 	if deliveryModeRaw != "nochange" && normalizeDeliveryMode(deliveryModeRaw) == "" {
 		http.Error(w, "invalid delivery_mode", http.StatusBadRequest)
+		return
+	}
+	onDemandMode := strings.ToLower(strings.TrimSpace(req.OnDemandMode))
+	if onDemandMode == "" {
+		onDemandMode = "nochange"
+	}
+	if onDemandMode != "nochange" && onDemandMode != "enable" && onDemandMode != "disable" {
+		http.Error(w, "invalid on_demand_mode", http.StatusBadRequest)
+		return
+	}
+	useCacheMode := strings.ToLower(strings.TrimSpace(req.UseCacheMode))
+	if useCacheMode == "" {
+		useCacheMode = "nochange"
+	}
+	if useCacheMode != "nochange" && useCacheMode != "enable" && useCacheMode != "disable" {
+		http.Error(w, "invalid use_cache_mode", http.StatusBadRequest)
+		return
+	}
+	restartOnFailMode := strings.ToLower(strings.TrimSpace(req.RestartOnFailMode))
+	if restartOnFailMode == "" {
+		restartOnFailMode = "nochange"
+	}
+	if restartOnFailMode != "nochange" && restartOnFailMode != "enable" && restartOnFailMode != "disable" {
+		http.Error(w, "invalid restart_on_fail_mode", http.StatusBadRequest)
 		return
 	}
 	ffProfileID := strings.TrimSpace(req.FFmpegProfileID)
@@ -11209,7 +11236,15 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	if action == "update" && ffMode == "nochange" && deliveryModeRaw == "nochange" && !hasReplace && targetLBID <= 0 && sourceCloneMode == "nochange" {
+	if action == "update" &&
+		ffMode == "nochange" &&
+		deliveryModeRaw == "nochange" &&
+		onDemandMode == "nochange" &&
+		useCacheMode == "nochange" &&
+		restartOnFailMode == "nochange" &&
+		!hasReplace &&
+		targetLBID <= 0 &&
+		sourceCloneMode == "nochange" {
 		http.Error(w, "nothing to update", http.StatusBadRequest)
 		return
 	}
@@ -11298,7 +11333,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		}
 
 		settingsTouched := false
-		if ffMode != "nochange" || deliveryModeRaw != "nochange" {
+		if ffMode != "nochange" || deliveryModeRaw != "nochange" || onDemandMode != "nochange" || useCacheMode != "nochange" || restartOnFailMode != "nochange" {
 			settings, err := s.repo.GetStreamSettings(r.Context(), streamID)
 			if err != nil {
 				_ = s.repo.EnsureDefaultStreamSettings(r.Context(), streamID)
@@ -11316,6 +11351,15 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 			}
 			if deliveryModeRaw != "nochange" {
 				settings.DeliveryMode = normalizeDeliveryMode(deliveryModeRaw)
+			}
+			if onDemandMode != "nochange" {
+				settings.OnDemand = onDemandMode == "enable"
+			}
+			if useCacheMode != "nochange" {
+				settings.UseCache = useCacheMode == "enable"
+			}
+			if restartOnFailMode != "nochange" {
+				settings.RestartOnFail = restartOnFailMode == "enable"
 			}
 			if err := s.repo.UpsertStreamSettings(r.Context(), settings); err != nil {
 				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to update stream settings"})

@@ -278,6 +278,9 @@ export default function ToolsPage() {
   const [bulkFFmpegMode, setBulkFFmpegMode] = useState<"nochange" | "global" | "specific">("global");
   const [bulkFFmpegProfileID, setBulkFFmpegProfileID] = useState("");
   const [bulkDeliveryMode, setBulkDeliveryMode] = useState<"nochange" | "direct" | "hls" | "pts" | "ts">("nochange");
+  const [bulkOnDemandMode, setBulkOnDemandMode] = useState<"nochange" | "enable" | "disable">("nochange");
+  const [bulkUseCacheMode, setBulkUseCacheMode] = useState<"nochange" | "enable" | "disable">("nochange");
+  const [bulkRestartOnFailMode, setBulkRestartOnFailMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkReplaceFind, setBulkReplaceFind] = useState("");
   const [bulkReplaceWith, setBulkReplaceWith] = useState("");
   const [bulkTargetLBID, setBulkTargetLBID] = useState<number | "">("");
@@ -1417,11 +1420,14 @@ export default function ToolsPage() {
     if (
       bulkFFmpegMode === "nochange" &&
       bulkDeliveryMode === "nochange" &&
+      bulkOnDemandMode === "nochange" &&
+      bulkUseCacheMode === "nochange" &&
+      bulkRestartOnFailMode === "nochange" &&
       !bulkReplaceFind &&
       bulkSourceCloneMode === "nochange" &&
       !bulkTargetLBID
     ) {
-      setError("Set FFmpeg mode, delivery mode, source replace, target LB, or source template.");
+      setError("Set FFmpeg/delivery/settings mode, source replace, target LB, or source template.");
       return;
     }
     if (!(await showConfirmDialog(`Apply bulk update to ${bulkSelectedIDs.length} stream(s)?`))) return;
@@ -1441,6 +1447,9 @@ export default function ToolsPage() {
         ffmpeg_profile_mode: bulkFFmpegMode,
         ffmpeg_profile_id: bulkFFmpegMode === "specific" ? bulkFFmpegProfileID : "",
         delivery_mode: bulkDeliveryMode,
+        on_demand_mode: bulkOnDemandMode,
+        use_cache_mode: bulkUseCacheMode,
+        restart_on_fail_mode: bulkRestartOnFailMode,
         source_replace_find: bulkReplaceFind,
         source_replace_with: bulkReplaceWith,
         target_lb_id: bulkTargetLBID || 0,
@@ -2070,6 +2079,30 @@ export default function ToolsPage() {
                 <option value="hls">hls</option>
                 <option value="pts">pts</option>
                 <option value="ts">ts</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>On demand</span>
+              <select value={bulkOnDemandMode} onChange={(e) => setBulkOnDemandMode(e.target.value as "nochange" | "enable" | "disable")}>
+                <option value="nochange">No change</option>
+                <option value="enable">Enable</option>
+                <option value="disable">Disable</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>Use cache</span>
+              <select value={bulkUseCacheMode} onChange={(e) => setBulkUseCacheMode(e.target.value as "nochange" | "enable" | "disable")}>
+                <option value="nochange">No change</option>
+                <option value="enable">Enable</option>
+                <option value="disable">Disable</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>Restart on fail</span>
+              <select value={bulkRestartOnFailMode} onChange={(e) => setBulkRestartOnFailMode(e.target.value as "nochange" | "enable" | "disable")}>
+                <option value="nochange">No change</option>
+                <option value="enable">Enable</option>
+                <option value="disable">Disable</option>
               </select>
             </label>
           </div>
