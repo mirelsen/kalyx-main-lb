@@ -22,6 +22,10 @@ export default function AppShell({ children }: AppShellProps) {
   const accountLabel = String(session?.username || "").trim() || role;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [adminIcon, setAdminIcon] = useState(getAdminIconDataURL());
+  const [creditBalance, setCreditBalance] = useState<number | null>(null);
+  const isCreditRole = role === "RESELLER" || role === "SUBRESELLER";
+  const creditLabel =
+    creditBalance == null || !Number.isFinite(creditBalance) ? "Credits: -" : `Credits: ${creditBalance.toFixed(2)}`;
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -44,6 +48,37 @@ export default function AppShell({ children }: AppShellProps) {
       }
     })();
   }, [role]);
+
+  useEffect(() => {
+    if (!isCreditRole) {
+      setCreditBalance(null);
+      return;
+    }
+    let cancelled = false;
+    const loadCredits = async () => {
+      try {
+        const resp = await apiGet<{ balance: number }>("/api/admin/credits");
+        if (cancelled) return;
+        const next = Number(resp.balance ?? 0);
+        setCreditBalance(Number.isFinite(next) ? next : 0);
+      } catch {
+        if (!cancelled) setCreditBalance((prev) => prev ?? 0);
+      }
+    };
+    void loadCredits();
+    const intervalId = window.setInterval(() => {
+      void loadCredits();
+    }, 10000);
+    const onFocus = () => {
+      void loadCredits();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [isCreditRole, location.pathname]);
 
   useEffect(() => {
     const timeoutMs = getAdminLogoutTimeoutMinutes() * 60_000;
@@ -100,6 +135,7 @@ export default function AppShell({ children }: AppShellProps) {
         </nav>
         <div className="nav-actions">
           {role === "ADMIN" && adminIcon ? <img src={adminIcon} alt="admin icon" style={{ width: 26, height: 26, borderRadius: 6, objectFit: "cover" }} /> : null}
+          {isCreditRole ? <span className="role-badge">{creditLabel}</span> : null}
           {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{accountLabel}</NavLink> : <span className="role-badge">{accountLabel}</span>}
           <button className="btn btn-secondary" onClick={onLogout}>
             Logout
@@ -128,6 +164,7 @@ export default function AppShell({ children }: AppShellProps) {
           ))}
         </nav>
         <div className="mobile-drawer-footer">
+          {isCreditRole ? <span className="role-badge">{creditLabel}</span> : null}
           {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{accountLabel}</NavLink> : <span className="role-badge">{accountLabel}</span>}
           <button className="btn btn-secondary" onClick={onLogout}>
             Logout
