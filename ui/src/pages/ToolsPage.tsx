@@ -128,6 +128,7 @@ type BulkStreamItem = {
   delivery_mode?: string;
   ffmpeg_profile_id?: string;
   source_count: number;
+  stream_nodes?: Array<{ node_id: number; node_name?: string; role: string; is_enabled: boolean }>;
 };
 
 type EPGSourceItem = {
@@ -272,6 +273,7 @@ export default function ToolsPage() {
   const [bulkBouquetFilter, setBulkBouquetFilter] = useState<number | "all">("all");
   const [bulkSearch, setBulkSearch] = useState("");
   const [bulkSelectedIDs, setBulkSelectedIDs] = useState<number[]>([]);
+  const [bulkFilterLBID, setBulkFilterLBID] = useState<number | "all">("all");
   const [bulkFFmpegMode, setBulkFFmpegMode] = useState<"nochange" | "global" | "specific">("global");
   const [bulkFFmpegProfileID, setBulkFFmpegProfileID] = useState("");
   const [bulkDeliveryMode, setBulkDeliveryMode] = useState<"nochange" | "direct" | "hls" | "pts" | "ts">("nochange");
@@ -284,9 +286,13 @@ export default function ToolsPage() {
   >("nochange");
   const [bulkSourceTemplateURL, setBulkSourceTemplateURL] = useState("");
   const [bulkSourceTemplateType, setBulkSourceTemplateType] = useState<"http" | "https" | "udp" | "rtmp" | "rtp" | "ts">("http");
+  const [bulkMoveSourceLBID, setBulkMoveSourceLBID] = useState<number | "">("");
+  const [bulkMoveDestinationLBID, setBulkMoveDestinationLBID] = useState<number | "">("");
+  const [bulkMoveDestinationRole, setBulkMoveDestinationRole] = useState<"primary" | "backup">("backup");
   const [bulkResult, setBulkResult] = useState<{
     matched: number;
     deleted: number;
+    deleted_orphaned?: number;
     updated_settings: number;
     updated_sources: number;
     updated_nodes: number;
@@ -370,7 +376,7 @@ export default function ToolsPage() {
   };
 
   const loadBulkStreams = async () => {
-    const resp = await apiGet<{ items: BulkStreamItem[] }>("/api/streams?include_disabled=1");
+    const resp = await apiGet<{ items: BulkStreamItem[] }>("/api/streams?include_disabled=1&include_nodes=1");
     const rows = Array.isArray(resp.items) ? resp.items : [];
     setBulkStreams(rows);
     setBulkSelectedIDs((prev) => prev.filter((id) => rows.some((row) => row.id === id)));
@@ -482,10 +488,14 @@ export default function ToolsPage() {
     const q = bulkSearch.trim().toLowerCase();
     return bulkStreams.filter((row) => {
       if (bulkBouquetFilter !== "all" && row.bouquet_id !== bulkBouquetFilter) return false;
+      if (bulkFilterLBID !== "all") {
+        const hasLB = (row.stream_nodes ?? []).some((node) => Number(node.node_id || 0) === bulkFilterLBID && node.is_enabled);
+        if (!hasLB) return false;
+      }
       if (!q) return true;
       return [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status].join(" ").toLowerCase().includes(q);
     });
-  }, [bulkStreams, bulkBouquetFilter, bulkSearch]);
+  }, [bulkStreams, bulkBouquetFilter, bulkFilterLBID, bulkSearch]);
   const ffmpegProfileNameByID = useMemo(() => {
     const map = new Map<string, string>();
     for (const p of ffmpegState?.profiles ?? []) {
@@ -1468,6 +1478,74 @@ export default function ToolsPage() {
     }
   };
 
+  const estimateBulkOrphanDeletes = (streamIDs: number[], sourceLBID: number, destinationLBID: number) => {
+    if (sourceLBID <= 0) return 0;
+    let count = 0;
+    for (const streamID of streamIDs) {
+      const row = bulkStreams.find((item) => item.id === streamID);
+      if (!row) continue;
+      const enabledLBs = new Set<number>();
+      for (const node of row.stream_nodes ?? []) {
+        const nodeID = Number(node.node_id || 0);
+        if (nodeID > 0 && node.is_enabled) enabledLBs.add(nodeID);
+      }
+      if (!enabledLBs.has(sourceLBID)) continue;
+      enabledLBs.delete(sourceLBID);
+      if (destinationLBID > 0) enabledLBs.add(destinationLBID);
+      if (enabledLBs.size <= 0) count += 1;
+    }
+    return count;
+  };
+
+  const onBulkReassignLB = async () => {
+    if (bulkSelectedIDs.length <= 0) {
+      setError("Select at least one stream.");
+      return;
+    }
+    const sourceLBID = Number(bulkMoveSourceLBID || 0);
+    if (sourceLBID <= 0) {
+      setError("Select source LB.");
+      return;
+    }
+    const destinationLBID = Number(bulkMoveDestinationLBID || 0);
+    if (destinationLBID > 0 && destinationLBID === sourceLBID) {
+      setError("Source and destination LB must be different.");
+      return;
+    }
+    const orphanDeletes = estimateBulkOrphanDeletes(bulkSelectedIDs, sourceLBID, destinationLBID);
+    const actionLabel = destinationLBID > 0 ? "move" : "remove";
+    const warning =
+      orphanDeletes > 0
+        ? `\n\nWARNING: ${orphanDeletes} stream(s) will be deleted permanently because they will have no delivery LB left.`
+        : "";
+    if (!(await showConfirmDialog(`Confirm ${actionLabel} for ${bulkSelectedIDs.length} selected stream(s)?${warning}`))) return;
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{
+        matched: number;
+        deleted: number;
+        deleted_orphaned?: number;
+        updated_settings: number;
+        updated_sources: number;
+        updated_nodes: number;
+        errors: Array<{ stream_id: number; error: string }>;
+      }>("/api/admin/streams/bulk", {
+        action: "lb_reassign",
+        stream_ids: bulkSelectedIDs,
+        source_lb_id: sourceLBID,
+        destination_lb_id: destinationLBID,
+        destination_lb_role: bulkMoveDestinationRole
+      });
+      setBulkResult(resp);
+      await loadBulkStreams();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reassign delivery LB in bulk");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title="Tools" />
@@ -1925,6 +2003,17 @@ export default function ToolsPage() {
               <span>Search</span>
               <input value={bulkSearch} onChange={(e) => setBulkSearch(e.target.value)} placeholder="id, name, bouquet..." />
             </label>
+            <label className="field" style={{ minWidth: 240 }}>
+              <span>Filter by LB (delivery)</span>
+              <select value={bulkFilterLBID} onChange={(e) => setBulkFilterLBID(e.target.value === "all" ? "all" : Number(e.target.value) || "all")}>
+                <option value="all">All LBs</option>
+                {lbNodes.map((n) => (
+                  <option key={`bulk-filter-lb-${n.id}`} value={String(n.id).replace("lb:", "")}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button className="btn btn-secondary" onClick={() => onBulkSelectVisible(true)} disabled={busy || filteredBulkStreams.length <= 0}>
               Select visible
             </button>
@@ -2043,6 +2132,40 @@ export default function ToolsPage() {
             </small>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Source LB (remove from)</span>
+              <select value={bulkMoveSourceLBID} onChange={(e) => setBulkMoveSourceLBID(e.target.value ? Number(e.target.value) : "")}>
+                <option value="">Select source LB</option>
+                {lbNodes.map((n) => (
+                  <option key={`bulk-move-src-lb-${n.id}`} value={String(n.id).replace("lb:", "")}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Destination LB (optional)</span>
+              <select value={bulkMoveDestinationLBID} onChange={(e) => setBulkMoveDestinationLBID(e.target.value ? Number(e.target.value) : "")}>
+                <option value="">Remove only (no destination)</option>
+                {lbNodes.map((n) => (
+                  <option key={`bulk-move-dst-lb-${n.id}`} value={String(n.id).replace("lb:", "")}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 180 }}>
+              <span>Destination role</span>
+              <select value={bulkMoveDestinationRole} onChange={(e) => setBulkMoveDestinationRole(e.target.value as "primary" | "backup")}>
+                <option value="backup">backup</option>
+                <option value="primary">primary</option>
+              </select>
+            </label>
+            <button className="btn btn-secondary" onClick={() => void onBulkReassignLB()} disabled={busy || bulkSelectedIDs.length <= 0}>
+              Remove/Move by LB ({bulkSelectedIDs.length})
+            </button>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
             <button className="btn btn-primary" onClick={() => void onBulkApply()} disabled={busy || bulkSelectedIDs.length <= 0}>
               Apply to selected ({bulkSelectedIDs.length})
             </button>
@@ -2102,7 +2225,7 @@ export default function ToolsPage() {
           {bulkResult ? (
             <div className="card" style={{ marginTop: 10 }}>
               <p className="page-note" style={{ margin: 0 }}>
-                {`Matched: ${bulkResult.matched} | Deleted: ${bulkResult.deleted} | FFmpeg updated: ${bulkResult.updated_settings} | Sources updated: ${bulkResult.updated_sources} | Nodes updated: ${bulkResult.updated_nodes} | Errors: ${bulkResult.errors.length}`}
+                {`Matched: ${bulkResult.matched} | Deleted: ${bulkResult.deleted} | Orphan deleted: ${bulkResult.deleted_orphaned || 0} | FFmpeg updated: ${bulkResult.updated_settings} | Sources updated: ${bulkResult.updated_sources} | Nodes updated: ${bulkResult.updated_nodes} | Errors: ${bulkResult.errors.length}`}
               </p>
             </div>
           ) : null}

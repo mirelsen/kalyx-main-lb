@@ -10893,6 +10893,7 @@ func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		includeDisabled := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_disabled")), "1")
+		includeNodes := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_nodes")), "1")
 		items, err := s.repo.ListStreams(r.Context(), includeDisabled && isAdmin(user))
 		if err != nil {
 			http.Error(w, "failed to list streams", http.StatusInternalServerError)
@@ -10906,6 +10907,26 @@ func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
 					items[i].RuntimeStatus = "running"
 				}
 			}
+		}
+		if includeNodes && isAdmin(user) {
+			type streamWithNodes struct {
+				storage.StreamListItem
+				StreamNodes []storage.StreamNode `json:"stream_nodes"`
+			}
+			withNodes := make([]streamWithNodes, 0, len(items))
+			for i := range items {
+				nodes, nodesErr := s.repo.ListStreamNodes(r.Context(), items[i].ID)
+				if nodesErr != nil {
+					http.Error(w, "failed to list stream nodes", http.StatusInternalServerError)
+					return
+				}
+				withNodes = append(withNodes, streamWithNodes{
+					StreamListItem: items[i],
+					StreamNodes:    nodes,
+				})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": withNodes})
+			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 	case http.MethodPost:
@@ -11027,6 +11048,9 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		SourceCloneMode    string  `json:"source_clone_mode"` // nochange | append_template | replace_template | append_primary_lb_template | replace_primary_lb_template
 		SourceTemplateURL  string  `json:"source_template_url"`
 		SourceTemplateType string  `json:"source_template_type"` // http | https | udp | rtmp | rtp | ts
+		SourceLBID         int64   `json:"source_lb_id"`
+		DestinationLBID    int64   `json:"destination_lb_id"`
+		DestinationLBRole  string  `json:"destination_lb_role"` // primary | backup
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -11036,7 +11060,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 	if action == "" {
 		action = "update"
 	}
-	if action != "update" && action != "delete" {
+	if action != "update" && action != "delete" && action != "lb_reassign" {
 		http.Error(w, "invalid action", http.StatusBadRequest)
 		return
 	}
@@ -11139,21 +11163,49 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	if targetLBID > 0 {
+	sourceLBID := req.SourceLBID
+	destinationLBID := req.DestinationLBID
+	destinationLBRole := strings.ToLower(strings.TrimSpace(req.DestinationLBRole))
+	if destinationLBRole == "" {
+		destinationLBRole = "backup"
+	}
+	if destinationLBRole != "primary" && destinationLBRole != "backup" {
+		http.Error(w, "invalid destination_lb_role", http.StatusBadRequest)
+		return
+	}
+	needsLBValidation := targetLBID > 0 || sourceLBID > 0 || destinationLBID > 0
+	validLBIDs := map[int64]bool{}
+	if needsLBValidation {
 		lbNodes, lbErr := s.repo.ListLBNodes(r.Context())
 		if lbErr != nil {
 			http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
 			return
 		}
-		found := false
 		for _, n := range lbNodes {
-			if n.ID == targetLBID {
-				found = true
-				break
+			if n.ID > 0 {
+				validLBIDs[n.ID] = true
 			}
 		}
-		if !found {
-			http.Error(w, "target lb node not found", http.StatusBadRequest)
+	}
+	if targetLBID > 0 && !validLBIDs[targetLBID] {
+		http.Error(w, "target lb node not found", http.StatusBadRequest)
+		return
+	}
+	if sourceLBID > 0 && !validLBIDs[sourceLBID] {
+		http.Error(w, "source lb node not found", http.StatusBadRequest)
+		return
+	}
+	if destinationLBID > 0 && !validLBIDs[destinationLBID] {
+		http.Error(w, "destination lb node not found", http.StatusBadRequest)
+		return
+	}
+	if action == "lb_reassign" {
+		if sourceLBID <= 0 {
+			http.Error(w, "source_lb_id is required for lb_reassign", http.StatusBadRequest)
+			return
+		}
+		if destinationLBID > 0 && destinationLBID == sourceLBID {
+			http.Error(w, "destination_lb_id must be different from source_lb_id", http.StatusBadRequest)
 			return
 		}
 	}
@@ -11170,6 +11222,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		Status          string    `json:"status"`
 		Matched         int       `json:"matched"`
 		Deleted         int       `json:"deleted"`
+		DeletedOrphaned int       `json:"deleted_orphaned"`
 		UpdatedSettings int       `json:"updated_settings"`
 		UpdatedSources  int       `json:"updated_sources"`
 		UpdatedNodes    int       `json:"updated_nodes"`
@@ -11187,6 +11240,60 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 				continue
 			}
 			resp.Deleted++
+			continue
+		}
+		if action == "lb_reassign" {
+			nodes, err := s.repo.ListStreamNodes(r.Context(), streamID)
+			if err != nil {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to load stream nodes"})
+				continue
+			}
+			nextNodes := make([]storage.StreamNode, 0, len(nodes)+1)
+			for _, n := range nodes {
+				if n.NodeID == sourceLBID {
+					continue
+				}
+				nextNodes = append(nextNodes, n)
+			}
+			if destinationLBID > 0 {
+				foundDest := false
+				for i := range nextNodes {
+					if nextNodes[i].NodeID == destinationLBID {
+						nextNodes[i].IsEnabled = true
+						nextNodes[i].Role = destinationLBRole
+						foundDest = true
+						break
+					}
+				}
+				if !foundDest {
+					nextNodes = append(nextNodes, storage.StreamNode{
+						NodeID:    destinationLBID,
+						Role:      destinationLBRole,
+						IsEnabled: true,
+					})
+				}
+			}
+			enabledCount := 0
+			for _, n := range nextNodes {
+				if n.IsEnabled {
+					enabledCount++
+				}
+			}
+			if enabledCount <= 0 {
+				if err := s.repo.DeleteStream(r.Context(), streamID); err != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: err.Error()})
+					continue
+				}
+				resp.Deleted++
+				resp.DeletedOrphaned++
+				continue
+			}
+			if err := s.repo.ReplaceStreamNodes(r.Context(), streamID, nextNodes); err != nil {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to update stream nodes"})
+				continue
+			}
+			resp.UpdatedNodes++
+			_, _ = s.reconcileStreamRuntime(r.Context(), streamID, false)
 			continue
 		}
 
