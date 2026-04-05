@@ -1858,6 +1858,16 @@ func streamSingleHLSSegment(ctx context.Context, client *http.Client, w http.Res
 }
 
 func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
+	if token, streamID, mediaExt := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "movie"); token != "" && streamID != "" {
+		clone := r.Clone(r.Context())
+		ext := normalizeDirectMediaExt(mediaExt)
+		if ext == "" {
+			ext = ".mp4"
+		}
+		clone.URL.Path = "/live/" + token + "/" + streamID + ext
+		s.handleLiveRedirect(w, clone)
+		return
+	}
 	s.handleXtreamMediaRedirectByPath(w, r, "movie", "playback:xtream-movie-path")
 }
 
@@ -2306,15 +2316,24 @@ func playlistJWTLiveTSURL(raw string) string {
 }
 
 func playlistJWTLiveAssetURL(raw string, assetExt string) string {
+	return playlistJWTPrefixedAssetURL(raw, "live", assetExt)
+}
+
+func playlistJWTPrefixedAssetURL(raw string, pathPrefix string, assetExt string) string {
 	u, err := neturl.Parse(strings.TrimSpace(raw))
 	if err != nil || u == nil {
 		return raw
 	}
 	path := strings.TrimSpace(u.Path)
-	if !strings.HasPrefix(path, "/live/") {
+	prefix := strings.Trim(strings.TrimSpace(pathPrefix), "/")
+	if prefix == "" {
+		prefix = "live"
+	}
+	prefixPath := "/" + prefix + "/"
+	if !strings.HasPrefix(path, prefixPath) {
 		return raw
 	}
-	rest := strings.TrimPrefix(path, "/live/")
+	rest := strings.TrimPrefix(path, prefixPath)
 	parts := strings.Split(rest, "/")
 	if len(parts) < 2 {
 		return raw
@@ -2334,7 +2353,7 @@ func playlistJWTLiveAssetURL(raw string, assetExt string) string {
 	if normalized == "" {
 		normalized = ".mp4"
 	}
-	u.Path = "/live/" + token + "/" + streamPart + normalized
+	u.Path = prefixPath + token + "/" + streamPart + normalized
 	return u.String()
 }
 
@@ -2385,12 +2404,12 @@ func (s *Server) resolveStreamDirectMediaExt(ctx context.Context, streamID int64
 }
 
 func (s *Server) buildTokenizedDirectMediaURL(ctx context.Context, line storage.Line, streamID int64, streamType string, targets []storage.DeliveryTarget, userAgent string, publicBaseURL string) (string, error) {
-	playURL, err := s.buildPlaybackURL(ctx, line, strconv.FormatInt(streamID, 10), targets, userAgent)
+	playURL, err := s.buildPlaybackURLWithTargetPathAndTTL(ctx, line, strconv.FormatInt(streamID, 10), targets, false, userAgent, "movie", s.vodPlaybackJWTTTL())
 	if err != nil {
 		return "", err
 	}
 	ext := s.resolveStreamDirectMediaExt(ctx, streamID, streamType)
-	out := playlistJWTLiveAssetURL(playURL, ext)
+	out := playlistJWTPrefixedAssetURL(playURL, "movie", ext)
 	return rewritePlaylistURLWithPublicBase(out, publicBaseURL), nil
 }
 
@@ -14308,6 +14327,19 @@ func (s *Server) buildPlaybackURLDirect(ctx context.Context, line storage.Line, 
 }
 
 func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, directTarget bool, userAgent string) (string, error) {
+	return s.buildPlaybackURLWithTargetPathAndTTL(
+		ctx,
+		line,
+		streamID,
+		targets,
+		directTarget,
+		userAgent,
+		"live",
+		time.Duration(s.cfg.PlaybackJWTTTLSec)*time.Second,
+	)
+}
+
+func (s *Server) buildPlaybackURLWithTargetPathAndTTL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, directTarget bool, userAgent string, pathPrefix string, jwtTTL time.Duration) (string, error) {
 	target := selectStickyWeightedTarget(line.ID, streamID, targets)
 	servedBy := strings.TrimSpace(target.LBID)
 	if servedBy == "" {
@@ -14329,6 +14361,9 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 		}
 		uaHash = security.PlaybackUserAgentHash(bindUA)
 	}
+	if jwtTTL <= 0 {
+		jwtTTL = time.Duration(s.cfg.PlaybackJWTTTLSec) * time.Second
+	}
 	jwtToken, err := security.SignPlaybackJWT(
 		s.cfg.JWTSignKey,
 		line.ID,
@@ -14337,7 +14372,7 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 		target.LBID,
 		lbBaseURL,
 		uaHash,
-		time.Duration(s.cfg.PlaybackJWTTTLSec)*time.Second,
+		jwtTTL,
 	)
 	if err != nil {
 		return "", err
@@ -14357,7 +14392,22 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 	if directTarget {
 		address = s.resolvePublicAddress(strings.TrimSpace(target.Address), sslEnabled)
 	}
-	return scheme + "://" + address + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
+	prefix := strings.Trim(strings.TrimSpace(pathPrefix), "/")
+	if prefix == "" {
+		prefix = "live"
+	}
+	return scheme + "://" + address + "/" + prefix + "/" + jwtToken + "/" + streamID + ".m3u8", nil
+}
+
+func (s *Server) vodPlaybackJWTTTL() time.Duration {
+	ttlSec := s.cfg.VODPlaybackJWTTTLSec
+	if ttlSec <= 0 {
+		ttlSec = s.cfg.PlaybackJWTTTLSec
+	}
+	if ttlSec <= 0 {
+		ttlSec = 14400
+	}
+	return time.Duration(ttlSec) * time.Second
 }
 
 func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, userAgent string) (string, error) {
@@ -14453,6 +14503,31 @@ func extractJWTAndStreamIDFromLivePath(path string) (string, string) {
 		return token, streamID
 	}
 	return "", ""
+}
+
+func extractJWTAndStreamIDFromPrefixedMediaPath(path string, prefix string) (string, string, string) {
+	trimmed := strings.TrimSpace(path)
+	trimmed = strings.TrimPrefix(trimmed, "/")
+	parts := strings.Split(trimmed, "/")
+	prefix = strings.Trim(strings.ToLower(strings.TrimSpace(prefix)), "/")
+	if prefix == "" {
+		return "", "", ""
+	}
+	// Expected: {prefix}/{jwt}/{stream_id}.{ext}
+	if len(parts) >= 3 && strings.ToLower(strings.TrimSpace(parts[0])) == prefix {
+		token := strings.TrimSpace(parts[1])
+		streamPart := strings.TrimSpace(parts[2])
+		streamID := streamPart
+		ext := ""
+		if dot := strings.LastIndex(streamPart, "."); dot > 0 && dot < len(streamPart)-1 {
+			ext = streamPart[dot:]
+			streamID = strings.TrimSpace(streamPart[:dot])
+		}
+		if strings.Count(token, ".") == 2 && streamID != "" {
+			return token, streamID, ext
+		}
+	}
+	return "", "", ""
 }
 
 func extractJWTLivePathExtension(path string) string {
@@ -16449,6 +16524,7 @@ MAIN_LB_REVOKE_URL=
 LB_IDLE_TIMEOUT_SEC=90
 PLAYBACK_SESSION_IDLE_SEC=43200
 PLAYBACK_JWT_TTL_SEC=43200
+VOD_PLAYBACK_JWT_TTL_SEC=14400
 LB_SLOTS_TOTAL=%d
 MAIN_SLOTS_TOTAL=0
 LB_BANDWIDTH_MBPS=%d

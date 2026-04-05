@@ -37,6 +37,7 @@ type Config struct {
 	LBIdleTimeoutSec        int
 	PlaybackSessionIdleSec  int
 	PlaybackJWTTTLSec       int
+	VODPlaybackJWTTTLSec    int
 	LBSlotsTotal            int
 	MainSlotsTotal          int
 	LBBandwidthMbps         int
@@ -88,6 +89,7 @@ func Load() Config {
 		LBIdleTimeoutSec:        getEnvInt("LB_IDLE_TIMEOUT_SEC", 90),
 		PlaybackSessionIdleSec:  getEnvInt("PLAYBACK_SESSION_IDLE_SEC", 43200),
 		PlaybackJWTTTLSec:       getEnvInt("PLAYBACK_JWT_TTL_SEC", 43200),
+		VODPlaybackJWTTTLSec:    getEnvInt("VOD_PLAYBACK_JWT_TTL_SEC", 14400),
 		LBSlotsTotal:            getEnvInt("LB_SLOTS_TOTAL", 500),
 		MainSlotsTotal:          getEnvInt("MAIN_SLOTS_TOTAL", 5000),
 		LBBandwidthMbps:         getEnvInt("LB_BANDWIDTH_MBPS", 1000),
