@@ -26,6 +26,7 @@ type LBItem = {
   stream_https_port: string;
   stream_http_enabled: boolean;
   stream_https_enabled: boolean;
+  ffmpeg_debug_logs?: boolean;
   slots_total: number;
   bandwidth_mbps: number;
   heartbeat_online: boolean;
@@ -54,6 +55,7 @@ export default function ServerSettingsPage() {
   const [streamHTTPSPort, setStreamHTTPSPort] = useState("443");
   const [streamHTTPEnabled, setStreamHTTPEnabled] = useState(true);
   const [streamHTTPSEnabled, setStreamHTTPSEnabled] = useState(true);
+  const [ffmpegDebugLogs, setFFmpegDebugLogs] = useState(false);
   const [slotsTotal, setSlotsTotal] = useState(500);
   const [bandwidthMbps, setBandwidthMbps] = useState(1000);
   const [uiPort, setUIPort] = useState("8443");
@@ -81,6 +83,7 @@ export default function ServerSettingsPage() {
           setStreamHTTPSPort(resp.stream_https_port ?? "443");
           setStreamHTTPEnabled(resp.stream_http_enabled !== false);
           setStreamHTTPSEnabled(resp.stream_https_enabled !== false);
+          setFFmpegDebugLogs(false);
           setSlotsTotal(resp.slots_total && resp.slots_total > 0 ? resp.slots_total : 5000);
           setBandwidthMbps(resp.bandwidth_mbps && resp.bandwidth_mbps > 0 ? resp.bandwidth_mbps : 1000);
           setUIPort(resp.ui_port ?? "8443");
@@ -102,6 +105,7 @@ export default function ServerSettingsPage() {
         setStreamHTTPSPort(found?.stream_https_port ?? "443");
         setStreamHTTPEnabled(found?.stream_http_enabled !== false);
         setStreamHTTPSEnabled(found?.stream_https_enabled !== false);
+        setFFmpegDebugLogs(Boolean(found?.ffmpeg_debug_logs));
         setSlotsTotal(found?.slots_total && found.slots_total > 0 ? found.slots_total : 500);
         setBandwidthMbps(found?.bandwidth_mbps && found.bandwidth_mbps > 0 ? found.bandwidth_mbps : 1000);
       } catch (err) {
@@ -132,6 +136,7 @@ export default function ServerSettingsPage() {
         stream_https_port: streamHTTPSPort,
         stream_http_enabled: streamHTTPEnabled,
         stream_https_enabled: streamHTTPSEnabled,
+        ffmpeg_debug_logs: isMain ? undefined : ffmpegDebugLogs,
         slots_total: slotsTotal,
         bandwidth_mbps: bandwidthMbps,
         ui_port: isMain ? uiPort : "",
@@ -163,6 +168,7 @@ export default function ServerSettingsPage() {
           stream_https_port: streamHTTPSPort,
           stream_http_enabled: streamHTTPEnabled,
           stream_https_enabled: streamHTTPSEnabled,
+          ffmpeg_debug_logs: isMain ? undefined : ffmpegDebugLogs,
           slots_total: slotsTotal,
           bandwidth_mbps: bandwidthMbps,
           ui_port: isMain ? uiPort : "",
@@ -268,6 +274,16 @@ export default function ServerSettingsPage() {
               Enabled
             </span>
           </label>
+
+          {!isMain ? (
+            <label className="field">
+              <span>Verbose FFmpeg Logs (LB)</span>
+              <span className="checkbox-row">
+                <input type="checkbox" checked={ffmpegDebugLogs} onChange={(e) => setFFmpegDebugLogs(e.target.checked)} />
+                Enable debug log lines (higher I/O)
+              </span>
+            </label>
+          ) : null}
 
           {isMain ? (
             <>

@@ -2789,13 +2789,21 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		log.Printf("warning: failed to list source-backed streams for lb=%s err=%v", strings.TrimSpace(req.Name), catalogErr)
 	}
 	desiredCatalog := buildDesiredStreamPayloads(catalogIDs)
+	desiredFFmpeg := s.currentDesiredFFmpegConfig(r.Context())
+	if currentLBNodeID > 0 {
+		if node, nodeErr := s.repo.GetLBNodeByID(r.Context(), currentLBNodeID); nodeErr == nil {
+			if md := parseServerMetadata(node.Metadata); md.FFmpegDebugLogs != nil {
+				desiredFFmpeg["debug_logs"] = *md.FFmpegDebugLogs
+			}
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":                       "ok",
 		"desired_autostart_stream_ids": desired,
 		"desired_autostart_streams":    desiredStreams,
 		"desired_stream_catalog":       desiredCatalog,
-		"desired_ffmpeg":               s.currentDesiredFFmpegConfig(r.Context()),
+		"desired_ffmpeg":               desiredFFmpeg,
 		"desired_watchdog":             s.currentDesiredWatchdogConfig(r.Context()),
 	})
 }
@@ -9370,6 +9378,7 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 		StreamHTTPSPort    string `json:"stream_https_port"`
 		StreamHTTPEnabled  bool   `json:"stream_http_enabled"`
 		StreamHTTPSEnabled bool   `json:"stream_https_enabled"`
+		FFmpegDebugLogs    bool   `json:"ffmpeg_debug_logs"`
 		SlotsTotal         int    `json:"slots_total"`
 		BandwidthMbps      int    `json:"bandwidth_mbps"`
 		HeartbeatOnline    bool   `json:"heartbeat_online"`
@@ -9387,6 +9396,11 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 		timeoutSec = 5
 	}
 	now := time.Now().UTC()
+	ffmpegState, ffmpegErr := s.loadFFmpegProfilesState(r.Context())
+	globalDebugLogs := false
+	if ffmpegErr == nil {
+		globalDebugLogs = ffmpegState.DebugLogs
+	}
 	for _, n := range nodes {
 		md := parseServerMetadata(n.Metadata)
 		heartbeatOnline, offlineReason := computeHeartbeatState(now, n.LastHeartbeatAt, n.Status, timeoutSec, md.LastError)
@@ -9399,6 +9413,7 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 			StreamHTTPSPort:    firstNonEmpty(md.StreamHTTPSPort, "443"),
 			StreamHTTPEnabled:  firstNonNilBool(md.StreamHTTPEnabled, true),
 			StreamHTTPSEnabled: firstNonNilBool(md.StreamHTTPSEnabled, true),
+			FFmpegDebugLogs:    firstNonNilBool(md.FFmpegDebugLogs, globalDebugLogs),
 			SlotsTotal:         firstPositive(md.SlotsTotal, n.CapacityScore),
 			BandwidthMbps:      firstPositive(md.BandwidthMbps, s.cfg.LBBandwidthMbps),
 			HeartbeatOnline:    heartbeatOnline,
@@ -9476,6 +9491,7 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 		StreamHTTPSPort    string `json:"stream_https_port"`
 		StreamHTTPEnabled  *bool  `json:"stream_http_enabled"`
 		StreamHTTPSEnabled *bool  `json:"stream_https_enabled"`
+		FFmpegDebugLogs    *bool  `json:"ffmpeg_debug_logs"`
 		SlotsTotal         int    `json:"slots_total"`
 		BandwidthMbps      int    `json:"bandwidth_mbps"`
 		UIPort             string `json:"ui_port"`
@@ -9498,6 +9514,7 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 		req.StreamHTTPSPort,
 		req.StreamHTTPEnabled,
 		req.StreamHTTPSEnabled,
+		req.FFmpegDebugLogs,
 		req.SlotsTotal,
 		req.BandwidthMbps,
 		req.UIPort,
@@ -9531,6 +9548,7 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		StreamHTTPSPort    string `json:"stream_https_port"`
 		StreamHTTPEnabled  *bool  `json:"stream_http_enabled"`
 		StreamHTTPSEnabled *bool  `json:"stream_https_enabled"`
+		FFmpegDebugLogs    *bool  `json:"ffmpeg_debug_logs"`
 		SlotsTotal         int    `json:"slots_total"`
 		BandwidthMbps      int    `json:"bandwidth_mbps"`
 		UIPort             string `json:"ui_port"`
@@ -9553,6 +9571,7 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		req.StreamHTTPSPort,
 		req.StreamHTTPEnabled,
 		req.StreamHTTPSEnabled,
+		req.FFmpegDebugLogs,
 		req.SlotsTotal,
 		req.BandwidthMbps,
 		req.UIPort,
@@ -9605,6 +9624,9 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	if req.StreamHTTPSEnabled != nil {
 		metadataPatch["stream_https_enabled"] = *req.StreamHTTPSEnabled
 	}
+	if req.FFmpegDebugLogs != nil {
+		metadataPatch["ffmpeg_debug_logs"] = *req.FFmpegDebugLogs
+	}
 	if strings.TrimSpace(req.PublicDomain) != "" {
 		metadataPatch["public_domain"] = strings.TrimSpace(req.PublicDomain)
 	}
@@ -9637,6 +9659,7 @@ func buildSettingsUpserts(
 	streamHTTPSPort string,
 	streamHTTPEnabled *bool,
 	streamHTTPSEnabled *bool,
+	ffmpegDebugLogs *bool,
 	slotsTotal int,
 	bandwidthMbps int,
 	uiPort string,
@@ -9667,6 +9690,13 @@ func buildSettingsUpserts(
 			upserts["STREAM_HTTPS_BIND"] = "0.0.0.0"
 		} else {
 			upserts["STREAM_HTTPS_BIND"] = "127.0.0.1"
+		}
+	}
+	if target != "main" && ffmpegDebugLogs != nil {
+		if *ffmpegDebugLogs {
+			upserts["LB_FFMPEG_DEBUG_LOGS"] = "true"
+		} else {
+			upserts["LB_FFMPEG_DEBUG_LOGS"] = "false"
 		}
 	}
 	if enableSSL != nil {
@@ -15354,6 +15384,7 @@ type serverMetadata struct {
 	StreamHTTPSPort    string
 	StreamHTTPEnabled  *bool
 	StreamHTTPSEnabled *bool
+	FFmpegDebugLogs    *bool
 	PublicDomain       string
 	EnableSSL          bool
 	WatchdogApplyNonce int64
@@ -15440,6 +15471,9 @@ func parseServerMetadata(raw string) serverMetadata {
 	} else if s, ok := stringFromAny(v["stream_https_bind"]); ok {
 		b := isPublicBind(s)
 		out.StreamHTTPSEnabled = boolPtr(b)
+	}
+	if b, ok := boolFromAny(v["ffmpeg_debug_logs"]); ok {
+		out.FFmpegDebugLogs = boolPtr(b)
 	}
 	if s, ok := stringFromAny(v["public_domain"]); ok {
 		out.PublicDomain = strings.TrimSpace(s)
@@ -16531,6 +16565,7 @@ LB_BANDWIDTH_MBPS=%d
 MAIN_BANDWIDTH_MBPS=0
 FFMPEG_BIN=/opt/kalyx/bin/ffmpeg
 FFMPEG_OUTPUT_ROOT=/tmp/kalyx-streams
+LB_FFMPEG_DEBUG_LOGS=false
 STREAM_SOURCE_TEMPLATE=
 STREAM_HTTP_PORT=80
 STREAM_HTTPS_PORT=443

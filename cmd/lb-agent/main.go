@@ -2062,7 +2062,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 			if line == "" {
 				continue
 			}
-			if m.ffmpegCfg.DebugLogs && shouldEmitFFmpegDebugLine(line) {
+			if (m.ffmpegCfg.DebugLogs || m.cfg.LBFFmpegDebugLogs) && shouldEmitFFmpegDebugLine(line) {
 				log.Printf("ffmpeg stderr stream_id=%s line=%s", stream, line)
 			}
 			stderrTailMu.Lock()
