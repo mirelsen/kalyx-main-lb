@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPost, apiPut } from "../lib/api";
+import { formatLogTime } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type GeoIPResult = {
@@ -345,8 +346,14 @@ export default function ToolsPage() {
     backoff_step3_sec: 120,
     backoff_max_sec: 300
   });
+  const [watchdogApplyLogs, setWatchdogApplyLogs] = useState<string[]>([]);
   const epgManualSearchTimersRef = useRef<Record<string, number>>({});
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
+
+  const appendWatchdogApplyLog = (line: string) => {
+    const stamp = formatLogTime();
+    setWatchdogApplyLogs((prev) => [...prev, `[${stamp}] ${line}`]);
+  };
 
   useEffect(() => {
     if (bulkSourceCloneMode !== "append_primary_lb_template" && bulkSourceCloneMode !== "replace_primary_lb_template") return;
@@ -1287,6 +1294,7 @@ export default function ToolsPage() {
       setError("");
       await apiPost("/api/admin/tools/watchdog/settings", watchdogSettings);
       await loadWatchdogSettings();
+      appendWatchdogApplyLog("Watchdog settings saved on MAIN.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save watchdog settings");
     } finally {
@@ -1294,13 +1302,66 @@ export default function ToolsPage() {
     }
   };
 
+  const monitorWatchdogApplyOnLBs = async (targetNonce: number) => {
+    if (!Number.isFinite(targetNonce) || targetNonce <= 0) {
+      appendWatchdogApplyLog("Cannot verify LB propagation: invalid apply nonce.");
+      return;
+    }
+    appendWatchdogApplyLog(`Waiting for LB heartbeats (target nonce=${targetNonce})...`);
+    const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+    const maxPolls = 45;
+    for (let i = 1; i <= maxPolls; i += 1) {
+      try {
+        const resp = await apiGet<{
+          items: Array<{
+            id: string;
+            name: string;
+            role: string;
+            status?: string;
+            heartbeat_online?: boolean;
+            watchdog_apply_nonce?: number;
+          }>;
+        }>("/api/admin/servers");
+        const lbs = Array.isArray(resp.items) ? resp.items.filter((row) => String(row.role || "").toUpperCase() === "LB") : [];
+        if (lbs.length <= 0) {
+          appendWatchdogApplyLog("No LB nodes found.");
+          return;
+        }
+        const pending = lbs.filter((row) => Number(row.watchdog_apply_nonce ?? 0) < targetNonce);
+        const applied = lbs.length - pending.length;
+        if (pending.length <= 0) {
+          appendWatchdogApplyLog(`Applied on all LB nodes (${applied}/${lbs.length}).`);
+          return;
+        }
+        if (i === 1 || i % 3 === 0) {
+          const preview = pending.slice(0, 5).map((row) => {
+            const nonce = Number(row.watchdog_apply_nonce ?? 0);
+            const hb = row.heartbeat_online === false ? ", offline" : "";
+            return `${row.name} [nonce=${nonce}${hb}]`;
+          });
+          const extra = pending.length > preview.length ? ` (+${pending.length - preview.length} more)` : "";
+          appendWatchdogApplyLog(`Progress ${applied}/${lbs.length}. Pending: ${preview.join(", ")}${extra}`);
+        }
+      } catch (err) {
+        appendWatchdogApplyLog(`Poll error: ${err instanceof Error ? err.message : "failed to read LB status"}`);
+      }
+      await sleep(2000);
+    }
+    appendWatchdogApplyLog("Propagation check timeout: some LB nodes did not confirm the new nonce yet.");
+  };
+
   const onWatchdogApplyAllLB = async () => {
     if (!(await showConfirmDialog("Apply watchdog settings for all LB nodes now?"))) return;
     try {
       setBusy(true);
       setError("");
-      await apiPost("/api/admin/tools/watchdog/apply-all", {});
+      const resp = await apiPost<{ status?: string; apply_nonce?: number }>("/api/admin/tools/watchdog/apply-all", {});
+      const targetNonce = Number(resp.apply_nonce ?? 0);
+      appendWatchdogApplyLog(`Apply requested. Nonce=${targetNonce || 0}`);
       await loadWatchdogSettings();
+      if (targetNonce > 0) {
+        await monitorWatchdogApplyOnLBs(targetNonce);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to apply watchdog settings for all LB");
     } finally {
@@ -2730,6 +2791,13 @@ export default function ToolsPage() {
             </button>
             <small className="page-note">{`Last apply nonce: ${watchdogSettings.apply_nonce || 0}`}</small>
           </div>
+          <div className="page-header" style={{ marginTop: 12, marginBottom: 8 }}>
+            <h4 style={{ margin: 0 }}>Apply Console</h4>
+            <button className="btn btn-secondary" type="button" onClick={() => setWatchdogApplyLogs([])} disabled={busy}>
+              Clear
+            </button>
+          </div>
+          <textarea className="log-view" value={watchdogApplyLogs.join("\n")} readOnly />
         </section>
       ) : null}
       {activeTab === "ffmpeg" ? (

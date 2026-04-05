@@ -3338,6 +3338,7 @@ type AdminServerItem struct {
 	UsersTotal         int    `json:"users_total"`
 	UsersOnline        int    `json:"users_online"`
 	UsersOffline       int    `json:"users_offline"`
+	WatchdogApplyNonce int64  `json:"watchdog_apply_nonce,omitempty"`
 	LastHeartbeatAt    string `json:"last_heartbeat_at,omitempty"`
 }
 
@@ -3456,6 +3457,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			UsersTotal:         lineCounts.Total,
 			UsersOnline:        lineCounts.Online,
 			UsersOffline:       lineCounts.Offline,
+			WatchdogApplyNonce: 0,
 			LastHeartbeatAt:    "local",
 		},
 	}
@@ -3527,6 +3529,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			UsersTotal:         usersTotal,
 			UsersOnline:        usersOnline,
 			UsersOffline:       usersOffline,
+			WatchdogApplyNonce: md.WatchdogApplyNonce,
 			LastHeartbeatAt:    n.LastHeartbeatAt,
 		})
 	}
@@ -15278,6 +15281,7 @@ type serverMetadata struct {
 	StreamHTTPSEnabled *bool
 	PublicDomain       string
 	EnableSSL          bool
+	WatchdogApplyNonce int64
 	LastError          string
 }
 
@@ -15367,6 +15371,9 @@ func parseServerMetadata(raw string) serverMetadata {
 	}
 	if b, ok := boolFromAny(v["enable_ssl"]); ok {
 		out.EnableSSL = b
+	}
+	if n, ok := numberFromAny(v["watchdog_apply_nonce"]); ok {
+		out.WatchdogApplyNonce = int64(n)
 	}
 	if s, ok := stringFromAny(v["last_error"]); ok {
 		out.LastError = strings.TrimSpace(s)

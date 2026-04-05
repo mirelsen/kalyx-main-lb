@@ -1347,8 +1347,10 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 	}
 
 	runtimeRows := []runtimeSnapshot{}
+	watchdogApplyNonce := int64(0)
 	if streams != nil {
 		runtimeRows = streams.RuntimeSnapshot()
+		watchdogApplyNonce = streams.WatchdogApplyNonce()
 	}
 	payload := map[string]any{
 		"lb_id":          strings.TrimSpace(cfg.LBID),
@@ -1384,6 +1386,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			"stream_https_cert_available": sslCertAvailable(cfg),
 			"public_domain":               strings.TrimSpace(cfg.PublicDomain),
 			"enable_ssl":                  cfg.EnableSSL,
+			"watchdog_apply_nonce":        watchdogApplyNonce,
 			"last_error":                  "",
 			"stream_runtime":              runtimeRows,
 		},
@@ -1982,6 +1985,12 @@ func (m *streamManager) SetWatchdogConfig(cfg desiredWatchdogConfig) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.watchdogCfg = normalizeWatchdogConfig(cfg)
+}
+
+func (m *streamManager) WatchdogApplyNonce() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return normalizeWatchdogConfig(m.watchdogCfg).ApplyNonce
 }
 
 func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string, ffmpegProfileID string, dnsFallback bool) (*streamProc, error) {
