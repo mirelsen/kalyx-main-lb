@@ -11521,7 +11521,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 				if strings.HasPrefix(templateURL, "/") {
 					templateURL = "https://{lb_host}" + templateURL
 				}
-				if !strings.Contains(templateURL, "{lb_host}") {
+				if strings.Contains(templateURL, "{lb_host}") {
 					templateURL = strings.ReplaceAll(templateURL, "{lb_host}", sourceLBHost)
 				}
 			}
