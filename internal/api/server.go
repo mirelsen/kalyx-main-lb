@@ -11871,12 +11871,26 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				lines[i].LastChannel = name
 			}
 		}
-		defaultStreamDNS := strings.TrimSpace(s.readMainSettingsSnapshot().PublicDomain)
+		mainCfg := s.readMainSettingsSnapshot()
+		defaultStreamDNS := strings.TrimSpace(mainCfg.PublicDomain)
 		if defaultStreamDNS == "" {
 			defaultStreamDNS = strings.TrimSpace(s.cfg.PublicDomain)
 		}
+		mainUIDNS := strings.TrimSpace(mainCfg.MainUIDNS)
+		if mainUIDNS == "" {
+			if secret, err := s.repo.GetRuntimeSecret(r.Context(), "main_ui_dns"); err == nil {
+				mainUIDNS = strings.TrimSpace(secret)
+			}
+		}
 		for i := range lines {
 			if strings.TrimSpace(lines[i].StreamDNSHost) == "" {
+				ownerID := int64(lines[i].OwnerResellerID)
+				if ownerID > 0 {
+					if ownerHost := s.resolveOwnerAssignedStreamHost(r.Context(), ownerID, mainCfg.EnableSSL, mainUIDNS); strings.TrimSpace(ownerHost) != "" {
+						lines[i].StreamDNSHost = strings.TrimSpace(ownerHost)
+						continue
+					}
+				}
 				lines[i].StreamDNSHost = defaultStreamDNS
 			}
 		}
