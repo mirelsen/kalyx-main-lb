@@ -118,6 +118,20 @@ type StreamToolsBootstrap = {
   ffmpeg_state: FFmpegProfilesState;
 };
 
+type WatchdogSettingsState = {
+  check_every_sec: number;
+  stale_after_sec: number;
+  startup_grace_sec: number;
+  hard_restarts_before_switch: number;
+  soft_restarts_before_switch: number;
+  source_cooldown_sec: number;
+  backoff_step1_sec: number;
+  backoff_step2_sec: number;
+  backoff_step3_sec: number;
+  backoff_max_sec: number;
+  apply_nonce?: number;
+};
+
 type BulkStreamItem = {
   id: number;
   name: string;
@@ -231,7 +245,7 @@ function scoreEPGManualCandidate(cand: EPGMatchCandidate, query: string): number
 
 export default function ToolsPage() {
   const defaultPrimaryLBSourceTemplate = "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}";
-  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg" | "watchdog">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -319,6 +333,18 @@ export default function ToolsPage() {
   const [epgLoadUnmappedOnly, setEPGLoadUnmappedOnly] = useState(true);
   const [epgHideMapped, setEPGHideMapped] = useState(true);
   const [epgShiftHours, setEPGShiftHours] = useState(0);
+  const [watchdogSettings, setWatchdogSettings] = useState<WatchdogSettingsState>({
+    check_every_sec: 10,
+    stale_after_sec: 20,
+    startup_grace_sec: 45,
+    hard_restarts_before_switch: 1,
+    soft_restarts_before_switch: 3,
+    source_cooldown_sec: 60,
+    backoff_step1_sec: 20,
+    backoff_step2_sec: 60,
+    backoff_step3_sec: 120,
+    backoff_max_sec: 300
+  });
   const epgManualSearchTimersRef = useRef<Record<string, number>>({});
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -401,6 +427,24 @@ export default function ToolsPage() {
     }
   };
 
+  const loadWatchdogSettings = async () => {
+    const resp = await apiGet<WatchdogSettingsState>("/api/admin/tools/watchdog/settings");
+    setWatchdogSettings((prev) => ({
+      ...prev,
+      check_every_sec: Number(resp.check_every_sec ?? prev.check_every_sec),
+      stale_after_sec: Number(resp.stale_after_sec ?? prev.stale_after_sec),
+      startup_grace_sec: Number(resp.startup_grace_sec ?? prev.startup_grace_sec),
+      hard_restarts_before_switch: Number(resp.hard_restarts_before_switch ?? prev.hard_restarts_before_switch),
+      soft_restarts_before_switch: Number(resp.soft_restarts_before_switch ?? prev.soft_restarts_before_switch),
+      source_cooldown_sec: Number(resp.source_cooldown_sec ?? prev.source_cooldown_sec),
+      backoff_step1_sec: Number(resp.backoff_step1_sec ?? prev.backoff_step1_sec),
+      backoff_step2_sec: Number(resp.backoff_step2_sec ?? prev.backoff_step2_sec),
+      backoff_step3_sec: Number(resp.backoff_step3_sec ?? prev.backoff_step3_sec),
+      backoff_max_sec: Number(resp.backoff_max_sec ?? prev.backoff_max_sec),
+      apply_nonce: Number(resp.apply_nonce ?? 0)
+    }));
+  };
+
   const loadStreamToolsBootstrap = async () => {
     const resp = await apiGet<StreamToolsBootstrap>("/api/admin/tools/stream-tools/bootstrap");
     setStreamToolsBouquets(Array.isArray(resp.bouquets) ? resp.bouquets : []);
@@ -443,7 +487,8 @@ export default function ToolsPage() {
           loadLBNodes(),
           loadStreamToolsBootstrap(),
           loadBulkStreams(),
-          loadEPGBootstrap()
+          loadEPGBootstrap(),
+          loadWatchdogSettings()
         ]);
       } catch {
         // Keep defaults.
@@ -1219,6 +1264,50 @@ export default function ToolsPage() {
     }
   };
 
+  const setWatchdogNumber = (
+    key:
+      | "check_every_sec"
+      | "stale_after_sec"
+      | "startup_grace_sec"
+      | "hard_restarts_before_switch"
+      | "soft_restarts_before_switch"
+      | "source_cooldown_sec"
+      | "backoff_step1_sec"
+      | "backoff_step2_sec"
+      | "backoff_step3_sec"
+      | "backoff_max_sec",
+    value: number
+  ) => {
+    setWatchdogSettings((prev) => ({ ...prev, [key]: Math.max(0, Number(value || 0)) }));
+  };
+
+  const onWatchdogSaveSettings = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/watchdog/settings", watchdogSettings);
+      await loadWatchdogSettings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save watchdog settings");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onWatchdogApplyAllLB = async () => {
+    if (!(await showConfirmDialog("Apply watchdog settings for all LB nodes now?"))) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/watchdog/apply-all", {});
+      await loadWatchdogSettings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply watchdog settings for all LB");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onEPGPreviewMatches = async () => {
     if (epgMatchSourceID === "" || !epgMatchBouquetID) {
       setError("Select source and bouquet first.");
@@ -1586,6 +1675,9 @@ export default function ToolsPage() {
         </button>
         <button className={`btn ${activeTab === "epg" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("epg")}>
           EPG
+        </button>
+        <button className={`btn ${activeTab === "watchdog" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("watchdog")}>
+          Watchdog
         </button>
       </FilterBar>
 
@@ -2560,6 +2652,83 @@ export default function ToolsPage() {
                 ) : null}
               </tbody>
             </table>
+          </div>
+        </section>
+      ) : null}
+      {activeTab === "watchdog" ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>Watchdog Failover</h3>
+          {error ? <p className="error-text">{error}</p> : null}
+          <p className="page-note">
+            Configure watchdog behavior for all LB agents: hard/soft fail policy, source cooldown, and offline retry backoff.
+          </p>
+          <div className="inline-form">
+            <label className="field" style={{ minWidth: 180 }}>
+              <span>Check every (sec)</span>
+              <input type="number" min={1} max={120} value={watchdogSettings.check_every_sec} onChange={(e) => setWatchdogNumber("check_every_sec", Number(e.target.value || 0))} />
+            </label>
+            <label className="field" style={{ minWidth: 180 }}>
+              <span>Stale after (sec)</span>
+              <input type="number" min={5} max={600} value={watchdogSettings.stale_after_sec} onChange={(e) => setWatchdogNumber("stale_after_sec", Number(e.target.value || 0))} />
+            </label>
+            <label className="field" style={{ minWidth: 180 }}>
+              <span>Startup grace (sec)</span>
+              <input type="number" min={5} max={300} value={watchdogSettings.startup_grace_sec} onChange={(e) => setWatchdogNumber("startup_grace_sec", Number(e.target.value || 0))} />
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Hard restarts before switch</span>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                value={watchdogSettings.hard_restarts_before_switch}
+                onChange={(e) => setWatchdogNumber("hard_restarts_before_switch", Number(e.target.value || 0))}
+              />
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>Soft restarts before switch</span>
+              <input
+                type="number"
+                min={0}
+                max={20}
+                value={watchdogSettings.soft_restarts_before_switch}
+                onChange={(e) => setWatchdogNumber("soft_restarts_before_switch", Number(e.target.value || 0))}
+              />
+            </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 200 }}>
+              <span>Source cooldown (sec)</span>
+              <input type="number" min={0} max={3600} value={watchdogSettings.source_cooldown_sec} onChange={(e) => setWatchdogNumber("source_cooldown_sec", Number(e.target.value || 0))} />
+            </label>
+            <label className="field" style={{ minWidth: 160 }}>
+              <span>Backoff #1 (sec)</span>
+              <input type="number" min={1} max={600} value={watchdogSettings.backoff_step1_sec} onChange={(e) => setWatchdogNumber("backoff_step1_sec", Number(e.target.value || 0))} />
+            </label>
+            <label className="field" style={{ minWidth: 160 }}>
+              <span>Backoff #2 (sec)</span>
+              <input type="number" min={1} max={1200} value={watchdogSettings.backoff_step2_sec} onChange={(e) => setWatchdogNumber("backoff_step2_sec", Number(e.target.value || 0))} />
+            </label>
+            <label className="field" style={{ minWidth: 160 }}>
+              <span>Backoff #3 (sec)</span>
+              <input type="number" min={1} max={1800} value={watchdogSettings.backoff_step3_sec} onChange={(e) => setWatchdogNumber("backoff_step3_sec", Number(e.target.value || 0))} />
+            </label>
+            <label className="field" style={{ minWidth: 160 }}>
+              <span>Backoff max (sec)</span>
+              <input type="number" min={5} max={3600} value={watchdogSettings.backoff_max_sec} onChange={(e) => setWatchdogNumber("backoff_max_sec", Number(e.target.value || 0))} />
+            </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 10 }}>
+            <button className="btn btn-primary" onClick={() => void onWatchdogSaveSettings()} disabled={busy}>
+              Save watchdog settings
+            </button>
+            <button className="btn btn-secondary" onClick={() => void onWatchdogApplyAllLB()} disabled={busy}>
+              Apply for all LB
+            </button>
+            <button className="btn btn-secondary" onClick={() => void loadWatchdogSettings()} disabled={busy}>
+              Refresh
+            </button>
+            <small className="page-note">{`Last apply nonce: ${watchdogSettings.apply_nonce || 0}`}</small>
           </div>
         </section>
       ) : null}

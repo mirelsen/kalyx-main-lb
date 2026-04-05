@@ -78,10 +78,106 @@ type desiredFFmpegConfig struct {
 	} `json:"profiles"`
 }
 
+type desiredWatchdogConfig struct {
+	CheckEverySec            int   `json:"check_every_sec"`
+	StaleAfterSec            int   `json:"stale_after_sec"`
+	StartupGraceSec          int   `json:"startup_grace_sec"`
+	HardRestartsBeforeSwitch int   `json:"hard_restarts_before_switch"`
+	SoftRestartsBeforeSwitch int   `json:"soft_restarts_before_switch"`
+	SourceCooldownSec        int   `json:"source_cooldown_sec"`
+	BackoffStep1Sec          int   `json:"backoff_step1_sec"`
+	BackoffStep2Sec          int   `json:"backoff_step2_sec"`
+	BackoffStep3Sec          int   `json:"backoff_step3_sec"`
+	BackoffMaxSec            int   `json:"backoff_max_sec"`
+	ApplyNonce               int64 `json:"apply_nonce"`
+}
+
+func defaultWatchdogConfig() desiredWatchdogConfig {
+	return desiredWatchdogConfig{
+		CheckEverySec:            10,
+		StaleAfterSec:            20,
+		StartupGraceSec:          45,
+		HardRestartsBeforeSwitch: 1,
+		SoftRestartsBeforeSwitch: 3,
+		SourceCooldownSec:        60,
+		BackoffStep1Sec:          20,
+		BackoffStep2Sec:          60,
+		BackoffStep3Sec:          120,
+		BackoffMaxSec:            300,
+		ApplyNonce:               0,
+	}
+}
+
+func normalizeWatchdogConfig(in desiredWatchdogConfig) desiredWatchdogConfig {
+	out := in
+	clamp := func(v, minV, maxV, defV int) int {
+		if v <= 0 {
+			v = defV
+		}
+		if v < minV {
+			v = minV
+		}
+		if v > maxV {
+			v = maxV
+		}
+		return v
+	}
+	out.CheckEverySec = clamp(out.CheckEverySec, 1, 120, 10)
+	out.StaleAfterSec = clamp(out.StaleAfterSec, 5, 600, 20)
+	out.StartupGraceSec = clamp(out.StartupGraceSec, 5, 300, 45)
+	if out.HardRestartsBeforeSwitch < 0 {
+		out.HardRestartsBeforeSwitch = 0
+	}
+	if out.HardRestartsBeforeSwitch > 10 {
+		out.HardRestartsBeforeSwitch = 10
+	}
+	if out.SoftRestartsBeforeSwitch < 0 {
+		out.SoftRestartsBeforeSwitch = 0
+	}
+	if out.SoftRestartsBeforeSwitch > 20 {
+		out.SoftRestartsBeforeSwitch = 20
+	}
+	if out.SourceCooldownSec < 0 {
+		out.SourceCooldownSec = 0
+	}
+	if out.SourceCooldownSec > 3600 {
+		out.SourceCooldownSec = 3600
+	}
+	out.BackoffStep1Sec = clamp(out.BackoffStep1Sec, 1, 600, 20)
+	out.BackoffStep2Sec = clamp(out.BackoffStep2Sec, 1, 1200, 60)
+	out.BackoffStep3Sec = clamp(out.BackoffStep3Sec, 1, 1800, 120)
+	out.BackoffMaxSec = clamp(out.BackoffMaxSec, 5, 3600, 300)
+	if out.BackoffStep2Sec < out.BackoffStep1Sec {
+		out.BackoffStep2Sec = out.BackoffStep1Sec
+	}
+	if out.BackoffStep3Sec < out.BackoffStep2Sec {
+		out.BackoffStep3Sec = out.BackoffStep2Sec
+	}
+	if out.BackoffMaxSec < out.BackoffStep3Sec {
+		out.BackoffMaxSec = out.BackoffStep3Sec
+	}
+	return out
+}
+
+func (cfg desiredWatchdogConfig) nextBackoffDuration(level int) time.Duration {
+	cfg = normalizeWatchdogConfig(cfg)
+	switch {
+	case level <= 1:
+		return time.Duration(cfg.BackoffStep1Sec) * time.Second
+	case level == 2:
+		return time.Duration(cfg.BackoffStep2Sec) * time.Second
+	case level == 3:
+		return time.Duration(cfg.BackoffStep3Sec) * time.Second
+	default:
+		return time.Duration(cfg.BackoffMaxSec) * time.Second
+	}
+}
+
 type heartbeatDesired struct {
-	Streams []desiredAutoStartStream
-	Catalog []desiredAutoStartStream
-	FFmpeg  desiredFFmpegConfig
+	Streams  []desiredAutoStartStream
+	Catalog  []desiredAutoStartStream
+	FFmpeg   desiredFFmpegConfig
+	Watchdog desiredWatchdogConfig
 }
 
 type liveSessionEntry struct {
@@ -788,6 +884,7 @@ func main() {
 		log.Printf("lb-agent initial heartbeat failed: %v", err)
 	} else {
 		streams.SetFFmpegConfig(desired.FFmpeg)
+		streams.SetWatchdogConfig(desired.Watchdog)
 		streams.SetDesiredCatalog(desired.Catalog)
 		streams.ReconcileDesired(desired.Streams)
 	}
@@ -801,6 +898,7 @@ func main() {
 				continue
 			}
 			streams.SetFFmpegConfig(desired.FFmpeg)
+			streams.SetWatchdogConfig(desired.Watchdog)
 			streams.SetDesiredCatalog(desired.Catalog)
 			streams.ReconcileDesired(desired.Streams)
 		case <-cleanupTicker.C:
@@ -1321,6 +1419,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			DesiredAutoStartStreams   []desiredAutoStartStream `json:"desired_autostart_streams"`
 			DesiredStreamCatalog      []desiredAutoStartStream `json:"desired_stream_catalog"`
 			DesiredFFmpeg             desiredFFmpegConfig      `json:"desired_ffmpeg"`
+			DesiredWatchdog           desiredWatchdogConfig    `json:"desired_watchdog"`
 		}
 		decodeErr := json.NewDecoder(resp.Body).Decode(&out)
 		_ = resp.Body.Close()
@@ -1330,9 +1429,10 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		}
 		if len(out.DesiredAutoStartStreams) > 0 {
 			return heartbeatDesired{
-				Streams: out.DesiredAutoStartStreams,
-				Catalog: out.DesiredStreamCatalog,
-				FFmpeg:  out.DesiredFFmpeg,
+				Streams:  out.DesiredAutoStartStreams,
+				Catalog:  out.DesiredStreamCatalog,
+				FFmpeg:   out.DesiredFFmpeg,
+				Watchdog: normalizeWatchdogConfig(out.DesiredWatchdog),
 			}, nil
 		}
 		fallback := make([]desiredAutoStartStream, 0, len(out.DesiredAutoStartStreamIDs))
@@ -1344,9 +1444,10 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			fallback = append(fallback, desiredAutoStartStream{ID: id})
 		}
 		return heartbeatDesired{
-			Streams: fallback,
-			Catalog: out.DesiredStreamCatalog,
-			FFmpeg:  out.DesiredFFmpeg,
+			Streams:  fallback,
+			Catalog:  out.DesiredStreamCatalog,
+			FFmpeg:   out.DesiredFFmpeg,
+			Watchdog: normalizeWatchdogConfig(out.DesiredWatchdog),
 		}, nil
 	}
 	if lastErr == nil {
@@ -1532,6 +1633,7 @@ type streamManager struct {
 	hostNextStart       map[string]time.Time
 	startSchedulerWake  chan struct{}
 	ffmpegCfg           desiredFFmpegConfig
+	watchdogCfg         desiredWatchdogConfig
 	cfgHash             string
 }
 
@@ -1568,6 +1670,10 @@ type streamProc struct {
 	restartCount      int
 	sourceFailCount   int
 	sourceSwitchCount int
+	hardFailCount     int
+	softFailCount     int
+	exhaustedBackoff  int
+	sourceCooldowns   map[int]time.Time
 	runtimeStatus     string
 	lastOKAt          time.Time
 	lastOutputAt      time.Time
@@ -1592,6 +1698,10 @@ type startRequest struct {
 	restartCount      int
 	sourceFailCount   int
 	sourceSwitchCount int
+	hardFailCount     int
+	softFailCount     int
+	exhaustedBackoff  int
+	sourceCooldowns   map[int]time.Time
 	lastSwitchAt      time.Time
 }
 
@@ -1610,6 +1720,7 @@ func newStreamManager(cfg config.Config) *streamManager {
 		restartBlockedUntil: map[string]time.Time{},
 		hostNextStart:       map[string]time.Time{},
 		startSchedulerWake:  make(chan struct{}, 1),
+		watchdogCfg:         defaultWatchdogConfig(),
 	}
 	go m.runStartScheduler()
 	go m.runWatchdog()
@@ -1865,6 +1976,12 @@ func (m *streamManager) SetFFmpegConfig(cfg desiredFFmpegConfig) {
 		delete(m.streams, streamID)
 		m.enqueueStartLocked(req)
 	}
+}
+
+func (m *streamManager) SetWatchdogConfig(cfg desiredWatchdogConfig) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.watchdogCfg = normalizeWatchdogConfig(cfg)
 }
 
 func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string, ffmpegProfileID string, dnsFallback bool) (*streamProc, error) {
@@ -2226,14 +2343,20 @@ func (m *streamManager) runStartScheduler() {
 }
 
 func (m *streamManager) runWatchdog() {
-	checkEvery := 10 * time.Second
-	staleAfter := 20 * time.Second
-	startupGrace := 45 * time.Second
-	ticker := time.NewTicker(checkEvery)
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	lastRun := time.Time{}
 	for range ticker.C {
 		now := time.Now()
 		m.mu.Lock()
+		cfg := normalizeWatchdogConfig(m.watchdogCfg)
+		if !lastRun.IsZero() && now.Sub(lastRun) < time.Duration(cfg.CheckEverySec)*time.Second {
+			m.mu.Unlock()
+			continue
+		}
+		lastRun = now
+		staleAfter := time.Duration(cfg.StaleAfterSec) * time.Second
+		startupGrace := time.Duration(cfg.StartupGraceSec) * time.Second
 		for streamID, proc := range m.streams {
 			if proc == nil || proc.cmd == nil || proc.cmd.Process == nil {
 				m.handleFailureLocked(streamID, proc, now, "ffmpeg process missing", false)
@@ -2253,24 +2376,32 @@ func (m *streamManager) runWatchdog() {
 					proc.lastOKAt = latestOutput
 					proc.runtimeStatus = "running"
 					proc.lastError = ""
+					proc.sourceFailCount = 0
+					proc.hardFailCount = 0
+					proc.softFailCount = 0
+					proc.exhaustedBackoff = 0
 				}
 				continue
 			}
 			if !hasPlaylist && !hasSegments && latestOutput.IsZero() {
-				m.handleFailureLocked(streamID, proc, now, "watchdog: no output files", false)
+				m.handleFailureLocked(streamID, proc, now, "watchdog: segment freeze/no output files", false)
 				continue
 			}
 			if latestOutput.IsZero() {
-				m.handleFailureLocked(streamID, proc, now, "watchdog: output timestamp missing", false)
+				m.handleFailureLocked(streamID, proc, now, "watchdog: temporary timeout/output timestamp missing", false)
 				continue
 			}
 			if now.Sub(latestOutput) > staleAfter {
-				m.handleFailureLocked(streamID, proc, now, "watchdog: stale output", false)
+				m.handleFailureLocked(streamID, proc, now, "watchdog: stale output/segment freeze", false)
 				continue
 			}
 			proc.lastOKAt = latestOutput
 			proc.runtimeStatus = "running"
 			proc.lastError = ""
+			proc.sourceFailCount = 0
+			proc.hardFailCount = 0
+			proc.softFailCount = 0
+			proc.exhaustedBackoff = 0
 		}
 		m.mu.Unlock()
 	}
@@ -2337,32 +2468,10 @@ func (m *streamManager) handleFailureLocked(streamID string, proc *streamProc, n
 		return
 	}
 	proc.lastError = strings.TrimSpace(lastError)
-	proc.restartCount++
-	proc.sourceFailCount++
-	proc.runtimeStatus = "restarting"
-
 	req := m.startRequestFromProc(proc, now.Add(4*time.Second))
 	req.dnsFallback = req.dnsFallback || dnsFallback
-
-	if req.sourceFailCount >= 3 {
-		nextIndex := req.sourceIndex + 1
-		if nextIndex < len(req.sourceOptions) {
-			nextURL, nextSourceID, idx := pickDesiredSource(req.sourceOptions, nextIndex)
-			if strings.TrimSpace(nextURL) != "" {
-				req.source = nextURL
-				req.sourceIndex = idx
-				req.currentSourceID = nextSourceID
-				req.sourceFailCount = 0
-				req.sourceSwitchCount++
-				req.lastSwitchAt = now
-				proc.runtimeStatus = "switching_source"
-			}
-		} else {
-			req.sourceFailCount = 0
-			req.readyAt = now.Add(20 * time.Second)
-			proc.runtimeStatus = "offline"
-		}
-	}
+	status := m.applyFailurePolicyLocked(&req, now, lastError, dnsFallback)
+	proc.runtimeStatus = status
 
 	m.stopFFmpegProcess(streamID, proc, "watchdog_recovery")
 	delete(m.streams, streamID)
@@ -2388,23 +2497,9 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 	delete(m.startingStreams, req.streamID)
 	if err != nil {
 		log.Printf("stream start failed stream_id=%s err=%v", req.streamID, err)
-		req.restartCount++
-		req.sourceFailCount++
-		blockUntil := time.Now().Add(4 * time.Second)
-		if req.sourceFailCount >= 3 {
-			nextURL, nextSourceID, nextIdx := pickDesiredSource(req.sourceOptions, req.sourceIndex+1)
-			if strings.TrimSpace(nextURL) != "" && nextIdx != req.sourceIndex {
-				req.source = nextURL
-				req.currentSourceID = nextSourceID
-				req.sourceIndex = nextIdx
-				req.sourceFailCount = 0
-				req.sourceSwitchCount++
-				req.lastSwitchAt = time.Now()
-			} else {
-				req.sourceFailCount = 0
-				blockUntil = time.Now().Add(20 * time.Second)
-			}
-		}
+		now := time.Now()
+		_ = m.applyFailurePolicyLocked(&req, now, err.Error(), false)
+		blockUntil := req.readyAt
 		m.restartBlockedUntil[req.streamID] = blockUntil
 		if req.auto {
 			req.readyAt = blockUntil
@@ -2422,12 +2517,119 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 	started.restartCount = req.restartCount
 	started.sourceFailCount = req.sourceFailCount
 	started.sourceSwitchCount = req.sourceSwitchCount
+	started.hardFailCount = req.hardFailCount
+	started.softFailCount = req.softFailCount
+	started.exhaustedBackoff = req.exhaustedBackoff
+	started.sourceCooldowns = cloneSourceCooldownMap(req.sourceCooldowns)
 	started.lastSwitchAt = req.lastSwitchAt
 	started.runtimeStatus = "running"
 	started.lastOKAt = time.Now()
 	started.lastOutputAt = detectLastOutputTime(started.outDir)
 	started.lastError = ""
 	m.streams[req.streamID] = started
+}
+
+func (m *streamManager) applyFailurePolicyLocked(req *startRequest, now time.Time, lastError string, dnsFallback bool) string {
+	if req == nil {
+		return "offline"
+	}
+	cfg := normalizeWatchdogConfig(m.watchdogCfg)
+	kind := classifyWatchdogFailure(lastError, dnsFallback)
+	req.restartCount++
+	req.sourceFailCount++
+	req.readyAt = now.Add(4 * time.Second)
+	if req.sourceCooldowns == nil {
+		req.sourceCooldowns = map[int]time.Time{}
+	}
+	if kind == "hard" {
+		req.hardFailCount++
+		req.softFailCount = 0
+	} else {
+		req.softFailCount++
+		req.hardFailCount = 0
+	}
+	shouldSwitch := false
+	if kind == "hard" {
+		shouldSwitch = req.hardFailCount > cfg.HardRestartsBeforeSwitch
+	} else {
+		shouldSwitch = req.softFailCount > cfg.SoftRestartsBeforeSwitch
+	}
+	if !shouldSwitch {
+		return "restarting"
+	}
+	failedIdx := req.sourceIndex
+	if failedIdx >= 0 && cfg.SourceCooldownSec > 0 {
+		req.sourceCooldowns[failedIdx] = now.Add(time.Duration(cfg.SourceCooldownSec) * time.Second)
+	}
+	nextURL, nextSourceID, nextIdx, hasNext := pickNextDesiredSourceWithCooldown(req.sourceOptions, req.sourceIndex, req.sourceCooldowns, now)
+	if hasNext {
+		req.source = nextURL
+		req.currentSourceID = nextSourceID
+		req.sourceIndex = nextIdx
+		req.sourceFailCount = 0
+		req.hardFailCount = 0
+		req.softFailCount = 0
+		req.exhaustedBackoff = 0
+		req.sourceSwitchCount++
+		req.lastSwitchAt = now
+		req.readyAt = now.Add(4 * time.Second)
+		return "switching_source"
+	}
+	req.sourceFailCount = 0
+	req.hardFailCount = 0
+	req.softFailCount = 0
+	req.exhaustedBackoff++
+	req.readyAt = now.Add(cfg.nextBackoffDuration(req.exhaustedBackoff))
+	return "offline"
+}
+
+func classifyWatchdogFailure(lastError string, dnsFallback bool) string {
+	lower := strings.ToLower(strings.TrimSpace(lastError))
+	if dnsFallback ||
+		strings.Contains(lower, "dns") ||
+		strings.Contains(lower, "resolve host") ||
+		strings.Contains(lower, "failed to resolve") ||
+		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "http 403") ||
+		strings.Contains(lower, "403 forbidden") ||
+		strings.Contains(lower, "http 404") ||
+		strings.Contains(lower, "404 not found") ||
+		strings.Contains(lower, "input/output error") ||
+		strings.Contains(lower, "i/o error") {
+		return "hard"
+	}
+	if strings.Contains(lower, "stale output") ||
+		strings.Contains(lower, "segment freeze") ||
+		strings.Contains(lower, "temporary timeout") ||
+		strings.Contains(lower, "timed out") ||
+		strings.Contains(lower, "output timestamp missing") ||
+		strings.Contains(lower, "hls sequence reset") {
+		return "soft"
+	}
+	return "soft"
+}
+
+func pickNextDesiredSourceWithCooldown(sources []desiredStreamSource, currentIndex int, cooldowns map[int]time.Time, now time.Time) (string, int64, int, bool) {
+	if len(sources) == 0 {
+		return "", 0, currentIndex, false
+	}
+	total := len(sources)
+	for step := 1; step <= total; step++ {
+		idx := (currentIndex + step) % total
+		if idx == currentIndex {
+			continue
+		}
+		src := sources[idx]
+		url := strings.TrimSpace(src.SourceURL)
+		if url == "" {
+			continue
+		}
+		if until, ok := cooldowns[idx]; ok && now.Before(until) {
+			continue
+		}
+		return url, src.ID, idx, true
+	}
+	return "", 0, currentIndex, false
 }
 
 func sourceHostKey(rawSource string) string {
@@ -2461,6 +2663,17 @@ func cloneDesiredSources(in []desiredStreamSource) []desiredStreamSource {
 			SourceURL: url,
 			Priority:  src.Priority,
 		})
+	}
+	return out
+}
+
+func cloneSourceCooldownMap(in map[int]time.Time) map[int]time.Time {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[int]time.Time, len(in))
+	for k, v := range in {
+		out[k] = v
 	}
 	return out
 }
@@ -2665,6 +2878,10 @@ func (m *streamManager) startRequestFromProc(proc *streamProc, readyAt time.Time
 		restartCount:      proc.restartCount,
 		sourceFailCount:   proc.sourceFailCount,
 		sourceSwitchCount: proc.sourceSwitchCount,
+		hardFailCount:     proc.hardFailCount,
+		softFailCount:     proc.softFailCount,
+		exhaustedBackoff:  proc.exhaustedBackoff,
+		sourceCooldowns:   cloneSourceCooldownMap(proc.sourceCooldowns),
 		lastSwitchAt:      proc.lastSwitchAt,
 	}
 	req.hostKey = sourceHostKey(req.source)
@@ -2737,6 +2954,18 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 		}
 		if req.sourceSwitchCount < existing.sourceSwitchCount {
 			req.sourceSwitchCount = existing.sourceSwitchCount
+		}
+		if req.hardFailCount < existing.hardFailCount {
+			req.hardFailCount = existing.hardFailCount
+		}
+		if req.softFailCount < existing.softFailCount {
+			req.softFailCount = existing.softFailCount
+		}
+		if req.exhaustedBackoff < existing.exhaustedBackoff {
+			req.exhaustedBackoff = existing.exhaustedBackoff
+		}
+		if len(req.sourceCooldowns) == 0 {
+			req.sourceCooldowns = cloneSourceCooldownMap(existing.sourceCooldowns)
 		}
 		if req.lastSwitchAt.IsZero() {
 			req.lastSwitchAt = existing.lastSwitchAt

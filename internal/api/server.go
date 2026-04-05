@@ -276,6 +276,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/stream-tools/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsBootstrap)))
 	s.mux.Handle("/api/admin/tools/stream-tools/m3u/preview", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsM3UPreview)))
 	s.mux.Handle("/api/admin/tools/stream-tools/m3u/import", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsM3UImport)))
+	s.mux.Handle("/api/admin/tools/watchdog/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsWatchdogSettings)))
+	s.mux.Handle("/api/admin/tools/watchdog/apply-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsWatchdogApplyAll)))
 	s.mux.Handle("/api/admin/tools/epg/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGBootstrap)))
 	s.mux.Handle("/api/admin/tools/epg/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSettings)))
 	s.mux.Handle("/api/admin/tools/epg/sources", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSources)))
@@ -2775,6 +2777,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		"desired_autostart_streams":    desiredStreams,
 		"desired_stream_catalog":       desiredCatalog,
 		"desired_ffmpeg":               s.currentDesiredFFmpegConfig(r.Context()),
+		"desired_watchdog":             s.currentDesiredWatchdogConfig(r.Context()),
 	})
 }
 
