@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
+import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
 
@@ -113,7 +114,9 @@ const defaultSettings: StreamSettings = {
   custom_headers_json: {}
 };
 
-export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = null }: StreamsPageProps) {
+export default function StreamsPage({ pageTitle, lockedStreamType = null }: StreamsPageProps) {
+  const { t } = useI18n();
+  const resolvedTitle = pageTitle ?? t("streams.title");
   const role = getRole();
   const isResellerViewOnly = role === "RESELLER" || role === "SUBRESELLER";
   const navigate = useNavigate();
@@ -177,9 +180,9 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
   const renderRuntimeBadge = (row: StreamListItem) => {
     const running = String(row.runtime_status || "").toLowerCase() === "running";
     if (Boolean(row.on_demand)) {
-      return <span style={{ color: "#f59e0b", fontWeight: 700 }}>{running ? "ONLINE" : "ON DEMAND"}</span>;
+      return <span style={{ color: "#f59e0b", fontWeight: 700 }}>{running ? t("streams.online") : t("streams.onDemand")}</span>;
     }
-    return <span style={{ color: running ? "#22c55e" : "#ef4444", fontWeight: 700 }}>{running ? "ONLINE" : "OFFLINE"}</span>;
+    return <span style={{ color: running ? "#22c55e" : "#ef4444", fontWeight: 700 }}>{running ? t("streams.online") : t("streams.offline")}</span>;
   };
   const isDirectBypassMode = streamType === "direct_source" || settings.delivery_mode === "direct";
 
@@ -273,9 +276,9 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
   const hasAnyVisibleStreams = useMemo(() => visibleStreams.length > 0, [visibleStreams]);
 
   const noDataMessage = useMemo(() => {
-    if (!hasAnyVisibleStreams) return "No streams configured yet.";
-    return "No streams match current filters.";
-  }, [hasAnyVisibleStreams]);
+    if (!hasAnyVisibleStreams) return t("streams.empty.noneConfigured");
+    return t("streams.empty.noFilterMatch");
+  }, [hasAnyVisibleStreams, t]);
 
   const load = async () => {
     try {
@@ -305,7 +308,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         setFFmpegProfiles([]);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load streams");
+      setError(err instanceof Error ? err.message : t("streams.errors.load"));
     } finally {
       setLoading(false);
     }
@@ -437,7 +440,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
       setStreamNodes(Array.isArray(resp.nodes) ? resp.nodes : []);
       setRuntimeRows(Array.isArray(resp.runtime) ? resp.runtime : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to open stream");
+      setError(err instanceof Error ? err.message : t("streams.errors.open"));
     } finally {
       setLoading(false);
     }
@@ -448,7 +451,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
       setLoading(true);
       setError("");
       if (!bouquetID) {
-        await showInfoDialog("Select a bouquet before saving.", "Validation");
+        await showInfoDialog(t("streams.errors.selectBouquet"), t("streams.validationTitle"));
         return null;
       }
       const payload = {
@@ -480,7 +483,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
       }
       return streamID ?? null;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save stream");
+      setError(err instanceof Error ? err.message : t("streams.errors.save"));
       return null;
     } finally {
       setLoading(false);
@@ -503,19 +506,19 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
       await load();
       await openStream(streamID);
       if (resp.running) {
-        await showInfoDialog("Stream restarted and is ONLINE.", "Restart Stream");
+        await showInfoDialog(t("streams.info.restartedOnline"), t("streams.restartTitle"));
       } else {
-        await showInfoDialog(`Stream is OFFLINE: ${resp.reason || "check sources/nodes/settings"}.`, "Restart Stream");
+        await showInfoDialog(t("streams.info.restartedOffline", { reason: resp.reason || t("streams.info.checkSources") }), t("streams.restartTitle"));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to restart stream");
+      setError(err instanceof Error ? err.message : t("streams.errors.restart"));
     } finally {
       setLoading(false);
     }
   };
 
   const deleteStream = async (id: number) => {
-    const ok = await showConfirmDialog("Delete this stream?", "Delete Stream");
+    const ok = await showConfirmDialog(t("streams.confirm.delete"), t("streams.deleteTitle"));
     if (!ok) return;
     try {
       setLoading(true);
@@ -524,7 +527,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
       if (selectedStreamID === id) resetEditor();
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete stream");
+      setError(err instanceof Error ? err.message : t("streams.errors.delete"));
     } finally {
       setLoading(false);
     }
@@ -541,14 +544,14 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         items: Array.isArray(resp.items) ? resp.items : []
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load stream viewers");
+      setError(err instanceof Error ? err.message : t("streams.errors.loadViewers"));
     } finally {
       setLoading(false);
     }
   };
 
   const killViewerConnections = async (lineID: number) => {
-    const ok = await showConfirmDialog("Kill this user connection?", "Kill Connection");
+    const ok = await showConfirmDialog(t("streams.confirm.killConnection"), t("streams.killTitle"));
     if (!ok) return;
     try {
       setLoading(true);
@@ -563,7 +566,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to kill connection");
+      setError(err instanceof Error ? err.message : t("streams.errors.killConnection"));
     } finally {
       setLoading(false);
     }
@@ -598,56 +601,56 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
   const editorActions = (
     <div className="actions" style={{ marginBottom: 10, flexWrap: "wrap" }}>
       <button className={`btn ${activeTab === "overview" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("overview")}>
-        Overview
+        {t("streams.tabs.overview")}
       </button>
       <button className={`btn ${activeTab === "sources" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("sources")}>
-        Sources
+        {t("streams.tabs.sources")}
       </button>
       <button className={`btn ${activeTab === "delivery" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("delivery")}>
-        Delivery
+        {t("streams.tabs.delivery")}
       </button>
       <button
         className={`btn ${activeTab === "nodes" ? "btn-primary" : "btn-secondary"}`}
         onClick={() => setActiveTab("nodes")}
         disabled={isDirectBypassMode}
-        title={isDirectBypassMode ? "Nodes disabled for direct mode streams" : undefined}
+        title={isDirectBypassMode ? t("streams.nodes.disabledHint") : undefined}
       >
-        Nodes
+        {t("streams.tabs.nodes")}
       </button>
       <button className={`btn ${activeTab === "runtime" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("runtime")}>
-        Runtime
+        {t("streams.tabs.runtime")}
       </button>
     </div>
   );
 
   return (
     <>
-      <PageHeader title={pageTitle} />
+      <PageHeader title={resolvedTitle} />
       {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
         <div className="kpi-grid compact">
           <article className="card kpi-card">
-            <div className="kpi-label">Total Streams</div>
+            <div className="kpi-label">{t("streams.kpi.total")}</div>
             <div className="kpi-value">{streamKpis.total}</div>
           </article>
           <article className="card kpi-card">
-            <div className="kpi-label">Running</div>
+            <div className="kpi-label">{t("streams.kpi.running")}</div>
             <div className="kpi-value">{streamKpis.online}</div>
           </article>
           <article className="card kpi-card">
-            <div className="kpi-label">Stopped</div>
+            <div className="kpi-label">{t("streams.kpi.stopped")}</div>
             <div className="kpi-value">{streamKpis.offline}</div>
           </article>
         </div>
       </section>
       <FilterBar>
         <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>
-          Refresh
+          {t("streams.actions.refresh")}
         </button>
         {!isResellerViewOnly ? (
           <>
             <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
-              {lockedStreamType === "radio" ? "New radio channel" : "New stream"}
+              {lockedStreamType === "radio" ? t("streams.actions.newRadio") : t("streams.actions.newStream")}
             </button>
             <button
               className="btn btn-secondary"
@@ -655,47 +658,47 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
               onClick={() => navigate(`/bouquets${lockedStreamType === "radio" ? "?content_type=radio" : ""}`)}
               disabled={loading}
             >
-              New bouquet
+              {t("streams.actions.newBouquet")}
             </button>
             {selectedStreamID ? null : (
               <>
                 {editorActions}
                 <button className="btn btn-primary" type="button" onClick={() => void saveStream()} disabled={loading}>
-                  Save stream
+                  {t("streams.actions.saveStream")}
                 </button>
                 <button className="btn btn-secondary" type="button" onClick={() => void restartStream()} disabled={loading}>
-                  Restart stream
+                  {t("streams.actions.restartStream")}
                 </button>
               </>
             )}
           </>
         ) : null}
         <label className="field" style={{ minWidth: 190, maxWidth: 260, marginLeft: "auto" }}>
-          <span>Search</span>
+          <span>{t("streams.filters.search")}</span>
           <input
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="id, name, type..."
+            placeholder={t("streams.filters.searchPlaceholder")}
           />
         </label>
       </FilterBar>
 
       {!isResellerViewOnly && !selectedStreamID && activeTab === "overview" ? (
         <section className="card">
-        <h3 style={{ marginTop: 0 }}>{selectedStreamID ? `Edit stream #${selectedStreamID}` : "Create stream"}</h3>
+        <h3 style={{ marginTop: 0 }}>{selectedStreamID ? t("streams.editor.edit", { id: selectedStreamID }) : t("streams.editor.create")}</h3>
         <div className="inline-form">
           <label className="field">
-            <span>Name</span>
+            <span>{t("streams.editor.name")}</span>
             <input value={name} onChange={(e) => setName(e.target.value)} />
           </label>
           {lockedStreamType ? (
             <label className="field">
-              <span>Type</span>
+              <span>{t("streams.editor.type")}</span>
               <input value={lockedStreamType.toUpperCase()} disabled />
             </label>
           ) : (
             <label className="field">
-              <span>Type</span>
+              <span>{t("streams.editor.type")}</span>
               <select value={streamType} onChange={(e) => setStreamType(e.target.value as StreamType)}>
                 <option value="live">LIVE</option>
                 <option value="radio">RADIO</option>
@@ -705,9 +708,9 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
             </label>
           )}
           <label className="field">
-            <span>Bouquet</span>
+            <span>{t("streams.editor.bouquet")}</span>
             <select value={bouquetID} onChange={(e) => setBouquetID(e.target.value ? Number(e.target.value) : "")}>
-              <option value="">Select bouquet</option>
+              <option value="">{t("streams.editor.selectBouquet")}</option>
               {filteredBouquets.map((bq) => (
                 <option key={bq.id} value={bq.id}>
                   {`${bq.name} [${bq.content_type.toUpperCase()}]`}
@@ -718,33 +721,33 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </div>
         <div className="inline-form">
           <label className="field">
-            <span>Status</span>
+            <span>{t("streams.editor.status")}</span>
             <select value={status} onChange={(e) => setStatus(e.target.value as EntityStatus)}>
-              <option value="active">active</option>
-              <option value="disabled">disabled</option>
+              <option value="active">{t("streams.status.active")}</option>
+              <option value="disabled">{t("streams.status.disabled")}</option>
             </select>
           </label>
           <label className="field">
-            <span>Playback mode</span>
+            <span>{t("streams.editor.playbackMode")}</span>
             <select
               value={settings.on_demand ? "on_demand" : "online"}
               onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.value === "on_demand" }))}
             >
-              <option value="online">online</option>
-              <option value="on_demand">on_demand</option>
+              <option value="online">{t("streams.playback.online")}</option>
+              <option value="on_demand">{t("streams.playback.onDemand")}</option>
             </select>
           </label>
           <label className="field">
-            <span>Logo URL</span>
+            <span>{t("streams.editor.logoUrl")}</span>
             <input value={logoURL} onChange={(e) => setLogoURL(e.target.value)} placeholder="https://..." />
           </label>
           <label className="field">
-            <span>EPG ID</span>
+            <span>{t("streams.editor.epgId")}</span>
             <input value={epgID} onChange={(e) => setEPGID(e.target.value)} />
           </label>
         </div>
         <label className="field">
-          <span>Notes</span>
+          <span>{t("streams.editor.notes")}</span>
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
         </label>
         </section>
@@ -752,10 +755,10 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
 
       {!isResellerViewOnly && !selectedStreamID && activeTab === "sources" ? (
         <section className="card">
-        <h3 style={{ marginTop: 0 }}>Sources</h3>
+        <h3 style={{ marginTop: 0 }}>{t("streams.sources.title")}</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-secondary" type="button" onClick={addSource} disabled={loading}>
-            Add source
+            {t("streams.sources.add")}
           </button>
         </div>
         <div className="table-wrap">
@@ -763,10 +766,10 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
             <thead>
               <tr>
                 <th>URL</th>
-                <th>Priority</th>
-                <th>Type</th>
-                <th>Active</th>
-                <th>Action</th>
+                <th>{t("streams.sources.priority")}</th>
+                <th>{t("streams.editor.type")}</th>
+                <th>{t("streams.sources.active")}</th>
+                <th>{t("streams.table.action")}</th>
               </tr>
             </thead>
             <tbody>
@@ -798,7 +801,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                   </td>
                   <td>
                     <button className="btn btn-danger" type="button" onClick={() => removeSource(idx)} disabled={loading}>
-                      Remove
+                      {t("streams.actions.remove")}
                     </button>
                   </td>
                 </tr>
@@ -811,10 +814,10 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
 
       {!isResellerViewOnly && !selectedStreamID && activeTab === "delivery" ? (
         <section className="card">
-        <h3 style={{ marginTop: 0 }}>Delivery Settings</h3>
+        <h3 style={{ marginTop: 0 }}>{t("streams.delivery.title")}</h3>
         <div className="inline-form">
           <label className="field">
-            <span>Delivery Mode</span>
+            <span>{t("streams.delivery.mode")}</span>
             <select value={settings.delivery_mode} onChange={(e) => setSettings((p) => ({ ...p, delivery_mode: e.target.value as DeliveryMode }))}>
               <option value="direct">direct</option>
               <option value="hls">hls</option>
@@ -823,12 +826,12 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
             </select>
           </label>
           <label className="field">
-            <span>FFmpeg Profile (live)</span>
+            <span>{t("streams.delivery.ffmpegProfile")}</span>
             <select
               value={settings.ffmpeg_profile_id ?? ""}
               onChange={(e) => setSettings((p) => ({ ...p, ffmpeg_profile_id: e.target.value }))}
             >
-              <option value="">Use global active profile</option>
+              <option value="">{t("streams.delivery.globalProfile")}</option>
               {ffmpegProfiles.map((p) => (
                 <option key={`stream-ff-${p.id}`} value={p.id}>
                   {p.name}
@@ -837,7 +840,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
             </select>
           </label>
           <label className="field">
-            <span>Probe timeout (sec)</span>
+            <span>{t("streams.delivery.probeTimeout")}</span>
             <input
               type="number"
               min={1}
@@ -846,7 +849,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
             />
           </label>
           <label className="field">
-            <span>Read timeout (sec)</span>
+            <span>{t("streams.delivery.readTimeout")}</span>
             <input
               type="number"
               min={1}
@@ -858,12 +861,12 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         <div className="inline-form">
           <label className="field">
             <span>
-              <input type="checkbox" checked={settings.on_demand} onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.checked }))} /> on_demand
+              <input type="checkbox" checked={settings.on_demand} onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.checked }))} /> {t("streams.delivery.onDemandFlag")}
             </span>
           </label>
           <label className="field">
             <span>
-              <input type="checkbox" checked={settings.use_cache} onChange={(e) => setSettings((p) => ({ ...p, use_cache: e.target.checked }))} /> use_cache
+              <input type="checkbox" checked={settings.use_cache} onChange={(e) => setSettings((p) => ({ ...p, use_cache: e.target.checked }))} /> {t("streams.delivery.useCache")}
             </span>
           </label>
           <label className="field">
@@ -873,7 +876,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                 checked={settings.restart_on_fail}
                 onChange={(e) => setSettings((p) => ({ ...p, restart_on_fail: e.target.checked }))}
               />{" "}
-              restart_on_fail
+              {t("streams.delivery.restartOnFail")}
             </span>
           </label>
           <label className="field">
@@ -883,11 +886,11 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                 checked={settings.scheduled_restart_enabled}
                 onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_enabled: e.target.checked }))}
               />{" "}
-              scheduled_restart_enabled
+              {t("streams.delivery.scheduledRestartEnabled")}
             </span>
           </label>
           <label className="field">
-            <span>scheduled_restart_time</span>
+            <span>{t("streams.delivery.scheduledRestartTime")}</span>
             <input
               value={settings.scheduled_restart_time ?? ""}
               onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_time: e.target.value }))}
@@ -897,15 +900,15 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         </div>
         <div className="inline-form">
           <label className="field">
-            <span>User-Agent</span>
+            <span>{t("streams.delivery.userAgent")}</span>
             <input value={settings.user_agent ?? ""} onChange={(e) => setSettings((p) => ({ ...p, user_agent: e.target.value }))} />
           </label>
           <label className="field">
-            <span>HTTP Referrer</span>
+            <span>{t("streams.delivery.httpReferrer")}</span>
             <input value={settings.http_referrer ?? ""} onChange={(e) => setSettings((p) => ({ ...p, http_referrer: e.target.value }))} />
           </label>
           <label className="field">
-            <span>Custom Header (key:value)</span>
+            <span>{t("streams.delivery.customHeader")}</span>
             <input
               placeholder="X-Token: abc"
               onBlur={(e) => {
@@ -922,27 +925,27 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
 
       {!isResellerViewOnly && !selectedStreamID && activeTab === "nodes" ? (
         <section className="card">
-        <h3 style={{ marginTop: 0 }}>Primary / Backup Nodes</h3>
+        <h3 style={{ marginTop: 0 }}>{t("streams.nodes.title")}</h3>
         {isDirectBypassMode ? (
           <p className="page-note" style={{ marginTop: 0 }}>
-            Nodes are disabled for direct mode streams.
+            {t("streams.nodes.disabledHint")}
           </p>
         ) : null}
         {!isDirectBypassMode ? (
           <>
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-secondary" type="button" onClick={addNode} disabled={loading}>
-            Add node
+            {t("streams.nodes.add")}
           </button>
         </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Node</th>
-                <th>Role</th>
-                <th>Enabled</th>
-                <th>Action</th>
+                <th>{t("streams.nodes.node")}</th>
+                <th>{t("streams.nodes.role")}</th>
+                <th>{t("streams.nodes.enabled")}</th>
+                <th>{t("streams.table.action")}</th>
               </tr>
             </thead>
             <tbody>
@@ -951,7 +954,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                   <tr key={`node-${idx}`}>
                     <td>
                       <select value={node.node_id || ""} onChange={(e) => updateNode(idx, { node_id: Number(e.target.value) || 0 })}>
-                        <option value="">Select node</option>
+                        <option value="">{t("streams.nodes.selectNode")}</option>
                         {nodes.map((n) => (
                           <option key={n.id} value={Number(String(n.id).replace("lb:", ""))}>
                             {n.name}
@@ -970,7 +973,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                     </td>
                     <td>
                       <button className="btn btn-danger" type="button" onClick={() => removeNode(idx)} disabled={loading}>
-                        Remove
+                        {t("streams.actions.remove")}
                       </button>
                     </td>
                   </tr>
@@ -978,7 +981,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
               ) : (
                 <tr>
                   <td colSpan={4} className="muted-row">
-                    No nodes assigned.
+                    {t("streams.nodes.none")}
                   </td>
                 </tr>
               )}
@@ -992,20 +995,20 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
 
       {!isResellerViewOnly && !selectedStreamID && activeTab === "runtime" ? (
         <section className="card">
-        <h3 style={{ marginTop: 0 }}>Runtime Status</h3>
+        <h3 style={{ marginTop: 0 }}>{t("streams.runtime.title")}</h3>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Node</th>
-                <th>Status</th>
-                <th>Current Source</th>
-                <th>Viewers</th>
-                <th>Last Output</th>
-                <th>Restart Count</th>
-                <th>Source Fail Count</th>
-                <th>Last Switch</th>
-                <th>Last Error</th>
+                <th>{t("streams.runtime.node")}</th>
+                <th>{t("streams.runtime.status")}</th>
+                <th>{t("streams.runtime.currentSource")}</th>
+                <th>{t("streams.runtime.viewers")}</th>
+                <th>{t("streams.runtime.lastOutput")}</th>
+                <th>{t("streams.runtime.restartCount")}</th>
+                <th>{t("streams.runtime.sourceFailCount")}</th>
+                <th>{t("streams.runtime.lastSwitch")}</th>
+                <th>{t("streams.runtime.lastError")}</th>
               </tr>
             </thead>
             <tbody>
@@ -1030,7 +1033,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
               ) : (
                 <tr>
                   <td colSpan={9} className="muted-row">
-                    No runtime status yet.
+                    {t("streams.runtime.none")}
                   </td>
                 </tr>
               )}
@@ -1042,9 +1045,9 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
       <section className="card">
         <div className="inline-form" style={{ marginBottom: 10 }}>
           <label className="field" style={{ minWidth: 240, maxWidth: 320 }}>
-            <span>List bouquet filter</span>
+            <span>{t("streams.filters.bouquetFilter")}</span>
             <select value={listBouquetFilter} onChange={(e) => setListBouquetFilter(e.target.value === "all" ? "all" : Number(e.target.value))}>
-              <option value="all">All streams</option>
+              <option value="all">{t("streams.filters.allStreams")}</option>
               {listFilterBouquets.map((bq) => (
                 <option key={`list-bq-${bq.id}`} value={bq.id}>
                   {`${bq.name} [${bq.content_type.toUpperCase()}]`}
@@ -1057,15 +1060,15 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
           <table className="table">
             <thead>
               <tr>
-                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("id")}>{`ID ${sortArrow("id")}`}</th>
-                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("name")}>{`Name ${sortArrow("name")}`}</th>
-                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("stream_type")}>{`Type ${sortArrow("stream_type")}`}</th>
-                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("bouquet_name")}>{`Bouquet ${sortArrow("bouquet_name")}`}</th>
-                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`Status ${sortArrow("status")}`}</th> : null}
-                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("source_count")}>{`Sources ${sortArrow("source_count")}`}</th> : null}
-                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_status")}>{`Runtime ${sortArrow("runtime_status")}`}</th> : null}
-                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_viewer_count")}>{`Viewers ${sortArrow("runtime_viewer_count")}`}</th> : null}
-                {!isResellerViewOnly ? <th>Actions</th> : null}
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("id")}>{`${t("streams.table.id")} ${sortArrow("id")}`}</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("name")}>{`${t("streams.table.name")} ${sortArrow("name")}`}</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("stream_type")}>{`${t("streams.table.type")} ${sortArrow("stream_type")}`}</th>
+                <th style={{ cursor: "pointer" }} onClick={() => toggleSort("bouquet_name")}>{`${t("streams.table.bouquet")} ${sortArrow("bouquet_name")}`}</th>
+                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`${t("streams.table.status")} ${sortArrow("status")}`}</th> : null}
+                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("source_count")}>{`${t("streams.table.sources")} ${sortArrow("source_count")}`}</th> : null}
+                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_status")}>{`${t("streams.table.runtime")} ${sortArrow("runtime_status")}`}</th> : null}
+                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_viewer_count")}>{`${t("streams.table.viewers")} ${sortArrow("runtime_viewer_count")}`}</th> : null}
+                {!isResellerViewOnly ? <th>{t("streams.table.actions")}</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -1106,10 +1109,10 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                             }}
                             disabled={loading}
                           >
-                            Open
+                            {t("streams.actions.open")}
                           </button>
                           <button className="btn btn-danger" type="button" onClick={() => void deleteStream(row.id)} disabled={loading}>
-                            Delete
+                            {t("streams.actions.delete")}
                           </button>
                         </div>
                       </td>
@@ -1122,32 +1125,32 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                           <div className="actions" style={{ marginBottom: 10, flexWrap: "wrap" }}>
                             {editorActions}
                             <button className="btn btn-primary" type="button" onClick={() => void saveStream({ closeAfterSave: true })} disabled={loading}>
-                              Save
+                              {t("streams.actions.save")}
                             </button>
                             <button className="btn btn-secondary" type="button" onClick={() => void restartStream()} disabled={loading}>
-                              Restart
+                              {t("streams.actions.restart")}
                             </button>
                             <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
-                              Cancel
+                              {t("streams.actions.cancel")}
                             </button>
                           </div>
 
                           {!isResellerViewOnly && activeTab === "overview" ? (
                             <section className="card">
-                            <h3 style={{ marginTop: 0 }}>{selectedStreamID ? `Edit stream #${selectedStreamID}` : "Create stream"}</h3>
+                            <h3 style={{ marginTop: 0 }}>{selectedStreamID ? t("streams.editor.edit", { id: selectedStreamID }) : t("streams.editor.create")}</h3>
                             <div className="inline-form">
                               <label className="field">
-                                <span>Name</span>
+                                <span>{t("streams.editor.name")}</span>
                                 <input value={name} onChange={(e) => setName(e.target.value)} />
                               </label>
                               {lockedStreamType ? (
                                 <label className="field">
-                                  <span>Type</span>
+                                  <span>{t("streams.editor.type")}</span>
                                   <input value={lockedStreamType.toUpperCase()} disabled />
                                 </label>
                               ) : (
                                 <label className="field">
-                                  <span>Type</span>
+                                  <span>{t("streams.editor.type")}</span>
                                   <select value={streamType} onChange={(e) => setStreamType(e.target.value as StreamType)}>
                                     <option value="live">LIVE</option>
                                     <option value="radio">RADIO</option>
@@ -1157,9 +1160,9 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                 </label>
                               )}
                               <label className="field">
-                                <span>Bouquet</span>
+                                <span>{t("streams.editor.bouquet")}</span>
                                 <select value={bouquetID} onChange={(e) => setBouquetID(e.target.value ? Number(e.target.value) : "")}>
-                                  <option value="">Select bouquet</option>
+                                  <option value="">{t("streams.editor.selectBouquet")}</option>
                                   {filteredBouquets.map((bq) => (
                                     <option key={bq.id} value={bq.id}>
                                       {`${bq.name} [${bq.content_type.toUpperCase()}]`}
@@ -1170,33 +1173,33 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                             </div>
                             <div className="inline-form">
                               <label className="field">
-                                <span>Status</span>
+                                <span>{t("streams.editor.status")}</span>
                                 <select value={status} onChange={(e) => setStatus(e.target.value as EntityStatus)}>
-                                  <option value="active">active</option>
-                                  <option value="disabled">disabled</option>
+                                  <option value="active">{t("streams.status.active")}</option>
+                                  <option value="disabled">{t("streams.status.disabled")}</option>
                                 </select>
                               </label>
                               <label className="field">
-                                <span>Playback mode</span>
+                                <span>{t("streams.editor.playbackMode")}</span>
                                 <select
                                   value={settings.on_demand ? "on_demand" : "online"}
                                   onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.value === "on_demand" }))}
                                 >
-                                  <option value="online">online</option>
-                                  <option value="on_demand">on_demand</option>
+                                  <option value="online">{t("streams.playback.online")}</option>
+                                  <option value="on_demand">{t("streams.playback.onDemand")}</option>
                                 </select>
                               </label>
                               <label className="field">
-                                <span>Logo URL</span>
+                                <span>{t("streams.editor.logoUrl")}</span>
                                 <input value={logoURL} onChange={(e) => setLogoURL(e.target.value)} placeholder="https://..." />
                               </label>
                               <label className="field">
-                                <span>EPG ID</span>
+                                <span>{t("streams.editor.epgId")}</span>
                                 <input value={epgID} onChange={(e) => setEPGID(e.target.value)} />
                               </label>
                             </div>
                             <label className="field">
-                              <span>Notes</span>
+                              <span>{t("streams.editor.notes")}</span>
                               <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
                             </label>
                             </section>
@@ -1204,10 +1207,10 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
 
                           {!isResellerViewOnly && activeTab === "sources" ? (
                             <section className="card">
-                            <h3 style={{ marginTop: 0 }}>Sources</h3>
+                            <h3 style={{ marginTop: 0 }}>{t("streams.sources.title")}</h3>
                             <div className="actions" style={{ marginBottom: 10 }}>
                               <button className="btn btn-secondary" type="button" onClick={addSource} disabled={loading}>
-                                Add source
+                                {t("streams.sources.add")}
                               </button>
                             </div>
                             <div className="table-wrap">
@@ -1215,10 +1218,10 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                 <thead>
                                   <tr>
                                     <th>URL</th>
-                                    <th>Priority</th>
-                                    <th>Type</th>
-                                    <th>Active</th>
-                                    <th>Action</th>
+                                    <th>{t("streams.sources.priority")}</th>
+                                    <th>{t("streams.editor.type")}</th>
+                                    <th>{t("streams.sources.active")}</th>
+                                    <th>{t("streams.table.action")}</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -1250,7 +1253,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                       </td>
                                       <td>
                                         <button className="btn btn-danger" type="button" onClick={() => removeSource(idx)} disabled={loading}>
-                                          Remove
+                                          {t("streams.actions.remove")}
                                         </button>
                                       </td>
                                     </tr>
@@ -1263,10 +1266,10 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
 
                           {!isResellerViewOnly && activeTab === "delivery" ? (
                             <section className="card">
-                            <h3 style={{ marginTop: 0 }}>Delivery Settings</h3>
+                            <h3 style={{ marginTop: 0 }}>{t("streams.delivery.title")}</h3>
                             <div className="inline-form">
                               <label className="field">
-                                <span>Delivery Mode</span>
+                                <span>{t("streams.delivery.mode")}</span>
                                 <select value={settings.delivery_mode} onChange={(e) => setSettings((p) => ({ ...p, delivery_mode: e.target.value as DeliveryMode }))}>
                                   <option value="direct">direct</option>
                                   <option value="hls">hls</option>
@@ -1275,12 +1278,12 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                 </select>
                               </label>
                               <label className="field">
-                                <span>FFmpeg Profile (live)</span>
+                                <span>{t("streams.delivery.ffmpegProfile")}</span>
                                 <select
                                   value={settings.ffmpeg_profile_id ?? ""}
                                   onChange={(e) => setSettings((p) => ({ ...p, ffmpeg_profile_id: e.target.value }))}
                                 >
-                                  <option value="">Use global active profile</option>
+                                  <option value="">{t("streams.delivery.globalProfile")}</option>
                                   {ffmpegProfiles.map((p) => (
                                     <option key={`stream-inline-ff-${p.id}`} value={p.id}>
                                       {p.name}
@@ -1289,7 +1292,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                 </select>
                               </label>
                               <label className="field">
-                                <span>Probe timeout (sec)</span>
+                                <span>{t("streams.delivery.probeTimeout")}</span>
                                 <input
                                   type="number"
                                   min={1}
@@ -1298,7 +1301,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                 />
                               </label>
                               <label className="field">
-                                <span>Read timeout (sec)</span>
+                                <span>{t("streams.delivery.readTimeout")}</span>
                                 <input
                                   type="number"
                                   min={1}
@@ -1310,12 +1313,12 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                             <div className="inline-form">
                               <label className="field">
                                 <span>
-                                  <input type="checkbox" checked={settings.on_demand} onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.checked }))} /> on_demand
+                                  <input type="checkbox" checked={settings.on_demand} onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.checked }))} /> {t("streams.delivery.onDemandFlag")}
                                 </span>
                               </label>
                               <label className="field">
                                 <span>
-                                  <input type="checkbox" checked={settings.use_cache} onChange={(e) => setSettings((p) => ({ ...p, use_cache: e.target.checked }))} /> use_cache
+                                  <input type="checkbox" checked={settings.use_cache} onChange={(e) => setSettings((p) => ({ ...p, use_cache: e.target.checked }))} /> {t("streams.delivery.useCache")}
                                 </span>
                               </label>
                               <label className="field">
@@ -1325,7 +1328,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                     checked={settings.restart_on_fail}
                                     onChange={(e) => setSettings((p) => ({ ...p, restart_on_fail: e.target.checked }))}
                                   />{" "}
-                                  restart_on_fail
+                                  {t("streams.delivery.restartOnFail")}
                                 </span>
                               </label>
                               <label className="field">
@@ -1335,11 +1338,11 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                     checked={settings.scheduled_restart_enabled}
                                     onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_enabled: e.target.checked }))}
                                   />{" "}
-                                  scheduled_restart_enabled
+                                  {t("streams.delivery.scheduledRestartEnabled")}
                                 </span>
                               </label>
                               <label className="field">
-                                <span>scheduled_restart_time</span>
+                                <span>{t("streams.delivery.scheduledRestartTime")}</span>
                                 <input
                                   value={settings.scheduled_restart_time ?? ""}
                                   onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_time: e.target.value }))}
@@ -1349,15 +1352,15 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                             </div>
                             <div className="inline-form">
                               <label className="field">
-                                <span>User-Agent</span>
+                                <span>{t("streams.delivery.userAgent")}</span>
                                 <input value={settings.user_agent ?? ""} onChange={(e) => setSettings((p) => ({ ...p, user_agent: e.target.value }))} />
                               </label>
                               <label className="field">
-                                <span>HTTP Referrer</span>
+                                <span>{t("streams.delivery.httpReferrer")}</span>
                                 <input value={settings.http_referrer ?? ""} onChange={(e) => setSettings((p) => ({ ...p, http_referrer: e.target.value }))} />
                               </label>
                               <label className="field">
-                                <span>Custom Header (key:value)</span>
+                                <span>{t("streams.delivery.customHeader")}</span>
                                 <input
                                   placeholder="X-Token: abc"
                                   onBlur={(e) => {
@@ -1374,27 +1377,27 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
 
                           {!isResellerViewOnly && activeTab === "nodes" ? (
                             <section className="card">
-                            <h3 style={{ marginTop: 0 }}>Primary / Backup Nodes</h3>
+                            <h3 style={{ marginTop: 0 }}>{t("streams.nodes.title")}</h3>
                             {isDirectBypassMode ? (
                               <p className="page-note" style={{ marginTop: 0 }}>
-                                Nodes are disabled for direct mode streams.
+                                {t("streams.nodes.disabledHint")}
                               </p>
                             ) : null}
                             {!isDirectBypassMode ? (
                               <>
                             <div className="actions" style={{ marginBottom: 10 }}>
                               <button className="btn btn-secondary" type="button" onClick={addNode} disabled={loading}>
-                                Add node
+                                {t("streams.nodes.add")}
                               </button>
                             </div>
                             <div className="table-wrap">
                               <table className="table">
                                 <thead>
                                   <tr>
-                                    <th>Node</th>
-                                    <th>Role</th>
-                                    <th>Enabled</th>
-                                    <th>Action</th>
+                                    <th>{t("streams.nodes.node")}</th>
+                                    <th>{t("streams.nodes.role")}</th>
+                                    <th>{t("streams.nodes.enabled")}</th>
+                                    <th>{t("streams.table.action")}</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -1403,7 +1406,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                       <tr key={`node-inline-${idx}`}>
                                         <td>
                                           <select value={node.node_id || ""} onChange={(e) => updateNode(idx, { node_id: Number(e.target.value) || 0 })}>
-                                            <option value="">Select node</option>
+                                            <option value="">{t("streams.nodes.selectNode")}</option>
                                             {nodes.map((n) => (
                                               <option key={n.id} value={Number(String(n.id).replace("lb:", ""))}>
                                                 {n.name}
@@ -1422,7 +1425,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                         </td>
                                         <td>
                                           <button className="btn btn-danger" type="button" onClick={() => removeNode(idx)} disabled={loading}>
-                                            Remove
+                                            {t("streams.actions.remove")}
                                           </button>
                                         </td>
                                       </tr>
@@ -1430,7 +1433,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                   ) : (
                                     <tr>
                                       <td colSpan={4} className="muted-row">
-                                        No nodes assigned.
+                                        {t("streams.nodes.none")}
                                       </td>
                                     </tr>
                                   )}
@@ -1444,20 +1447,20 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
 
                           {!isResellerViewOnly && activeTab === "runtime" ? (
                             <section className="card">
-                            <h3 style={{ marginTop: 0 }}>Runtime Status</h3>
+                            <h3 style={{ marginTop: 0 }}>{t("streams.runtime.title")}</h3>
                             <div className="table-wrap">
                               <table className="table">
                                 <thead>
                                   <tr>
-                                    <th>Node</th>
-                                    <th>Status</th>
-                                    <th>Current Source</th>
-                                    <th>Viewers</th>
-                                    <th>Last Output</th>
-                                    <th>Restart Count</th>
-                                    <th>Source Fail Count</th>
-                                    <th>Last Switch</th>
-                                    <th>Last Error</th>
+                                    <th>{t("streams.runtime.node")}</th>
+                                    <th>{t("streams.runtime.status")}</th>
+                                    <th>{t("streams.runtime.currentSource")}</th>
+                                    <th>{t("streams.runtime.viewers")}</th>
+                                    <th>{t("streams.runtime.lastOutput")}</th>
+                                    <th>{t("streams.runtime.restartCount")}</th>
+                                    <th>{t("streams.runtime.sourceFailCount")}</th>
+                                    <th>{t("streams.runtime.lastSwitch")}</th>
+                                    <th>{t("streams.runtime.lastError")}</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -1482,7 +1485,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                                   ) : (
                                     <tr>
                                       <td colSpan={9} className="muted-row">
-                                        No runtime status yet.
+                                        {t("streams.runtime.none")}
                                       </td>
                                     </tr>
                                   )}
@@ -1510,19 +1513,19 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
         <div className="modal-overlay" onClick={() => setViewerDialog(null)}>
           <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>{`Viewers for: ${viewerDialog.streamName} (#${viewerDialog.streamId})`}</h3>
+              <h3>{t("streams.viewers.title", { name: viewerDialog.streamName, id: viewerDialog.streamId })}</h3>
             </div>
             <div className="modal-body">
               <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>User</th>
+                      <th>{t("streams.viewers.user")}</th>
                       <th>IP</th>
                       <th>ISP</th>
                       <th>ASN</th>
-                      <th>Connections</th>
-                      <th>Kill</th>
+                      <th>{t("streams.viewers.connections")}</th>
+                      <th>{t("streams.viewers.kill")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1540,8 +1543,8 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                               type="button"
                               onClick={() => void killViewerConnections(row.line_id)}
                               disabled={loading}
-                              title="Kill connection"
-                              aria-label="Kill connection"
+                              title={t("streams.viewers.killConnection")}
+                              aria-label={t("streams.viewers.killConnection")}
                             >
                               🔨
                             </button>
@@ -1551,7 +1554,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
                     ) : (
                       <tr>
                         <td colSpan={6} className="muted-row">
-                          No active viewers found.
+                          {t("streams.viewers.none")}
                         </td>
                       </tr>
                     )}
@@ -1560,7 +1563,7 @@ export default function StreamsPage({ pageTitle = "Streams", lockedStreamType = 
               </div>
               <div className="actions" style={{ marginTop: 10 }}>
                 <button className="btn btn-secondary" type="button" onClick={() => setViewerDialog(null)}>
-                  Close
+                  {t("common.close")}
                 </button>
               </div>
             </div>
