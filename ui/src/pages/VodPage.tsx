@@ -1523,8 +1523,8 @@ export default function VodPage() {
               </select>
               <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as "all" | VodMovieStatus)}>
                 <option value="all">{t("vod.filters.allStatus")}</option>
-                <option value="ACTIVE">ACTIVE</option>
-                <option value="DISABLED">DISABLED</option>
+                <option value="ACTIVE">{t("common.activeUpper")}</option>
+                <option value="DISABLED">{t("common.disabledUpper")}</option>
               </select>
             </FilterBar>
             <div className="table-wrap" style={{ marginTop: 10 }}>
@@ -1775,7 +1775,7 @@ export default function VodPage() {
                   <textarea rows={4} value={editor.plot} onChange={(e) => updateEditor({ plot: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Cost</span>
+                  <span>{t("vod.fields.cost")}</span>
                   <input value={editor.cost} onChange={(e) => updateEditor({ cost: e.target.value })} />
                 </label>
                 <label className="field">
@@ -1787,7 +1787,7 @@ export default function VodPage() {
                   <input value={editor.release_date} onChange={(e) => updateEditor({ release_date: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Youtube Trailer</span>
+                  <span>{t("vod.fields.youtubeTrailer")}</span>
                   <input value={editor.youtube_trailer} onChange={(e) => updateEditor({ youtube_trailer: e.target.value })} />
                 </label>
                 <label className="field">
@@ -2078,7 +2078,7 @@ export default function VodPage() {
               {importBusy ? t("common.importing") : t("vod.actions.importSelected")}
             </button>
             {importSummary ? (
-              <span className="page-note">{`Created: ${importSummary.created} | Updated: ${importSummary.updated} | Skipped: ${importSummary.skipped} | Errors: ${importSummary.errors.length}`}</span>
+              <span className="page-note">{t("vod.summary.import", { created: importSummary.created, updated: importSummary.updated, skipped: importSummary.skipped, errors: importSummary.errors.length })}</span>
             ) : null}
           </div>
         </section>

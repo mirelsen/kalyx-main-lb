@@ -1296,7 +1296,7 @@ export default function ToolsPage() {
       setError("");
       await apiPost("/api/admin/tools/watchdog/settings", watchdogSettings);
       await loadWatchdogSettings();
-      appendWatchdogApplyLog("Watchdog settings saved on MAIN.");
+      appendWatchdogApplyLog(t("tools.watchdog.logs.savedOnMain"));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tools.errors.saveWatchdogSettings"));
     } finally {
@@ -1306,10 +1306,10 @@ export default function ToolsPage() {
 
   const monitorWatchdogApplyOnLBs = async (targetNonce: number, applyRequestedAtMs: number) => {
     if (!Number.isFinite(targetNonce) || targetNonce <= 0) {
-      appendWatchdogApplyLog("Cannot verify LB propagation: invalid apply nonce.");
+      appendWatchdogApplyLog(t("tools.watchdog.logs.invalidNonce"));
       return;
     }
-    appendWatchdogApplyLog(`Waiting for LB heartbeats (target nonce=${targetNonce})...`);
+    appendWatchdogApplyLog(t("tools.watchdog.logs.waitingHeartbeats", { value: targetNonce }));
     const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
     const maxPolls = 45;
     for (let i = 1; i <= maxPolls; i += 1) {
@@ -1327,7 +1327,7 @@ export default function ToolsPage() {
         }>("/api/admin/servers");
         const lbs = Array.isArray(resp.items) ? resp.items.filter((row) => String(row.role || "").toUpperCase() === "LB") : [];
         if (lbs.length <= 0) {
-          appendWatchdogApplyLog("No LB nodes found.");
+          appendWatchdogApplyLog(t("tools.watchdog.logs.noLbNodes"));
           return;
         }
         const appliedLegacy: string[] = [];
@@ -1350,7 +1350,7 @@ export default function ToolsPage() {
           );
         }
         if (pending.length <= 0) {
-          appendWatchdogApplyLog(`Applied on all LB nodes (${applied}/${lbs.length}).`);
+          appendWatchdogApplyLog(t("tools.watchdog.logs.appliedAll", { applied, total: lbs.length }));
           return;
         }
         if (i === 1 || i % 3 === 0) {
@@ -1360,14 +1360,14 @@ export default function ToolsPage() {
             return `${row.name} [nonce=${nonce}${hb}]`;
           });
           const extra = pending.length > preview.length ? ` (+${pending.length - preview.length} more)` : "";
-          appendWatchdogApplyLog(`Progress ${applied}/${lbs.length}. Pending: ${preview.join(", ")}${extra}`);
+          appendWatchdogApplyLog(t("tools.watchdog.logs.progress", { applied, total: lbs.length, pending: `${preview.join(", ")}${extra}` }));
         }
       } catch (err) {
-        appendWatchdogApplyLog(`Poll error: ${err instanceof Error ? err.message : "failed to read LB status"}`);
+        appendWatchdogApplyLog(t("tools.watchdog.logs.pollError", { value: err instanceof Error ? err.message : t("tools.watchdog.logs.failedReadLbStatus") }));
       }
       await sleep(2000);
     }
-    appendWatchdogApplyLog("Propagation check timeout: some LB nodes did not confirm the new nonce yet.");
+    appendWatchdogApplyLog(t("tools.watchdog.logs.propagationTimeout"));
   };
 
   const onWatchdogApplyAllLB = async () => {
@@ -1378,7 +1378,7 @@ export default function ToolsPage() {
       const applyRequestedAtMs = Date.now();
       const resp = await apiPost<{ status?: string; apply_nonce?: number }>("/api/admin/tools/watchdog/apply-all", {});
       const targetNonce = Number(resp.apply_nonce ?? 0);
-      appendWatchdogApplyLog(`Apply requested. Nonce=${targetNonce || 0}`);
+      appendWatchdogApplyLog(t("tools.watchdog.logs.applyRequested", { value: targetNonce || 0 }));
       await loadWatchdogSettings();
       if (targetNonce > 0) {
         await monitorWatchdogApplyOnLBs(targetNonce, applyRequestedAtMs);
@@ -1426,7 +1426,7 @@ export default function ToolsPage() {
       setError(t("tools.errors.noSelectedRows"));
       return;
     }
-    if (!(await showConfirmDialog(`Apply EPG IDs for ${selected.length} stream(s)?`))) return;
+    if (!(await showConfirmDialog(t("tools.epg.confirm.applyIdsForStreams", { count: selected.length })))) return;
     try {
       setBusy(true);
       setError("");
@@ -1601,7 +1601,7 @@ export default function ToolsPage() {
       setError(t("tools.errors.configureBulkMode"));
       return;
     }
-    if (!(await showConfirmDialog(`Apply bulk update to ${bulkSelectedIDs.length} stream(s)?`))) return;
+    if (!(await showConfirmDialog(t("tools.bulk.confirm.applyUpdate", { count: bulkSelectedIDs.length })))) return;
     try {
       setBusy(true);
       setError("");
@@ -1643,7 +1643,7 @@ export default function ToolsPage() {
       setError(t("tools.errors.selectAtLeastOneStream"));
       return;
     }
-    if (!(await showConfirmDialog(`Delete ${bulkSelectedIDs.length} selected stream(s)? This cannot be undone.`))) return;
+    if (!(await showConfirmDialog(t("tools.bulk.confirm.deleteSelected", { count: bulkSelectedIDs.length })))) return;
     try {
       setBusy(true);
       setError("");
@@ -1703,12 +1703,12 @@ export default function ToolsPage() {
       return;
     }
     const orphanDeletes = estimateBulkOrphanDeletes(bulkSelectedIDs, sourceLBID, destinationLBID);
-    const actionLabel = destinationLBID > 0 ? "move" : "remove";
+    const actionLabel = destinationLBID > 0 ? t("tools.bulk.labels.move") : t("tools.bulk.labels.remove");
     const warning =
       orphanDeletes > 0
-        ? `\n\nWARNING: ${orphanDeletes} stream(s) will be deleted permanently because they will have no delivery LB left.`
+        ? `\n\n${t("tools.bulk.warnings.orphanDelete", { count: orphanDeletes })}`
         : "";
-    if (!(await showConfirmDialog(`Confirm ${actionLabel} for ${bulkSelectedIDs.length} selected stream(s)?${warning}`))) return;
+    if (!(await showConfirmDialog(t("tools.bulk.confirm.confirmActionWithCount", { action: actionLabel, count: bulkSelectedIDs.length }) + warning))) return;
     try {
       setBusy(true);
       setError("");
@@ -1765,51 +1765,50 @@ export default function ToolsPage() {
 
       {activeTab === "geoip" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>MaxMind GeoIP Catalog</h3>
+          <h3 style={{ marginTop: 0 }}>{t("tools.geoip.title")}</h3>
           <p className="page-note">
-            MaxMind download API foloseste Account ID + License Key (Basic Auth). Free account vede in mod normal GeoLite, iar paid account vede si GeoIP2
-            (in functie de subscription).
+            {t("tools.geoip.description")}
           </p>
           {error ? <p className="error-text">{error}</p> : null}
 
           <div className="inline-form">
             <label className="field">
-              <span>MaxMind User (Account ID)</span>
-              <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="ex: 123456" autoComplete="off" />
+              <span>{t("tools.geoip.fields.accountId")}</span>
+              <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder={t("tools.geoip.placeholders.accountId")} autoComplete="off" />
             </label>
             <label className="field">
-              <span>MaxMind Password (License Key)</span>
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="License key (nu parola de panel)" autoComplete="new-password" />
+              <span>{t("tools.geoip.fields.licenseKey")}</span>
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t("tools.geoip.placeholders.licenseKey")} autoComplete="new-password" />
             </label>
             <button
               className="btn btn-primary"
               onClick={() => void onProbe()}
               disabled={busy || (!canReuseStoredCredentials(username.trim(), password.trim()) && !(username.trim() && password.trim()))}
             >
-              {busy ? "Checking..." : "Login & List Databases"}
+              {busy ? t("tools.geoip.actions.checking") : t("tools.geoip.actions.loginListDatabases")}
             </button>
             <button className="btn btn-secondary" onClick={() => void onSaveCredentials()} disabled={busy || !username.trim() || !password.trim()}>
-              Save Credentials
+              {t("tools.geoip.actions.saveCredentials")}
             </button>
             <button className="btn btn-danger" onClick={() => void onDeleteCredentials()} disabled={busy || !hasStoredCredentials}>
-              Delete Credentials
+              {t("tools.geoip.actions.deleteCredentials")}
             </button>
           </div>
 
           <div className="inline-actions" style={{ marginTop: 10 }}>
-            <span className="page-note">{`Stored credentials: ${hasStoredCredentials ? "yes" : "no"}`}</span>
-            {autoLastRun ? <span className="page-note">{`Last auto update: ${autoLastRun}`}</span> : null}
+            <span className="page-note">{t("tools.geoip.status.storedCredentials", { value: hasStoredCredentials ? t("common.yes") : t("common.no") })}</span>
+            {autoLastRun ? <span className="page-note">{t("tools.geoip.status.lastAutoUpdate", { value: autoLastRun })}</span> : null}
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
               <thead>
                 <tr>
-                  <th colSpan={3}>Existing MMDB files on server</th>
+                  <th colSpan={3}>{t("tools.geoip.tables.existingMmdb.title")}</th>
                 </tr>
                 <tr>
-                  <th>File</th>
-                  <th>Size</th>
-                  <th>Downloaded at</th>
+                  <th>{t("tools.geoip.tables.existingMmdb.file")}</th>
+                  <th>{t("tools.geoip.tables.existingMmdb.size")}</th>
+                  <th>{t("tools.geoip.tables.existingMmdb.downloadedAt")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1824,7 +1823,7 @@ export default function ToolsPage() {
                 ) : (
                   <tr>
                     <td colSpan={3} className="muted-row">
-                      No MMDB files found on server.
+                      {t("tools.geoip.empty.noMmdbFiles")}
                     </td>
                   </tr>
                 )}
@@ -1835,7 +1834,7 @@ export default function ToolsPage() {
           {payload ? (
             <>
               <div className="card" style={{ marginTop: 12 }}>
-                <h4 style={{ marginTop: 0 }}>MMDB files selection</h4>
+                <h4 style={{ marginTop: 0 }}>{t("tools.geoip.sections.mmdbSelection")}</h4>
                 {selectableMMDBRows.length ? (
                   <div className="inline-form">
                     {selectableMMDBRows.map((row) => (
@@ -1843,7 +1842,7 @@ export default function ToolsPage() {
                         <span className="checkbox-row">
                           <input type="checkbox" checked={selectedEditionIDs.includes(row.id)} onChange={() => toggleEdition(row.id)} />
                           <span>{row.filename || `${row.id}.mmdb`}</span>
-                          <small style={{ marginLeft: 8, opacity: 0.8 }}>{row.available ? "OK" : `HTTP ${row.http_status || "-"}`}</small>
+                          <small style={{ marginLeft: 8, opacity: 0.8 }}>{row.available ? t("tools.geoip.labels.ok") : `HTTP ${row.http_status || "-"}`}</small>
                         </span>
                         {row.error ? <small className="page-note">{row.error}</small> : null}
                       </label>
@@ -1852,18 +1851,18 @@ export default function ToolsPage() {
                 ) : null}
                 {!mmdbAvailableRows.length ? (
                   <p className="page-note" style={{ marginTop: 8 }}>
-                    Catalog probe did not return downloadable MMDB entries; you can still select editions manually and use override download.
+                    {t("tools.geoip.empty.noDownloadableEntries")}
                   </p>
                 ) : null}
                 <div className="inline-actions" style={{ marginTop: 10 }}>
                   <label className="field">
                     <span className="checkbox-row">
                       <input type="checkbox" checked={forceDownload} onChange={(e) => setForceDownload(e.target.checked)} />
-                      Force override download (re-download even if unchanged)
+                      {t("tools.geoip.labels.forceOverrideDownload")}
                     </span>
                   </label>
                   <button className="btn btn-primary" onClick={() => void onDownloadNow()} disabled={busy || selectedEditionIDs.length === 0 || (!hasStoredCredentials && (!username.trim() || !password.trim()))}>
-                    {busy ? "Downloading..." : "Download Now"}
+                    {busy ? t("tools.geoip.actions.downloading") : t("tools.geoip.actions.downloadNow")}
                   </button>
                 </div>
                 {downloadResult?.results?.length ? (
@@ -1871,10 +1870,10 @@ export default function ToolsPage() {
                     <table className="table">
                       <thead>
                         <tr>
-                          <th>Edition</th>
-                          <th>File</th>
-                          <th>Status</th>
-                          <th>Path</th>
+                          <th>{t("tools.geoip.tables.downloadResult.edition")}</th>
+                          <th>{t("tools.geoip.tables.downloadResult.file")}</th>
+                          <th>{t("tools.geoip.tables.downloadResult.status")}</th>
+                          <th>{t("tools.geoip.tables.downloadResult.path")}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1895,16 +1894,16 @@ export default function ToolsPage() {
               </div>
 
               <div className="card" style={{ marginTop: 12 }}>
-                <h4 style={{ marginTop: 0 }}>Auto update schedule (daily)</h4>
+                <h4 style={{ marginTop: 0 }}>{t("tools.geoip.sections.autoUpdateSchedule")}</h4>
                 <div className="inline-form">
                   <label className="field">
                     <span className="checkbox-row">
                       <input type="checkbox" checked={autoEnabled} onChange={(e) => setAutoEnabled(e.target.checked)} />
-                      Enable regular updates
+                      {t("tools.geoip.labels.enableRegularUpdates")}
                     </span>
                   </label>
                   <label className="field">
-                    <span>Run hour (0-23)</span>
+                    <span>{t("tools.geoip.fields.runHour")}</span>
                     <input
                       type="number"
                       min={0}
@@ -1915,7 +1914,7 @@ export default function ToolsPage() {
                     />
                   </label>
                   <button className="btn btn-secondary" onClick={() => void onSaveAutoUpdate()} disabled={busy || selectedEditionIDs.length === 0}>
-                    Save Auto Update
+                    {t("tools.geoip.actions.saveAutoUpdate")}
                   </button>
                 </div>
               </div>
@@ -1924,15 +1923,15 @@ export default function ToolsPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th colSpan={6}>GeoLite (free)</th>
+                      <th colSpan={6}>{t("tools.geoip.tables.geolite.title")}</th>
                     </tr>
                     <tr>
-                      <th>Edition</th>
-                      <th>File</th>
-                      <th>Format</th>
-                      <th>Available</th>
-                      <th>HTTP</th>
-                      <th>URL</th>
+                      <th>{t("tools.geoip.tables.common.edition")}</th>
+                      <th>{t("tools.geoip.tables.common.file")}</th>
+                      <th>{t("tools.geoip.tables.common.format")}</th>
+                      <th>{t("tools.geoip.tables.common.available")}</th>
+                      <th>{t("tools.geoip.tables.common.http")}</th>
+                      <th>{t("tools.geoip.tables.common.url")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1942,7 +1941,7 @@ export default function ToolsPage() {
                           <td>{row.id}</td>
                           <td>{row.filename || "-"}</td>
                           <td>{row.format}</td>
-                          <td>{row.available ? "Yes" : "No"}</td>
+                          <td>{row.available ? t("common.yes") : t("common.no")}</td>
                           <td>{row.http_status || "-"}</td>
                           <td>
                             <code>{row.url}</code>
@@ -1952,7 +1951,7 @@ export default function ToolsPage() {
                     ) : (
                       <tr>
                         <td colSpan={6} className="muted-row">
-                          No GeoLite entries.
+                          {t("tools.geoip.empty.noGeoliteEntries")}
                         </td>
                       </tr>
                     )}
@@ -1964,15 +1963,15 @@ export default function ToolsPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th colSpan={6}>GeoIP2 (paid)</th>
+                      <th colSpan={6}>{t("tools.geoip.tables.geoip2.title")}</th>
                     </tr>
                     <tr>
-                      <th>Edition</th>
-                      <th>File</th>
-                      <th>Format</th>
-                      <th>Available</th>
-                      <th>HTTP</th>
-                      <th>URL</th>
+                      <th>{t("tools.geoip.tables.common.edition")}</th>
+                      <th>{t("tools.geoip.tables.common.file")}</th>
+                      <th>{t("tools.geoip.tables.common.format")}</th>
+                      <th>{t("tools.geoip.tables.common.available")}</th>
+                      <th>{t("tools.geoip.tables.common.http")}</th>
+                      <th>{t("tools.geoip.tables.common.url")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1982,7 +1981,7 @@ export default function ToolsPage() {
                           <td>{row.id}</td>
                           <td>{row.filename || "-"}</td>
                           <td>{row.format}</td>
-                          <td>{row.available ? "Yes" : "No"}</td>
+                          <td>{row.available ? t("common.yes") : t("common.no")}</td>
                           <td>{row.http_status || "-"}</td>
                           <td>
                             <code>{row.url}</code>
@@ -1992,7 +1991,7 @@ export default function ToolsPage() {
                     ) : (
                       <tr>
                         <td colSpan={6} className="muted-row">
-                          No GeoIP2 entries.
+                          {t("tools.geoip.empty.noGeoip2Entries")}
                         </td>
                       </tr>
                     )}
@@ -2001,9 +2000,9 @@ export default function ToolsPage() {
               </div>
 
               <p className="page-note" style={{ marginTop: 12 }}>
-                Docs:{" "}
+                {t("tools.geoip.docs.label")}{" "}
                 <a href={payload.docs?.updating ?? "https://www.maxmind.com/en/license_key_login"} target="_blank" rel="noreferrer">
-                  Updating guide
+                  {t("tools.geoip.docs.updatingGuide")}
                 </a>{" "}
                 |{" "}
                 <a
@@ -2011,7 +2010,7 @@ export default function ToolsPage() {
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Download guide
+                  {t("tools.geoip.docs.downloadGuide")}
                 </a>
               </p>
             </>
@@ -2020,13 +2019,13 @@ export default function ToolsPage() {
       ) : null}
       {activeTab === "stream_tools" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>Stream Tools (M3U Import)</h3>
+          <h3 style={{ marginTop: 0 }}>{t("tools.streamTools.title")}</h3>
           {error ? <p className="error-text">{error}</p> : null}
           <div className="inline-form">
             <label className="field" style={{ minWidth: 240 }}>
-              <span>Bouquet (target import)</span>
+              <span>{t("tools.streamTools.fields.bouquetTarget")}</span>
               <select value={streamToolsBouquetID} onChange={(e) => setStreamToolsBouquetID(Number(e.target.value) || "")}>
-                <option value="">Select bouquet</option>
+                <option value="">{t("tools.streamTools.placeholders.selectBouquet")}</option>
                 {streamToolsBouquets.map((bq) => (
                   <option key={`st-bq-top-${bq.id}`} value={bq.id}>
                     {bq.name}
@@ -2035,30 +2034,30 @@ export default function ToolsPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 360 }}>
-              <span>M3U URL</span>
-              <input value={streamToolsM3UURL} onChange={(e) => { setStreamToolsM3UURL(e.target.value); if (e.target.value.trim()) setStreamToolsM3UText(""); }} placeholder="https://.../playlist.m3u" />
+              <span>{t("tools.streamTools.fields.m3uUrl")}</span>
+              <input value={streamToolsM3UURL} onChange={(e) => { setStreamToolsM3UURL(e.target.value); if (e.target.value.trim()) setStreamToolsM3UText(""); }} placeholder={t("tools.streamTools.placeholders.m3uUrl")} />
             </label>
             <label className="field" style={{ minWidth: 300 }}>
-              <span>Upload .m3u</span>
+              <span>{t("tools.streamTools.fields.uploadM3u")}</span>
               <input type="file" accept=".m3u,.m3u8,text/plain" onChange={(e) => void onStreamToolsPickFile(e.target.files?.[0] ?? null)} />
             </label>
             <button className="btn btn-primary" onClick={() => void onStreamToolsPreview()} disabled={busy || !streamToolsBouquetID || (!streamToolsM3UURL.trim() && !streamToolsM3UText.trim())}>
               Preview
             </button>
-            <small className="page-note">Preview now includes smart match by stream name.</small>
+            <small className="page-note">{t("tools.streamTools.notes.previewSmartMatch")}</small>
           </div>
 
           <div className="inline-form" style={{ marginTop: 10 }}>
-            <input placeholder="Search in preview..." value={streamToolsSearch} onChange={(e) => setStreamToolsSearch(e.target.value)} />
-            <button className="btn btn-secondary" onClick={() => onStreamToolsToggleAll(true)} disabled={busy || streamToolsItems.length <= 0}>Select all</button>
-            <button className="btn btn-secondary" onClick={onStreamToolsSelectMatchedOnly} disabled={busy || streamToolsItems.length <= 0}>Select matched only</button>
-            <button className="btn btn-secondary" onClick={() => onStreamToolsToggleAll(false)} disabled={busy || streamToolsItems.length <= 0}>Unselect all</button>
+            <input placeholder={t("tools.streamTools.placeholders.searchPreview")} value={streamToolsSearch} onChange={(e) => setStreamToolsSearch(e.target.value)} />
+            <button className="btn btn-secondary" onClick={() => onStreamToolsToggleAll(true)} disabled={busy || streamToolsItems.length <= 0}>{t("common.selectAll")}</button>
+            <button className="btn btn-secondary" onClick={onStreamToolsSelectMatchedOnly} disabled={busy || streamToolsItems.length <= 0}>{t("tools.streamTools.actions.selectMatchedOnly")}</button>
+            <button className="btn btn-secondary" onClick={() => onStreamToolsToggleAll(false)} disabled={busy || streamToolsItems.length <= 0}>{t("common.unselectAll")}</button>
           </div>
 
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
               <thead>
-                <tr><th>Select</th><th>Name</th><th>Source URL</th><th>Group</th><th>EPG</th><th>Smart match</th><th>Mode</th><th>Target stream</th></tr>
+                <tr><th>{t("tools.streamTools.columns.select")}</th><th>{t("tools.streamTools.columns.name")}</th><th>{t("tools.streamTools.columns.sourceUrl")}</th><th>{t("tools.streamTools.columns.group")}</th><th>{t("tools.streamTools.columns.epg")}</th><th>{t("tools.streamTools.columns.smartMatch")}</th><th>{t("tools.streamTools.columns.mode")}</th><th>{t("tools.streamTools.columns.targetStream")}</th></tr>
               </thead>
               <tbody>
                 {filteredStreamToolsItems.map((row) => (
@@ -2082,8 +2081,8 @@ export default function ToolsPage() {
                           )
                         }
                       >
-                        <option value="new">Create new</option>
-                        <option value="matched">Use existing</option>
+                        <option value="new">{t("tools.streamTools.mode.createNew")}</option>
+                        <option value="matched">{t("tools.streamTools.mode.useExisting")}</option>
                       </select>
                     </td>
                     <td>
@@ -2098,7 +2097,7 @@ export default function ToolsPage() {
                         }
                         disabled={(row.import_mode || (row.matched_stream_id ? "matched" : "new")) !== "matched"}
                       >
-                        <option value={0}>Select stream</option>
+                        <option value={0}>{t("tools.streamTools.placeholders.selectStream")}</option>
                         {streamToolsTargetOptions.map((opt) => (
                           <option key={`st-target-${opt.id}`} value={opt.id}>{`${opt.name} [${opt.bouquet}]`}</option>
                         ))}
@@ -2107,48 +2106,48 @@ export default function ToolsPage() {
                   </tr>
                 ))}
                 {filteredStreamToolsItems.length <= 0 ? (
-                  <tr><td colSpan={8} className="muted-row">No preview rows.</td></tr>
+                  <tr><td colSpan={8} className="muted-row">{t("tools.streamTools.empty.noPreviewRows")}</td></tr>
                 ) : null}
               </tbody>
             </table>
           </div>
 
-          <h4 style={{ marginTop: 14 }}>Import options</h4>
+          <h4 style={{ marginTop: 14 }}>{t("tools.streamTools.sections.importOptions")}</h4>
           <div className="inline-form">
             <label className="field" style={{ minWidth: 220 }}>
-              <span>Or new bouquet</span>
-              <input value={streamToolsNewBouquet} onChange={(e) => setStreamToolsNewBouquet(e.target.value)} placeholder="Create bouquet name" />
+              <span>{t("tools.streamTools.fields.orNewBouquet")}</span>
+              <input value={streamToolsNewBouquet} onChange={(e) => setStreamToolsNewBouquet(e.target.value)} placeholder={t("tools.streamTools.placeholders.createBouquetName")} />
             </label>
             <label className="field">
-              <span>Stream type</span>
+              <span>{t("tools.streamTools.fields.streamType")}</span>
               <select value={streamToolsType} onChange={(e) => setStreamToolsType(e.target.value as "live" | "radio" | "direct_source" | "ts_source")}>
-                <option value="live">live</option>
-                <option value="radio">radio</option>
-                <option value="direct_source">direct_source</option>
-                <option value="ts_source">ts_source</option>
+                <option value="live">{t("tools.streamTools.values.live")}</option>
+                <option value="radio">{t("tools.streamTools.values.radio")}</option>
+                <option value="direct_source">{t("tools.streamTools.values.directSource")}</option>
+                <option value="ts_source">{t("tools.streamTools.values.tsSource")}</option>
               </select>
             </label>
             <label className="field">
-              <span>Mode</span>
+              <span>{t("tools.streamTools.fields.mode")}</span>
               <select value={streamToolsMode} onChange={(e) => setStreamToolsMode(e.target.value as "online" | "on_demand" | "direct_source")}>
-                <option value="online">online</option>
-                <option value="on_demand">on_demand</option>
-                <option value="direct_source">direct_source</option>
+                <option value="online">{t("tools.streamTools.values.online")}</option>
+                <option value="on_demand">{t("tools.streamTools.values.onDemand")}</option>
+                <option value="direct_source">{t("tools.streamTools.values.directSource")}</option>
               </select>
             </label>
             <label className="field">
-              <span>Status</span>
+              <span>{t("tools.streamTools.fields.status")}</span>
               <select value={streamToolsStatus} onChange={(e) => setStreamToolsStatus(e.target.value)}>
-                <option value="active">active</option>
-                <option value="disabled">disabled</option>
+                <option value="active">{t("common.active")}</option>
+                <option value="disabled">{t("common.disabled")}</option>
               </select>
             </label>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 240 }}>
-              <span>Target LB (import)</span>
+              <span>{t("tools.streamTools.fields.targetLbImport")}</span>
               <select value={streamToolsTargetLBID} onChange={(e) => setStreamToolsTargetLBID(Number(e.target.value) || "")} disabled={streamToolsMode === "direct_source"}>
-                <option value="">Select LB</option>
+                <option value="">{t("tools.streamTools.placeholders.selectLb")}</option>
                 {lbNodes.map((n) => (
                   <option key={`st-import-lb-${n.id}`} value={String(n.id).replace("lb:", "")}>
                     {n.name}
@@ -2157,9 +2156,9 @@ export default function ToolsPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 260 }}>
-              <span>FFmpeg Profile (live)</span>
+              <span>{t("tools.streamTools.fields.ffmpegProfileLive")}</span>
               <select value={streamToolsFFmpegProfileID} onChange={(e) => setStreamToolsFFmpegProfileID(e.target.value)}>
-                <option value="">Use active profile</option>
+                <option value="">{t("tools.streamTools.placeholders.useActiveProfile")}</option>
                 {(ffmpegState?.profiles ?? []).map((p) => (
                   <option key={`st-ff-${p.id}`} value={p.id}>{p.name}</option>
                 ))}
@@ -2168,17 +2167,17 @@ export default function ToolsPage() {
             <label className="field">
               <span className="checkbox-row">
                 <input type="checkbox" checked={streamToolsActivateGlobal} onChange={(e) => setStreamToolsActivateGlobal(e.target.checked)} />
-                Activate selected FFmpeg profile globally
+                {t("tools.streamTools.labels.activateProfileGlobally")}
               </span>
             </label>
             <button className="btn btn-primary" onClick={() => void onStreamToolsImport()} disabled={busy || streamToolsItems.filter((x) => x.selected).length <= 0}>
-              Import selected
+              {t("tools.streamTools.actions.importSelected")}
             </button>
           </div>
           {streamToolsImportSummary ? (
             <div className="card" style={{ marginTop: 10 }}>
               <p className="page-note" style={{ margin: 0 }}>
-                {`Created: ${streamToolsImportSummary.created} | Updated: ${streamToolsImportSummary.updated} | Skipped: ${streamToolsImportSummary.skipped} | Errors: ${streamToolsImportSummary.errors.length}`}
+                {t("tools.streamTools.summary", { created: streamToolsImportSummary.created, updated: streamToolsImportSummary.updated, skipped: streamToolsImportSummary.skipped, errors: streamToolsImportSummary.errors.length })}
               </p>
             </div>
           ) : null}
@@ -2186,16 +2185,16 @@ export default function ToolsPage() {
       ) : null}
       {activeTab === "bulk_streams" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>Bulk Streams Edit</h3>
+          <h3 style={{ marginTop: 0 }}>{t("tools.bulk.title")}</h3>
           {error ? <p className="error-text">{error}</p> : null}
           <div className="inline-form">
             <label className="field" style={{ minWidth: 260 }}>
-              <span>Bouquet</span>
+              <span>{t("tools.bulk.fields.bouquet")}</span>
               <select
                 value={bulkBouquetFilter}
                 onChange={(e) => setBulkBouquetFilter(e.target.value === "all" ? "all" : Number(e.target.value) || "all")}
               >
-                <option value="all">All bouquets</option>
+                <option value="all">{t("tools.bulk.filters.allBouquets")}</option>
                 {streamToolsBouquets.map((bq) => (
                   <option key={`bulk-bq-${bq.id}`} value={bq.id}>
                     {bq.name}
@@ -2204,13 +2203,13 @@ export default function ToolsPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 280 }}>
-              <span>Search</span>
-              <input value={bulkSearch} onChange={(e) => setBulkSearch(e.target.value)} placeholder="id, name, bouquet..." />
+              <span>{t("tools.bulk.fields.search")}</span>
+              <input value={bulkSearch} onChange={(e) => setBulkSearch(e.target.value)} placeholder={t("tools.bulk.placeholders.search")} />
             </label>
             <label className="field" style={{ minWidth: 240 }}>
-              <span>Filter by LB (delivery)</span>
+              <span>{t("tools.bulk.fields.filterByLbDelivery")}</span>
               <select value={bulkFilterLBID} onChange={(e) => setBulkFilterLBID(e.target.value === "all" ? "all" : Number(e.target.value) || "all")}>
-                <option value="all">All LBs</option>
+                <option value="all">{t("tools.bulk.filters.allLbs")}</option>
                 {lbNodes.map((n) => (
                   <option key={`bulk-filter-lb-${n.id}`} value={String(n.id).replace("lb:", "")}>
                     {n.name}
@@ -2219,25 +2218,25 @@ export default function ToolsPage() {
               </select>
             </label>
             <button className="btn btn-secondary" onClick={() => onBulkSelectVisible(true)} disabled={busy || filteredBulkStreams.length <= 0}>
-              Select visible
+              {t("tools.bulk.actions.selectVisible")}
             </button>
             <button className="btn btn-secondary" onClick={() => onBulkSelectVisible(false)} disabled={busy || filteredBulkStreams.length <= 0}>
-              Unselect visible
+              {t("tools.bulk.actions.unselectVisible")}
             </button>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 260 }}>
-              <span>FFmpeg profile mode</span>
+              <span>{t("tools.bulk.fields.ffmpegProfileMode")}</span>
               <select value={bulkFFmpegMode} onChange={(e) => setBulkFFmpegMode(e.target.value as "nochange" | "global" | "specific")}>
-                <option value="nochange">No change</option>
-                <option value="global">Use global profile</option>
-                <option value="specific">Set specific profile</option>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="global">{t("tools.bulk.options.useGlobalProfile")}</option>
+                <option value="specific">{t("tools.bulk.options.setSpecificProfile")}</option>
               </select>
             </label>
             <label className="field" style={{ minWidth: 260 }}>
-              <span>Specific profile</span>
+              <span>{t("tools.bulk.fields.specificProfile")}</span>
               <select value={bulkFFmpegProfileID} onChange={(e) => setBulkFFmpegProfileID(e.target.value)} disabled={bulkFFmpegMode !== "specific"}>
-                <option value="">Select profile</option>
+                <option value="">{t("tools.bulk.placeholders.selectProfile")}</option>
                 {(ffmpegState?.profiles ?? []).map((p) => (
                   <option key={`bulk-ff-${p.id}`} value={p.id}>
                     {p.name}
@@ -2246,9 +2245,9 @@ export default function ToolsPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 220 }}>
-              <span>Delivery mode</span>
+              <span>{t("tools.bulk.fields.deliveryMode")}</span>
               <select value={bulkDeliveryMode} onChange={(e) => setBulkDeliveryMode(e.target.value as "nochange" | "direct" | "hls" | "pts" | "ts")}>
-                <option value="nochange">No change</option>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
                 <option value="direct">direct</option>
                 <option value="hls">hls</option>
                 <option value="pts">pts</option>
@@ -2256,45 +2255,45 @@ export default function ToolsPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 190 }}>
-              <span>On demand</span>
+              <span>{t("tools.bulk.fields.onDemand")}</span>
               <select value={bulkOnDemandMode} onChange={(e) => setBulkOnDemandMode(e.target.value as "nochange" | "enable" | "disable")}>
-                <option value="nochange">No change</option>
-                <option value="enable">Enable</option>
-                <option value="disable">Disable</option>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="enable">{t("common.enable")}</option>
+                <option value="disable">{t("common.disable")}</option>
               </select>
             </label>
             <label className="field" style={{ minWidth: 190 }}>
-              <span>Use cache</span>
+              <span>{t("tools.bulk.fields.useCache")}</span>
               <select value={bulkUseCacheMode} onChange={(e) => setBulkUseCacheMode(e.target.value as "nochange" | "enable" | "disable")}>
-                <option value="nochange">No change</option>
-                <option value="enable">Enable</option>
-                <option value="disable">Disable</option>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="enable">{t("common.enable")}</option>
+                <option value="disable">{t("common.disable")}</option>
               </select>
             </label>
             <label className="field" style={{ minWidth: 190 }}>
-              <span>Restart on fail</span>
+              <span>{t("tools.bulk.fields.restartOnFail")}</span>
               <select value={bulkRestartOnFailMode} onChange={(e) => setBulkRestartOnFailMode(e.target.value as "nochange" | "enable" | "disable")}>
-                <option value="nochange">No change</option>
-                <option value="enable">Enable</option>
-                <option value="disable">Disable</option>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="enable">{t("common.enable")}</option>
+                <option value="disable">{t("common.disable")}</option>
               </select>
             </label>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 320 }}>
-              <span>Find in source URL</span>
-              <input value={bulkReplaceFind} onChange={(e) => setBulkReplaceFind(e.target.value)} placeholder="e.g. old-domain.com" />
+              <span>{t("tools.bulk.fields.findInSourceUrl")}</span>
+              <input value={bulkReplaceFind} onChange={(e) => setBulkReplaceFind(e.target.value)} placeholder={t("tools.bulk.placeholders.find")} />
             </label>
             <label className="field" style={{ minWidth: 320 }}>
-              <span>Replace with</span>
-              <input value={bulkReplaceWith} onChange={(e) => setBulkReplaceWith(e.target.value)} placeholder="e.g. new-domain.com" />
+              <span>{t("tools.bulk.fields.replaceWith")}</span>
+              <input value={bulkReplaceWith} onChange={(e) => setBulkReplaceWith(e.target.value)} placeholder={t("tools.bulk.placeholders.replace")} />
             </label>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 240 }}>
-              <span>Target LB node</span>
+              <span>{t("tools.bulk.fields.targetLbNode")}</span>
               <select value={bulkTargetLBID} onChange={(e) => setBulkTargetLBID(e.target.value ? Number(e.target.value) : "")}>
-                <option value="">No change</option>
+                <option value="">{t("tools.bulk.options.noChange")}</option>
                 {lbNodes.map((n) => (
                   <option key={`bulk-target-lb-${n.id}`} value={String(n.id).replace("lb:", "")}>
                     {n.name}
@@ -2303,14 +2302,14 @@ export default function ToolsPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 180 }}>
-              <span>Target LB role</span>
+              <span>{t("tools.bulk.fields.targetLbRole")}</span>
               <select value={bulkTargetLBRole} onChange={(e) => setBulkTargetLBRole(e.target.value as "primary" | "backup")}>
                 <option value="backup">backup</option>
                 <option value="primary">primary</option>
               </select>
             </label>
             <label className="field" style={{ minWidth: 220 }}>
-              <span>Source clone mode</span>
+              <span>{t("tools.bulk.fields.sourceCloneMode")}</span>
               <select
                 value={bulkSourceCloneMode}
                 onChange={(e) =>
@@ -2324,15 +2323,15 @@ export default function ToolsPage() {
                   )
                 }
               >
-                <option value="nochange">No change</option>
-                <option value="append_template">Append template source</option>
-                <option value="replace_template">Replace all sources with template</option>
-                <option value="append_primary_lb_template">Append source from current primary LB</option>
-                <option value="replace_primary_lb_template">Replace sources from current primary LB</option>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="append_template">{t("tools.bulk.options.appendTemplate")}</option>
+                <option value="replace_template">{t("tools.bulk.options.replaceTemplate")}</option>
+                <option value="append_primary_lb_template">{t("tools.bulk.options.appendPrimaryLbTemplate")}</option>
+                <option value="replace_primary_lb_template">{t("tools.bulk.options.replacePrimaryLbTemplate")}</option>
               </select>
             </label>
             <label className="field" style={{ minWidth: 180 }}>
-              <span>Template source type</span>
+              <span>{t("tools.bulk.fields.templateSourceType")}</span>
               <select
                 value={bulkSourceTemplateType}
                 onChange={(e) => setBulkSourceTemplateType(e.target.value as "http" | "https" | "udp" | "rtmp" | "rtp" | "ts")}
@@ -2347,23 +2346,23 @@ export default function ToolsPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 420 }}>
-              <span>Source template URL</span>
+              <span>{t("tools.bulk.fields.sourceTemplateUrl")}</span>
               <input
                 value={bulkSourceTemplateURL}
                 onChange={(e) => setBulkSourceTemplateURL(e.target.value)}
-                placeholder="https://my-lb/live/user/pass/{stream_id}.m3u8"
+                placeholder={t("tools.bulk.placeholders.sourceTemplateUrl")}
                 disabled={bulkSourceCloneMode === "nochange"}
               />
             </label>
             <small className="page-note">
-              {`Use {stream_id} in template. Available placeholders: {lb_host}, {stream_id}, {internal_token}. For primary-LB modes it auto-fills to: ${defaultPrimaryLBSourceTemplate}`}
+              {t("tools.bulk.notes.templateHelp", { template: defaultPrimaryLBSourceTemplate })}
             </small>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 220 }}>
-              <span>Source LB (remove from)</span>
+              <span>{t("tools.bulk.fields.sourceLbRemoveFrom")}</span>
               <select value={bulkMoveSourceLBID} onChange={(e) => setBulkMoveSourceLBID(e.target.value ? Number(e.target.value) : "")}>
-                <option value="">Select source LB</option>
+                <option value="">{t("tools.bulk.placeholders.selectSourceLb")}</option>
                 {lbNodes.map((n) => (
                   <option key={`bulk-move-src-lb-${n.id}`} value={String(n.id).replace("lb:", "")}>
                     {n.name}
@@ -2372,9 +2371,9 @@ export default function ToolsPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 220 }}>
-              <span>Destination LB (optional)</span>
+              <span>{t("tools.bulk.fields.destinationLbOptional")}</span>
               <select value={bulkMoveDestinationLBID} onChange={(e) => setBulkMoveDestinationLBID(e.target.value ? Number(e.target.value) : "")}>
-                <option value="">Remove only (no destination)</option>
+                <option value="">{t("tools.bulk.options.removeOnlyNoDestination")}</option>
                 {lbNodes.map((n) => (
                   <option key={`bulk-move-dst-lb-${n.id}`} value={String(n.id).replace("lb:", "")}>
                     {n.name}
@@ -2383,37 +2382,37 @@ export default function ToolsPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 180 }}>
-              <span>Destination role</span>
+              <span>{t("tools.bulk.fields.destinationRole")}</span>
               <select value={bulkMoveDestinationRole} onChange={(e) => setBulkMoveDestinationRole(e.target.value as "primary" | "backup")}>
                 <option value="backup">backup</option>
                 <option value="primary">primary</option>
               </select>
             </label>
             <button className="btn btn-secondary" onClick={() => void onBulkReassignLB()} disabled={busy || bulkSelectedIDs.length <= 0}>
-              Remove/Move by LB ({bulkSelectedIDs.length})
+              {t("tools.bulk.actions.removeMoveByLb", { count: bulkSelectedIDs.length })}
             </button>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <button className="btn btn-primary" onClick={() => void onBulkApply()} disabled={busy || bulkSelectedIDs.length <= 0}>
-              Apply to selected ({bulkSelectedIDs.length})
+              {t("tools.bulk.actions.applyToSelected", { count: bulkSelectedIDs.length })}
             </button>
             <button className="btn btn-danger" onClick={() => void onBulkDelete()} disabled={busy || bulkSelectedIDs.length <= 0}>
-              Delete selected
+              {t("tools.bulk.actions.deleteSelected")}
             </button>
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
               <thead>
                 <tr>
-                  <th>Select</th>
-                  <th>ID</th>
-                  <th>Name</th>
-                  <th>Bouquet</th>
-                  <th>Type</th>
-                  <th>Delivery</th>
-                  <th>FFmpeg profile</th>
-                  <th>Status</th>
-                  <th>Sources</th>
+                  <th>{t("tools.bulk.columns.select")}</th>
+                  <th>{t("tools.bulk.columns.id")}</th>
+                  <th>{t("tools.bulk.columns.name")}</th>
+                  <th>{t("tools.bulk.columns.bouquet")}</th>
+                  <th>{t("tools.bulk.columns.type")}</th>
+                  <th>{t("tools.bulk.columns.delivery")}</th>
+                  <th>{t("tools.bulk.columns.ffmpegProfile")}</th>
+                  <th>{t("tools.bulk.columns.status")}</th>
+                  <th>{t("tools.bulk.columns.sources")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2434,7 +2433,7 @@ export default function ToolsPage() {
                     <td>
                       {row.ffmpeg_profile_id
                         ? ffmpegProfileNameByID.get(row.ffmpeg_profile_id) || row.ffmpeg_profile_id
-                        : `global (${ffmpegProfileNameByID.get(String(ffmpegState?.active_profile_id ?? "")) || String(ffmpegState?.active_profile_id ?? "-")})`}
+                        : `${t("tools.bulk.labels.global")} (${ffmpegProfileNameByID.get(String(ffmpegState?.active_profile_id ?? "")) || String(ffmpegState?.active_profile_id ?? "-")})`}
                     </td>
                     <td>{row.status}</td>
                     <td>{row.source_count}</td>
@@ -2443,7 +2442,7 @@ export default function ToolsPage() {
                 {filteredBulkStreams.length <= 0 ? (
                   <tr>
                     <td colSpan={9} className="muted-row">
-                      No streams found for current filters.
+                      {t("tools.bulk.empty.noStreamsForFilters")}
                     </td>
                   </tr>
                 ) : null}
@@ -2453,7 +2452,7 @@ export default function ToolsPage() {
           {bulkResult ? (
             <div className="card" style={{ marginTop: 10 }}>
               <p className="page-note" style={{ margin: 0 }}>
-                {`Matched: ${bulkResult.matched} | Deleted: ${bulkResult.deleted} | Orphan deleted: ${bulkResult.deleted_orphaned || 0} | FFmpeg updated: ${bulkResult.updated_settings} | Sources updated: ${bulkResult.updated_sources} | Nodes updated: ${bulkResult.updated_nodes} | Errors: ${bulkResult.errors.length}`}
+                {t("tools.bulk.summary", { matched: bulkResult.matched, deleted: bulkResult.deleted, orphanDeleted: bulkResult.deleted_orphaned || 0, ffmpegUpdated: bulkResult.updated_settings, sourcesUpdated: bulkResult.updated_sources, nodesUpdated: bulkResult.updated_nodes, errors: bulkResult.errors.length })}
               </p>
             </div>
           ) : null}
@@ -2461,11 +2460,11 @@ export default function ToolsPage() {
       ) : null}
       {activeTab === "epg" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>EPG Tools (XMLTV)</h3>
+          <h3 style={{ marginTop: 0 }}>{t("tools.epg.title")}</h3>
           {error ? <p className="error-text">{error}</p> : null}
           <div className="inline-form" style={{ marginBottom: 10 }}>
             <label className="field" style={{ minWidth: 260 }}>
-              <span>Global XMLTV time shift (hours UTC)</span>
+              <span>{t("tools.epg.fields.globalShiftHours")}</span>
               <input
                 type="number"
                 min={-24}
@@ -2476,43 +2475,43 @@ export default function ToolsPage() {
               />
             </label>
             <button className="btn btn-secondary" onClick={() => void onEPGSaveSettings()} disabled={busy}>
-              Save EPG shift
+              {t("tools.epg.actions.saveShift")}
             </button>
-            <small className="page-note">Aplica start/stop la toate canalele in xmltv.php (ex: +2, -3).</small>
+            <small className="page-note">{t("tools.epg.notes.globalShift")}</small>
           </div>
 
-          <h4 style={{ marginTop: 8 }}>{epgEditingID ? "Edit source" : "Add source"}</h4>
+          <h4 style={{ marginTop: 8 }}>{epgEditingID ? t("tools.epg.actions.editSource") : t("tools.epg.actions.addSource")}</h4>
           <div className="inline-form">
             <label className="field" style={{ minWidth: 220 }}>
-              <span>Name</span>
-              <input value={epgSourceName} onChange={(e) => setEPGSourceName(e.target.value)} placeholder="Romania EPG" />
+              <span>{t("tools.epg.fields.name")}</span>
+              <input value={epgSourceName} onChange={(e) => setEPGSourceName(e.target.value)} placeholder={t("tools.epg.placeholders.name")} />
             </label>
             <label className="field" style={{ minWidth: 420 }}>
-              <span>XMLTV URL</span>
-              <input value={epgSourceURL} onChange={(e) => setEPGSourceURL(e.target.value)} placeholder="https://.../epg.xml.gz" />
+              <span>{t("tools.epg.fields.xmltvUrl")}</span>
+              <input value={epgSourceURL} onChange={(e) => setEPGSourceURL(e.target.value)} placeholder={t("tools.epg.placeholders.url")} />
             </label>
             <label className="field" style={{ minWidth: 150 }}>
-              <span>Timeout (sec)</span>
+              <span>{t("tools.epg.fields.timeoutSec")}</span>
               <input type="number" min={5} max={300} value={epgFetchTimeoutSec} onChange={(e) => setEPGFetchTimeoutSec(Number(e.target.value || 30))} />
             </label>
             <label className="field" style={{ minWidth: 220 }}>
-              <span>Schedule times (UTC, comma)</span>
-              <input value={epgScheduleTimes} onChange={(e) => setEPGScheduleTimes(e.target.value)} placeholder="03:00,15:30,21:45" />
+              <span>{t("tools.epg.fields.scheduleTimesUtc")}</span>
+              <input value={epgScheduleTimes} onChange={(e) => setEPGScheduleTimes(e.target.value)} placeholder={t("tools.epg.placeholders.schedule")} />
             </label>
             <label className="field">
               <span className="checkbox-row">
                 <input type="checkbox" checked={epgSourceEnabled} onChange={(e) => setEPGSourceEnabled(e.target.checked)} />
-                Enabled
+                {t("common.enabled")}
               </span>
             </label>
             <button className="btn btn-primary" onClick={() => void onEPGSaveSource()} disabled={busy}>
-              {epgEditingID ? "Update source" : "Add source"}
+              {epgEditingID ? t("tools.epg.actions.updateSource") : t("tools.epg.actions.addSource")}
             </button>
             <button className="btn btn-secondary" onClick={() => void onEPGSaveSchedule()} disabled={busy || !epgEditingID}>
-              Save schedule
+              {t("tools.epg.actions.saveSchedule")}
             </button>
             <button className="btn btn-secondary" onClick={resetEPGForm} disabled={busy}>
-              Clear
+              {t("common.clear")}
             </button>
           </div>
 
@@ -2520,14 +2519,14 @@ export default function ToolsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>ID</th>
-                  <th>Name</th>
-                  <th>URL</th>
-                  <th>Schedule</th>
-                  <th>Status</th>
-                  <th>Last run</th>
-                  <th>Result</th>
-                  <th>Actions</th>
+                  <th>{t("tools.epg.columns.id")}</th>
+                  <th>{t("tools.epg.columns.name")}</th>
+                  <th>{t("tools.epg.columns.url")}</th>
+                  <th>{t("tools.epg.columns.schedule")}</th>
+                  <th>{t("tools.epg.columns.status")}</th>
+                  <th>{t("tools.epg.columns.lastRun")}</th>
+                  <th>{t("tools.epg.columns.result")}</th>
+                  <th>{t("tools.epg.columns.actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2537,76 +2536,76 @@ export default function ToolsPage() {
                     <td>{src.name}</td>
                     <td><code>{src.source_url}</code></td>
                     <td>{src.schedule_times || "-"}</td>
-                    <td>{src.enabled ? `${src.status || "idle"} (enabled)` : "disabled"}</td>
+                    <td>{src.enabled ? `${src.status || t("tools.epg.labels.idle")} (${t("common.enabled").toLowerCase()})` : t("common.disabled").toLowerCase()}</td>
                     <td>{src.last_run_at ? formatDayHourMinute(src.last_run_at) : "-"}</td>
                     <td>{`${src.last_result_channels ?? 0} ch / ${src.last_result_programmes ?? 0} prog`}</td>
                     <td>
                       <div className="actions">
-                        <button className="btn btn-secondary" onClick={() => onEPGEditSource(src)} disabled={busy}>Edit</button>
-                        <button className="btn btn-secondary" onClick={() => void onEPGRunNow(src.id)} disabled={busy}>Run now</button>
-                        <button className="btn btn-danger" onClick={() => void onEPGDeleteSource(src)} disabled={busy}>Delete</button>
+                        <button className="btn btn-secondary" onClick={() => onEPGEditSource(src)} disabled={busy}>{t("common.edit")}</button>
+                        <button className="btn btn-secondary" onClick={() => void onEPGRunNow(src.id)} disabled={busy}>{t("tools.epg.actions.runNow")}</button>
+                        <button className="btn btn-danger" onClick={() => void onEPGDeleteSource(src)} disabled={busy}>{t("common.delete")}</button>
                       </div>
                     </td>
                   </tr>
                 ))}
                 {epgSources.length <= 0 ? (
-                  <tr><td colSpan={8} className="muted-row">No EPG sources configured.</td></tr>
+                  <tr><td colSpan={8} className="muted-row">{t("tools.epg.empty.noSourcesConfigured")}</td></tr>
                 ) : null}
               </tbody>
             </table>
           </div>
 
-          <h4 style={{ marginTop: 16 }}>Smart matching (bouquet to tvg-id)</h4>
+          <h4 style={{ marginTop: 16 }}>{t("tools.epg.sections.smartMatching")}</h4>
           <div className="inline-form">
             <label className="field" style={{ minWidth: 250 }}>
-              <span>EPG source</span>
+              <span>{t("tools.epg.fields.epgSource")}</span>
               <select value={epgMatchSourceID} onChange={(e) => setEPGMatchSourceID(e.target.value === "" ? "" : Number(e.target.value))}>
-                <option value="">Select source</option>
-                <option value={0}>All imported sources</option>
+                <option value="">{t("tools.epg.placeholders.selectSource")}</option>
+                <option value={0}>{t("tools.epg.options.allImportedSources")}</option>
                 {epgSources.map((src) => (
                   <option key={`match-src-${src.id}`} value={src.id}>{src.name}</option>
                 ))}
               </select>
             </label>
             <label className="field" style={{ minWidth: 260 }}>
-              <span>Bouquet</span>
+              <span>{t("tools.epg.fields.bouquet")}</span>
               <select value={epgMatchBouquetID} onChange={(e) => setEPGMatchBouquetID(Number(e.target.value) || "")}>
-                <option value="">Select bouquet</option>
+                <option value="">{t("tools.epg.placeholders.selectBouquet")}</option>
                 {streamToolsBouquets.map((bq) => (
                   <option key={`match-bq-${bq.id}`} value={bq.id}>{bq.name}</option>
                 ))}
               </select>
             </label>
             <button className="btn btn-secondary" onClick={() => void onEPGPreviewMatches()} disabled={busy || epgMatchSourceID === "" || !epgMatchBouquetID}>
-              Build matches
+              {t("tools.epg.actions.buildMatches")}
             </button>
             <label className="field">
               <span className="checkbox-row">
                 <input type="checkbox" checked={epgLoadUnmappedOnly} onChange={(e) => setEPGLoadUnmappedOnly(e.target.checked)} />
-                Load only unmapped
+                {t("tools.epg.labels.loadOnlyUnmapped")}
               </span>
             </label>
             <label className="field">
               <span className="checkbox-row">
                 <input type="checkbox" checked={epgHideMapped} onChange={(e) => setEPGHideMapped(e.target.checked)} />
-                Hide already mapped
+                {t("tools.epg.labels.hideAlreadyMapped")}
               </span>
             </label>
-            <input placeholder="Search match rows..." value={epgMatchSearch} onChange={(e) => setEPGMatchSearch(e.target.value)} />
+            <input placeholder={t("tools.epg.placeholders.searchMatchRows")} value={epgMatchSearch} onChange={(e) => setEPGMatchSearch(e.target.value)} />
             <button className="btn btn-primary" onClick={() => void onEPGApplyMatches()} disabled={busy || epgMatchRows.filter((x) => x.selected).length <= 0}>
-              Save selected
+              {t("tools.epg.actions.saveSelected")}
             </button>
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
               <thead>
                 <tr>
-                  <th>Select</th>
-                  <th>Stream</th>
-                  <th>Current tvg-id</th>
-                  <th>Suggested</th>
-                  <th>Score</th>
-                  <th>Choose tvg-id</th>
+                  <th>{t("tools.epg.columns.select")}</th>
+                  <th>{t("tools.epg.columns.stream")}</th>
+                  <th>{t("tools.epg.columns.currentTvgId")}</th>
+                  <th>{t("tools.epg.columns.suggested")}</th>
+                  <th>{t("tools.epg.columns.score")}</th>
+                  <th>{t("tools.epg.columns.chooseTvgId")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2647,18 +2646,18 @@ export default function ToolsPage() {
                         value={row.manual_epg_id || ""}
                         onChange={(e) => onEPGRowEPGIDSelect(row, e.target.value)}
                       >
-                        <option value="">Select tvg-id</option>
+                        <option value="">{t("tools.epg.placeholders.selectTvgId")}</option>
                         {mergedOptions.map((c) => (
                           <option key={`alt-${row.stream_id}-${c.tvg_id}`} value={c.tvg_id}>
                             {`${c.tvg_id} (${c.display_name}) - ${c.score}%`}
                           </option>
                         ))}
-                        <option value="__manual__">Manual search...</option>
+                        <option value="__manual__">{t("tools.epg.labels.manualSearch")}</option>
                       </select>
                             {manualState?.enabled ? (
                               <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
                                 <input
-                                  placeholder="Manual search tvg-id/name..."
+                                  placeholder={t("tools.epg.placeholders.manualSearch")}
                                   value={manualState?.query || ""}
                                   onChange={(e) => {
                                     const q = e.target.value;
@@ -2666,7 +2665,7 @@ export default function ToolsPage() {
                                     queueEPGManualSearch(row, q);
                                   }}
                                 />
-                                {manualState?.busy ? <small className="page-note">Searching channels...</small> : null}
+                                {manualState?.busy ? <small className="page-note">{t("tools.epg.labels.searchingChannels")}</small> : null}
                                 {manualState?.error ? <small className="error-text">{manualState.error}</small> : null}
                                 {(manualState?.items || []).length > 0 ? (
                                   <div style={{ display: "grid", gap: 6, maxHeight: 220, overflowY: "auto" }}>
@@ -2684,7 +2683,7 @@ export default function ToolsPage() {
                                   </div>
                                 ) : null}
                                 {!manualState?.busy && (manualState?.query || "").trim().length >= 2 && (manualState?.items || []).length <= 0 ? (
-                                  <small className="muted-row">No channel results for this query.</small>
+                                  <small className="muted-row">{t("tools.epg.empty.noChannelResults")}</small>
                                 ) : null}
                               </div>
                             ) : null}
@@ -2695,25 +2694,25 @@ export default function ToolsPage() {
                   </tr>
                 ))}
                 {filteredEPGMatchRows.length <= 0 ? (
-                  <tr><td colSpan={6} className="muted-row">No match rows. Run "Build matches".</td></tr>
+                  <tr><td colSpan={6} className="muted-row">{t("tools.epg.empty.noMatchRows")}</td></tr>
                 ) : null}
               </tbody>
             </table>
           </div>
 
-          <h4 style={{ marginTop: 16 }}>Import runs</h4>
+          <h4 style={{ marginTop: 16 }}>{t("tools.epg.sections.importRuns")}</h4>
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>ID</th>
-                  <th>Source</th>
-                  <th>Trigger</th>
-                  <th>Status</th>
-                  <th>Started</th>
-                  <th>Finished</th>
-                  <th>Result</th>
-                  <th>Message</th>
+                  <th>{t("tools.epg.columns.id")}</th>
+                  <th>{t("tools.epg.columns.source")}</th>
+                  <th>{t("tools.epg.columns.trigger")}</th>
+                  <th>{t("tools.epg.columns.status")}</th>
+                  <th>{t("tools.epg.columns.started")}</th>
+                  <th>{t("tools.epg.columns.finished")}</th>
+                  <th>{t("tools.epg.columns.result")}</th>
+                  <th>{t("tools.epg.columns.message")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2730,7 +2729,7 @@ export default function ToolsPage() {
                   </tr>
                 ))}
                 {epgRuns.length <= 0 ? (
-                  <tr><td colSpan={8} className="muted-row">No EPG import runs yet.</td></tr>
+                  <tr><td colSpan={8} className="muted-row">{t("tools.epg.empty.noImportRuns")}</td></tr>
                 ) : null}
               </tbody>
             </table>
@@ -2739,26 +2738,26 @@ export default function ToolsPage() {
       ) : null}
       {activeTab === "watchdog" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>Watchdog Failover</h3>
+          <h3 style={{ marginTop: 0 }}>{t("tools.watchdog.title")}</h3>
           {error ? <p className="error-text">{error}</p> : null}
           <p className="page-note">
-            Configure watchdog behavior for all LB agents: hard/soft fail policy, source cooldown, and offline retry backoff.
+            {t("tools.watchdog.description")}
           </p>
           <div className="inline-form">
             <label className="field" style={{ minWidth: 180 }}>
-              <span>Check every (sec)</span>
+              <span>{t("tools.watchdog.fields.checkEverySec")}</span>
               <input type="number" min={1} max={120} value={watchdogSettings.check_every_sec} onChange={(e) => setWatchdogNumber("check_every_sec", Number(e.target.value || 0))} />
             </label>
             <label className="field" style={{ minWidth: 180 }}>
-              <span>Stale after (sec)</span>
+              <span>{t("tools.watchdog.fields.staleAfterSec")}</span>
               <input type="number" min={5} max={600} value={watchdogSettings.stale_after_sec} onChange={(e) => setWatchdogNumber("stale_after_sec", Number(e.target.value || 0))} />
             </label>
             <label className="field" style={{ minWidth: 180 }}>
-              <span>Startup grace (sec)</span>
+              <span>{t("tools.watchdog.fields.startupGraceSec")}</span>
               <input type="number" min={5} max={300} value={watchdogSettings.startup_grace_sec} onChange={(e) => setWatchdogNumber("startup_grace_sec", Number(e.target.value || 0))} />
             </label>
             <label className="field" style={{ minWidth: 220 }}>
-              <span>Hard restarts before switch</span>
+              <span>{t("tools.watchdog.fields.hardRestartsBeforeSwitch")}</span>
               <input
                 type="number"
                 min={0}
@@ -2768,7 +2767,7 @@ export default function ToolsPage() {
               />
             </label>
             <label className="field" style={{ minWidth: 220 }}>
-              <span>Soft restarts before switch</span>
+              <span>{t("tools.watchdog.fields.softRestartsBeforeSwitch")}</span>
               <input
                 type="number"
                 min={0}
@@ -2780,42 +2779,42 @@ export default function ToolsPage() {
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 200 }}>
-              <span>Source cooldown (sec)</span>
+              <span>{t("tools.watchdog.fields.sourceCooldownSec")}</span>
               <input type="number" min={0} max={3600} value={watchdogSettings.source_cooldown_sec} onChange={(e) => setWatchdogNumber("source_cooldown_sec", Number(e.target.value || 0))} />
             </label>
             <label className="field" style={{ minWidth: 160 }}>
-              <span>Backoff #1 (sec)</span>
+              <span>{t("tools.watchdog.fields.backoff1Sec")}</span>
               <input type="number" min={1} max={600} value={watchdogSettings.backoff_step1_sec} onChange={(e) => setWatchdogNumber("backoff_step1_sec", Number(e.target.value || 0))} />
             </label>
             <label className="field" style={{ minWidth: 160 }}>
-              <span>Backoff #2 (sec)</span>
+              <span>{t("tools.watchdog.fields.backoff2Sec")}</span>
               <input type="number" min={1} max={1200} value={watchdogSettings.backoff_step2_sec} onChange={(e) => setWatchdogNumber("backoff_step2_sec", Number(e.target.value || 0))} />
             </label>
             <label className="field" style={{ minWidth: 160 }}>
-              <span>Backoff #3 (sec)</span>
+              <span>{t("tools.watchdog.fields.backoff3Sec")}</span>
               <input type="number" min={1} max={1800} value={watchdogSettings.backoff_step3_sec} onChange={(e) => setWatchdogNumber("backoff_step3_sec", Number(e.target.value || 0))} />
             </label>
             <label className="field" style={{ minWidth: 160 }}>
-              <span>Backoff max (sec)</span>
+              <span>{t("tools.watchdog.fields.backoffMaxSec")}</span>
               <input type="number" min={5} max={3600} value={watchdogSettings.backoff_max_sec} onChange={(e) => setWatchdogNumber("backoff_max_sec", Number(e.target.value || 0))} />
             </label>
           </div>
           <div className="inline-form" style={{ marginTop: 10 }}>
             <button className="btn btn-primary" onClick={() => void onWatchdogSaveSettings()} disabled={busy}>
-              Save watchdog settings
+              {t("tools.watchdog.actions.saveSettings")}
             </button>
             <button className="btn btn-secondary" onClick={() => void onWatchdogApplyAllLB()} disabled={busy}>
-              Apply for all LB
+              {t("tools.watchdog.actions.applyAllLb")}
             </button>
             <button className="btn btn-secondary" onClick={() => void loadWatchdogSettings()} disabled={busy}>
               Refresh
             </button>
-            <small className="page-note">{`Last apply nonce: ${watchdogSettings.apply_nonce || 0}`}</small>
+            <small className="page-note">{t("tools.watchdog.labels.lastApplyNonce", { value: watchdogSettings.apply_nonce || 0 })}</small>
           </div>
           <div className="page-header" style={{ marginTop: 12, marginBottom: 8 }}>
-            <h4 style={{ margin: 0 }}>Apply Console</h4>
+            <h4 style={{ margin: 0 }}>{t("tools.watchdog.sections.applyConsole")}</h4>
             <button className="btn btn-secondary" type="button" onClick={() => setWatchdogApplyLogs([])} disabled={busy}>
-              Clear
+              {t("common.clear")}
             </button>
           </div>
           <textarea className="log-view" value={watchdogApplyLogs.join("\n")} readOnly />
@@ -2823,11 +2822,11 @@ export default function ToolsPage() {
       ) : null}
       {activeTab === "ffmpeg" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>FFmpeg Profiles</h3>
+          <h3 style={{ marginTop: 0 }}>{t("tools.ffmpeg.title")}</h3>
           {error ? <p className="error-text">{error}</p> : null}
           <div className="inline-form">
             <label className="field" style={{ minWidth: 260 }}>
-              <span>Profile</span>
+              <span>{t("tools.ffmpeg.fields.profile")}</span>
               <select value={selectedFFmpegProfileID} onChange={(e) => setSelectedFFmpegProfileID(e.target.value)}>
                 {(ffmpegState?.profiles ?? []).map((p) => (
                   <option key={p.id} value={p.id}>
@@ -2837,26 +2836,26 @@ export default function ToolsPage() {
               </select>
             </label>
             <button className="btn btn-secondary" onClick={() => void onActivateFFmpegProfile()} disabled={busy || !selectedFFmpegProfileID}>
-              Set global
+              {t("tools.ffmpeg.actions.setGlobal")}
             </button>
             <button className="btn btn-secondary" onClick={onAddFFmpegProfile} disabled={busy || !ffmpegState}>
-              Add profile
+              {t("tools.ffmpeg.actions.addProfile")}
             </button>
             <button className="btn btn-secondary" onClick={onDuplicateFFmpegProfile} disabled={busy || !ffmpegState}>
-              Duplicate profile
+              {t("tools.ffmpeg.actions.duplicateProfile")}
             </button>
             <button
               className="btn btn-danger"
               onClick={() => void onDeleteFFmpegProfile()}
               disabled={busy || !ffmpegState || ffmpegState.profiles.length <= 1 || !selectedFFmpegProfileID}
             >
-              Delete profile
+              {t("tools.ffmpeg.actions.deleteProfile")}
             </button>
             <button className="btn btn-primary" onClick={() => void onSaveFFmpegProfiles()} disabled={busy || !ffmpegState}>
-              Save + Apply (Restart all)
+              {t("tools.ffmpeg.actions.saveApplyRestartAll")}
             </button>
             <button className="btn btn-secondary" onClick={() => void onRestartAllStreamsByProfile()} disabled={busy}>
-              Restart all streams
+              {t("tools.ffmpeg.actions.restartAllStreams")}
             </button>
             <label className="field" style={{ minWidth: 220 }}>
               <span className="checkbox-row">
@@ -2867,13 +2866,13 @@ export default function ToolsPage() {
                     setFFmpegState((prev) => (prev ? { ...prev, debug_logs: e.target.checked } : prev))
                   }
                 />
-                Enable FFmpeg debug logs (LB)
+                {t("tools.ffmpeg.labels.enableDebugLogs")}
               </span>
             </label>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 320 }}>
-              <span>Profile name</span>
+              <span>{t("tools.ffmpeg.fields.profileName")}</span>
               <input
                 value={activeFFmpegProfile?.name ?? ""}
                 onChange={(e) =>
@@ -2891,7 +2890,7 @@ export default function ToolsPage() {
               />
             </label>
             <button className="btn btn-secondary" onClick={onAddFFmpegOption} disabled={busy || !activeFFmpegProfile}>
-              Add param
+              {t("tools.ffmpeg.actions.addParam")}
             </button>
           </div>
 
@@ -2899,13 +2898,13 @@ export default function ToolsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Drag</th>
-                  <th>Active</th>
-                  <th>Param</th>
-                  <th>Arg</th>
-                  <th>Value</th>
-                  <th>Phase</th>
-                  <th>Action</th>
+                  <th>{t("tools.ffmpeg.columns.drag")}</th>
+                  <th>{t("tools.ffmpeg.columns.active")}</th>
+                  <th>{t("tools.ffmpeg.columns.param")}</th>
+                  <th>{t("tools.ffmpeg.columns.arg")}</th>
+                  <th>{t("tools.ffmpeg.columns.value")}</th>
+                  <th>{t("tools.ffmpeg.columns.phase")}</th>
+                  <th>{t("tools.ffmpeg.columns.action")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2926,7 +2925,7 @@ export default function ToolsPage() {
                         draggable
                         onDragStart={() => setDragOptionID(opt.id)}
                         onDragEnd={() => setDragOptionID("")}
-                        title="Drag to reorder"
+                        title={t("tools.ffmpeg.labels.dragToReorder")}
                       >
                         ::
                       </button>
@@ -2948,14 +2947,14 @@ export default function ToolsPage() {
                       <input
                         value={String(opt.arg ?? "")}
                         onChange={(e) => setFFmpegOptionPatch(opt.id, { arg: e.target.value })}
-                        placeholder="-vcodec / -acodec / -scodec"
+                        placeholder={t("tools.ffmpeg.placeholders.arg")}
                       />
                     </td>
                     <td>
                       <input
                         value={String(opt.value ?? "")}
                         onChange={(e) => setFFmpegOptionPatch(opt.id, { value: e.target.value })}
-                        placeholder="copy"
+                        placeholder={t("tools.ffmpeg.placeholders.value")}
                       />
                     </td>
                     <td>
@@ -2970,13 +2969,13 @@ export default function ToolsPage() {
                     <td>
                       <div className="actions">
                         <button className="btn btn-secondary" onClick={() => onMoveFFmpegOption(opt.id, "up")} disabled={busy}>
-                          Up
+                          {t("common.up")}
                         </button>
                         <button className="btn btn-secondary" onClick={() => onMoveFFmpegOption(opt.id, "down")} disabled={busy}>
-                          Down
+                          {t("common.down")}
                         </button>
                         <button className="btn btn-danger" onClick={() => onRemoveFFmpegOption(opt.id)} disabled={busy}>
-                          Remove
+                          {t("common.remove")}
                         </button>
                       </div>
                     </td>
@@ -2984,19 +2983,19 @@ export default function ToolsPage() {
                 ))}
                 {!activeFFmpegProfile?.options?.length ? (
                   <tr>
-                    <td colSpan={7} className="muted-row">No FFmpeg profile options available.</td>
+                    <td colSpan={7} className="muted-row">{t("tools.ffmpeg.empty.noOptions")}</td>
                   </tr>
                 ) : null}
               </tbody>
             </table>
           </div>
 
-          <h4 style={{ marginTop: 16 }}>LB FFmpeg Logs (debug)</h4>
+          <h4 style={{ marginTop: 16 }}>{t("tools.ffmpeg.sections.lbLogs")}</h4>
           <div className="inline-form">
             <label className="field" style={{ minWidth: 220 }}>
-              <span>LB Node</span>
+              <span>{t("tools.ffmpeg.fields.lbNode")}</span>
               <select value={ffmpegLBID} onChange={(e) => setFFmpegLBID(e.target.value)}>
-                <option value="">Select LB</option>
+                <option value="">{t("tools.ffmpeg.placeholders.selectLb")}</option>
                 {lbNodes.map((n) => (
                   <option key={n.id} value={String(n.id).replace("lb:", "")}>
                     {n.name}
@@ -3005,7 +3004,7 @@ export default function ToolsPage() {
               </select>
             </label>
             <button className="btn btn-secondary" onClick={() => void onLoadLBFFmpegLogs()} disabled={busy || !ffmpegLBID}>
-              Load logs
+              {t("tools.ffmpeg.actions.loadLogs")}
             </button>
           </div>
           <textarea
@@ -3013,55 +3012,55 @@ export default function ToolsPage() {
             onChange={(e) => setFFmpegLogs(e.target.value)}
             rows={14}
             style={{ width: "100%", marginTop: 8 }}
-            placeholder="LB ffmpeg logs..."
+            placeholder={t("tools.ffmpeg.placeholders.logs")}
           />
         </section>
       ) : null}
       {activeTab === "tmdb" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>TMDB Integration</h3>
+          <h3 style={{ marginTop: 0 }}>{t("tools.tmdb.title")}</h3>
           <p className="page-note">
-            API key-ul TMDB este folosit pentru metadata VOD/seriale (titlu, overview, rating, poster, backdrop etc.) prin backend-ul panelului.
+            {t("tools.tmdb.description")}
           </p>
           {error ? <p className="error-text">{error}</p> : null}
 
           <div className="inline-form">
             <label className="field">
-              <span>TMDB API Key</span>
+              <span>{t("tools.tmdb.fields.apiKey")}</span>
               <input
                 type="password"
                 value={tmdbApiKey}
                 onChange={(e) => setTmdbApiKey(e.target.value)}
-                placeholder="Paste TMDB API key"
+                placeholder={t("tools.tmdb.placeholders.apiKey")}
                 autoComplete="off"
               />
             </label>
             <button className="btn btn-secondary" onClick={() => void onTestTMDBKey()} disabled={busy || (!tmdbApiKey.trim() && !tmdbHasKey)}>
-              Test
+              {t("tools.tmdb.actions.test")}
             </button>
             <button className="btn btn-primary" onClick={() => void onSaveTMDBKey()} disabled={busy || !tmdbApiKey.trim()}>
-              Save Key
+              {t("tools.tmdb.actions.saveKey")}
             </button>
             <button className="btn btn-danger" onClick={() => void onDeleteTMDBKey()} disabled={busy || !tmdbHasKey}>
-              Delete Key
+              {t("tools.tmdb.actions.deleteKey")}
             </button>
           </div>
 
           <div className="inline-actions" style={{ marginTop: 10 }}>
-            <span className="page-note">{`Stored key: ${tmdbHasKey ? "yes" : "no"}`}</span>
-            {tmdbKeyHint ? <span className="page-note">{`Key preview: ${tmdbKeyHint}`}</span> : null}
+            <span className="page-note">{t("tools.tmdb.labels.storedKey", { value: tmdbHasKey ? t("common.yes") : t("common.no") })}</span>
+            {tmdbKeyHint ? <span className="page-note">{t("tools.tmdb.labels.keyPreview", { value: tmdbKeyHint })}</span> : null}
           </div>
 
           {tmdbTestResult?.status === "ok" ? (
             <div className="card" style={{ marginTop: 12 }}>
-              <h4 style={{ marginTop: 0 }}>TMDB Test Result</h4>
-              <p className="page-note">Connection successful.</p>
+              <h4 style={{ marginTop: 0 }}>{t("tools.tmdb.sections.testResult")}</h4>
+              <p className="page-note">{t("tools.tmdb.labels.connectionSuccessful")}</p>
               <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Field</th>
-                      <th>Value</th>
+                      <th>{t("tools.tmdb.columns.field")}</th>
+                      <th>{t("tools.tmdb.columns.value")}</th>
                     </tr>
                   </thead>
                   <tbody>

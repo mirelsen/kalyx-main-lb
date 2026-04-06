@@ -1426,7 +1426,7 @@ export default function SeriesPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>ID</th>
+                <th>{t("seriesPage.columns.id")}</th>
                 <th>{t("seriesPage.columns.poster")}</th>
                 <th>{t("seriesPage.columns.name")}</th>
                 <th>{t("seriesPage.columns.genre")}</th>
@@ -2014,7 +2014,7 @@ export default function SeriesPage() {
             {importBusy ? t("common.importing") : t("seriesPage.actions.importSelected")}
           </button>
           {importSummary ? (
-            <span className="page-note">{`Created: ${importSummary.created} | Updated: ${importSummary.updated} | Skipped: ${importSummary.skipped} | Errors: ${importSummary.errors.length}`}</span>
+            <span className="page-note">{t("seriesPage.summary.import", { created: importSummary.created, updated: importSummary.updated, skipped: importSummary.skipped, errors: importSummary.errors.length })}</span>
           ) : null}
         </div>
       </section>
