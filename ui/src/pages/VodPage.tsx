@@ -785,7 +785,7 @@ export default function VodPage() {
         setFFmpegProfiles([]);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load VOD data");
+      setError(err instanceof Error ? err.message : t("vod.errors.loadData"));
     } finally {
       setLoading(false);
     }
@@ -862,7 +862,7 @@ export default function VodPage() {
       setTMDBItems([]);
       setTMDBSelectedID(0);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to open VOD stream");
+      setError(err instanceof Error ? err.message : t("vod.errors.openStream"));
       return;
     } finally {
       setLoading(false);
@@ -894,7 +894,7 @@ export default function VodPage() {
 
   const scanImportMultiple = async () => {
     if (!String(importRootPath || "").trim()) {
-      setError("Root folder is required.");
+      setError(t("vod.errors.rootFolderRequired"));
       return;
     }
     try {
@@ -910,7 +910,7 @@ export default function VodPage() {
       setImportRows(Array.isArray(resp.items) ? resp.items : []);
       setImportManualSearchByRow({});
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to scan VOD folders.");
+      setError(err instanceof Error ? err.message : t("vod.errors.scanFolders"));
     } finally {
       setImportBusy(false);
     }
@@ -1117,10 +1117,10 @@ export default function VodPage() {
   const applyImportMultiple = async () => {
     const selectedCount = importRows.filter((row) => row.selected).length;
     if (selectedCount <= 0) {
-      setError("Select at least one movie.");
+      setError(t("vod.errors.selectAtLeastOneMovie"));
       return;
     }
-    if (!(await showConfirmDialog(`Import ${selectedCount} selected movie(s)?`))) return;
+    if (!(await showConfirmDialog(t("vod.confirm.importSelectedMovies", { count: selectedCount })))) return;
     try {
       setImportBusy(true);
       setError("");
@@ -1132,7 +1132,7 @@ export default function VodPage() {
       setImportSummary(resp);
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to import selected movies.");
+      setError(err instanceof Error ? err.message : t("vod.errors.importSelectedMovies"));
     } finally {
       setImportBusy(false);
     }
@@ -1152,15 +1152,15 @@ export default function VodPage() {
 
   const saveDraft = async () => {
     if (!editor.movie_name.trim()) {
-      setError("Movie name is required.");
+      setError(t("vod.errors.movieNameRequired"));
       return;
     }
     if (!editor.movie_path_url.trim()) {
-      setError("Movie Path / URL is required.");
+      setError(t("vod.errors.moviePathRequired"));
       return;
     }
     if (!editor.bouquet_id || Number(editor.bouquet_id) <= 0) {
-      setError("Select VOD bouquet.");
+      setError(t("vod.errors.selectVodBouquet"));
       return;
     }
     setError("");
@@ -1171,12 +1171,12 @@ export default function VodPage() {
     if (isLocalFilesystemPath(editor.movie_path_url)) {
       const sourceScope = String(editor.source_scope || "").trim();
       if (!sourceScope.startsWith("lb:")) {
-        setError("Pentru fisier local trebuie ales serverul LB unde exista fisierul (Path server).");
+        setError(t("vod.errors.localFileRequiresLb"));
         return;
       }
       const sourceNodeID = Number(sourceScope.replace("lb:", "").trim());
       if (!Number.isFinite(sourceNodeID) || sourceNodeID <= 0) {
-        setError("Path server invalid. Alege LB-ul din care ai selectat fisierul.");
+        setError(t("vod.errors.invalidPathServer"));
         return;
       }
       // For local filesystem sources, force a single execution node to avoid random fails.
@@ -1248,7 +1248,7 @@ export default function VodPage() {
         setMode("list");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save VOD.");
+      setError(err instanceof Error ? err.message : t("vod.errors.save"));
     } finally {
       setSaving(false);
     }
@@ -1278,7 +1278,7 @@ export default function VodPage() {
   };
 
   const deleteMovie = async (movie: VodMovieRow) => {
-    if (!(await showConfirmDialog(`Sterg filmul "${movie.name}"?`))) return;
+    if (!(await showConfirmDialog(t("vod.confirm.deleteMovie", { name: movie.name })))) return;
     try {
       setSaving(true);
       setError("");
@@ -1289,7 +1289,7 @@ export default function VodPage() {
       }
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete VOD.");
+      setError(err instanceof Error ? err.message : t("vod.errors.delete"));
     } finally {
       setSaving(false);
     }
@@ -1297,15 +1297,15 @@ export default function VodPage() {
 
   const toggleMovieStatus = async (movie: VodMovieRow) => {
     const next = movie.status === "ACTIVE" ? "disabled" : "active";
-    const label = next === "disabled" ? "Disable" : "Enable";
-    if (!(await showConfirmDialog(`${label} filmul "${movie.name}"?`))) return;
+    const label = next === "disabled" ? t("vod.actions.disable") : t("vod.actions.enable");
+    if (!(await showConfirmDialog(t("vod.confirm.toggleMovieStatus", { action: label, name: movie.name })))) return;
     try {
       setSaving(true);
       setError("");
       await apiPatch(`/api/streams/${movie.stream_id}`, { status: next });
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Failed to ${label.toLowerCase()} movie.`);
+      setError(err instanceof Error ? err.message : t("vod.errors.toggleStatus"));
     } finally {
       setSaving(false);
     }
@@ -1322,14 +1322,14 @@ export default function VodPage() {
         items: Array.isArray(resp.items) ? resp.items : []
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load VOD viewers.");
+      setError(err instanceof Error ? err.message : t("vod.errors.loadViewers"));
     } finally {
       setLoading(false);
     }
   };
 
   const killViewerConnections = async (lineID: number) => {
-    const ok = await showConfirmDialog("Kill this user connection?", "Kill Connection");
+    const ok = await showConfirmDialog(t("vod.confirm.killConnection"), t("vod.titles.killConnection"));
     if (!ok) return;
     try {
       setLoading(true);
@@ -1344,7 +1344,7 @@ export default function VodPage() {
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to kill connection.");
+      setError(err instanceof Error ? err.message : t("vod.errors.killConnection"));
     } finally {
       setLoading(false);
     }
@@ -1354,7 +1354,7 @@ export default function VodPage() {
     const tmdbIDFromInput = Number(String(editor.tmdb_id || "").trim());
     const query = String(overrideQuery || editor.tmdb_results || editor.movie_name || "").trim();
     if (!query && !(Number.isFinite(tmdbIDFromInput) && tmdbIDFromInput > 0)) {
-      setError("Write movie title in TMDB results or Movie Name first.");
+      setError(t("vod.errors.writeMovieTitleFirst"));
       return;
     }
     try {
@@ -1404,7 +1404,7 @@ export default function VodPage() {
       setTMDBItems(items);
       setTMDBSelectedID(items[0]?.tmdb_id ?? 0);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "TMDB search failed.");
+      setError(err instanceof Error ? err.message : t("vod.errors.tmdbSearchFailed"));
     } finally {
       setTMDBBusy(false);
     }

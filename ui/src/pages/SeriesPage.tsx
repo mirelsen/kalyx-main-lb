@@ -712,7 +712,7 @@ export default function SeriesPage() {
         setFFmpegProfiles([]);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load Series data");
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.loadData"));
     } finally {
       setLoading(false);
     }
@@ -777,7 +777,7 @@ export default function SeriesPage() {
       setMode("editor");
       setWizardTab("details");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to open series.");
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.openSeries"));
     } finally {
       setLoading(false);
     }
@@ -806,7 +806,7 @@ export default function SeriesPage() {
     const tmdbIDFromInput = Number(String(editor.tmdb_id || "").trim());
     const query = String(overrideQuery || editor.tmdb_results || editor.series_name || "").trim();
     if (!query && !(Number.isFinite(tmdbIDFromInput) && tmdbIDFromInput > 0)) {
-      setError("Write series title first.");
+      setError(t("seriesPage.errors.writeSeriesTitleFirst"));
       return;
     }
     try {
@@ -862,7 +862,7 @@ export default function SeriesPage() {
       setTMDBItems(items);
       setTMDBSelectedID(items[0]?.tmdb_id ?? 0);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "TMDB search failed.");
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.tmdbSearchFailed"));
     } finally {
       setTMDBBusy(false);
     }
@@ -927,7 +927,7 @@ export default function SeriesPage() {
 
   const scanImportMultiple = async () => {
     if (!String(importRootPath || "").trim()) {
-      setError("Root folder is required.");
+      setError(t("seriesPage.errors.rootFolderRequired"));
       return;
     }
     try {
@@ -943,7 +943,7 @@ export default function SeriesPage() {
       setImportRows(Array.isArray(resp.items) ? resp.items : []);
       setImportManualSearchByRow({});
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to scan SERIES folders.");
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.scanFolders"));
     } finally {
       setImportBusy(false);
     }
@@ -1150,10 +1150,10 @@ export default function SeriesPage() {
   const applyImportMultiple = async () => {
     const selectedCount = importRows.filter((row) => row.selected).length;
     if (selectedCount <= 0) {
-      setError("Select at least one episode.");
+      setError(t("seriesPage.errors.selectAtLeastOneEpisode"));
       return;
     }
-    if (!(await showConfirmDialog(`Import ${selectedCount} selected episode(s)?`))) return;
+    if (!(await showConfirmDialog(t("seriesPage.confirm.importSelectedEpisodes", { count: selectedCount })))) return;
     try {
       setImportBusy(true);
       setError("");
@@ -1165,7 +1165,7 @@ export default function SeriesPage() {
       setImportSummary(resp);
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to import selected episodes.");
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.importSelectedEpisodes"));
     } finally {
       setImportBusy(false);
     }
@@ -1187,15 +1187,15 @@ export default function SeriesPage() {
 
   const saveSeries = async () => {
     if (!editor.series_name.trim()) {
-      setError("Series name is required.");
+      setError(t("seriesPage.errors.seriesNameRequired"));
       return;
     }
     if (!editor.bouquet_id || Number(editor.bouquet_id) <= 0) {
-      setError("Select SERIES bouquet.");
+      setError(t("seriesPage.errors.selectSeriesBouquet"));
       return;
     }
     if (!editor.series_path_url.trim() && editor.seasons.length <= 0) {
-      setError("Provide series path or at least one episode source.");
+      setError(t("seriesPage.errors.provideSeriesPathOrEpisode"));
       return;
     }
     const parsedNodes = (editor.selected_servers || [])
@@ -1205,12 +1205,12 @@ export default function SeriesPage() {
     if (isLocalFilesystemPath(editor.series_path_url)) {
       const sourceScope = String(editor.source_scope || "").trim();
       if (!sourceScope.startsWith("lb:")) {
-        setError("Pentru fisier local trebuie ales serverul LB unde exista fisierul (Path server).");
+        setError(t("seriesPage.errors.localFileRequiresLb"));
         return;
       }
       const sourceNodeID = Number(sourceScope.replace("lb:", "").trim());
       if (!Number.isFinite(sourceNodeID) || sourceNodeID <= 0) {
-        setError("Path server invalid. Alege LB-ul din care ai selectat fisierul.");
+        setError(t("seriesPage.errors.invalidPathServer"));
         return;
       }
       uniqueNodes = [sourceNodeID];
@@ -1260,14 +1260,14 @@ export default function SeriesPage() {
       else await apiPost("/api/streams", payload);
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save series.");
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.save"));
     } finally {
       setSaving(false);
     }
   };
 
   const deleteSeries = async (row: SeriesRow) => {
-    if (!(await showConfirmDialog(`Delete series "${row.name}"?`))) return;
+    if (!(await showConfirmDialog(t("seriesPage.confirm.deleteSeries", { name: row.name })))) return;
     try {
       setSaving(true);
       setError("");
@@ -1275,7 +1275,7 @@ export default function SeriesPage() {
       if (selectedID === row.id) startNewSeries();
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete series.");
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.delete"));
     } finally {
       setSaving(false);
     }
@@ -1283,14 +1283,14 @@ export default function SeriesPage() {
 
   const toggleSeriesStatus = async (row: SeriesRow) => {
     const next = row.status === "ACTIVE" ? "disabled" : "active";
-    if (!(await showConfirmDialog(`Confirm ${next === "active" ? "enable" : "disable"} for "${row.name}"?`))) return;
+    if (!(await showConfirmDialog(t("seriesPage.confirm.toggleStatus", { action: next === "active" ? t("seriesPage.actions.enable") : t("seriesPage.actions.disable"), name: row.name })))) return;
     try {
       setSaving(true);
       setError("");
       await apiPatch(`/api/streams/${row.stream_id}`, { status: next });
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update status.");
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.updateStatus"));
     } finally {
       setSaving(false);
     }
@@ -1303,14 +1303,14 @@ export default function SeriesPage() {
       const resp = await apiGet<{ items: ViewerItem[] }>(`/api/streams/${row.stream_id}/viewers`);
       setViewerDialog({ streamId: row.stream_id, streamName: row.name, items: Array.isArray(resp.items) ? resp.items : [] });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load viewers.");
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.loadViewers"));
     } finally {
       setLoading(false);
     }
   };
 
   const killViewerConnections = async (lineID: number) => {
-    if (!(await showConfirmDialog("Kill this user connection?", "Kill Connection"))) return;
+    if (!(await showConfirmDialog(t("seriesPage.confirm.killConnection"), t("seriesPage.titles.killConnection")))) return;
     try {
       setLoading(true);
       setError("");
@@ -1321,7 +1321,7 @@ export default function SeriesPage() {
       }
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to kill connection.");
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.killConnection"));
     } finally {
       setLoading(false);
     }

@@ -624,7 +624,7 @@ export default function ToolsPage() {
     const currentPass = password.trim();
     const hasNewCredentials = currentUser !== "" && currentPass !== "";
     if (!hasNewCredentials && !canReuseStoredCredentials(currentUser, currentPass)) {
-      setError("Provide MaxMind credentials or use saved credentials (same Account ID).");
+      setError(t("tools.errors.maxmindCredentialsRequired"));
       return;
     }
     try {
@@ -640,7 +640,7 @@ export default function ToolsPage() {
         .map((x) => x.id);
       if (autoSelected.length) setSelectedEditionIDs(autoSelected);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to check MaxMind catalog");
+      setError(err instanceof Error ? err.message : t("tools.errors.checkMaxmindCatalog"));
     } finally {
       setBusy(false);
     }
@@ -665,7 +665,7 @@ export default function ToolsPage() {
       setDownloadResult(resp);
       await Promise.all([loadAutoConfig(), loadInstalledFiles()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to download selected MMDB files");
+      setError(err instanceof Error ? err.message : t("tools.errors.downloadMmdb"));
     } finally {
       setBusy(false);
     }
@@ -673,7 +673,7 @@ export default function ToolsPage() {
 
   const onSaveAutoUpdate = async () => {
     if (selectedEditionIDs.length === 0) {
-      setError("Select at least one MMDB edition.");
+      setError(t("tools.errors.selectMmdbEdition"));
       return;
     }
     const currentUser = username.trim();
@@ -681,7 +681,7 @@ export default function ToolsPage() {
     const canReuseStored = hasStoredCredentials && currentPass === "" && (currentUser === "" || currentUser === storedAccountID);
     const hasNewCredentials = !!username.trim() && !!password.trim();
     if (!canReuseStored && !hasNewCredentials) {
-      setError("Provide MaxMind credentials or use the saved account (same Account ID) without password.");
+      setError(t("tools.errors.provideOrReuseMaxmindCredentials"));
       return;
     }
     try {
@@ -696,7 +696,7 @@ export default function ToolsPage() {
       });
       await Promise.all([loadAutoConfig(), loadCredentials()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save auto update settings");
+      setError(err instanceof Error ? err.message : t("tools.errors.saveAutoUpdate"));
     } finally {
       setBusy(false);
     }
@@ -704,7 +704,7 @@ export default function ToolsPage() {
 
   const onSaveCredentials = async () => {
     if (!username.trim() || !password.trim()) {
-      setError("Fill both Account ID and License Key.");
+      setError(t("tools.errors.fillAccountAndLicense"));
       return;
     }
     try {
@@ -717,14 +717,14 @@ export default function ToolsPage() {
       setPassword("");
       await loadCredentials();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save credentials");
+      setError(err instanceof Error ? err.message : t("tools.errors.saveCredentials"));
     } finally {
       setBusy(false);
     }
   };
 
   const onDeleteCredentials = async () => {
-    const ok = await showConfirmDialog("Delete saved MaxMind credentials?");
+    const ok = await showConfirmDialog(t("tools.confirm.deleteMaxmindCredentials"));
     if (!ok) return;
     try {
       setBusy(true);
@@ -735,7 +735,7 @@ export default function ToolsPage() {
       setAutoEnabled(false);
       await loadCredentials();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete credentials");
+      setError(err instanceof Error ? err.message : t("tools.errors.deleteCredentials"));
     } finally {
       setBusy(false);
     }
@@ -744,7 +744,7 @@ export default function ToolsPage() {
   const onSaveTMDBKey = async () => {
     const key = tmdbApiKey.trim();
     if (!key) {
-      setError("TMDB API key is required.");
+      setError(t("tools.errors.tmdbApiKeyRequired"));
       return;
     }
     try {
@@ -755,7 +755,7 @@ export default function ToolsPage() {
       setTmdbApiKey("");
       await loadTMDBCredentials();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save TMDB API key");
+      setError(err instanceof Error ? err.message : t("tools.errors.saveTmdbApiKey"));
     } finally {
       setBusy(false);
     }
@@ -772,14 +772,14 @@ export default function ToolsPage() {
       setTmdbTestResult(resp);
       await loadTMDBCredentials();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "TMDB test failed");
+      setError(err instanceof Error ? err.message : t("tools.errors.tmdbTestFailed"));
     } finally {
       setBusy(false);
     }
   };
 
   const onDeleteTMDBKey = async () => {
-    const ok = await showConfirmDialog("Delete saved TMDB API key?");
+    const ok = await showConfirmDialog(t("tools.confirm.deleteTmdbApiKey"));
     if (!ok) return;
     try {
       setBusy(true);
@@ -789,7 +789,7 @@ export default function ToolsPage() {
       setTmdbApiKey("");
       await loadTMDBCredentials();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete TMDB API key");
+      setError(err instanceof Error ? err.message : t("tools.errors.deleteTmdbApiKey"));
     } finally {
       setBusy(false);
     }
@@ -849,7 +849,7 @@ export default function ToolsPage() {
       await apiPost("/api/admin/tools/ffmpeg/profiles", payload);
       await loadFFmpegProfiles();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save FFmpeg profiles");
+      setError(err instanceof Error ? err.message : t("tools.errors.saveFfmpegProfiles"));
     } finally {
       setBusy(false);
     }
@@ -864,7 +864,7 @@ export default function ToolsPage() {
       await apiPost("/api/admin/tools/ffmpeg/profiles/activate", { profile_id: profileID });
       await loadFFmpegProfiles();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to activate FFmpeg profile");
+      setError(err instanceof Error ? err.message : t("tools.errors.activateFfmpegProfile"));
     } finally {
       setBusy(false);
     }
@@ -873,7 +873,7 @@ export default function ToolsPage() {
   const onDeleteFFmpegProfile = async () => {
     if (!ffmpegState || !ffmpegState.profiles.length) return;
     if (ffmpegState.profiles.length <= 1) {
-      setError("You must keep at least one FFmpeg profile.");
+      setError(t("tools.errors.keepAtLeastOneFfmpegProfile"));
       return;
     }
     const targetID = String(selectedFFmpegProfileID || ffmpegState.active_profile_id || "").trim();
@@ -883,7 +883,7 @@ export default function ToolsPage() {
     if (!ok) return;
     const nextProfiles = ffmpegState.profiles.filter((p) => p.id !== targetID);
     if (!nextProfiles.length) {
-      setError("You must keep at least one FFmpeg profile.");
+      setError(t("tools.errors.keepAtLeastOneFfmpegProfile"));
       return;
     }
     const fallbackID = nextProfiles[0].id;
@@ -901,7 +901,7 @@ export default function ToolsPage() {
         nextState.active_profile_id === targetID ? fallbackID : nextState.active_profile_id || fallbackID
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete FFmpeg profile");
+      setError(err instanceof Error ? err.message : t("tools.errors.deleteFfmpegProfile"));
     } finally {
       setBusy(false);
     }
@@ -1034,7 +1034,7 @@ export default function ToolsPage() {
       await apiPost("/api/admin/tools/ffmpeg/restart-all", {});
       await loadFFmpegProfiles();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to trigger restart all streams");
+      setError(err instanceof Error ? err.message : t("tools.errors.restartAllStreams"));
     } finally {
       setBusy(false);
     }
@@ -1049,7 +1049,7 @@ export default function ToolsPage() {
       const resp = await apiGet<{ output: string }>(`/api/admin/tools/ffmpeg/lb-logs?lb_id=${encodeURIComponent(lb)}&tail=250`);
       setFFmpegLogs(String(resp.output ?? ""));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load LB FFmpeg logs");
+      setError(err instanceof Error ? err.message : t("tools.errors.loadLbFfmpegLogs"));
     } finally {
       setBusy(false);
     }
@@ -1062,13 +1062,13 @@ export default function ToolsPage() {
       setStreamToolsM3UText(text);
       setStreamToolsM3UURL("");
     } catch {
-      setError("Failed to read M3U file.");
+      setError(t("tools.errors.readM3uFile"));
     }
   };
 
   const onStreamToolsPreview = async () => {
     if (!streamToolsBouquetID) {
-      setError("Select bouquet first. Import is strict per bouquet.");
+      setError(t("tools.errors.selectBouquetFirst"));
       return;
     }
     try {
@@ -1084,7 +1084,7 @@ export default function ToolsPage() {
       const rows = Array.isArray(resp.items) ? resp.items : [];
       setStreamToolsItems(rows.map((row) => ({ ...row, selected: true })));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to parse M3U");
+      setError(err instanceof Error ? err.message : t("tools.errors.parseM3u"));
     } finally {
       setBusy(false);
     }
@@ -1118,18 +1118,18 @@ export default function ToolsPage() {
 
   const onStreamToolsImport = async () => {
     if (!streamToolsItems.length) {
-      setError("Preview list is empty.");
+      setError(t("tools.errors.previewListEmpty"));
       return;
     }
     if (!streamToolsBouquetID && !streamToolsNewBouquet.trim()) {
-      setError("Select bouquet or enter new bouquet name.");
+      setError(t("tools.errors.selectOrCreateBouquet"));
       return;
     }
     if (streamToolsMode !== "direct_source" && !streamToolsTargetLBID) {
-      setError("Select target LB for import.");
+      setError(t("tools.errors.selectTargetLb"));
       return;
     }
-    if (!(await showConfirmDialog("Import selected streams now?"))) return;
+    if (!(await showConfirmDialog(t("tools.confirm.importSelectedStreams")))) return;
     try {
       setBusy(true);
       setError("");
@@ -1150,7 +1150,7 @@ export default function ToolsPage() {
       setStreamToolsImportSummary(resp);
       await Promise.all([loadStreamToolsBootstrap(), loadBulkStreams()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to import streams");
+      setError(err instanceof Error ? err.message : t("tools.errors.importStreams"));
     } finally {
       setBusy(false);
     }
@@ -1167,7 +1167,7 @@ export default function ToolsPage() {
 
   const onEPGSaveSource = async () => {
     if (!epgSourceName.trim() || !epgSourceURL.trim()) {
-      setError("EPG source name and URL are required.");
+      setError(t("tools.errors.epgSourceNameUrlRequired"));
       return;
     }
     try {
@@ -1188,7 +1188,7 @@ export default function ToolsPage() {
       await loadEPGBootstrap();
       resetEPGForm();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save EPG source");
+      setError(err instanceof Error ? err.message : t("tools.errors.saveEpgSource"));
     } finally {
       setBusy(false);
     }
@@ -1196,11 +1196,11 @@ export default function ToolsPage() {
 
   const onEPGSaveSchedule = async () => {
     if (!epgEditingID) {
-      setError("Select an existing EPG source (Edit) before saving schedule.");
+      setError(t("tools.errors.selectExistingEpgSource"));
       return;
     }
     if (!epgSourceName.trim() || !epgSourceURL.trim()) {
-      setError("EPG source name and URL are required.");
+      setError(t("tools.errors.epgSourceNameUrlRequired"));
       return;
     }
     try {
@@ -1215,7 +1215,7 @@ export default function ToolsPage() {
       });
       await loadEPGBootstrap();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save EPG schedule");
+      setError(err instanceof Error ? err.message : t("tools.errors.saveEpgSchedule"));
     } finally {
       setBusy(false);
     }
@@ -1239,7 +1239,7 @@ export default function ToolsPage() {
       await loadEPGBootstrap();
       if (epgEditingID === src.id) resetEPGForm();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete EPG source");
+      setError(err instanceof Error ? err.message : t("tools.errors.deleteEpgSource"));
     } finally {
       setBusy(false);
     }
@@ -1252,7 +1252,7 @@ export default function ToolsPage() {
       await apiPost(`/api/admin/tools/epg/sources/${sourceID}/run`, {});
       await loadEPGBootstrap();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to trigger EPG run");
+      setError(err instanceof Error ? err.message : t("tools.errors.triggerEpgRun"));
     } finally {
       setBusy(false);
     }
@@ -1267,7 +1267,7 @@ export default function ToolsPage() {
       });
       await loadEPGBootstrap();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save EPG settings");
+      setError(err instanceof Error ? err.message : t("tools.errors.saveEpgSettings"));
     } finally {
       setBusy(false);
     }
@@ -1298,7 +1298,7 @@ export default function ToolsPage() {
       await loadWatchdogSettings();
       appendWatchdogApplyLog("Watchdog settings saved on MAIN.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save watchdog settings");
+      setError(err instanceof Error ? err.message : t("tools.errors.saveWatchdogSettings"));
     } finally {
       setBusy(false);
     }
@@ -1371,7 +1371,7 @@ export default function ToolsPage() {
   };
 
   const onWatchdogApplyAllLB = async () => {
-    if (!(await showConfirmDialog("Apply watchdog settings for all LB nodes now?"))) return;
+    if (!(await showConfirmDialog(t("tools.confirm.applyWatchdogAllLb")))) return;
     try {
       setBusy(true);
       setError("");
@@ -1384,7 +1384,7 @@ export default function ToolsPage() {
         await monitorWatchdogApplyOnLBs(targetNonce, applyRequestedAtMs);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to apply watchdog settings for all LB");
+      setError(err instanceof Error ? err.message : t("tools.errors.applyWatchdogAllLb"));
     } finally {
       setBusy(false);
     }
@@ -1392,7 +1392,7 @@ export default function ToolsPage() {
 
   const onEPGPreviewMatches = async () => {
     if (epgMatchSourceID === "" || !epgMatchBouquetID) {
-      setError("Select source and bouquet first.");
+      setError(t("tools.errors.selectSourceAndBouquet"));
       return;
     }
     try {
@@ -1414,7 +1414,7 @@ export default function ToolsPage() {
       );
       setEPGManualSearchByStream({});
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to generate EPG matches");
+      setError(err instanceof Error ? err.message : t("tools.errors.generateEpgMatches"));
     } finally {
       setBusy(false);
     }
@@ -1423,7 +1423,7 @@ export default function ToolsPage() {
   const onEPGApplyMatches = async () => {
     const selected = epgMatchRows.filter((x) => x.selected && (x.manual_epg_id || "").trim());
     if (selected.length <= 0) {
-      setError("No selected rows to apply.");
+      setError(t("tools.errors.noSelectedRows"));
       return;
     }
     if (!(await showConfirmDialog(`Apply EPG IDs for ${selected.length} stream(s)?`))) return;
@@ -1440,7 +1440,7 @@ export default function ToolsPage() {
       });
       await loadEPGBootstrap();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to apply EPG matches");
+      setError(err instanceof Error ? err.message : t("tools.errors.applyEpgMatches"));
     } finally {
       setBusy(false);
     }
@@ -1573,11 +1573,11 @@ export default function ToolsPage() {
 
   const onBulkApply = async () => {
     if (bulkSelectedIDs.length <= 0) {
-      setError("Select at least one stream.");
+      setError(t("tools.errors.selectAtLeastOneStream"));
       return;
     }
     if (bulkFFmpegMode === "specific" && !bulkFFmpegProfileID.trim()) {
-      setError("Select an FFmpeg profile when mode is specific.");
+      setError(t("tools.errors.selectFfmpegProfileForSpecificMode"));
       return;
     }
     const effectiveSourceTemplateURL =
@@ -1585,7 +1585,7 @@ export default function ToolsPage() {
         ? String(bulkSourceTemplateURL || "").trim() || defaultPrimaryLBSourceTemplate
         : String(bulkSourceTemplateURL || "").trim();
     if (bulkSourceCloneMode !== "nochange" && !effectiveSourceTemplateURL.includes("{stream_id}")) {
-      setError("Source template must include {stream_id}.");
+      setError(t("tools.errors.sourceTemplateMustIncludeStreamId"));
       return;
     }
     if (
@@ -1598,7 +1598,7 @@ export default function ToolsPage() {
       bulkSourceCloneMode === "nochange" &&
       !bulkTargetLBID
     ) {
-      setError("Set FFmpeg/delivery/settings mode, source replace, target LB, or source template.");
+      setError(t("tools.errors.configureBulkMode"));
       return;
     }
     if (!(await showConfirmDialog(`Apply bulk update to ${bulkSelectedIDs.length} stream(s)?`))) return;
@@ -1632,7 +1632,7 @@ export default function ToolsPage() {
       setBulkResult(resp);
       await loadBulkStreams();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to apply bulk stream update");
+      setError(err instanceof Error ? err.message : t("tools.errors.applyBulkUpdate"));
     } finally {
       setBusy(false);
     }
@@ -1640,7 +1640,7 @@ export default function ToolsPage() {
 
   const onBulkDelete = async () => {
     if (bulkSelectedIDs.length <= 0) {
-      setError("Select at least one stream.");
+      setError(t("tools.errors.selectAtLeastOneStream"));
       return;
     }
     if (!(await showConfirmDialog(`Delete ${bulkSelectedIDs.length} selected stream(s)? This cannot be undone.`))) return;
@@ -1662,7 +1662,7 @@ export default function ToolsPage() {
       setBulkSelectedIDs([]);
       await loadBulkStreams();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete selected streams");
+      setError(err instanceof Error ? err.message : t("tools.errors.deleteSelectedStreams"));
     } finally {
       setBusy(false);
     }
@@ -1689,17 +1689,17 @@ export default function ToolsPage() {
 
   const onBulkReassignLB = async () => {
     if (bulkSelectedIDs.length <= 0) {
-      setError("Select at least one stream.");
+      setError(t("tools.errors.selectAtLeastOneStream"));
       return;
     }
     const sourceLBID = Number(bulkMoveSourceLBID || 0);
     if (sourceLBID <= 0) {
-      setError("Select source LB.");
+      setError(t("tools.errors.selectSourceLb"));
       return;
     }
     const destinationLBID = Number(bulkMoveDestinationLBID || 0);
     if (destinationLBID > 0 && destinationLBID === sourceLBID) {
-      setError("Source and destination LB must be different.");
+      setError(t("tools.errors.sourceAndDestinationLbDifferent"));
       return;
     }
     const orphanDeletes = estimateBulkOrphanDeletes(bulkSelectedIDs, sourceLBID, destinationLBID);
@@ -1730,7 +1730,7 @@ export default function ToolsPage() {
       setBulkResult(resp);
       await loadBulkStreams();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reassign delivery LB in bulk");
+      setError(err instanceof Error ? err.message : t("tools.errors.reassignDeliveryLbBulk"));
     } finally {
       setBusy(false);
     }
