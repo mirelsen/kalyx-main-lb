@@ -3,6 +3,7 @@ import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiGet, apiPost } from "../lib/api";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
+import { useI18n } from "../i18n";
 
 type LogItem = {
   id: number;
@@ -39,6 +40,7 @@ type ServerNodeItem = {
 };
 
 export default function LogsPage() {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<LogScope>("geoip");
   const [items, setItems] = useState<LogItem[]>([]);
   const [busy, setBusy] = useState(false);
@@ -86,7 +88,7 @@ export default function LogsPage() {
       setItems(Array.isArray(resp.items) ? resp.items : []);
       setError("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load logs");
+      setError(err instanceof Error ? err.message : t("logs.errors.load"));
     } finally {
       if (!silent) setBusy(false);
     }
@@ -185,14 +187,14 @@ export default function LogsPage() {
       setRetentionDays(Number.isFinite(n) ? Math.min(3650, Math.max(1, Math.floor(n))) : 30);
       setNeverDelete(Boolean(resp.never_delete));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save log retention");
+      setError(err instanceof Error ? err.message : t("logs.errors.saveRetention"));
     } finally {
       setBusy(false);
     }
   };
 
   const onDeleteLogs = async () => {
-    const ok = await showConfirmDialog(`Stergi logurile pentru tabul ${activeTab.toUpperCase()}?`);
+    const ok = await showConfirmDialog(t("logs.confirm.deleteTabLogs", { tab: activeTab.toUpperCase() }));
     if (!ok) return;
     try {
       setBusy(true);
@@ -200,7 +202,7 @@ export default function LogsPage() {
       await apiPost("/api/admin/logs/cleanup", { scope: activeTab });
       await loadLogs(activeTab);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete logs");
+      setError(err instanceof Error ? err.message : t("logs.errors.delete"));
     } finally {
       setBusy(false);
     }
@@ -208,7 +210,7 @@ export default function LogsPage() {
 
   const onLoadSystemLogs = async () => {
     if (systemKind.startsWith("lb_") && !systemLBID.trim()) {
-      setError("Select an LB node for LB logs.");
+      setError(t("logs.errors.selectLbNode"));
       return;
     }
     try {
@@ -226,7 +228,7 @@ export default function LogsPage() {
       const resp = await apiGet<{ output: string }>(`/api/admin/logs/system?${params.toString()}`);
       setSystemOutput(String(resp.output ?? ""));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load system logs");
+      setError(err instanceof Error ? err.message : t("logs.errors.loadSystem"));
     } finally {
       setBusy(false);
     }
@@ -234,34 +236,34 @@ export default function LogsPage() {
 
   return (
     <>
-      <PageHeader title="Logs" />
+      <PageHeader title={t("logs.title")} />
       <FilterBar>
         <button className={`btn ${activeTab === "geoip" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("geoip")}>
-          GeoIP
+          {t("logs.tabs.geoip")}
         </button>
         <button className={`btn ${activeTab === "auth" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("auth")}>
-          Auth
+          {t("logs.tabs.auth")}
         </button>
         <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("credits")}>
-          Credits
+          {t("logs.tabs.credits")}
         </button>
         <button className={`btn ${activeTab === "clients" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("clients")}>
-          Clients
+          {t("logs.tabs.clients")}
         </button>
         <button className={`btn ${activeTab === "endusers" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("endusers")}>
-          End-users
+          {t("logs.tabs.endusers")}
         </button>
         <button className={`btn ${activeTab === "system" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("system")}>
-          System
+          {t("logs.tabs.system")}
         </button>
         <button className="btn btn-secondary" onClick={() => void loadLogs(activeTab)} disabled={busy}>
-          Refresh
+          {t("logs.actions.refresh")}
         </button>
         <button className="btn btn-danger" onClick={() => void onDeleteLogs()} disabled={busy}>
-          Delete tab logs
+          {t("logs.actions.deleteTabLogs")}
         </button>
         <label className="field" style={{ minWidth: 210 }}>
-          <span>Retention (days)</span>
+          <span>{t("logs.retentionDays")}</span>
           <input
             type="number"
             min={1}
@@ -277,10 +279,10 @@ export default function LogsPage() {
             checked={neverDelete}
             onChange={(e) => setNeverDelete(e.target.checked)}
           />
-          Never delete
+          {t("logs.neverDelete")}
         </label>
         <button className="btn btn-secondary" onClick={() => void onSaveRetention()} disabled={busy}>
-          Save {activeTab.toUpperCase()}
+          {t("logs.actions.saveTab", { tab: activeTab.toUpperCase() })}
         </button>
       </FilterBar>
       {activeTab === "geoip" ? (
@@ -290,12 +292,12 @@ export default function LogsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>Action</th>
-                  <th>Mode</th>
-                  <th>Updated</th>
-                  <th>Skipped</th>
-                  <th>Errors</th>
+                  <th>{t("logs.columns.time")}</th>
+                  <th>{t("logs.columns.action")}</th>
+                  <th>{t("logs.columns.mode")}</th>
+                  <th>{t("logs.columns.updated")}</th>
+                  <th>{t("logs.columns.skipped")}</th>
+                  <th>{t("logs.columns.errors")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -316,7 +318,7 @@ export default function LogsPage() {
                 ) : (
                   <tr>
                     <td colSpan={6} className="muted-row">
-                      No GeoIP update logs yet.
+                      {t("logs.empty.geoip")}
                     </td>
                   </tr>
                 )}
@@ -332,15 +334,15 @@ export default function LogsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>Action</th>
-                  <th>User</th>
-                  <th>Role</th>
-                  <th>City</th>
-                  <th>Country</th>
-                  <th>ISP</th>
-                  <th>ASN</th>
-                  <th>IP</th>
+                  <th>{t("logs.columns.time")}</th>
+                  <th>{t("logs.columns.action")}</th>
+                  <th>{t("logs.columns.user")}</th>
+                  <th>{t("logs.columns.role")}</th>
+                  <th>{t("logs.columns.city")}</th>
+                  <th>{t("logs.columns.country")}</th>
+                  <th>{t("logs.columns.isp")}</th>
+                  <th>{t("logs.columns.asn")}</th>
+                  <th>{t("logs.columns.ip")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -364,7 +366,7 @@ export default function LogsPage() {
                 ) : (
                   <tr>
                     <td colSpan={9} className="muted-row">
-                      No auth logs yet.
+                      {t("logs.empty.auth")}
                     </td>
                   </tr>
                 )}
@@ -380,11 +382,11 @@ export default function LogsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>Action</th>
-                  <th>Amount</th>
-                  <th>From (sender)</th>
-                  <th>To (receiver)</th>
+                  <th>{t("logs.columns.time")}</th>
+                  <th>{t("logs.columns.action")}</th>
+                  <th>{t("logs.columns.amount")}</th>
+                  <th>{t("logs.columns.fromSender")}</th>
+                  <th>{t("logs.columns.toReceiver")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -396,15 +398,15 @@ export default function LogsPage() {
                         <td>{fmt(row.created_at)}</td>
                         <td>{row.action}</td>
                         <td>{Number(row.amount ?? meta.amount ?? 0).toFixed(2)}</td>
-                        <td>{String(meta.from_label ?? row.from_user_id ?? meta.from_user_id ?? "SYSTEM")}</td>
-                        <td>{String(meta.to_label ?? row.to_user_id ?? meta.to_user_id ?? "CONSUMED")}</td>
+                        <td>{String(meta.from_label ?? row.from_user_id ?? meta.from_user_id ?? t("logs.values.system"))}</td>
+                        <td>{String(meta.to_label ?? row.to_user_id ?? meta.to_user_id ?? t("logs.values.consumed"))}</td>
                       </tr>
                     );
                   })
                 ) : (
                   <tr>
                     <td colSpan={5} className="muted-row">
-                      No credit logs yet.
+                      {t("logs.empty.credits")}
                     </td>
                   </tr>
                 )}
@@ -420,14 +422,14 @@ export default function LogsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>Action</th>
-                  <th>Line</th>
-                  <th>Package</th>
-                  <th>Credits</th>
-                  <th>Added By</th>
-                  <th>Deleted By</th>
-                  <th>Assigned To</th>
+                  <th>{t("logs.columns.time")}</th>
+                  <th>{t("logs.columns.action")}</th>
+                  <th>{t("logs.columns.line")}</th>
+                  <th>{t("logs.columns.package")}</th>
+                  <th>{t("logs.columns.credits")}</th>
+                  <th>{t("logs.columns.addedBy")}</th>
+                  <th>{t("logs.columns.deletedBy")}</th>
+                  <th>{t("logs.columns.assignedTo")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -439,7 +441,7 @@ export default function LogsPage() {
                         <td>{fmt(row.created_at)}</td>
                         <td>{row.action}</td>
                         <td>{String(meta.line_username ?? meta.line_id ?? row.target_id ?? "-")}</td>
-                        <td>{String(meta.package_code ?? (meta.test_24h ? "demo" : "-"))}</td>
+                        <td>{String(meta.package_code ?? (meta.test_24h ? t("logs.values.demo") : "-"))}</td>
                         <td>{Number(meta.credits_used ?? 0).toFixed(2)}</td>
                         <td>{String(meta.created_by_name ?? meta.extended_by_name ?? "-")}</td>
                         <td>{String(meta.deleted_by_name ?? "-")}</td>
@@ -450,7 +452,7 @@ export default function LogsPage() {
                 ) : (
                   <tr>
                     <td colSpan={8} className="muted-row">
-                      No client lifecycle logs yet.
+                      {t("logs.empty.clients")}
                     </td>
                   </tr>
                 )}
@@ -466,14 +468,14 @@ export default function LogsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>Action</th>
-                  <th>User</th>
-                  <th>IP</th>
-                  <th>City</th>
-                  <th>Country</th>
-                  <th>ISP</th>
-                  <th>Last Stream</th>
+                  <th>{t("logs.columns.time")}</th>
+                  <th>{t("logs.columns.action")}</th>
+                  <th>{t("logs.columns.user")}</th>
+                  <th>{t("logs.columns.ip")}</th>
+                  <th>{t("logs.columns.city")}</th>
+                  <th>{t("logs.columns.country")}</th>
+                  <th>{t("logs.columns.isp")}</th>
+                  <th>{t("logs.columns.lastStream")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -496,7 +498,7 @@ export default function LogsPage() {
                 ) : (
                   <tr>
                     <td colSpan={8} className="muted-row">
-                      No end-user login logs yet.
+                      {t("logs.empty.endusers")}
                     </td>
                   </tr>
                 )}
@@ -507,23 +509,23 @@ export default function LogsPage() {
       ) : null}
       {activeTab === "system" ? (
       <section className="card" style={{ marginTop: 12 }}>
-        <h3 style={{ marginTop: 0 }}>System Logs (MAIN/LB)</h3>
+        <h3 style={{ marginTop: 0 }}>{t("logs.system.title")}</h3>
         <div className="inline-form">
           <label className="field" style={{ minWidth: 220 }}>
-            <span>Log type</span>
+            <span>{t("logs.system.logType")}</span>
             <select value={systemKind} onChange={(e) => setSystemKind(e.target.value as SystemLogKind)}>
-              <option value="lb_ffmpeg">LB FFmpeg</option>
-              <option value="lb_agent">LB Agent</option>
-              <option value="lb_nginx">LB Nginx</option>
-              <option value="main_api">MAIN API</option>
-              <option value="main_nginx">MAIN Nginx</option>
-              <option value="main_db">MAIN Postgres</option>
+              <option value="lb_ffmpeg">{t("logs.system.kinds.lbFfmpeg")}</option>
+              <option value="lb_agent">{t("logs.system.kinds.lbAgent")}</option>
+              <option value="lb_nginx">{t("logs.system.kinds.lbNginx")}</option>
+              <option value="main_api">{t("logs.system.kinds.mainApi")}</option>
+              <option value="main_nginx">{t("logs.system.kinds.mainNginx")}</option>
+              <option value="main_db">{t("logs.system.kinds.mainDb")}</option>
             </select>
           </label>
           <label className="field" style={{ minWidth: 220 }}>
-            <span>LB Node</span>
+            <span>{t("logs.system.lbNode")}</span>
             <select value={systemLBID} onChange={(e) => setSystemLBID(e.target.value)} disabled={!systemKind.startsWith("lb_")}>
-              <option value="">Select LB</option>
+              <option value="">{t("logs.system.selectLb")}</option>
               {lbNodes.map((n) => (
                 <option key={`log-lb-${n.id}`} value={n.id}>
                   {n.name}
@@ -532,15 +534,15 @@ export default function LogsPage() {
             </select>
           </label>
           <label className="field" style={{ width: 140 }}>
-            <span>Tail lines</span>
+            <span>{t("logs.system.tailLines")}</span>
             <input type="number" min={50} max={5000} value={systemTail} onChange={(e) => setSystemTail(Number(e.target.value || 250))} />
           </label>
           <label className="inline-check">
             <input type="checkbox" checked={systemErrorsOnly} disabled={systemKind !== "lb_ffmpeg"} onChange={(e) => setSystemErrorsOnly(e.target.checked)} />
-            FFmpeg errors only
+            {t("logs.system.ffmpegErrorsOnly")}
           </label>
           <button className="btn btn-secondary" onClick={() => void onLoadSystemLogs()} disabled={busy}>
-            Load logs
+            {t("logs.system.loadLogs")}
           </button>
         </div>
         <textarea
@@ -548,7 +550,7 @@ export default function LogsPage() {
           onChange={(e) => setSystemOutput(e.target.value)}
           rows={16}
           style={{ width: "100%", marginTop: 8 }}
-          placeholder="System logs output..."
+          placeholder={t("logs.system.outputPlaceholder")}
         />
       </section>
       ) : null}
