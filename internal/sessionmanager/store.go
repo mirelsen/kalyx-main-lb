@@ -113,6 +113,7 @@ local userAgent = ARGV[10]
 local lbID = ARGV[11]
 local fingerprint = ARGV[12]
 local zapWindowMs = tonumber(ARGV[13])
+local takeoverWindowMs = tonumber(ARGV[14])
 
 local function slotKey(sessionID)
 	return slotPrefix .. sessionID
@@ -160,15 +161,21 @@ local sameFpNewestSeen = 0
 local sameFpCount = 0
 local sameFpInWindow = ""
 local sameFpIDs = {}
+local oldestSID = ""
+local oldestSeen = 0
 local ids = redis.call("ZRANGE", lineKey, 0, -1)
 for _, sid in ipairs(ids) do
 	local key = slotKey(sid)
+	local lastSeenRaw = redis.call("HGET", key, "last_seen_unix_ms")
+	local lastSeen = tonumber(lastSeenRaw or "0")
+	if oldestSID == "" or (lastSeen > 0 and (oldestSeen == 0 or lastSeen < oldestSeen)) then
+		oldestSID = sid
+		oldestSeen = lastSeen
+	end
 	local fp = redis.call("HGET", key, "fingerprint")
 	if fp == fingerprint then
 		sameFpCount = sameFpCount + 1
 		table.insert(sameFpIDs, sid)
-		local lastSeenRaw = redis.call("HGET", key, "last_seen_unix_ms")
-		local lastSeen = tonumber(lastSeenRaw or "0")
 		if lastSeen > sameFpNewestSeen then
 			sameFpNewestSeen = lastSeen
 			sameFpNewest = sid
@@ -233,6 +240,18 @@ if activeBefore >= maxConn then
 		local active = redis.call("ZCARD", lineKey)
 		return {1, active, sameFpNewest, 1}
 	end
+	-- MAIN admission takeover path: if the existing slot is stale for a while,
+	-- replace it with the new session instead of hard-rejecting.
+	if lbID == "" and takeoverWindowMs ~= nil and takeoverWindowMs > 0 and oldestSID ~= "" and oldestSeen > 0 then
+		if (nowMs - oldestSeen) >= takeoverWindowMs then
+			local replacementSessionID = allocateSessionID()
+			redis.call("DEL", slotKey(oldestSID))
+			redis.call("ZREM", lineKey, oldestSID)
+			writeSlot(replacementSessionID)
+			local active = redis.call("ZCARD", lineKey)
+			return {1, active, replacementSessionID, 1}
+		end
+	end
 	-- At capacity and no reusable slot => strict reject.
 	return {0, activeBefore, "", 0}
 end
@@ -287,6 +306,7 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 	}
 	fingerprint := buildFingerprint(record.ClientIP, record.UserAgent)
 	const zapWindow = 3 * time.Second
+	const takeoverWindow = 10 * time.Second
 	args := []any{
 		now.UnixMilli(),
 		exp.UnixMilli(),
@@ -301,6 +321,7 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 		record.LBID,
 		fingerprint,
 		zapWindow.Milliseconds(),
+		takeoverWindow.Milliseconds(),
 	}
 	cmd := s.rdb.Eval(ctx, openOrRefreshScript, []string{
 		lineZSetKey(in.LineID),
