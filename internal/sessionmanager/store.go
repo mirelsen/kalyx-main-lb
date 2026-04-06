@@ -271,8 +271,7 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 		ttlMs = 1
 	}
 	fingerprint := buildFingerprint(record.ClientIP, record.UserAgent)
-	// Allow brief overlap while zapping quickly between channels.
-	const zapWindow = 8 * time.Second
+	const zapWindow = 3 * time.Second
 	args := []any{
 		now.UnixMilli(),
 		exp.UnixMilli(),

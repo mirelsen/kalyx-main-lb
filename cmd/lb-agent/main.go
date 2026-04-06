@@ -212,33 +212,11 @@ func main() {
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	streams := newStreamManager(cfg)
 	sessionTTL := time.Duration(cfg.PlaybackSessionIdleSec) * time.Second
-	// Keep leases alive across slot-sync windows to avoid false OFFLINE flaps.
+	// Connection slot profile: short TTL for responsive online/offline.
 	if sessionTTL <= 0 {
-		sessionTTL = 90 * time.Second
+		sessionTTL = 15 * time.Second
 	}
-	slotSyncInterval := time.Duration(cfg.LBSlotSyncIntervalSec) * time.Second
-	if slotSyncInterval <= 0 {
-		slotSyncInterval = 30 * time.Second
-	}
-	minTTL := slotSyncInterval * 3
-	if minTTL < 90*time.Second {
-		minTTL = 90 * time.Second
-	}
-	if sessionTTL < minTTL {
-		sessionTTL = minTTL
-	}
-	// Prevent stale "ghost" sessions from lingering for hours (e.g. 12h config)
-	// and inflating per-line lease counts after reconnects.
-	maxTTL := slotSyncInterval * 4
-	if maxTTL < 2*time.Minute {
-		maxTTL = 2 * time.Minute
-	}
-	if maxTTL > 6*time.Minute {
-		maxTTL = 6 * time.Minute
-	}
-	if sessionTTL > maxTTL {
-		sessionTTL = maxTTL
-	}
+	sessionTTL = 15 * time.Second
 	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
 	lineActivity := newLineActivityClient(cfg)
 	sessionManagerURL := resolveSessionManagerURL(cfg)
@@ -267,15 +245,7 @@ func main() {
 	smKeepaliveCache := map[string]smKeepaliveEntry{}
 	deniedSessionCache := map[string]deniedSessionEntry{}
 	sessionRefreshWindow := 2 * time.Second
-	// Keep killed slots blocked long enough to survive reconnect retries
-	// until MAIN/LB slot-sync converges.
-	deniedSessionWindow := slotSyncInterval + 5*time.Second
-	if deniedSessionWindow < 30*time.Second {
-		deniedSessionWindow = 30 * time.Second
-	}
-	if deniedSessionWindow > 2*time.Minute {
-		deniedSessionWindow = 2 * time.Minute
-	}
+	deniedSessionWindow := 2 * time.Second
 	isDeniedSession := func(sessionKey string) (string, bool) {
 		sessionKey = strings.TrimSpace(sessionKey)
 		if sessionKey == "" {
@@ -368,24 +338,17 @@ func main() {
 				return
 			}
 			if !smResult.Allowed {
-				// Keepalive is informational only; do not reject locally.
-				if cfg.SessionManagerShadow {
-					log.Printf("session-manager keepalive not allowed line_id=%d session_id=%s", lineID, sessionKey)
-				}
+				setDeniedSession(sessionKey, lineID, "max connections reached")
 				return
 			}
 			smSessionID := strings.TrimSpace(smResult.SessionID)
 			if strings.TrimSpace(sessionKey) != "" && smSessionID != "" && smSessionID != strings.TrimSpace(sessionKey) {
-				// Session id rotation is no longer used for admission.
-				// Slot cleanup comes from MAIN slot-sync kill_slot commands.
-				if cfg.SessionManagerShadow {
-					log.Printf("session-manager keepalive rotated session line_id=%d old=%s new=%s", lineID, sessionKey, smSessionID)
-				}
+				// MAIN rotated/replaced this slot. Mark current lease stale so old token
+				// is invalidated quickly and does not keep consuming a connection.
+				setDeniedSession(sessionKey, lineID, "session replaced")
 				return
 			}
-			// Do not clear kill_slot deny state from keepalive success.
-			// Keepalive is informational and must not resurrect a slot that MAIN
-			// explicitly asked LB to kill.
+			clearDeniedSession(sessionKey)
 			sessionRefreshMu.Lock()
 			smKeepaliveCache[sessionKey] = smKeepaliveEntry{RefreshUntil: time.Now().Add(sessionRefreshWindow)}
 			sessionRefreshMu.Unlock()
@@ -887,6 +850,10 @@ func main() {
 	if desiredSyncInterval <= 0 {
 		desiredSyncInterval = 60 * time.Second
 	}
+	slotSyncInterval := time.Duration(cfg.LBSlotSyncIntervalSec) * time.Second
+	if slotSyncInterval <= 0 {
+		slotSyncInterval = 30 * time.Second
+	}
 	heartbeatTicker := time.NewTicker(heartbeatInterval)
 	defer heartbeatTicker.Stop()
 	desiredSyncTicker := time.NewTicker(desiredSyncInterval)
@@ -1303,15 +1270,6 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 		return strings.TrimSpace(sid)
 	}
 	if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 && strings.TrimSpace(clientIP) != "" {
-		if tok := strings.TrimSpace(tokenString); tok != "" {
-			tokSum := sha256.Sum256([]byte(tok))
-			return fmt.Sprintf(
-				"line:%d:ip:%s:tok:%s",
-				lineID,
-				strings.TrimSpace(clientIP),
-				hex.EncodeToString(tokSum[:8]),
-			)
-		}
 		ua := strings.TrimSpace(strings.ToLower(userAgent))
 		if ua == "" {
 			ua = "-"
@@ -1332,9 +1290,19 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 }
 
 func buildLiveSessionKey(claims jwt.MapClaims, clientIP, userAgent string) string {
-	// Keep slot-sync IDs identical to lease/session IDs so kill_slot can
-	// drop the exact Redis lease key and deny the same session key.
-	return buildSessionID(claims, "", clientIP, userAgent)
+	if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
+		ip := strings.TrimSpace(clientIP)
+		ua := strings.TrimSpace(strings.ToLower(userAgent))
+		if ua == "" {
+			ua = "-"
+		}
+		uaSum := sha256.Sum256([]byte(ua))
+		if ip != "" {
+			return fmt.Sprintf("live:%d:ip:%s:ua:%s", lineID, ip, hex.EncodeToString(uaSum[:8]))
+		}
+		return fmt.Sprintf("live:%d:ua:%s", lineID, hex.EncodeToString(uaSum[:8]))
+	}
+	return "live:" + buildSessionID(claims, "", clientIP, userAgent)
 }
 
 func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer, streams *streamManager, liveSessions *liveSessionTracker, syncMode string) (heartbeatDesired, error) {
