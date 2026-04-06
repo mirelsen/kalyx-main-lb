@@ -26,8 +26,6 @@ type StreamRef = {
   bouquet_id: number;
 };
 
-const emptyItem: BouquetItem = { content_type: "live", content_id: 0 };
-
 export default function BouquetsPage() {
   const { t } = useI18n();
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
@@ -195,12 +193,6 @@ export default function BouquetsPage() {
     }
   };
 
-  const updateItem = (idx: number, patch: Partial<BouquetItem>) =>
-    setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
-
-  const addItem = () => setItems((prev) => [...prev, emptyItem]);
-  const removeItem = (idx: number) => setItems((prev) => prev.filter((_, i) => i !== idx));
-
   return (
     <>
       <PageHeader title={t("bouquets.title")} />
@@ -299,61 +291,6 @@ export default function BouquetsPage() {
           <button className="btn btn-primary" type="button" onClick={() => void saveBouquet()} disabled={loading}>
             {t("bouquets.actions.save")}
           </button>
-        </div>
-      </section>
-
-      <section className="card">
-        <h3 style={{ marginTop: 0 }}>{t("bouquets.items.title")}</h3>
-        <div className="actions" style={{ marginBottom: 10 }}>
-          <button className="btn btn-secondary" type="button" onClick={addItem} disabled={loading}>
-            {t("bouquets.items.actions.add")}
-          </button>
-        </div>
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>{t("bouquets.items.columns.contentType")}</th>
-                <th>{t("bouquets.items.columns.contentId")}</th>
-                <th>{t("bouquets.items.columns.action")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.length ? (
-                items.map((item, idx) => (
-                  <tr key={`item-${idx}`}>
-                    <td>
-                      <select value={item.content_type} onChange={(e) => updateItem(idx, { content_type: e.target.value as ContentType })}>
-                        <option value="live">LIVE</option>
-                        <option value="vod">VOD</option>
-                        <option value="series">SERIES</option>
-                        <option value="radio">RADIO</option>
-                      </select>
-                    </td>
-                    <td>
-                      <input
-                        type="number"
-                        min={1}
-                        value={item.content_id || ""}
-                        onChange={(e) => updateItem(idx, { content_id: Number(e.target.value) || 0 })}
-                      />
-                    </td>
-                    <td>
-                      <button className="btn btn-danger" type="button" onClick={() => removeItem(idx)} disabled={loading}>
-                        {t("common.remove")}
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={3} className="muted-row">
-                    {t("bouquets.items.empty.noItems")}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
         </div>
       </section>
 
