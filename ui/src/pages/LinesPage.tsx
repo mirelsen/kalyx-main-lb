@@ -6,6 +6,7 @@ import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole, getSession } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
+import { useI18n } from "../i18n";
 
 type Line = {
   id: number;
@@ -155,6 +156,7 @@ function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
 }
 
 export default function LinesPage() {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const role = getRole();
   const session = getSession();
@@ -252,7 +254,7 @@ export default function LinesPage() {
         );
       }
     } catch (err) {
-      if (!silent) setError(err instanceof Error ? err.message : "Failed to load lines");
+      if (!silent) setError(err instanceof Error ? err.message : t("lines.errors.loadLines"));
     }
   }
 
@@ -388,27 +390,33 @@ export default function LinesPage() {
       .map(([id, base]) => {
         const isReseller = resellers.some((x) => x.id === id);
         const isSubreseller = subresellers.some((x) => x.id === id);
-        const prefix = isSubreseller ? "Subreseller" : isReseller ? "Reseller" : role === "ADMIN" && id === currentUserID ? "Admin" : "Owner";
+        const prefix = isSubreseller
+          ? t("lines.ownerFilter.subreseller")
+          : isReseller
+            ? t("lines.ownerFilter.reseller")
+            : role === "ADMIN" && id === currentUserID
+              ? t("lines.ownerFilter.admin")
+              : t("lines.ownerFilter.owner");
         return { id, label: `${prefix}: ${base}` };
       })
       .sort((a, b) => a.label.localeCompare(b.label));
-  }, [items, resellers, subresellers, role, currentUserID]);
+  }, [items, resellers, subresellers, role, currentUserID, t]);
   const ownerOptions = useMemo(() => {
     if (role === "ADMIN") {
       return [
-        { value: 0, label: "Admin (my account)" },
-        ...resellers.map((item) => ({ value: item.id, label: `Reseller: ${item.username}` })),
-        ...subresellers.map((item) => ({ value: item.id, label: `Subreseller: ${item.username}` }))
+        { value: 0, label: t("lines.ownerOption.adminMyAccount") },
+        ...resellers.map((item) => ({ value: item.id, label: `${t("lines.ownerFilter.reseller")}: ${item.username}` })),
+        ...subresellers.map((item) => ({ value: item.id, label: `${t("lines.ownerFilter.subreseller")}: ${item.username}` }))
       ];
     }
     if (role === "RESELLER") {
       return [
-        { value: 0, label: "My account" },
-        ...subresellers.map((item) => ({ value: item.id, label: `Subreseller: ${item.username}` }))
+        { value: 0, label: t("lines.ownerOption.myAccount") },
+        ...subresellers.map((item) => ({ value: item.id, label: `${t("lines.ownerFilter.subreseller")}: ${item.username}` }))
       ];
     }
     return [];
-  }, [role, resellers, subresellers]);
+  }, [role, resellers, subresellers, t]);
 
   const onShowPassword = async (lineId: number) => {
     try {
@@ -421,7 +429,7 @@ export default function LinesPage() {
         editedPassword: resp.password
       });
     } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : "Failed to read password");
+      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.readPassword"));
     }
   };
   const closePasswordDialog = () => setPasswordDialog(null);
@@ -437,17 +445,17 @@ export default function LinesPage() {
     if (!passwordDialog) return;
     const nextPassword = passwordDialog.editedPassword.trim();
     if (!nextPassword) {
-      await showInfoDialog("Password is required.");
+      await showInfoDialog(t("lines.errors.passwordRequired"));
       return;
     }
-    const ok = await showConfirmDialog(`Save new password for user ${passwordDialog.username}?`);
+    const ok = await showConfirmDialog(t("lines.confirm.savePassword", { username: passwordDialog.username }));
     if (!ok) return;
     try {
       setBusy(true);
       await apiPatch(`/api/lines/${passwordDialog.lineId}/password`, { password: nextPassword });
       setPasswordDialog((old) => (old ? { ...old, password: nextPassword, editedPassword: nextPassword } : old));
     } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : "Failed to save password");
+      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.savePassword"));
     } finally {
       setBusy(false);
     }
@@ -489,10 +497,10 @@ export default function LinesPage() {
       setShowCreate(false);
       await Promise.all([loadLines(), loadCredits()]);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to create line";
+      const message = err instanceof Error ? err.message : t("lines.errors.createLine");
       if (message.toLowerCase().includes("insufficient credits")) {
         setError("");
-        await showInfoDialog("Insufficient credits!");
+        await showInfoDialog(t("lines.errors.insufficientCredits"));
         return;
       }
       setError(message);
@@ -512,7 +520,7 @@ export default function LinesPage() {
       };
       if (targetRole === "SUBRESELLER" && role === "ADMIN") {
         if (newSubOwnerUserID <= 0) {
-          setError("Select owner reseller for subreseller.");
+          setError(t("lines.errors.selectOwnerReseller"));
           return;
         }
         payload.owner_user_id = newSubOwnerUserID;
@@ -522,7 +530,7 @@ export default function LinesPage() {
       setNewManagedPassword("");
       await loadManagedUsers(targetRole);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create managed user");
+      setError(err instanceof Error ? err.message : t("lines.errors.createManagedUser"));
     } finally {
       setBusy(false);
     }
@@ -535,7 +543,7 @@ export default function LinesPage() {
       if (activeTab === "resellers") await loadManagedUsers("RESELLER");
       if (activeTab === "subresellers") await loadManagedUsers("SUBRESELLER");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update user status");
+      setError(err instanceof Error ? err.message : t("lines.errors.updateManagedStatus"));
     } finally {
       setBusy(false);
     }
@@ -548,7 +556,7 @@ export default function LinesPage() {
       await apiPost("/api/admin/credits", { user_id: topupUserID, amount: topupAmount });
       await loadCredits();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to topup credits");
+      setError(err instanceof Error ? err.message : t("lines.errors.topupCredits"));
     } finally {
       setBusy(false);
     }
@@ -561,7 +569,7 @@ export default function LinesPage() {
       await apiPost("/api/admin/credits/transfer", { to_user_id: transferToUserID, amount: transferAmount });
       await loadCredits();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to transfer credits");
+      setError(err instanceof Error ? err.message : t("lines.errors.transferCredits"));
     } finally {
       setBusy(false);
     }
@@ -575,7 +583,7 @@ export default function LinesPage() {
       await apiPost("/api/admin/line-pricing", payload);
       await loadLinePrice();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save line price");
+      setError(err instanceof Error ? err.message : t("lines.errors.saveLinePrice"));
     } finally {
       setBusy(false);
     }
@@ -592,7 +600,7 @@ export default function LinesPage() {
       await apiPost(`/api/lines/${lineId}/extend`, payload);
       await loadLines();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to extend line");
+      setError(err instanceof Error ? err.message : t("lines.errors.extendLine"));
     } finally {
       setBusy(false);
     }
@@ -657,38 +665,38 @@ export default function LinesPage() {
     void ensureOwnerPackagePrices(ownerUserID);
   }, [showCreate, role, newOwnerResellerID, currentUserID]);
   const onDisable = async (lineId: number) => {
-    if (!(await showConfirmDialog("Disable this user?"))) return;
+    if (!(await showConfirmDialog(t("lines.confirm.disableUser")))) return;
     try {
       setBusy(true);
       await apiPatch(`/api/lines/${lineId}`, { status: "SUSPENDED" });
       await loadLines();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to disable line");
+      setError(err instanceof Error ? err.message : t("lines.errors.disableLine"));
     } finally {
       setBusy(false);
     }
   };
   const onEnable = async (lineId: number) => {
-    if (!(await showConfirmDialog("Enable this user?"))) return;
+    if (!(await showConfirmDialog(t("lines.confirm.enableUser")))) return;
     try {
       setBusy(true);
       await apiPatch(`/api/lines/${lineId}`, { status: "ACTIVE" });
       await loadLines();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to enable line");
+      setError(err instanceof Error ? err.message : t("lines.errors.enableLine"));
     } finally {
       setBusy(false);
     }
   };
   const onDeletePermanent = async (lineId: number) => {
-    if (!(await showConfirmDialog("Delete this user permanently from database?"))) return;
-    if (!(await showConfirmDialog("Confirm again: this action is irreversible. Continue?"))) return;
+    if (!(await showConfirmDialog(t("lines.confirm.deleteUser")))) return;
+    if (!(await showConfirmDialog(t("lines.confirm.deleteUserSecond")))) return;
     try {
       setBusy(true);
       await apiDelete(`/api/lines/${lineId}`);
       await loadLines();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete user");
+      setError(err instanceof Error ? err.message : t("lines.errors.deleteUser"));
     } finally {
       setBusy(false);
     }
@@ -698,17 +706,17 @@ export default function LinesPage() {
       await apiPatch(`/api/lines/${line.id}`, { max_connections: Math.max(1, line.max_connections + 1) });
       await loadLines();
     } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : "Failed to add connection");
+      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.addConnection"));
     }
   };
   const onKillConnection = async (lineId: number) => {
-    if (!(await showConfirmDialog("Kill active sessions for this user?"))) return;
+    if (!(await showConfirmDialog(t("lines.confirm.killSessions")))) return;
     try {
       setBusy(true);
       await apiPost(`/api/lines/${lineId}/kill`, {});
       await loadLines();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to kill sessions");
+      setError(err instanceof Error ? err.message : t("lines.errors.killSessions"));
     } finally {
       setBusy(false);
     }
@@ -718,24 +726,24 @@ export default function LinesPage() {
       const resp = await apiGet<{ playlist_url: string }>(`/api/lines/${lineId}/playlist-key`);
       if (resp.playlist_url) {
         await navigator.clipboard.writeText(resp.playlist_url);
-        await showInfoDialog("Playlist URL copied.");
+        await showInfoDialog(t("lines.info.playlistCopied"));
       }
     } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : "Failed to copy playlist URL");
+      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.copyPlaylist"));
     }
   };
   const getLineXtreamCredentials = async (lineId: number) => {
     const line = items.find((x) => x.id === lineId);
-    if (!line?.username?.trim()) throw new Error("Line username is missing");
+    if (!line?.username?.trim()) throw new Error(t("lines.errors.lineUsernameMissing"));
     const resp = await apiGet<{ password: string }>(`/api/lines/${lineId}/password`);
     const password = String(resp.password ?? "").trim();
-    if (!password) throw new Error("Line password is missing");
+    if (!password) throw new Error(t("lines.errors.linePasswordMissing"));
     return { username: line.username.trim(), password };
   };
   const getStreamBaseURLFromPlaylistKey = async (lineId: number) => {
     const resp = await apiGet<{ playlist_url: string }>(`/api/lines/${lineId}/playlist-key`);
     const playlistURL = String(resp.playlist_url ?? "").trim();
-    if (!playlistURL) throw new Error("Playlist URL is missing");
+    if (!playlistURL) throw new Error(t("lines.errors.playlistMissing"));
     const parsed = new URL(playlistURL);
     return `${parsed.protocol}//${parsed.host}`;
   };
@@ -745,9 +753,9 @@ export default function LinesPage() {
       const base = await getStreamBaseURLFromPlaylistKey(lineId);
       const url = `${base}/get_xtream.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts`;
       await navigator.clipboard.writeText(url);
-      await showInfoDialog("Xtream-like URL copied.");
+      await showInfoDialog(t("lines.info.xtreamCopied"));
     } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : "Failed to copy Xtream-like URL");
+      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.copyXtream"));
     }
   };
   const onCopyEPGURL = async (lineId: number) => {
@@ -756,29 +764,29 @@ export default function LinesPage() {
       const base = await getStreamBaseURLFromPlaylistKey(lineId);
       const url = `${base}/xmltv.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
       await navigator.clipboard.writeText(url);
-      await showInfoDialog("EPG URL copied.");
+      await showInfoDialog(t("lines.info.epgCopied"));
     } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : "Failed to copy EPG URL");
+      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.copyEpg"));
     }
   };
   const onRegeneratePlaylistKey = async (lineId: number) => {
-    const ok = await showConfirmDialog("Regenerate playlist key? The old key will stop working.");
+    const ok = await showConfirmDialog(t("lines.confirm.regeneratePlaylist"));
     if (!ok) return;
     try {
       const resp = await apiPost<{ playlist_url: string }>(`/api/lines/${lineId}/playlist-key/regenerate`, {});
       if (resp.playlist_url) {
         await navigator.clipboard.writeText(resp.playlist_url);
       }
-      await showInfoDialog("Playlist key regenerated. New URL copied.");
+      await showInfoDialog(t("lines.info.playlistRegenerated"));
     } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : "Failed to regenerate playlist key");
+      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.regeneratePlaylist"));
     }
   };
   const onDownloadM3U = async (line: Line) => {
     try {
       const keyResp = await apiGet<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key`);
       if (!keyResp.playlist_url) {
-        throw new Error("Playlist URL is missing");
+        throw new Error(t("lines.errors.playlistMissing"));
       }
       const a = document.createElement("a");
       a.href = keyResp.playlist_url;
@@ -789,7 +797,7 @@ export default function LinesPage() {
       a.click();
       a.remove();
     } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : "Failed to download M3U");
+      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.downloadM3u"));
     }
   };
   const onToggleISPLock = async (line: Line) => {
@@ -797,10 +805,10 @@ export default function LinesPage() {
     const currentLocked = Boolean(line.isp_lock_enabled) || String(line.playlist_lock_mode ?? "").toLowerCase() === "isp";
     const next = !currentLocked;
     if (next && !hasISP) {
-      await showInfoDialog("Nu poti activa ISP lock pana nu exista ISP detectat la prima conectare.");
+      await showInfoDialog(t("lines.errors.ispMissingForLock"));
       return;
     }
-    const ok = await showConfirmDialog(next ? `Activezi ISP lock pentru ${line.username}?` : `Dezactivezi ISP lock pentru ${line.username}?`);
+    const ok = await showConfirmDialog(next ? t("lines.confirm.enableIspLock", { username: line.username }) : t("lines.confirm.disableIspLock", { username: line.username }));
     if (!ok) return;
     try {
       setBusy(true);
@@ -815,7 +823,7 @@ export default function LinesPage() {
       await apiPatch(`/api/lines/${line.id}`, payload);
       await loadLines();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update ISP lock");
+      setError(err instanceof Error ? err.message : t("lines.errors.updateIspLock"));
     } finally {
       setBusy(false);
     }
@@ -823,7 +831,7 @@ export default function LinesPage() {
   const onToggleUALock = async (line: Line) => {
     const currentLocked = Boolean(line.ua_lock_enabled);
     const next = !currentLocked;
-    const ok = await showConfirmDialog(next ? `Activezi UA lock pentru ${line.username}?` : `Dezactivezi UA lock pentru ${line.username}?`);
+    const ok = await showConfirmDialog(next ? t("lines.confirm.enableUaLock", { username: line.username }) : t("lines.confirm.disableUaLock", { username: line.username }));
     if (!ok) return;
     try {
       setBusy(true);
@@ -833,7 +841,7 @@ export default function LinesPage() {
       });
       await loadLines();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update UA lock");
+      setError(err instanceof Error ? err.message : t("lines.errors.updateUaLock"));
     } finally {
       setBusy(false);
     }
@@ -853,7 +861,7 @@ export default function LinesPage() {
       setNotesDialog(null);
       await loadLines();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save notes");
+      setError(err instanceof Error ? err.message : t("lines.errors.saveNotes"));
     } finally {
       setBusy(false);
     }
@@ -876,7 +884,7 @@ export default function LinesPage() {
       setStreamDNSDialog(null);
       await loadLines();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save stream DNS");
+      setError(err instanceof Error ? err.message : t("lines.errors.saveStreamDns"));
     } finally {
       setBusy(false);
     }
@@ -885,30 +893,30 @@ export default function LinesPage() {
   return (
     <>
       <PageHeader
-        title="Users"
+        title={t("lines.title")}
         rightSlot={
           activeTab === "lines" ? (
             <button className="btn btn-primary" type="button" onClick={onToggleCreate}>
-              {showCreate ? "Close Create" : "+ New User"}
+              {showCreate ? t("lines.actions.closeCreate") : t("lines.actions.newUser")}
             </button>
           ) : null
         }
       />
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
-        <button className="btn btn-primary" onClick={() => setActiveTab("lines")}>Lines</button>
+        <button className="btn btn-primary" onClick={() => setActiveTab("lines")}>{t("lines.tabs.lines")}</button>
       </FilterBar>
 
       {activeTab === "lines" ? (
         <>
           {showCreate ? (
             <section className="card">
-              <h2>Create User</h2>
+              <h2>{t("lines.create.title")}</h2>
               <form className="inline-form" onSubmit={onCreateLine}>
-                <label className="field"><span>Username</span><input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} placeholder="auto-generate if blank" /></label>
-                <label className="field"><span>Password</span><input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="auto-generate if blank" /></label>
+                <label className="field"><span>{t("lines.create.username")}</span><input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} placeholder={t("lines.create.autoGenerate")} /></label>
+                <label className="field"><span>{t("lines.create.password")}</span><input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder={t("lines.create.autoGenerate")} /></label>
                 <label className="field">
-                  <span>Package</span>
+                  <span>{t("lines.create.package")}</span>
                   <select value={newPackageCode} onChange={(e) => setNewPackageCode(e.target.value as CreatePackageCode)}>
                     {createPackageOptions.map((pkg) => (
                       <option key={pkg.code} value={pkg.code}>
@@ -919,7 +927,7 @@ export default function LinesPage() {
                 </label>
                 {role !== "SUBRESELLER" ? (
                   <label className="field">
-                    <span>Owner</span>
+                    <span>{t("lines.create.owner")}</span>
                     <select value={newOwnerResellerID} onChange={(e) => setNewOwnerResellerID(Number(e.target.value))}>
                       {ownerOptions.map((opt) => (
                         <option key={`owner-opt-${opt.value}-${opt.label}`} value={opt.value}>
@@ -930,7 +938,7 @@ export default function LinesPage() {
                   </label>
                 ) : null}
                 <label className="field" style={{ minWidth: 280 }}>
-                  <span>Bouquets / Packages</span>
+                  <span>{t("lines.create.bouquetsPackages")}</span>
                   <select
                     multiple
                     value={newBouquetIDs.map(String)}
@@ -949,18 +957,18 @@ export default function LinesPage() {
                   </select>
                 </label>
                 <label className="field">
-                  <span>Playlist Lock Mode</span>
+                  <span>{t("lines.create.playlistLockMode")}</span>
                   <select value={newPlaylistLockMode} onChange={(e) => setNewPlaylistLockMode(e.target.value as "off" | "soft" | "strict" | "isp")}>
-                    <option value="off">off - no lock</option>
-                    <option value="soft">soft - lock first country</option>
-                    <option value="strict">strict - lock first IP</option>
-                    <option value="isp">isp - lock first ISP</option>
+                    <option value="off">{t("lines.lockMode.off")}</option>
+                    <option value="soft">{t("lines.lockMode.soft")}</option>
+                    <option value="strict">{t("lines.lockMode.strict")}</option>
+                    <option value="isp">{t("lines.lockMode.isp")}</option>
                   </select>
                 </label>
                 <label className="field">
-                  <span>Stream DNS (Proxy)</span>
+                  <span>{t("lines.create.streamDns")}</span>
                   <select value={newStreamDNSEntryID} onChange={(e) => setNewStreamDNSEntryID(Number(e.target.value) || 0)}>
-                    <option value={0}>Default (MAIN / system)</option>
+                    <option value={0}>{t("lines.defaultMainSystem")}</option>
                     {streamDNSOptions.map((item) => (
                       <option key={`line-stream-dns-${item.id}`} value={item.id}>
                         {item.hostname}
@@ -968,25 +976,25 @@ export default function LinesPage() {
                     ))}
                   </select>
                 </label>
-                <button className="btn btn-primary" type="submit" disabled={busy}>Create</button>
+                <button className="btn btn-primary" type="submit" disabled={busy}>{t("lines.actions.create")}</button>
               </form>
             </section>
           ) : null}
 
           <FilterBar>
-            <input placeholder="Search username..." value={search} onChange={(e) => setSearch(e.target.value)} />
+            <input placeholder={t("lines.filters.searchUsername")} value={search} onChange={(e) => setSearch(e.target.value)} />
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="">All Statuses</option><option value="ACTIVE">ACTIVE</option><option value="DEMO">DEMO</option><option value="SUSPENDED">SUSPENDED</option><option value="EXPIRED">EXPIRED</option><option value="BANNED">BANNED</option>
+              <option value="">{t("lines.filters.allStatuses")}</option><option value="ACTIVE">ACTIVE</option><option value="DEMO">DEMO</option><option value="SUSPENDED">SUSPENDED</option><option value="EXPIRED">EXPIRED</option><option value="BANNED">BANNED</option>
             </select>
             <select value={sessionState} onChange={(e) => setSessionState(e.target.value as "" | "ONLINE" | "OFFLINE")}>
-              <option value="">All sessions</option>
+              <option value="">{t("lines.filters.allSessions")}</option>
               <option value="ONLINE">ONLINE</option>
               <option value="OFFLINE">OFFLINE</option>
             </select>
-            <input placeholder="Filter user-agent..." value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)} />
-            <input placeholder="Filter served by..." value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)} />
+            <input placeholder={t("lines.filters.userAgent")} value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)} />
+            <input placeholder={t("lines.filters.servedBy")} value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)} />
             <select value={ownerFilterUserID} onChange={(e) => setOwnerFilterUserID(Number(e.target.value) || 0)}>
-              <option value={0}>All owners</option>
+              <option value={0}>{t("lines.filters.allOwners")}</option>
               {ownerFilterOptions.map((opt) => (
                 <option key={`owner-filter-${opt.id}`} value={opt.id}>
                   {opt.label}
@@ -994,12 +1002,12 @@ export default function LinesPage() {
               ))}
             </select>
             <label className="field" style={{ marginLeft: "auto" }}>
-              <span>Show</span>
+              <span>{t("lines.filters.show")}</span>
               <select value={rowsPerPage} onChange={(e) => setRowsPerPage(e.target.value as "50" | "100" | "250" | "all")}>
                 <option value="50">50</option>
                 <option value="100">100</option>
                 <option value="250">250</option>
-                <option value="all">all</option>
+                <option value="all">{t("lines.filters.all")}</option>
               </select>
             </label>
           </FilterBar>
@@ -1008,20 +1016,20 @@ export default function LinesPage() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Username</th>
-                    <th>Type</th>
-                    <th>Expires</th>
-                    <th>Active</th>
-                    <th>Owner</th>
-                    <th>Stream DNS</th>
-                    <th>Watching</th>
-                    <th>Country / City</th>
-                    <th>ISP</th>
-                    <th>User-Agent</th>
-                    <th>Served By</th>
-                    <th>Status</th>
-                    <th>Notes</th>
-                    <th>Manage</th>
+                    <th>{t("lines.table.username")}</th>
+                    <th>{t("lines.table.type")}</th>
+                    <th>{t("lines.table.expires")}</th>
+                    <th>{t("lines.table.active")}</th>
+                    <th>{t("lines.table.owner")}</th>
+                    <th>{t("lines.table.streamDns")}</th>
+                    <th>{t("lines.table.watching")}</th>
+                    <th>{t("lines.table.countryCity")}</th>
+                    <th>{t("lines.table.isp")}</th>
+                    <th>{t("lines.table.userAgent")}</th>
+                    <th>{t("lines.table.servedBy")}</th>
+                    <th>{t("lines.table.status")}</th>
+                    <th>{t("lines.table.notes")}</th>
+                    <th>{t("lines.table.manage")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1030,7 +1038,7 @@ export default function LinesPage() {
                       <td>{line.username}</td>
                       <td>
                         <span className={`status ${line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? "status-disabled" : line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
-                          {line.status === "SUSPENDED" ? "DISABLED" : line.status === "EXPIRED" ? "EXPIRED" : line.status === "BANNED" ? "BANNED" : line.status === "DEMO" ? "DEMO" : "PAID"}
+                          {line.status === "SUSPENDED" ? t("lines.status.disabled") : line.status === "EXPIRED" ? t("lines.status.expired") : line.status === "BANNED" ? t("lines.status.banned") : line.status === "DEMO" ? t("lines.status.demo") : t("lines.status.paid")}
                         </span>
                       </td>
                       <td>{formatDateTimeUniversal(line.expires_at)}</td>
@@ -1040,11 +1048,11 @@ export default function LinesPage() {
                       <td>
                         {isLineOnline(line) ? (
                           <div className="dns-cell">
-                            <span>{line.last_channel || "Live stream"}</span>
+                            <span>{line.last_channel || t("lines.liveStream")}</span>
                           </div>
                         ) : (
                           <div className="dns-cell">
-                            <span className="muted-row">{line.last_channel ? `Last: ${line.last_channel}` : "-"}</span>
+                            <span className="muted-row">{line.last_channel ? t("lines.lastChannel", { value: line.last_channel }) : "-"}</span>
                             <small className="muted-row">{line.last_login_at ? formatDateTimeUniversal(line.last_login_at) : "-"}</small>
                           </div>
                         )}
@@ -1082,15 +1090,15 @@ export default function LinesPage() {
                               className={`isp-lock-toggle ${isISPLocked ? "isp-lock-locked" : "isp-lock-open"}`}
                               onClick={() => void onToggleISPLock(line)}
                               disabled={busy}
-                              title={isISPLocked ? "ISP locked" : "ISP not locked"}
-                              aria-label={isISPLocked ? "ISP locked" : "ISP not locked"}
+                              title={isISPLocked ? t("lines.lockedIsp") : t("lines.notLockedIsp")}
+                              aria-label={isISPLocked ? t("lines.lockedIsp") : t("lines.notLockedIsp")}
                             >
                               <svg viewBox="0 0 24 24" aria-hidden="true">
                                 <path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm-3 8V7a3 3 0 0 1 6 0v3H9Zm3 4a2 2 0 0 1 1 3.73V19h-2v-1.27A2 2 0 0 1 12 14Z" />
                               </svg>
                             </button>
                             <small className={`isp-lock-label ${isISPLocked ? "isp-lock-label-locked" : "isp-lock-label-open"}`}>
-                              {isISPLocked ? "locked" : "not locked"}
+                              {isISPLocked ? t("lines.locked") : t("lines.notLocked")}
                             </small>
                                 </>
                               );
@@ -1112,15 +1120,15 @@ export default function LinesPage() {
                                     className={`isp-lock-toggle ${isUALocked ? "isp-lock-locked" : "isp-lock-open"}`}
                                     onClick={() => void onToggleUALock(line)}
                                     disabled={busy}
-                                    title={isUALocked ? "UA locked" : "UA not locked"}
-                                    aria-label={isUALocked ? "UA locked" : "UA not locked"}
+                                    title={isUALocked ? t("lines.lockedUa") : t("lines.notLockedUa")}
+                                    aria-label={isUALocked ? t("lines.lockedUa") : t("lines.notLockedUa")}
                                   >
                                     <svg viewBox="0 0 24 24" aria-hidden="true">
                                       <path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm-3 8V7a3 3 0 0 1 6 0v3H9Zm3 4a2 2 0 0 1 1 3.73V19h-2v-1.27A2 2 0 0 1 12 14Z" />
                                     </svg>
                                   </button>
                                   <small className={`isp-lock-label ${isUALocked ? "isp-lock-label-locked" : "isp-lock-label-open"}`}>
-                                    {isUALocked ? "locked" : "not locked"}
+                                    {isUALocked ? t("lines.locked") : t("lines.notLocked")}
                                   </small>
                                 </>
                               );
@@ -1132,15 +1140,15 @@ export default function LinesPage() {
                       <td>
                         <span className={`status ${isLineOnline(line) ? "status-online" : "status-offline"}`}>
                           {isLineOnline(line)
-                            ? `ONLINE${Number(line.active_sessions ?? 0) > 0 ? ` (${Number(line.active_sessions ?? 0)})` : ""}`
-                            : "OFFLINE"}
+                            ? `${t("lines.online")}${Number(line.active_sessions ?? 0) > 0 ? ` (${Number(line.active_sessions ?? 0)})` : ""}`
+                            : t("lines.offline")}
                         </span>
                       </td>
                       <td>
                         <span
                           className={`line-note-icon ${line.notes?.trim() ? "line-note-icon-on" : "line-note-icon-off"}`}
-                          title={line.notes?.trim() || "No notes"}
-                          aria-label={line.notes?.trim() ? "notes set" : "no notes"}
+                          title={line.notes?.trim() || t("lines.noNotes")}
+                          aria-label={line.notes?.trim() ? t("lines.notesSet") : t("lines.noNotes")}
                         >
                           ✉
                         </span>
@@ -1153,7 +1161,7 @@ export default function LinesPage() {
                           }}
                           onClick={() => setOpenActionId((old) => (old === line.id ? null : line.id))}
                         >
-                          Action
+                          {t("lines.table.action")}
                         </button>
                         {openActionId === line.id ? (
                           <div
@@ -1162,28 +1170,28 @@ export default function LinesPage() {
                               openActionMenuRef.current = node;
                             }}
                           >
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>Edit User</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); void ensureOwnerPackagePrices(line.owner_reseller_id); }} disabled={busy}>Extend user</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>{t("lines.menu.editUser")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); void ensureOwnerPackagePrices(line.owner_reseller_id); }} disabled={busy}>{t("lines.menu.extendUser")}</button>
                             {role === "ADMIN" ? (
-                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>Add connections</button>
+                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>{t("lines.menu.addConnections")}</button>
                             ) : null}
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>Kill connection</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyPlaylistURL(line.id); }} disabled={busy}>Copy Playlist URL</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyXtreamLikeURL(line.id); }} disabled={busy}>Copy Xtream-like URL</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyEPGURL(line.id); }} disabled={busy}>Copy EPG URL</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3U(line); }} disabled={busy}>Download M3U</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>Regenerate Playlist Key</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>Notes</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); openStreamDNSEditor(line); }} disabled={busy}>Set Stream DNS</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>{t("lines.menu.killConnection")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyPlaylistURL(line.id); }} disabled={busy}>{t("lines.menu.copyPlaylist")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyXtreamLikeURL(line.id); }} disabled={busy}>{t("lines.menu.copyXtream")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyEPGURL(line.id); }} disabled={busy}>{t("lines.menu.copyEpg")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3U(line); }} disabled={busy}>{t("lines.menu.downloadM3u")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>{t("lines.menu.regeneratePlaylist")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>{t("lines.menu.notes")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); openStreamDNSEditor(line); }} disabled={busy}>{t("lines.menu.setStreamDns")}</button>
                             {line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? (
-                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onEnable(line.id); }} disabled={busy}>Enable user</button>
+                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onEnable(line.id); }} disabled={busy}>{t("lines.menu.enableUser")}</button>
                             ) : (
-                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDisable(line.id); }} disabled={busy}>Disable user</button>
+                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDisable(line.id); }} disabled={busy}>{t("lines.menu.disableUser")}</button>
                             )}
-                            <button className="action-menu-item danger" onClick={() => { setOpenActionId(null); void onDeletePermanent(line.id); }} disabled={busy}>Delete user</button>
+                            <button className="action-menu-item danger" onClick={() => { setOpenActionId(null); void onDeletePermanent(line.id); }} disabled={busy}>{t("lines.menu.deleteUser")}</button>
                           </div>
                         ) : null}
-                        <button className="btn btn-secondary" onClick={() => void onShowPassword(line.id)} style={{ marginLeft: 6 }}>Show Password</button>
+                        <button className="btn btn-secondary" onClick={() => void onShowPassword(line.id)} style={{ marginLeft: 6 }}>{t("lines.actions.showPassword")}</button>
                       </td>
                     </tr>
                   ))}
@@ -1196,21 +1204,21 @@ export default function LinesPage() {
 
       {activeTab === "resellers" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>Resellers</h3>
+              <h3 style={{ marginTop: 0 }}>{t("lines.resellers.title")}</h3>
           <div className="inline-form">
-            <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
-            <label className="field"><span>Password</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
-            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("RESELLER")} disabled={busy}>Create Reseller</button>
-            <button className="btn btn-secondary" onClick={() => void loadManagedUsers("RESELLER")} disabled={busy}>Refresh</button>
+            <label className="field"><span>{t("lines.create.username")}</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
+            <label className="field"><span>{t("lines.create.password")}</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
+            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("RESELLER")} disabled={busy}>{t("lines.resellers.create")}</button>
+            <button className="btn btn-secondary" onClick={() => void loadManagedUsers("RESELLER")} disabled={busy}>{t("lines.actions.refresh")}</button>
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
-              <thead><tr><th>ID</th><th>Username</th><th>Status</th><th>Action</th></tr></thead>
+              <thead><tr><th>ID</th><th>{t("lines.table.username")}</th><th>{t("lines.table.status")}</th><th>{t("lines.table.action")}</th></tr></thead>
               <tbody>
                 {resellers.map((u) => (
                   <tr key={u.id}>
                     <td>{u.id}</td><td>{u.username}</td><td>{u.status}</td>
-                    <td><button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button></td>
+                    <td><button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? t("lines.actions.suspend") : t("lines.actions.activate")}</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -1221,15 +1229,15 @@ export default function LinesPage() {
 
       {activeTab === "subresellers" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>Subresellers</h3>
+          <h3 style={{ marginTop: 0 }}>{t("lines.subresellers.title")}</h3>
           <div className="inline-form">
-            <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
-            <label className="field"><span>Password</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
+            <label className="field"><span>{t("lines.create.username")}</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
+            <label className="field"><span>{t("lines.create.password")}</span><input value={newManagedPassword} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
             {role === "ADMIN" ? (
               <label className="field">
-                <span>Owner Reseller</span>
+                <span>{t("lines.subresellers.ownerReseller")}</span>
                 <select value={newSubOwnerUserID} onChange={(e) => setNewSubOwnerUserID(Number(e.target.value))}>
-                  <option value={0}>Select reseller</option>
+                  <option value={0}>{t("lines.subresellers.selectReseller")}</option>
                   {resellers.map((r) => (
                     <option key={`res-owner-${r.id}`} value={r.id}>
                       {`${r.username} (#${r.id})`}
@@ -1238,17 +1246,17 @@ export default function LinesPage() {
                 </select>
               </label>
             ) : null}
-            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("SUBRESELLER")} disabled={busy}>Create Subreseller</button>
-            <button className="btn btn-secondary" onClick={() => void loadManagedUsers("SUBRESELLER")} disabled={busy}>Refresh</button>
+            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("SUBRESELLER")} disabled={busy}>{t("lines.subresellers.create")}</button>
+            <button className="btn btn-secondary" onClick={() => void loadManagedUsers("SUBRESELLER")} disabled={busy}>{t("lines.actions.refresh")}</button>
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
-              <thead><tr><th>ID</th><th>Username</th><th>Owner</th><th>Status</th><th>Action</th></tr></thead>
+              <thead><tr><th>ID</th><th>{t("lines.table.username")}</th><th>{t("lines.table.owner")}</th><th>{t("lines.table.status")}</th><th>{t("lines.table.action")}</th></tr></thead>
               <tbody>
                 {subresellers.map((u) => (
                   <tr key={u.id}>
                     <td>{u.id}</td><td>{u.username}</td><td>{u.owner_username_cache || u.owner_user_id || "-"}</td><td>{u.status}</td>
-                    <td><button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button></td>
+                    <td><button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? t("lines.actions.suspend") : t("lines.actions.activate")}</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -1259,43 +1267,43 @@ export default function LinesPage() {
 
       {activeTab === "credits" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>Credits</h3>
+          <h3 style={{ marginTop: 0 }}>{t("lines.credits.title")}</h3>
           <div className="inline-form">
             {role === "ADMIN" ? (
-              <label className="field"><span>Inspect User ID</span><input type="number" min={0} value={creditUserID} onChange={(e) => setCreditUserID(Number(e.target.value))} /></label>
+              <label className="field"><span>{t("lines.credits.inspectUserId")}</span><input type="number" min={0} value={creditUserID} onChange={(e) => setCreditUserID(Number(e.target.value))} /></label>
             ) : null}
-            <button className="btn btn-secondary" onClick={() => void loadCredits()} disabled={busy}>Refresh Balance</button>
-            <span className="page-note">{`Balance: ${creditBalance.toFixed(2)}`}</span>
+            <button className="btn btn-secondary" onClick={() => void loadCredits()} disabled={busy}>{t("lines.credits.refreshBalance")}</button>
+            <span className="page-note">{t("lines.credits.balance", { value: creditBalance.toFixed(2) })}</span>
           </div>
           <div className="inline-form" style={{ marginTop: 12 }}>
             {role === "ADMIN" ? (
               <>
-                <label className="field"><span>Topup User ID</span><input type="number" min={1} value={topupUserID} onChange={(e) => setTopupUserID(Number(e.target.value))} /></label>
-                <label className="field"><span>Amount</span><input type="number" min={0} step="0.01" value={topupAmount} onChange={(e) => setTopupAmount(Number(e.target.value))} /></label>
-                <button className="btn btn-primary" onClick={() => void onTopup()} disabled={busy}>Admin Topup</button>
+                <label className="field"><span>{t("lines.credits.topupUserId")}</span><input type="number" min={1} value={topupUserID} onChange={(e) => setTopupUserID(Number(e.target.value))} /></label>
+                <label className="field"><span>{t("lines.credits.amount")}</span><input type="number" min={0} step="0.01" value={topupAmount} onChange={(e) => setTopupAmount(Number(e.target.value))} /></label>
+                <button className="btn btn-primary" onClick={() => void onTopup()} disabled={busy}>{t("lines.credits.adminTopup")}</button>
               </>
             ) : null}
             {(role === "ADMIN" || role === "RESELLER") ? (
               <>
-                <label className="field"><span>Transfer to Subreseller ID</span><input type="number" min={1} value={transferToUserID} onChange={(e) => setTransferToUserID(Number(e.target.value))} /></label>
-                <label className="field"><span>Amount</span><input type="number" min={0} step="0.01" value={transferAmount} onChange={(e) => setTransferAmount(Number(e.target.value))} /></label>
-                <button className="btn btn-primary" onClick={() => void onTransferCredits()} disabled={busy}>Transfer</button>
+                <label className="field"><span>{t("lines.credits.transferToSubresellerId")}</span><input type="number" min={1} value={transferToUserID} onChange={(e) => setTransferToUserID(Number(e.target.value))} /></label>
+                <label className="field"><span>{t("lines.credits.amount")}</span><input type="number" min={0} step="0.01" value={transferAmount} onChange={(e) => setTransferAmount(Number(e.target.value))} /></label>
+                <button className="btn btn-primary" onClick={() => void onTransferCredits()} disabled={busy}>{t("lines.credits.transfer")}</button>
               </>
             ) : null}
           </div>
 
           <div className="inline-form" style={{ marginTop: 12 }}>
             {role === "ADMIN" ? (
-              <label className="field"><span>Pricing User ID</span><input type="number" min={0} value={pricingUserID} onChange={(e) => setPricingUserID(Number(e.target.value))} /></label>
+              <label className="field"><span>{t("lines.credits.pricingUserId")}</span><input type="number" min={0} value={pricingUserID} onChange={(e) => setPricingUserID(Number(e.target.value))} /></label>
             ) : null}
-            <label className="field"><span>Line Price</span><input type="number" min={0.01} step="0.01" value={linePrice} onChange={(e) => setLinePrice(Number(e.target.value))} /></label>
-            <button className="btn btn-secondary" onClick={() => void loadLinePrice()} disabled={busy}>Load Price</button>
-            <button className="btn btn-primary" onClick={() => void onSaveLinePrice()} disabled={busy}>Save Price</button>
+            <label className="field"><span>{t("lines.credits.linePrice")}</span><input type="number" min={0.01} step="0.01" value={linePrice} onChange={(e) => setLinePrice(Number(e.target.value))} /></label>
+            <button className="btn btn-secondary" onClick={() => void loadLinePrice()} disabled={busy}>{t("lines.credits.loadPrice")}</button>
+            <button className="btn btn-primary" onClick={() => void onSaveLinePrice()} disabled={busy}>{t("lines.credits.savePrice")}</button>
           </div>
 
           <div className="table-wrap" style={{ marginTop: 12 }}>
             <table className="table">
-              <thead><tr><th>Time</th><th>Action</th><th>Amount</th><th>From</th><th>To</th></tr></thead>
+              <thead><tr><th>{t("lines.credits.time")}</th><th>{t("lines.table.action")}</th><th>{t("lines.credits.amount")}</th><th>{t("lines.credits.from")}</th><th>{t("lines.credits.to")}</th></tr></thead>
               <tbody>
                 {creditLedger.length ? creditLedger.map((row) => (
                   <tr key={row.id}>
@@ -1306,7 +1314,7 @@ export default function LinesPage() {
                     <td>{row.to_user_id ?? "-"}</td>
                   </tr>
                 )) : (
-                  <tr><td colSpan={5} className="muted-row">No credit logs.</td></tr>
+                  <tr><td colSpan={5} className="muted-row">{t("lines.credits.noLogs")}</td></tr>
                 )}
               </tbody>
             </table>
@@ -1318,12 +1326,12 @@ export default function LinesPage() {
         <div className="modal-overlay" onClick={() => !busy && setExtendLine(null)}>
           <section className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Extend subscription for user : {extendLine.username}</h3>
+              <h3>{t("lines.extend.title", { username: extendLine.username })}</h3>
               <button className="btn btn-secondary" type="button" onClick={() => setExtendLine(null)} disabled={busy}>x</button>
             </div>
             <div className="modal-body">
               <label className="field">
-                <span>Select Package :</span>
+                <span>{t("lines.extend.selectPackage")}</span>
                 <select value={extendPackageCode} onChange={(e) => setExtendPackageCode(e.target.value as CreatePackageCode)}>
                   {createPackageOptions
                     .filter((pkg) => pkg.code !== "demo_24h")
@@ -1335,7 +1343,7 @@ export default function LinesPage() {
                 </select>
               </label>
             </div>
-            <div className="actions"><button className="btn btn-primary" type="button" onClick={() => void onConfirmExtend()} disabled={busy}>Extend</button></div>
+            <div className="actions"><button className="btn btn-primary" type="button" onClick={() => void onConfirmExtend()} disabled={busy}>{t("lines.extend.action")}</button></div>
           </section>
         </div>
       ) : null}
@@ -1343,10 +1351,10 @@ export default function LinesPage() {
       {passwordDialog ? (
         <div className="modal-overlay" onClick={closePasswordDialog}>
           <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header"><h3>Password for user : {passwordDialog.username}</h3></div>
+            <div className="modal-header"><h3>{t("lines.password.title", { username: passwordDialog.username })}</h3></div>
             <div className="modal-body">
               <label className="field">
-                <span>Password</span>
+                <span>{t("lines.create.password")}</span>
                 <input
                   value={passwordDialog.editedPassword}
                   onChange={(e) => setPasswordDialog((old) => (old ? { ...old, editedPassword: e.target.value } : old))}
@@ -1354,9 +1362,9 @@ export default function LinesPage() {
               </label>
             </div>
             <div className="actions">
-              <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>Copy</button>
-              <button className="btn btn-primary" type="button" onClick={() => void savePassword()} disabled={busy}>Save</button>
-              <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>OK</button>
+              <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>{t("lines.actions.copy")}</button>
+              <button className="btn btn-primary" type="button" onClick={() => void savePassword()} disabled={busy}>{t("lines.actions.save")}</button>
+              <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>{t("common.close")}</button>
             </div>
           </section>
         </div>
@@ -1365,21 +1373,21 @@ export default function LinesPage() {
       {notesDialog ? (
         <div className="modal-overlay" onClick={() => !busy && setNotesDialog(null)}>
           <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header"><h3>Notes for user : {notesDialog.username}</h3></div>
+            <div className="modal-header"><h3>{t("lines.notes.title", { username: notesDialog.username })}</h3></div>
             <div className="modal-body">
               <label className="field">
-                <span>Notes</span>
+                <span>{t("lines.table.notes")}</span>
                 <textarea
                   value={notesDialog.notes}
                   onChange={(e) => setNotesDialog((old) => (old ? { ...old, notes: e.target.value } : old))}
                   rows={5}
-                  placeholder="Add internal notes for this user..."
+                  placeholder={t("lines.notes.placeholder")}
                 />
               </label>
             </div>
             <div className="actions">
-              <button className="btn btn-secondary" type="button" onClick={() => setNotesDialog(null)} disabled={busy}>Cancel</button>
-              <button className="btn btn-primary" type="button" onClick={() => void saveNotes()} disabled={busy}>Save</button>
+              <button className="btn btn-secondary" type="button" onClick={() => setNotesDialog(null)} disabled={busy}>{t("common.close")}</button>
+              <button className="btn btn-primary" type="button" onClick={() => void saveNotes()} disabled={busy}>{t("lines.actions.save")}</button>
             </div>
           </section>
         </div>
@@ -1389,12 +1397,12 @@ export default function LinesPage() {
         <div className="modal-overlay" onClick={() => !busy && setStreamDNSDialog(null)}>
           <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>{`Stream DNS pentru ${streamDNSDialog.username}`}</h3>
+              <h3>{t("lines.streamDns.title", { username: streamDNSDialog.username })}</h3>
               <button className="btn btn-secondary" type="button" onClick={() => setStreamDNSDialog(null)} disabled={busy}>x</button>
             </div>
             <div className="modal-body">
               <label className="field">
-                <span>Stream DNS (Proxy)</span>
+                <span>{t("lines.create.streamDns")}</span>
                 <select
                   value={streamDNSDialog.streamDNSEntryID}
                   onChange={(e) =>
@@ -1403,7 +1411,7 @@ export default function LinesPage() {
                     )
                   }
                 >
-                  <option value={0}>Default (MAIN / system)</option>
+                  <option value={0}>{t("lines.defaultMainSystem")}</option>
                   {streamDNSOptions.map((item) => (
                     <option key={`line-edit-stream-dns-${item.id}`} value={item.id}>
                       {item.hostname}
@@ -1414,10 +1422,10 @@ export default function LinesPage() {
             </div>
             <div className="actions">
               <button className="btn btn-secondary" type="button" onClick={() => setStreamDNSDialog(null)} disabled={busy}>
-                Cancel
+                {t("common.close")}
               </button>
               <button className="btn btn-primary" type="button" onClick={() => void saveStreamDNS()} disabled={busy}>
-                Save
+                {t("lines.actions.save")}
               </button>
             </div>
           </section>
