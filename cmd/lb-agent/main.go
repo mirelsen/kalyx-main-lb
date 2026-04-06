@@ -255,7 +255,15 @@ func main() {
 	smKeepaliveCache := map[string]smKeepaliveEntry{}
 	deniedSessionCache := map[string]deniedSessionEntry{}
 	sessionRefreshWindow := 2 * time.Second
-	deniedSessionWindow := 2 * time.Second
+	// Keep killed slots blocked long enough to survive reconnect retries
+	// until MAIN/LB slot-sync converges.
+	deniedSessionWindow := slotSyncInterval + 5*time.Second
+	if deniedSessionWindow < 30*time.Second {
+		deniedSessionWindow = 30 * time.Second
+	}
+	if deniedSessionWindow > 2*time.Minute {
+		deniedSessionWindow = 2 * time.Minute
+	}
 	isDeniedSession := func(sessionKey string) (string, bool) {
 		sessionKey = strings.TrimSpace(sessionKey)
 		if sessionKey == "" {
