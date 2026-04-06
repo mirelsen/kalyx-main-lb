@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
+import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPost } from "../lib/api";
 import { formatLogTime } from "../lib/datetime";
 import type { CSSProperties } from "react";
@@ -92,6 +93,7 @@ function UsageRing({
 }
 
 export default function NodesPage() {
+  const { t } = useI18n();
   const [items, setItems] = useState<Node[]>([]);
   const [error, setError] = useState("");
   const [busyServerID, setBusyServerID] = useState("");
@@ -126,7 +128,7 @@ export default function NodesPage() {
         setError("");
       } catch (err) {
         if (!mounted) return;
-        setError(err instanceof Error ? err.message : "Failed to load nodes");
+        setError(err instanceof Error ? err.message : t("nodes.errors.load"));
       }
     }
     void load();
@@ -172,7 +174,7 @@ export default function NodesPage() {
         }
       } catch (err) {
         if (cancelled) return;
-        setProvisionError(err instanceof Error ? err.message : "Failed to read job status");
+        setProvisionError(err instanceof Error ? err.message : t("nodes.errors.readJobStatus"));
       }
       window.setTimeout(() => void pollJob(), 2000);
     }
@@ -240,7 +242,7 @@ export default function NodesPage() {
 
   const onProvisionLB = async () => {
     if (!lbHost.trim() || !lbRootPassword.trim()) {
-      setProvisionError("Host and root password are required.");
+      setProvisionError(t("nodes.errors.hostPasswordRequired"));
       return;
     }
     try {
@@ -259,7 +261,7 @@ export default function NodesPage() {
       setProvisionJobID(resp.job_id);
       setProvisionStatus(resp.status ?? "running");
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to start LB provisioning";
+      const msg = err instanceof Error ? err.message : t("nodes.errors.startProvisioning");
       setProvisionError(msg);
       appendActionLog(`ERROR: ${msg}`);
     }
@@ -281,7 +283,7 @@ export default function NodesPage() {
       setItems(resp.items ?? []);
       appendActionLog(`LB ${serverName} deleted successfully.`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to delete LB";
+      const msg = err instanceof Error ? err.message : t("nodes.errors.deleteLb");
       appendActionLog(`ERROR: ${msg}`);
     } finally {
       setBusyDeleteServerID("");
@@ -309,7 +311,7 @@ export default function NodesPage() {
         appendActionLog(resp.output);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to reboot server";
+      const msg = err instanceof Error ? err.message : t("nodes.errors.rebootServer");
       appendActionLog(`ERROR: ${msg}`);
     } finally {
       setBusyRebootServerID("");
@@ -319,12 +321,12 @@ export default function NodesPage() {
   return (
     <>
       <PageHeader
-        title="Servers"
+        title={t("nodes.title")}
         rightSlot={
           <div className="actions">
-            <span className="role-badge">Auto refresh: 3s</span>
+            <span className="role-badge">{t("nodes.autoRefresh3s")}</span>
             <button className="btn btn-primary" onClick={() => setShowAddLB(true)}>
-              Add LB
+              {t("nodes.actions.addLb")}
             </button>
           </div>
         }
@@ -335,22 +337,22 @@ export default function NodesPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>Server</th>
-                <th>DNS</th>
-                <th>Public IP</th>
-                <th>Status</th>
-                <th>Cores</th>
-                <th>CPU</th>
-                <th>RAM</th>
-                <th>Disk</th>
-                <th>Net In</th>
-                <th>Net Out</th>
-                <th>Slots</th>
-                <th>Connections</th>
-                <th>Users</th>
-                <th>Stream Ports</th>
-                <th>Last Heartbeat</th>
-                <th>Manage</th>
+                <th>{t("nodes.columns.server")}</th>
+                <th>{t("nodes.columns.dns")}</th>
+                <th>{t("nodes.columns.publicIp")}</th>
+                <th>{t("nodes.columns.status")}</th>
+                <th>{t("nodes.columns.cores")}</th>
+                <th>{t("nodes.columns.cpu")}</th>
+                <th>{t("nodes.columns.ram")}</th>
+                <th>{t("nodes.columns.disk")}</th>
+                <th>{t("nodes.columns.netIn")}</th>
+                <th>{t("nodes.columns.netOut")}</th>
+                <th>{t("nodes.columns.slots")}</th>
+                <th>{t("nodes.columns.connections")}</th>
+                <th>{t("nodes.columns.users")}</th>
+                <th>{t("nodes.columns.streamPorts")}</th>
+                <th>{t("nodes.columns.lastHeartbeat")}</th>
+                <th>{t("nodes.columns.manage")}</th>
               </tr>
             </thead>
             <tbody>
@@ -450,21 +452,21 @@ export default function NodesPage() {
                       className="btn btn-secondary"
                       onClick={() => (window.location.href = `/infrastructure/servers/${encodeURIComponent(node.id)}/settings`)}
                     >
-                      Settings
+                      {t("common.settings")}
                     </button>
                     <button
                       className="btn btn-primary"
                       onClick={() => void onUpdateFFmpeg(node.id)}
                       disabled={busyServerID === node.id}
                     >
-                      Update
+                      {t("common.update")}
                     </button>
                     <button
                       className="btn btn-secondary"
                       onClick={() => void onRebootServer(node.id, node.name)}
                       disabled={busyRebootServerID === node.id}
                     >
-                      Reboot
+                      {t("common.reboot")}
                     </button>
                     {node.role === "LB" ? (
                       <button
@@ -472,7 +474,7 @@ export default function NodesPage() {
                         onClick={() => void onDeleteLB(node.id, node.name)}
                         disabled={busyDeleteServerID === node.id}
                       >
-                        Delete
+                        {t("common.delete")}
                       </button>
                     ) : null}
                   </td>
@@ -485,14 +487,14 @@ export default function NodesPage() {
 
       {showAddLB ? (
         <section className="card">
-          <h2>Add LB</h2>
+          <h2>{t("nodes.provision.title")}</h2>
           <div className="inline-form">
             <label className="field">
-              <span>LB Host / IP</span>
+              <span>{t("nodes.provision.fields.lbHostIp")}</span>
               <input placeholder="213.136.82.117" value={lbHost} onChange={(e) => setLBHost(e.target.value)} />
             </label>
             <label className="field">
-              <span>SSH Port (current)</span>
+              <span>{t("nodes.provision.fields.sshPortCurrent")}</span>
               <input
                 type="number"
                 min={1}
@@ -502,18 +504,18 @@ export default function NodesPage() {
               />
             </label>
             <label className="field">
-              <span>New SSH Port (optional)</span>
+              <span>{t("nodes.provision.fields.newSshPortOptional")}</span>
               <input
                 type="number"
                 min={0}
                 max={65535}
                 value={lbNewSSHPort || ""}
                 onChange={(e) => setLBNewSSHPort(Number(e.target.value) || 0)}
-                placeholder="e.g. 2222"
+                placeholder={t("nodes.provision.placeholders.newSshPort")}
               />
             </label>
             <label className="field">
-              <span>Root Password (one-time)</span>
+              <span>{t("nodes.provision.fields.rootPasswordOneTime")}</span>
               <input
                 type="password"
                 placeholder="********"
@@ -522,29 +524,29 @@ export default function NodesPage() {
               />
             </label>
             <label className="field">
-              <span>LB Node Name (optional)</span>
-              <input placeholder="lb-1" value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} />
+              <span>{t("nodes.provision.fields.lbNodeNameOptional")}</span>
+              <input placeholder={t("nodes.provision.placeholders.lbNodeName")} value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} />
             </label>
             <label className="field">
-              <span>LB Public IP (optional)</span>
+              <span>{t("nodes.provision.fields.lbPublicIpOptional")}</span>
               <input placeholder="213.136.82.117" value={lbPublicIP} onChange={(e) => setLBPublicIP(e.target.value)} />
             </label>
             <button className="btn btn-primary" onClick={() => void onProvisionLB()}>
-              Start Install
+              {t("nodes.actions.startInstall")}
             </button>
             <button className="btn btn-secondary" onClick={() => setShowAddLB(false)}>
-              Close
+              {t("common.close")}
             </button>
           </div>
-          {provisionStatus ? <p className="page-note">Status: {provisionStatus}</p> : null}
+          {provisionStatus ? <p className="page-note">{t("nodes.provision.status", { status: provisionStatus })}</p> : null}
           {provisionError ? <p className="error-text">{provisionError}</p> : null}
         </section>
       ) : null}
       <section className="card">
         <div className="page-header" style={{ marginBottom: 8 }}>
-          <h2 style={{ margin: 0, fontSize: 18 }}>Execution Console</h2>
+          <h2 style={{ margin: 0, fontSize: 18 }}>{t("nodes.executionConsole")}</h2>
           <button className="btn btn-secondary" type="button" onClick={() => setActionLogs([])}>
-            Clear
+            {t("common.clear")}
           </button>
         </div>
         <textarea className="log-view" value={actionLogs.join("\n")} readOnly />

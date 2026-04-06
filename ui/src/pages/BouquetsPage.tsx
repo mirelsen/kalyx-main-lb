@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
+import { useI18n } from "../i18n";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 
@@ -28,6 +29,7 @@ type StreamRef = {
 const emptyItem: BouquetItem = { content_type: "live", content_id: 0 };
 
 export default function BouquetsPage() {
+  const { t } = useI18n();
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const [searchParams] = useSearchParams();
   const requestedContentType = useMemo<ContentType>(() => {
@@ -72,7 +74,7 @@ export default function BouquetsPage() {
       }
       setStreamCountByBouquet(counts);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load bouquets data");
+      setError(err instanceof Error ? err.message : t("bouquets.errors.load"));
     } finally {
       setLoading(false);
     }
@@ -96,7 +98,7 @@ export default function BouquetsPage() {
       setStatus(bq.status);
       setItems(Array.isArray(resp.items) ? resp.items : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load bouquet details");
+      setError(err instanceof Error ? err.message : t("bouquets.errors.loadDetails"));
     } finally {
       setLoading(false);
     }
@@ -142,7 +144,7 @@ export default function BouquetsPage() {
       await load();
       if (bouquetID) await loadBouquetDetails(bouquetID);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save bouquet");
+      setError(err instanceof Error ? err.message : t("bouquets.errors.save"));
     } finally {
       setLoading(false);
     }
@@ -156,10 +158,10 @@ export default function BouquetsPage() {
       const bucketType = String(target?.content_type || "live").toLowerCase();
       const resourceLabel =
         bucketType === "vod" ? "filme" : bucketType === "series" ? "seriale" : bucketType === "radio" ? "posturi radio" : "streamuri";
-      const warningText = `Buchetul ${label} contine ${linkedCount} ${resourceLabel}. Daca il stergi, acele elemente raman fara buchet.\n\nContinui stergerea?`;
-      if (!(await showConfirmDialog(warningText, "Atentie: buchet ne-gol"))) return;
+      const warningText = t("bouquets.confirm.nonEmptyWarning", { label, count: linkedCount, resource: resourceLabel });
+      if (!(await showConfirmDialog(warningText, t("bouquets.confirm.nonEmptyTitle")))) return;
     } else {
-      if (!(await showConfirmDialog(`Delete bouquet ${label}?`))) return;
+      if (!(await showConfirmDialog(t("bouquets.confirm.delete", { label })))) return;
     }
     try {
       setLoading(true);
@@ -168,7 +170,7 @@ export default function BouquetsPage() {
       if (selectedBouquetID === id) resetEditor();
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete bouquet");
+      setError(err instanceof Error ? err.message : t("bouquets.errors.delete"));
     } finally {
       setLoading(false);
     }
@@ -176,8 +178,8 @@ export default function BouquetsPage() {
 
   const toggleBouquetStatus = async (item: Bouquet) => {
     const nextStatus: EntityStatus = item.status === "active" ? "disabled" : "active";
-    const actionLabel = nextStatus === "disabled" ? "dezactivezi" : "activezi";
-    if (!(await showConfirmDialog(`Confirmi ca ${actionLabel} buchetul "${item.name}"?`))) return;
+    const actionLabel = nextStatus === "disabled" ? t("common.disable") : t("common.enable");
+    if (!(await showConfirmDialog(t("bouquets.confirm.toggleStatus", { action: actionLabel, name: item.name })))) return;
     try {
       setLoading(true);
       setError("");
@@ -187,7 +189,7 @@ export default function BouquetsPage() {
         await loadBouquetDetails(item.id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update bouquet status");
+      setError(err instanceof Error ? err.message : t("bouquets.errors.updateStatus"));
     } finally {
       setLoading(false);
     }
@@ -201,27 +203,27 @@ export default function BouquetsPage() {
 
   return (
     <>
-      <PageHeader title="Bouquets / Packages" />
+      <PageHeader title={t("bouquets.title")} />
       {error ? <p className="error-text">{error}</p> : null}
 
       <section className="card">
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>
-            Refresh
+            {t("common.refresh")}
           </button>
           <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
-            New bouquet
+            {t("bouquets.actions.newBouquet")}
           </button>
         </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>ID</th>
-                <th>Name</th>
-                <th>Type</th>
-                <th>Status</th>
-                <th>Actions</th>
+                <th>{t("bouquets.columns.id")}</th>
+                <th>{t("bouquets.columns.name")}</th>
+                <th>{t("bouquets.columns.type")}</th>
+                <th>{t("bouquets.columns.status")}</th>
+                <th>{t("bouquets.columns.actions")}</th>
               </tr>
             </thead>
             <tbody>
@@ -235,13 +237,13 @@ export default function BouquetsPage() {
                     <td>
                       <div className="actions">
                         <button className="btn btn-secondary" type="button" onClick={() => void loadBouquetDetails(item.id)} disabled={loading}>
-                          Open
+                          {t("common.open")}
                         </button>
                         <button className="btn btn-secondary" type="button" onClick={() => void toggleBouquetStatus(item)} disabled={loading}>
-                          {item.status === "active" ? "Disable" : "Enable"}
+                          {item.status === "active" ? t("common.disable") : t("common.enable")}
                         </button>
                         <button className="btn btn-danger" type="button" onClick={() => void deleteBouquet(item.id)} disabled={loading}>
-                          Delete
+                          {t("common.delete")}
                         </button>
                       </div>
                     </td>
@@ -250,7 +252,7 @@ export default function BouquetsPage() {
               ) : (
                 <tr>
                   <td colSpan={4} className="muted-row">
-                    No bouquets available.
+                    {t("bouquets.empty.noItems")}
                   </td>
                 </tr>
               )}
@@ -260,18 +262,18 @@ export default function BouquetsPage() {
       </section>
 
       <section className="card">
-        <h3 style={{ marginTop: 0 }}>{selectedBouquet ? `Edit bouquet #${selectedBouquet.id}` : "Create bouquet"}</h3>
+        <h3 style={{ marginTop: 0 }}>{selectedBouquet ? t("bouquets.editor.edit", { id: selectedBouquet.id }) : t("bouquets.editor.create")}</h3>
         <div className="inline-form">
           <label className="field">
-            <span>Name</span>
+            <span>{t("bouquets.fields.name")}</span>
             <input value={name} onChange={(e) => setName(e.target.value)} />
           </label>
           <label className="field">
-            <span>URL Name</span>
-            <input value={urlName} onChange={(e) => setURLName(e.target.value)} placeholder="romania-sports" />
+            <span>{t("bouquets.fields.urlName")}</span>
+            <input value={urlName} onChange={(e) => setURLName(e.target.value)} placeholder={t("bouquets.placeholders.urlName")} />
           </label>
           <label className="field">
-            <span>Category (fixed type)</span>
+            <span>{t("bouquets.fields.categoryFixedType")}</span>
             <select value={contentType} onChange={(e) => setContentType(e.target.value as ContentType)}>
               <option value="live">LIVE</option>
               <option value="vod">VOD</option>
@@ -282,38 +284,38 @@ export default function BouquetsPage() {
         </div>
         <div className="inline-form">
           <label className="field">
-            <span>Description</span>
+            <span>{t("bouquets.fields.description")}</span>
             <input value={description} onChange={(e) => setDescription(e.target.value)} />
           </label>
           <label className="field">
-            <span>Status</span>
+            <span>{t("bouquets.fields.status")}</span>
             <select value={status} onChange={(e) => setStatus(e.target.value as EntityStatus)}>
-              <option value="active">Active</option>
-              <option value="disabled">Disabled</option>
+              <option value="active">{t("common.active")}</option>
+              <option value="disabled">{t("common.disabled")}</option>
             </select>
           </label>
         </div>
         <div className="actions">
           <button className="btn btn-primary" type="button" onClick={() => void saveBouquet()} disabled={loading}>
-            Save bouquet
+            {t("bouquets.actions.save")}
           </button>
         </div>
       </section>
 
       <section className="card">
-        <h3 style={{ marginTop: 0 }}>Individual Items in Bouquet</h3>
+        <h3 style={{ marginTop: 0 }}>{t("bouquets.items.title")}</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-secondary" type="button" onClick={addItem} disabled={loading}>
-            Add item
+            {t("bouquets.items.actions.add")}
           </button>
         </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Content Type</th>
-                <th>Content ID</th>
-                <th>Action</th>
+                <th>{t("bouquets.items.columns.contentType")}</th>
+                <th>{t("bouquets.items.columns.contentId")}</th>
+                <th>{t("bouquets.items.columns.action")}</th>
               </tr>
             </thead>
             <tbody>
@@ -338,7 +340,7 @@ export default function BouquetsPage() {
                     </td>
                     <td>
                       <button className="btn btn-danger" type="button" onClick={() => removeItem(idx)} disabled={loading}>
-                        Remove
+                        {t("common.remove")}
                       </button>
                     </td>
                   </tr>
@@ -346,7 +348,7 @@ export default function BouquetsPage() {
               ) : (
                 <tr>
                   <td colSpan={3} className="muted-row">
-                    No individual items in bouquet.
+                    {t("bouquets.items.empty.noItems")}
                   </td>
                 </tr>
               )}

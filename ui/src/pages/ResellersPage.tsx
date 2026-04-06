@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
+import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole, getSession } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
@@ -68,6 +69,7 @@ type CreditTransferDialog = {
 };
 
 export default function ResellersPage() {
+  const { t } = useI18n();
   const role = getRole();
   const session = getSession();
   const currentUserID = Number(session?.userId ?? 0);
@@ -297,7 +299,7 @@ export default function ResellersPage() {
       };
       if (targetRole === "SUBRESELLER" && role === "ADMIN") {
         if (newSubOwnerUserID <= 0) {
-          setError("Select owner reseller for subreseller.");
+          setError(t("resellers.errors.selectOwnerReseller"));
           return;
         }
         payload.owner_user_id = newSubOwnerUserID;
@@ -308,15 +310,15 @@ export default function ResellersPage() {
       await loadManagedUsers(targetRole);
       setPasswordDialog(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create managed user");
+      setError(err instanceof Error ? err.message : t("resellers.errors.createManagedUser"));
     } finally {
       setBusy(false);
     }
   };
 
   const onDeleteManagedUser = async (item: ManagedUser) => {
-    if (!(await showConfirmDialog(`Delete user ${item.username}?`))) return;
-    if (!(await showConfirmDialog("Confirm delete: this action is irreversible."))) return;
+    if (!(await showConfirmDialog(t("resellers.confirm.deleteUser", { username: item.username })))) return;
+    if (!(await showConfirmDialog(t("resellers.confirm.deleteIrreversible")))) return;
     try {
       setBusy(true);
       setError("");
@@ -325,7 +327,7 @@ export default function ResellersPage() {
       else await loadManagedUsers("RESELLER");
       await loadCredits();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete user");
+      setError(err instanceof Error ? err.message : t("resellers.errors.deleteUser"));
     } finally {
       setBusy(false);
     }
@@ -344,7 +346,7 @@ export default function ResellersPage() {
         setSettingsCredits((old) => old + parsedAmount);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add credits");
+      setError(err instanceof Error ? err.message : t("resellers.errors.addCredits"));
     } finally {
       setBusy(false);
     }
@@ -362,7 +364,7 @@ export default function ResellersPage() {
     if (!creditTransferDialog) return;
     const parsedAmount = Number.parseFloat(creditTransferDialog.amountText.replace(",", "."));
     if (!Number.isFinite(parsedAmount) || parsedAmount === 0) {
-      setError("Invalid credits amount.");
+      setError(t("resellers.errors.invalidCreditsAmount"));
       return;
     }
     try {
@@ -378,7 +380,7 @@ export default function ResellersPage() {
         setSettingsCredits((old) => old + parsedAmount);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to transfer credits");
+      setError(err instanceof Error ? err.message : t("resellers.errors.transferCredits"));
     } finally {
       setBusy(false);
     }
@@ -392,7 +394,7 @@ export default function ResellersPage() {
       if (activeTab === "resellers") await loadManagedUsers("RESELLER");
       if (activeTab === "subresellers") await loadManagedUsers("SUBRESELLER");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update user status");
+      setError(err instanceof Error ? err.message : t("resellers.errors.updateUserStatus"));
     } finally {
       setBusy(false);
     }
@@ -411,7 +413,7 @@ export default function ResellersPage() {
         newPassword: current
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load password");
+      setError(err instanceof Error ? err.message : t("resellers.errors.loadPassword"));
     } finally {
       setBusy(false);
     }
@@ -421,7 +423,7 @@ export default function ResellersPage() {
     if (!passwordDialog) return;
     const nextPassword = passwordDialog.newPassword.trim();
     if (!nextPassword) {
-      setError("Password cannot be empty.");
+      setError(t("resellers.errors.passwordEmpty"));
       return;
     }
     try {
@@ -430,7 +432,7 @@ export default function ResellersPage() {
       await apiPatch(`/api/admin/users/${passwordDialog.userID}/password`, { password: nextPassword });
       setPasswordDialog((old) => (old ? { ...old, password: nextPassword, newPassword: nextPassword } : old));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save password");
+      setError(err instanceof Error ? err.message : t("resellers.errors.savePassword"));
     } finally {
       setBusy(false);
     }
@@ -467,7 +469,7 @@ export default function ResellersPage() {
       setOverrideDraft(nextDraft);
       setSettingsSnapshot(buildSettingsSnapshot(nextSettings, nextDraft));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load reseller settings");
+      setError(err instanceof Error ? err.message : t("resellers.errors.loadSettings"));
     } finally {
       setBusy(false);
     }
@@ -477,7 +479,7 @@ export default function ResellersPage() {
     if (userID <= 0) return;
     const target = settingsTargets.find((item) => item.id === userID);
     if (!target) {
-      setError("Select a valid reseller/subreseller account.");
+      setError(t("resellers.errors.selectValidAccount"));
       return;
     }
     try {
@@ -494,7 +496,7 @@ export default function ResellersPage() {
       setPackageCreditsList(items);
       setPackageDraft(nextDraft);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load package settings");
+      setError(err instanceof Error ? err.message : t("resellers.errors.loadPackageSettings"));
     } finally {
       setBusy(false);
     }
@@ -516,7 +518,7 @@ export default function ResellersPage() {
       await loadPackageSettings(packageTarget.id);
       await Promise.all([loadManagedUsers("RESELLER"), loadManagedUsers("SUBRESELLER")]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save package settings");
+      setError(err instanceof Error ? err.message : t("resellers.errors.savePackageSettings"));
     } finally {
       setBusy(false);
     }
@@ -536,12 +538,12 @@ export default function ResellersPage() {
       closeSettingsEditor();
       return true;
     }
-    const saveNow = await showConfirmDialog("Ai modificari nesalvate. Vrei sa salvezi acum?");
+    const saveNow = await showConfirmDialog(t("resellers.confirm.unsavedSaveNow"));
     if (saveNow) {
       const saved = await onSaveSettings(true);
       return saved;
     }
-    const discard = await showConfirmDialog("Renunti la modificarile nesalvate?");
+    const discard = await showConfirmDialog(t("resellers.confirm.unsavedDiscard"));
     if (!discard) return false;
     closeSettingsEditor();
     return true;
@@ -574,7 +576,7 @@ export default function ResellersPage() {
       await Promise.all([loadCredits(), loadManagedUsers("RESELLER"), loadManagedUsers("SUBRESELLER")]);
       return true;
     } catch (err) {
-      if (!quietClose) setError(err instanceof Error ? err.message : "Failed to save settings");
+      if (!quietClose) setError(err instanceof Error ? err.message : t("resellers.errors.saveSettings"));
       return false;
     } finally {
       setBusy(false);
@@ -594,12 +596,12 @@ export default function ResellersPage() {
 
   const onOpenSettingsFromCredits = async () => {
     if (creditUserID <= 0) {
-      setError("Select a valid user ID first.");
+      setError(t("resellers.errors.selectValidUserId"));
       return;
     }
     const target = settingsTargets.find((item) => item.id === creditUserID);
     if (!target) {
-      setError("Selected user is not available in reseller/subreseller list.");
+      setError(t("resellers.errors.selectedUserUnavailable"));
       return;
     }
     if (editingUser && editingUser.id === target.id) {
@@ -615,35 +617,35 @@ export default function ResellersPage() {
 
   return (
     <>
-      <PageHeader title={role === "RESELLER" ? "Subresellers" : "Resellers"} />
+      <PageHeader title={role === "RESELLER" ? t("resellers.tabs.subresellers") : t("resellers.tabs.resellers")} />
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
         {role === "ADMIN" ? (
           <button className={`btn ${activeTab === "resellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("resellers")}>
-            Resellers
+            {t("resellers.tabs.resellers")}
           </button>
         ) : null}
         {(role === "ADMIN" || role === "RESELLER") ? (
           <button className={`btn ${activeTab === "subresellers" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("subresellers")}>
-            Subresellers
+            {t("resellers.tabs.subresellers")}
           </button>
         ) : null}
         <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("credits")}>
-          Credits
+          {t("resellers.tabs.credits")}
         </button>
         <button className={`btn ${activeTab === "packages" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("packages")}>
-          Packages
+          {t("resellers.tabs.packages")}
         </button>
       </FilterBar>
 
       {activeTab === "resellers" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>Resellers</h3>
+          <h3 style={{ marginTop: 0 }}>{t("resellers.sections.resellers")}</h3>
           <div className="inline-form">
-            <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
-            <label className="field"><span>Password</span><input value={newManagedPassword} placeholder="Leave blank = auto secure password" onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
-            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("RESELLER")} disabled={busy}>Create Reseller</button>
-            <button className="btn btn-secondary" onClick={() => void loadManagedUsers("RESELLER")} disabled={busy}>Refresh</button>
+            <label className="field"><span>{t("resellers.fields.username")}</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
+            <label className="field"><span>{t("resellers.fields.password")}</span><input value={newManagedPassword} placeholder={t("resellers.placeholders.passwordAuto")} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
+            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("RESELLER")} disabled={busy}>{t("resellers.actions.createReseller")}</button>
+            <button className="btn btn-secondary" onClick={() => void loadManagedUsers("RESELLER")} disabled={busy}>{t("common.refresh")}</button>
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
@@ -661,11 +663,11 @@ export default function ResellersPage() {
                       {!(u.role === "ADMIN" && (!u.owner_user_id || u.owner_user_id <= 0)) ? (
                         <>
                           <button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button>
-                          <button className="btn btn-secondary" onClick={() => void onDeleteManagedUser(u)}>Delete</button>
+                          <button className="btn btn-secondary" onClick={() => void onDeleteManagedUser(u)}>{t("common.delete")}</button>
                         </>
                       ) : null}
-                      <button className="btn btn-secondary" onClick={() => void onShowManagedPassword(u)}>Show Password</button>
-                      <button className="btn btn-primary" onClick={() => void openSettingsEditor(u)}>Edit</button>
+                      <button className="btn btn-secondary" onClick={() => void onShowManagedPassword(u)}>{t("resellers.actions.showPassword")}</button>
+                      <button className="btn btn-primary" onClick={() => void openSettingsEditor(u)}>{t("common.edit")}</button>
                     </td>
                   </tr>
                 ))}
@@ -677,21 +679,21 @@ export default function ResellersPage() {
 
       {activeTab === "subresellers" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>Subresellers</h3>
+          <h3 style={{ marginTop: 0 }}>{t("resellers.sections.subresellers")}</h3>
           <div className="inline-form">
-            <label className="field"><span>Username</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
-            <label className="field"><span>Password</span><input value={newManagedPassword} placeholder="Leave blank = auto secure password" onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
+            <label className="field"><span>{t("resellers.fields.username")}</span><input value={newManagedUsername} onChange={(e) => setNewManagedUsername(e.target.value)} /></label>
+            <label className="field"><span>{t("resellers.fields.password")}</span><input value={newManagedPassword} placeholder={t("resellers.placeholders.passwordAuto")} onChange={(e) => setNewManagedPassword(e.target.value)} /></label>
             {role === "ADMIN" ? (
               <label className="field">
-                <span>Owner Reseller</span>
+                <span>{t("resellers.fields.ownerReseller")}</span>
                 <select value={newSubOwnerUserID} onChange={(e) => setNewSubOwnerUserID(Number(e.target.value))}>
-                  <option value={0}>Select reseller</option>
+                  <option value={0}>{t("resellers.placeholders.selectReseller")}</option>
                   {resellers.filter((item) => item.role === "RESELLER").map((r) => <option key={`owner-${r.id}`} value={r.id}>{`${r.username} (#${r.id})`}</option>)}
                 </select>
               </label>
             ) : null}
-            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("SUBRESELLER")} disabled={busy}>Create Subreseller</button>
-            <button className="btn btn-secondary" onClick={() => void loadManagedUsers("SUBRESELLER")} disabled={busy}>Refresh</button>
+            <button className="btn btn-primary" onClick={() => void onCreateManagedUser("SUBRESELLER")} disabled={busy}>{t("resellers.actions.createSubreseller")}</button>
+            <button className="btn btn-secondary" onClick={() => void loadManagedUsers("SUBRESELLER")} disabled={busy}>{t("common.refresh")}</button>
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
@@ -707,12 +709,12 @@ export default function ResellersPage() {
                     <td>{u.status}</td>
                     <td style={{ display: "flex", gap: 8 }}>
                       {role === "RESELLER" ? (
-                        <button className="btn btn-primary" onClick={() => onOpenCreditTransfer(u)} disabled={busy}>Add Credits</button>
+                        <button className="btn btn-primary" onClick={() => onOpenCreditTransfer(u)} disabled={busy}>{t("resellers.actions.addCredits")}</button>
                       ) : null}
                       <button className="btn btn-secondary" onClick={() => void onChangeManagedStatus(u.id, u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE")}>{u.status === "ACTIVE" ? "Suspend" : "Activate"}</button>
-                      <button className="btn btn-secondary" onClick={() => void onDeleteManagedUser(u)}>Delete</button>
-                      <button className="btn btn-secondary" onClick={() => void onShowManagedPassword(u)}>Show Password</button>
-                      <button className="btn btn-primary" onClick={() => void openSettingsEditor(u)}>Edit</button>
+                      <button className="btn btn-secondary" onClick={() => void onDeleteManagedUser(u)}>{t("common.delete")}</button>
+                      <button className="btn btn-secondary" onClick={() => void onShowManagedPassword(u)}>{t("resellers.actions.showPassword")}</button>
+                      <button className="btn btn-primary" onClick={() => void openSettingsEditor(u)}>{t("common.edit")}</button>
                     </td>
                   </tr>
                 ))}
@@ -724,12 +726,12 @@ export default function ResellersPage() {
 
       {activeTab === "credits" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>Credits</h3>
+          <h3 style={{ marginTop: 0 }}>{t("resellers.sections.credits")}</h3>
           <div className="inline-form">
             <label className="field">
-              <span>Account</span>
+              <span>{t("resellers.fields.account")}</span>
               <select value={creditUserID} onChange={(e) => setCreditUserID(Number(e.target.value))}>
-                <option value={0}>Select account</option>
+                <option value={0}>{t("resellers.placeholders.selectAccount")}</option>
                 {settingsTargets.map((item) => (
                   <option key={`credit-account-${item.id}`} value={item.id}>
                     {`${item.username} (${item.role})`}
@@ -742,13 +744,13 @@ export default function ResellersPage() {
           {role === "ADMIN" ? (
             <div className="inline-form" style={{ marginTop: 12 }}>
               <label className="field">
-                <span>Add / Remove Credits</span>
+              <span>{t("resellers.fields.addRemoveCredits")}</span>
                 <input
                   type="text"
                   inputMode="decimal"
                   value={addCreditsAmountText}
                   onChange={(e) => setAddCreditsAmountText(e.target.value)}
-                  placeholder="0.50 or -0.50"
+                  placeholder={t("resellers.placeholders.creditAmount")}
                 />
               </label>
               <button
@@ -756,14 +758,14 @@ export default function ResellersPage() {
                 onClick={() => void onAddCredits()}
                 disabled={busy || creditUserID <= 0 || !Number.isFinite(Number.parseFloat(addCreditsAmountText.replace(",", "."))) || Number.parseFloat(addCreditsAmountText.replace(",", ".")) === 0}
               >
-                Save Credits
+                {t("resellers.actions.saveCredits")}
               </button>
             </div>
           ) : null}
           <div className="inline-form" style={{ marginTop: 12 }}>
             <span className="page-note">{`Owner: ${settingsTargets.find((it) => it.id === creditUserID)?.owner_username_cache || "-"}`}</span>
             <button className="btn btn-primary" onClick={() => void onOpenSettingsFromCredits()} disabled={busy || creditUserID <= 0}>
-              {editingUser && editingUser.id === creditUserID ? "Close Settings" : "Open Settings"}
+              {editingUser && editingUser.id === creditUserID ? t("resellers.actions.closeSettings") : t("resellers.actions.openSettings")}
             </button>
           </div>
 
@@ -780,7 +782,7 @@ export default function ResellersPage() {
                     <td>{ledgerToLabel(row)}</td>
                   </tr>
                 )) : (
-                  <tr><td colSpan={5} className="muted-row">No credit logs.</td></tr>
+                  <tr><td colSpan={5} className="muted-row">{t("resellers.empty.noCreditLogs")}</td></tr>
                 )}
               </tbody>
             </table>
@@ -790,12 +792,12 @@ export default function ResellersPage() {
 
       {activeTab === "packages" ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>Packages</h3>
+          <h3 style={{ marginTop: 0 }}>{t("resellers.sections.packages")}</h3>
           <div className="inline-form">
             <label className="field">
-              <span>Account</span>
+              <span>{t("resellers.fields.account")}</span>
               <select value={packageTargetUserID} onChange={(e) => setPackageTargetUserID(Number(e.target.value))}>
-                <option value={0}>Select account</option>
+                <option value={0}>{t("resellers.placeholders.selectAccount")}</option>
                 {settingsTargets.map((item) => (
                   <option key={`package-account-${item.id}`} value={item.id}>
                     {`${item.username} (${item.role})`}
@@ -804,10 +806,10 @@ export default function ResellersPage() {
               </select>
             </label>
             <button className="btn btn-secondary" onClick={() => void loadPackageSettings(packageTargetUserID)} disabled={busy || packageTargetUserID <= 0}>
-              Load Packages
+              {t("resellers.actions.loadPackages")}
             </button>
             <button className="btn btn-primary" onClick={() => void onSavePackageSettings()} disabled={busy || !packageTarget || packageCreditsList.length <= 0}>
-              Save Package Credits
+              {t("resellers.actions.savePackageCredits")}
             </button>
           </div>
           {packageTarget ? (
@@ -831,7 +833,7 @@ export default function ResellersPage() {
                         <input
                           value={packageDraft[pkg.package_code] ?? ""}
                           onChange={(e) => setPackageDraft((old) => ({ ...old, [pkg.package_code]: e.target.value }))}
-                          placeholder="blank = default"
+                          placeholder={t("resellers.placeholders.blankDefault")}
                         />
                       </td>
                       <td>{Number(effective).toFixed(2)}</td>
@@ -839,7 +841,7 @@ export default function ResellersPage() {
                   );
                 })}
                 {packageCreditsList.length <= 0 ? (
-                  <tr><td colSpan={6} className="muted-row">Load an account to edit package credits.</td></tr>
+                  <tr><td colSpan={6} className="muted-row">{t("resellers.empty.loadAccountForPackageCredits")}</td></tr>
                 ) : null}
               </tbody>
             </table>
@@ -851,21 +853,21 @@ export default function ResellersPage() {
         <section className="card" style={{ marginTop: 12 }}>
           <h3 style={{ marginTop: 0 }}>{`Edit ${editingUser.role}: ${editingUser.username}`}</h3>
           <div className="inline-form">
-            <label className="field"><span>Username</span><input value={editingUser.username} readOnly /></label>
-            <label className="field"><span>Email Address</span><input value={settings.email} onChange={(e) => setSettings((old) => old ? { ...old, email: e.target.value } : old)} /></label>
-            <label className="field"><span>Owner</span><input value={editingUser.owner_username_cache || String(editingUser.owner_user_id || "-")} readOnly /></label>
-            <label className="field"><span>Member Group</span><input value={defaultMemberGroupForRole(editingUser.role)} readOnly /></label>
+            <label className="field"><span>{t("resellers.fields.username")}</span><input value={editingUser.username} readOnly /></label>
+            <label className="field"><span>{t("resellers.fields.emailAddress")}</span><input value={settings.email} onChange={(e) => setSettings((old) => old ? { ...old, email: e.target.value } : old)} /></label>
+            <label className="field"><span>{t("resellers.fields.owner")}</span><input value={editingUser.owner_username_cache || String(editingUser.owner_user_id || "-")} readOnly /></label>
+            <label className="field"><span>{t("resellers.fields.memberGroup")}</span><input value={defaultMemberGroupForRole(editingUser.role)} readOnly /></label>
             {showResellerDNSEditable ? (
-              <label className="field"><span>Reseller DNS</span><input value={settings.reseller_dns} onChange={(e) => setSettings((old) => old ? { ...old, reseller_dns: e.target.value } : old)} /></label>
+              <label className="field"><span>{t("resellers.fields.resellerDns")}</span><input value={settings.reseller_dns} onChange={(e) => setSettings((old) => old ? { ...old, reseller_dns: e.target.value } : old)} /></label>
             ) : null}
             {showResellerDNSReadonly ? (
-              <label className="field"><span>Assigned DNS</span><input value={settings.reseller_dns || "-"} readOnly /></label>
+              <label className="field"><span>{t("resellers.fields.assignedDns")}</span><input value={settings.reseller_dns || "-"} readOnly /></label>
             ) : null}
-            <label className="field"><span>Credits</span><input value={settingsCredits.toFixed(2)} readOnly /></label>
-            <label className="field"><span>Enable Credit Expiration</span><span className="checkbox-row"><input type="checkbox" checked={settings.credit_expiration_enabled} onChange={(e) => setSettings((old) => old ? { ...old, credit_expiration_enabled: e.target.checked } : old)} />Enabled</span></label>
+            <label className="field"><span>{t("resellers.fields.credits")}</span><input value={settingsCredits.toFixed(2)} readOnly /></label>
+            <label className="field"><span>{t("resellers.fields.enableCreditExpiration")}</span><span className="checkbox-row"><input type="checkbox" checked={settings.credit_expiration_enabled} onChange={(e) => setSettings((old) => old ? { ...old, credit_expiration_enabled: e.target.checked } : old)} />{t("common.enabled")}</span></label>
             {settings.credit_expiration_enabled ? (
               <label className="field">
-                <span>Set Expiry Date for Credits</span>
+                <span>{t("resellers.fields.setExpiryDateForCredits")}</span>
                 <input
                   type="datetime-local"
                   value={settings.credit_expire_at ? new Date(settings.credit_expire_at).toISOString().slice(0, 16) : ""}
@@ -876,7 +878,7 @@ export default function ResellersPage() {
           </div>
 
           <div className="field" style={{ marginTop: 8 }}>
-            <span>Notes</span>
+            <span>{t("resellers.fields.notes")}</span>
             <textarea value={settings.notes} onChange={(e) => setSettings((old) => old ? { ...old, notes: e.target.value } : old)} />
           </div>
 
@@ -900,7 +902,7 @@ export default function ResellersPage() {
                       <input
                         value={overrideDraft[pkg.package_code] ?? ""}
                         onChange={(e) => setOverrideDraft((old) => ({ ...old, [pkg.package_code]: e.target.value }))}
-                        placeholder="leave blank for default"
+                        placeholder={t("resellers.placeholders.leaveBlankDefault")}
                       />
                     </td>
                   </tr>
@@ -910,8 +912,8 @@ export default function ResellersPage() {
           </div>
 
           <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-            <button className="btn btn-primary" onClick={() => void onSaveSettings()} disabled={busy}>Save Settings</button>
-            <button className="btn btn-secondary" onClick={() => void requestCloseSettings()} disabled={busy}>Close</button>
+            <button className="btn btn-primary" onClick={() => void onSaveSettings()} disabled={busy}>{t("resellers.actions.saveSettings")}</button>
+            <button className="btn btn-secondary" onClick={() => void requestCloseSettings()} disabled={busy}>{t("common.close")}</button>
           </div>
         </section>
       ) : null}
@@ -924,7 +926,7 @@ export default function ResellersPage() {
             </div>
             <div className="modal-body">
               <label className="field">
-                <span>Password</span>
+                <span>{t("resellers.fields.password")}</span>
                 <input
                   type="text"
                   value={passwordDialog.newPassword}
@@ -933,9 +935,9 @@ export default function ResellersPage() {
               </label>
             </div>
             <div className="actions">
-              <button className="btn btn-secondary" type="button" onClick={() => void onCopyManagedPassword()}>Copy</button>
-              <button className="btn btn-primary" type="button" onClick={() => void onSaveManagedPassword()} disabled={busy}>Save Password</button>
-              <button className="btn btn-secondary" type="button" onClick={() => setPasswordDialog(null)}>Close</button>
+              <button className="btn btn-secondary" type="button" onClick={() => void onCopyManagedPassword()}>{t("common.copy")}</button>
+              <button className="btn btn-primary" type="button" onClick={() => void onSaveManagedPassword()} disabled={busy}>{t("resellers.actions.savePassword")}</button>
+              <button className="btn btn-secondary" type="button" onClick={() => setPasswordDialog(null)}>{t("common.close")}</button>
             </div>
           </section>
         </div>
@@ -948,20 +950,20 @@ export default function ResellersPage() {
             </div>
             <div className="modal-body">
               <label className="field">
-                <span>Amount</span>
+                <span>{t("resellers.fields.amount")}</span>
                 <input
                   type="text"
                   inputMode="decimal"
                   value={creditTransferDialog.amountText}
                   onChange={(e) => setCreditTransferDialog((old) => (old ? { ...old, amountText: e.target.value } : old))}
-                  placeholder="0.50 or -0.50"
+                  placeholder={t("resellers.placeholders.creditAmount")}
                 />
               </label>
-              <small className="page-note">Positive = reseller to subreseller. Negative = return to reseller.</small>
+              <small className="page-note">{t("resellers.notes.creditTransferDirection")}</small>
             </div>
             <div className="actions">
-              <button className="btn btn-primary" type="button" onClick={() => void onSaveCreditTransfer()} disabled={busy}>Save</button>
-              <button className="btn btn-secondary" type="button" onClick={() => setCreditTransferDialog(null)}>Close</button>
+              <button className="btn btn-primary" type="button" onClick={() => void onSaveCreditTransfer()} disabled={busy}>{t("common.save")}</button>
+              <button className="btn btn-secondary" type="button" onClick={() => setCreditTransferDialog(null)}>{t("common.close")}</button>
             </div>
           </section>
         </div>

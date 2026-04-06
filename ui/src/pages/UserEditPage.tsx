@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
+import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
@@ -38,6 +39,7 @@ type Bouquet = {
 };
 
 export default function UserEditPage() {
+  const { t } = useI18n();
   const params = useParams();
   const navigate = useNavigate();
   const userId = Number(params.id);
@@ -66,7 +68,7 @@ export default function UserEditPage() {
     let mounted = true;
     async function load() {
       if (!Number.isFinite(userId) || userId <= 0) {
-        setError("Invalid user id");
+        setError(t("userEdit.errors.invalidId"));
         return;
       }
       try {
@@ -79,7 +81,7 @@ export default function UserEditPage() {
         if (!mounted) return;
         const found = (resp.items ?? []).find((x) => x.id === userId) ?? null;
         if (!found) {
-          setError("User not found");
+          setError(t("userEdit.errors.notFound"));
           return;
         }
         setLine(found);
@@ -104,7 +106,7 @@ export default function UserEditPage() {
         setSelectedBouquetIDs(lineBouquetResp.bouquet_ids ?? []);
       } catch (err) {
         if (!mounted) return;
-        setError(err instanceof Error ? err.message : "Failed to load user");
+        setError(err instanceof Error ? err.message : t("userEdit.errors.load"));
       }
     }
     void load();
@@ -141,7 +143,7 @@ export default function UserEditPage() {
       await apiPost(`/api/lines/${line.id}/bouquets`, { bouquet_ids: selectedBouquetIDs });
       navigate("/lines");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save user");
+      setError(err instanceof Error ? err.message : t("userEdit.errors.save"));
     } finally {
       setBusy(false);
     }
@@ -158,7 +160,7 @@ export default function UserEditPage() {
         editedPassword: resp.password
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to read password");
+      setError(err instanceof Error ? err.message : t("userEdit.errors.readPassword"));
     }
   };
 
@@ -177,10 +179,10 @@ export default function UserEditPage() {
     if (!passwordDialog) return;
     const nextPassword = passwordDialog.editedPassword.trim();
     if (!nextPassword) {
-      setError("Password is required.");
+      setError(t("userEdit.errors.passwordRequired"));
       return;
     }
-    const ok = await showConfirmDialog(`Save new password for user ${passwordDialog.username}?`);
+    const ok = await showConfirmDialog(t("userEdit.confirm.savePassword", { username: passwordDialog.username }));
     if (!ok) return;
     try {
       setBusy(true);
@@ -188,7 +190,7 @@ export default function UserEditPage() {
       await apiPatch(`/api/lines/${passwordDialog.lineId}/password`, { password: nextPassword });
       setPasswordDialog((old) => (old ? { ...old, password: nextPassword, editedPassword: nextPassword } : old));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save password");
+      setError(err instanceof Error ? err.message : t("userEdit.errors.savePassword"));
     } finally {
       setBusy(false);
     }
@@ -200,19 +202,19 @@ export default function UserEditPage() {
       const resp = await apiGet<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key`);
       await navigator.clipboard.writeText(resp.playlist_url ?? "");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to copy playlist URL");
+      setError(err instanceof Error ? err.message : t("userEdit.errors.copyPlaylistUrl"));
     }
   };
 
   const onRegeneratePlaylistKey = async () => {
     if (!line) return;
-    const ok = await showConfirmDialog(`Regenerate playlist key for ${line.username}?`);
+    const ok = await showConfirmDialog(t("userEdit.confirm.regeneratePlaylistKey", { username: line.username }));
     if (!ok) return;
     try {
       const resp = await apiPost<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key/regenerate`, {});
       await navigator.clipboard.writeText(resp.playlist_url ?? "");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to regenerate playlist key");
+      setError(err instanceof Error ? err.message : t("userEdit.errors.regeneratePlaylistKey"));
     }
   };
 
@@ -220,7 +222,7 @@ export default function UserEditPage() {
     if (!line) return;
     try {
       const keyResp = await apiGet<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key`);
-      if (!keyResp.playlist_url) throw new Error("Playlist URL is missing");
+      if (!keyResp.playlist_url) throw new Error(t("userEdit.errors.playlistUrlMissing"));
       const a = document.createElement("a");
       a.href = keyResp.playlist_url;
       a.download = `${line.username}.m3u`;
@@ -230,13 +232,13 @@ export default function UserEditPage() {
       a.click();
       a.remove();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to download M3U");
+      setError(err instanceof Error ? err.message : t("userEdit.errors.downloadM3u"));
     }
   };
 
   const onDeleteUser = async () => {
     if (!line) return;
-    const ok = await showConfirmDialog(`Delete user "${line.username}" permanently?`);
+    const ok = await showConfirmDialog(t("userEdit.confirm.deleteUserPermanently", { username: line.username }));
     if (!ok) return;
     try {
       setBusy(true);
@@ -244,7 +246,7 @@ export default function UserEditPage() {
       await apiDelete(`/api/lines/${line.id}`);
       navigate("/lines");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete user");
+      setError(err instanceof Error ? err.message : t("userEdit.errors.deleteUser"));
     } finally {
       setBusy(false);
     }
@@ -252,28 +254,28 @@ export default function UserEditPage() {
 
   return (
     <>
-      <PageHeader title={line ? `Edit User: ${line.username}` : "Edit User"} />
+      <PageHeader title={line ? t("userEdit.titleWithUser", { username: line.username }) : t("userEdit.title")} />
       {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
-        {!line ? <p className="page-note">Loading...</p> : null}
+        {!line ? <p className="page-note">{t("common.loading")}</p> : null}
         {line ? (
           <form className="inline-form" onSubmit={onSave}>
             <label className="field">
-              <span>Username</span>
+              <span>{t("userEdit.fields.username")}</span>
               <input value={username} onChange={(e) => setUsername(e.target.value)} />
             </label>
             <label className="field">
-              <span>Status</span>
+              <span>{t("userEdit.fields.status")}</span>
               <select value={status} onChange={(e) => setStatus(e.target.value)}>
-                <option value="ACTIVE">ACTIVE</option>
-                <option value="SUSPENDED">SUSPENDED</option>
-                <option value="EXPIRED">EXPIRED</option>
-                <option value="BANNED">BANNED</option>
+                <option value="ACTIVE">{t("userEdit.status.active")}</option>
+                <option value="SUSPENDED">{t("userEdit.status.suspended")}</option>
+                <option value="EXPIRED">{t("userEdit.status.expired")}</option>
+                <option value="BANNED">{t("userEdit.status.banned")}</option>
               </select>
             </label>
             {canEditMaxConnections ? (
               <label className="field">
-                <span>Max Connections</span>
+                <span>{t("userEdit.fields.maxConnections")}</span>
                 <input
                   type="number"
                   min={1}
@@ -284,27 +286,27 @@ export default function UserEditPage() {
             ) : null}
             {canEditExpirationDate ? (
               <label className="field">
-                <span>Expiration Date</span>
+                <span>{t("userEdit.fields.expirationDate")}</span>
                 <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
               </label>
             ) : null}
             <label className="field lock-compact-field">
               <span className="lock-header-inline">
-                <span>First ASN</span>
+                <span>{t("userEdit.fields.firstAsn")}</span>
                 <span className="lock-inline-check-mini">
                   <input
                     type="checkbox"
                     checked={asnLockEnabled}
                     onChange={(e) => setASNLockEnabled(e.target.checked)}
                   />{" "}
-                  Lock
+                  {t("userEdit.actions.lock")}
                 </span>
               </span>
               <input value={line.first_asn ?? "-"} readOnly />
             </label>
             <label className="field lock-compact-field">
               <span className="lock-header-inline">
-                <span>First ISP</span>
+                <span>{t("userEdit.fields.firstIsp")}</span>
                 <span className="lock-inline-check-mini">
                   <input
                     type="checkbox"
@@ -316,29 +318,29 @@ export default function UserEditPage() {
                       if (next && playlistLockMode === "off") setPlaylistLockMode("isp");
                     }}
                   />{" "}
-                  Lock
+                  {t("userEdit.actions.lock")}
                 </span>
               </span>
               <input value={line.first_isp ?? "-"} readOnly />
             </label>
             <label className="field">
-              <span>Last Login</span>
+              <span>{t("userEdit.fields.lastLogin")}</span>
               <input value={line.last_login_at ?? "-"} readOnly />
             </label>
             <label className="field">
-              <span>First User-Agent</span>
+              <span>{t("userEdit.fields.firstUserAgent")}</span>
               <input value={line.first_user_agent ?? "-"} readOnly />
             </label>
             <label className="field">
-              <span>User-Agent Lock</span>
+              <span>{t("userEdit.fields.userAgentLock")}</span>
               <select value={uaLockMode} onChange={(e) => setUALockMode(e.target.value as "locked" | "temp_unlock" | "unlocked")}>
-                <option value="locked">locked - lock first user-agent</option>
-                <option value="temp_unlock">temporary unlock - relock on next login</option>
-                <option value="unlocked">unlock - do not lock user-agent</option>
+                <option value="locked">{t("userEdit.uaLockMode.locked")}</option>
+                <option value="temp_unlock">{t("userEdit.uaLockMode.tempUnlock")}</option>
+                <option value="unlocked">{t("userEdit.uaLockMode.unlocked")}</option>
               </select>
             </label>
             <label className="field">
-              <span>Playlist Lock Mode</span>
+              <span>{t("userEdit.fields.playlistLockMode")}</span>
               <select
                 value={playlistLockMode}
                 onChange={(e) => {
@@ -348,19 +350,19 @@ export default function UserEditPage() {
                   if (nextMode !== "isp" && ispLockEnabled) setISPLockEnabled(false);
                 }}
               >
-                <option value="off">off - no playlist lock</option>
-                <option value="soft">soft - lock first country</option>
-                <option value="strict">strict - lock first IP</option>
-                <option value="isp">isp - lock first ISP</option>
+                <option value="off">{t("userEdit.playlistLock.off")}</option>
+                <option value="soft">{t("userEdit.playlistLock.soft")}</option>
+                <option value="strict">{t("userEdit.playlistLock.strict")}</option>
+                <option value="isp">{t("userEdit.playlistLock.isp")}</option>
               </select>
             </label>
             <label className="field">
-              <span>Notes</span>
+              <span>{t("userEdit.fields.notes")}</span>
               <input value={notes} onChange={(e) => setNotes(e.target.value)} />
             </label>
 
             <label className="field useredit-bouquets-field">
-              <span>Bouquets / Packages</span>
+              <span>{t("userEdit.fields.bouquetsPackages")}</span>
               <select
                 className="useredit-bouquets-select"
                 multiple
@@ -383,25 +385,25 @@ export default function UserEditPage() {
 
             <div className="actions" style={{ alignSelf: "end" }}>
               <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword()} disabled={busy}>
-                Show Password
+                {t("userEdit.actions.showPassword")}
               </button>
               <button className="btn btn-secondary" type="button" onClick={() => void onCopyPlaylistURL()} disabled={busy}>
-                Copy Playlist URL
+                {t("userEdit.actions.copyPlaylistUrl")}
               </button>
               <button className="btn btn-secondary" type="button" onClick={() => void onDownloadM3U()} disabled={busy}>
-                Download M3U
+                {t("userEdit.actions.downloadM3u")}
               </button>
               <button className="btn btn-secondary" type="button" onClick={() => void onRegeneratePlaylistKey()} disabled={busy}>
-                Regenerate Playlist Key
+                {t("userEdit.actions.regeneratePlaylistKey")}
               </button>
               <button className="btn btn-primary" type="submit" disabled={busy}>
-                Save
+                {t("common.save")}
               </button>
               <button className="btn btn-secondary" type="button" onClick={() => navigate("/lines")} disabled={busy}>
-                Cancel
+                {t("common.cancel")}
               </button>
               <button className="btn btn-danger" type="button" onClick={() => void onDeleteUser()} disabled={busy}>
-                Delete User
+                {t("userEdit.actions.deleteUser")}
               </button>
             </div>
           </form>
@@ -411,11 +413,11 @@ export default function UserEditPage() {
         <div className="modal-overlay" onClick={closePasswordDialog}>
           <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Password for user : {passwordDialog.username}</h3>
+              <h3>{t("userEdit.passwordDialog.title", { username: passwordDialog.username })}</h3>
             </div>
             <div className="modal-body">
               <label className="field">
-                <span>Password</span>
+                <span>{t("userEdit.passwordDialog.password")}</span>
                 <input
                   value={passwordDialog.editedPassword}
                   onChange={(e) => setPasswordDialog((old) => (old ? { ...old, editedPassword: e.target.value } : old))}
@@ -424,13 +426,13 @@ export default function UserEditPage() {
             </div>
             <div className="actions">
               <button className="btn btn-secondary" type="button" onClick={() => void copyPassword()}>
-                Copy
+                {t("userEdit.passwordDialog.copy")}
               </button>
               <button className="btn btn-primary" type="button" onClick={() => void savePassword()} disabled={busy}>
-                Save
+                {t("common.save")}
               </button>
               <button className="btn btn-primary" type="button" onClick={closePasswordDialog}>
-                OK
+                {t("common.ok")}
               </button>
             </div>
           </section>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
+import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { formatLogTime } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
@@ -68,6 +69,7 @@ function metadataBool(raw: string | undefined, key: string): boolean {
 }
 
 export default function ProxyPage() {
+  const { t } = useI18n();
   const [items, setItems] = useState<ProxyNode[]>([]);
   const [dnsItems, setDNSItems] = useState<DNSEntry[]>([]);
   const [certStatusByID, setCertStatusByID] = useState<Record<number, DNSEntryCertStatus>>({});
@@ -172,7 +174,7 @@ export default function ProxyPage() {
       }
     } catch (err) {
       if (!options?.silent) {
-        setError(err instanceof Error ? err.message : "Failed to load proxy nodes");
+        setError(err instanceof Error ? err.message : t("proxy.errors.loadNodes"));
       }
     }
   }
@@ -210,7 +212,7 @@ export default function ProxyPage() {
         }
       } catch (err) {
         if (cancelled) return;
-        setProvisionError(err instanceof Error ? err.message : "Failed to read proxy job status");
+        setProvisionError(err instanceof Error ? err.message : t("proxy.errors.readJobStatus"));
       }
       window.setTimeout(() => void pollJob(), 2000);
     }
@@ -243,7 +245,7 @@ export default function ProxyPage() {
 
   const onProvisionProxy = async () => {
     if (!provisionHost.trim() || !provisionRootPassword.trim()) {
-      setProvisionError("Host and root password sunt obligatorii.");
+      setProvisionError(t("proxy.errors.hostPasswordRequired"));
       return;
     }
     try {
@@ -269,7 +271,7 @@ export default function ProxyPage() {
         appendActionLog(`Proxy upstream MAIN DNS: ${resp.main_dns_upstream}`);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to start proxy provisioning";
+      const msg = err instanceof Error ? err.message : t("proxy.errors.startProvisioning");
       setProvisionError(msg);
       appendActionLog(`ERROR: ${msg}`);
     }
@@ -420,12 +422,12 @@ export default function ProxyPage() {
   return (
     <>
       <PageHeader
-        title="Proxy"
+        title={t("proxy.title")}
         rightSlot={
           <div className="actions">
-            <span className="role-badge">Auto refresh: 3s</span>
+            <span className="role-badge">{t("proxy.autoRefresh3s")}</span>
             <button className="btn btn-primary" onClick={() => setShowProvision(true)}>
-              Add Proxy
+              {t("proxy.actions.addProxy")}
             </button>
           </div>
         }
@@ -436,14 +438,14 @@ export default function ProxyPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Host</th>
-                <th>Public IP</th>
-                <th>Main DNS Upstream</th>
-                <th>SSH Port</th>
-                <th>Status</th>
-                <th>Last Heartbeat</th>
-                <th>Manage</th>
+                <th>{t("proxy.columns.name")}</th>
+                <th>{t("proxy.columns.host")}</th>
+                <th>{t("proxy.columns.publicIp")}</th>
+                <th>{t("proxy.columns.mainDnsUpstream")}</th>
+                <th>{t("proxy.columns.sshPort")}</th>
+                <th>{t("proxy.columns.status")}</th>
+                <th>{t("proxy.columns.lastHeartbeat")}</th>
+                <th>{t("proxy.columns.manage")}</th>
               </tr>
             </thead>
             <tbody>
@@ -460,16 +462,16 @@ export default function ProxyPage() {
                   <td>{item.last_heartbeat_at || "-"}</td>
                   <td className="actions">
                     <button className="btn btn-secondary" onClick={() => setSelectedProxyID(item.id)}>
-                      Settings
+                      {t("common.settings")}
                     </button>
                     <button className="btn btn-secondary" onClick={() => void onFetchLogs(item)} disabled={busyLogsID === item.id}>
-                      Logs
+                      {t("common.logs")}
                     </button>
                     <button className="btn btn-secondary" onClick={() => void onRebootProxy(item)} disabled={busyRebootID === item.id}>
-                      Reboot
+                      {t("common.reboot")}
                     </button>
                     <button className="btn btn-danger" onClick={() => void onDeleteProxy(item)} disabled={busyDeleteID === item.id}>
-                      Delete
+                      {t("common.delete")}
                     </button>
                   </td>
                 </tr>
@@ -481,14 +483,14 @@ export default function ProxyPage() {
 
       {showProvision ? (
         <section className="card">
-          <h2>Add Proxy</h2>
+          <h2>{t("proxy.provision.title")}</h2>
           <div className="inline-form">
             <label className="field">
-              <span>Proxy Host / IP</span>
+              <span>{t("proxy.provision.fields.hostIp")}</span>
               <input placeholder="203.0.113.10" value={provisionHost} onChange={(e) => setProvisionHost(e.target.value)} />
             </label>
             <label className="field">
-              <span>SSH Port (current)</span>
+              <span>{t("proxy.provision.fields.sshPortCurrent")}</span>
               <input
                 type="number"
                 min={1}
@@ -498,18 +500,18 @@ export default function ProxyPage() {
               />
             </label>
             <label className="field">
-              <span>New SSH Port (optional)</span>
+              <span>{t("proxy.provision.fields.newSshPortOptional")}</span>
               <input
                 type="number"
                 min={0}
                 max={65535}
                 value={provisionNewSSHPort || ""}
                 onChange={(e) => setProvisionNewSSHPort(Number(e.target.value) || 0)}
-                placeholder="ex: 2222"
+                placeholder={t("proxy.provision.placeholders.newSshPort")}
               />
             </label>
             <label className="field">
-              <span>Root Password (one-time)</span>
+              <span>{t("proxy.provision.fields.rootPasswordOneTime")}</span>
               <input
                 type="password"
                 placeholder="********"
@@ -518,17 +520,17 @@ export default function ProxyPage() {
               />
             </label>
             <label className="field">
-              <span>Proxy Name (optional)</span>
-              <input placeholder="proxy-1" value={provisionProxyName} onChange={(e) => setProvisionProxyName(e.target.value)} />
+              <span>{t("proxy.provision.fields.proxyNameOptional")}</span>
+              <input placeholder={t("proxy.provision.placeholders.proxyName")} value={provisionProxyName} onChange={(e) => setProvisionProxyName(e.target.value)} />
             </label>
             <label className="field">
-              <span>Proxy Public IP (optional)</span>
+              <span>{t("proxy.provision.fields.proxyPublicIpOptional")}</span>
               <input placeholder="203.0.113.10" value={provisionPublicIP} onChange={(e) => setProvisionPublicIP(e.target.value)} />
             </label>
             <label className="field">
-              <span>Main DNS Upstream</span>
+              <span>{t("proxy.provision.fields.mainDnsUpstream")}</span>
               <select value={provisionMainDNS} onChange={(e) => setProvisionMainDNS(e.target.value)}>
-                <option value="">Select certified MAIN DNS</option>
+                <option value="">{t("proxy.provision.placeholders.selectCertifiedMainDns")}</option>
                 {mainUpstreamOptions.map((host) => (
                   <option key={`provision-main-dns-${host}`} value={host}>
                     {host}
@@ -537,7 +539,7 @@ export default function ProxyPage() {
               </select>
             </label>
             <label className="field">
-              <span>Upstream HTTPS Port</span>
+              <span>{t("proxy.provision.fields.upstreamHttpsPort")}</span>
               <input
                 type="number"
                 min={1}
@@ -547,7 +549,7 @@ export default function ProxyPage() {
               />
             </label>
             <label className="field">
-              <span>Proxy HTTPS Port</span>
+              <span>{t("proxy.provision.fields.proxyHttpsPort")}</span>
               <input
                 type="number"
                 min={1}
@@ -557,20 +559,20 @@ export default function ProxyPage() {
               />
             </label>
             <label className="field">
-              <span>Disable HTTP :80 after TLS</span>
+              <span>{t("proxy.provision.fields.disableHttpAfterTls")}</span>
               <select value={provisionDisableHTTP ? "yes" : "no"} onChange={(e) => setProvisionDisableHTTP(e.target.value === "yes")}>
-                <option value="no">No (keep 80)</option>
-                <option value="yes">Yes (HTTPS only)</option>
+                <option value="no">{t("proxy.options.keep80")}</option>
+                <option value="yes">{t("proxy.options.httpsOnly")}</option>
               </select>
             </label>
             <button className="btn btn-primary" onClick={() => void onProvisionProxy()}>
-              Start Install
+              {t("proxy.actions.startInstall")}
             </button>
             <button className="btn btn-secondary" onClick={() => setShowProvision(false)}>
-              Close
+              {t("common.close")}
             </button>
           </div>
-          {provisionStatus ? <p className="page-note">Status: {provisionStatus}</p> : null}
+          {provisionStatus ? <p className="page-note">{t("proxy.provision.status", { status: provisionStatus })}</p> : null}
           {provisionError ? <p className="error-text">{provisionError}</p> : null}
         </section>
       ) : null}
@@ -580,19 +582,19 @@ export default function ProxyPage() {
           <h2>{`Proxy Settings: ${selectedProxy.name}`}</h2>
           <div className="inline-form">
             <label className="field">
-              <span>Name</span>
+              <span>{t("proxy.fields.name")}</span>
               <input value={settingsName} onChange={(e) => setSettingsName(e.target.value)} />
             </label>
             <label className="field">
-              <span>Host</span>
+              <span>{t("proxy.fields.host")}</span>
               <input value={settingsHost} onChange={(e) => setSettingsHost(e.target.value)} />
             </label>
             <label className="field">
-              <span>Public IP</span>
+              <span>{t("proxy.fields.publicIp")}</span>
               <input value={settingsPublicIP} onChange={(e) => setSettingsPublicIP(e.target.value)} />
             </label>
             <label className="field">
-              <span>SSH Port</span>
+              <span>{t("proxy.fields.sshPort")}</span>
               <input
                 type="number"
                 min={1}
@@ -602,7 +604,7 @@ export default function ProxyPage() {
               />
             </label>
             <label className="field">
-              <span>Status</span>
+              <span>{t("proxy.fields.status")}</span>
               <select value={settingsStatus} onChange={(e) => setSettingsStatus(e.target.value)}>
                 <option value="ONLINE">ONLINE</option>
                 <option value="OFFLINE">OFFLINE</option>
@@ -611,9 +613,9 @@ export default function ProxyPage() {
               </select>
             </label>
             <label className="field">
-              <span>Main DNS Upstream</span>
+              <span>{t("proxy.fields.mainDnsUpstream")}</span>
               <select value={settingsMainDNS} onChange={(e) => setSettingsMainDNS(e.target.value)}>
-                <option value="">Select certified MAIN DNS</option>
+                <option value="">{t("proxy.provision.placeholders.selectCertifiedMainDns")}</option>
                 {settingsMainDNS && !mainUpstreamOptions.includes(settingsMainDNS) ? (
                   <option value={settingsMainDNS}>{`${settingsMainDNS} (not eligible now)`}</option>
                 ) : null}
@@ -625,7 +627,7 @@ export default function ProxyPage() {
               </select>
             </label>
             <label className="field">
-              <span>Upstream HTTPS Port</span>
+              <span>{t("proxy.fields.upstreamHttpsPort")}</span>
               <input
                 type="number"
                 min={1}
@@ -635,7 +637,7 @@ export default function ProxyPage() {
               />
             </label>
             <label className="field">
-              <span>Proxy HTTPS Port</span>
+              <span>{t("proxy.fields.proxyHttpsPort")}</span>
               <input
                 type="number"
                 min={1}
@@ -645,16 +647,16 @@ export default function ProxyPage() {
               />
             </label>
             <label className="field">
-              <span>Disable HTTP :80 after TLS</span>
+              <span>{t("proxy.fields.disableHttpAfterTls")}</span>
               <select value={settingsDisableHTTP ? "yes" : "no"} onChange={(e) => setSettingsDisableHTTP(e.target.value === "yes")}>
-                <option value="no">No (keep 80)</option>
-                <option value="yes">Yes (HTTPS only)</option>
+                <option value="no">{t("proxy.options.keep80")}</option>
+                <option value="yes">{t("proxy.options.httpsOnly")}</option>
               </select>
             </label>
             <label className="field">
-              <span>Proxy DNS for TLS cert</span>
+              <span>{t("proxy.fields.proxyDnsForTlsCert")}</span>
               <select value={settingsCertDNSEntryID} onChange={(e) => setSettingsCertDNSEntryID(Number(e.target.value) || 0)}>
-                <option value={0}>Select proxy DNS</option>
+                <option value={0}>{t("proxy.placeholders.selectProxyDns")}</option>
                 {selectedProxyDNSEntries.map((item) => (
                   <option key={`proxy-cert-dns-${item.id}`} value={item.id}>
                     {item.hostname}
@@ -663,19 +665,19 @@ export default function ProxyPage() {
               </select>
             </label>
             <button className="btn btn-primary" onClick={() => void onSaveSettings()} disabled={settingsBusy}>
-              Save
+              {t("common.save")}
             </button>
             <button className="btn btn-primary" onClick={() => void onApplySettings(false)} disabled={settingsApplyBusy}>
-              Apply Settings
+              {t("proxy.actions.applySettings")}
             </button>
             <button className="btn btn-secondary" onClick={() => void onApplySettings(true)} disabled={settingsApplyBusy}>
-              Use MAIN Stream DNS
+              {t("proxy.actions.useMainStreamDns")}
             </button>
             <button className="btn btn-secondary" onClick={() => void onInstallCert()} disabled={settingsCertBusy || settingsCertDNSEntryID <= 0}>
-              {settingsCertBusy ? "Installing cert..." : "Install Cert"}
+              {settingsCertBusy ? t("proxy.actions.installingCert") : t("proxy.actions.installCert")}
             </button>
             <button className="btn btn-secondary" onClick={() => setSelectedProxyID(0)}>
-              Close
+              {t("common.close")}
             </button>
           </div>
         </section>
@@ -683,9 +685,9 @@ export default function ProxyPage() {
 
       <section className="card">
         <div className="page-header" style={{ marginBottom: 8 }}>
-          <h2 style={{ margin: 0, fontSize: 18 }}>Execution Console</h2>
+          <h2 style={{ margin: 0, fontSize: 18 }}>{t("proxy.executionConsole")}</h2>
           <button className="btn btn-secondary" type="button" onClick={() => setActionLogs([])}>
-            Clear
+            {t("common.clear")}
           </button>
         </div>
         <textarea className="log-view" value={actionLogs.join("\n")} readOnly />

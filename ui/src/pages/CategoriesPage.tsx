@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import PageHeader from "../components/PageHeader";
+import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
 
@@ -37,6 +38,7 @@ const emptyDraft: CategoryDraft = {
 };
 
 export default function CategoriesPage() {
+  const { t } = useI18n();
   const role = getRole();
   const canEdit = role === "ADMIN";
   const [items, setItems] = useState<Category[]>([]);
@@ -53,7 +55,7 @@ export default function CategoriesPage() {
       const resp = await apiGet<{ items: Category[] }>("/api/categories?include_disabled=1");
       setItems(Array.isArray(resp.items) ? resp.items : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load categories");
+      setError(err instanceof Error ? err.message : t("categories.errors.load"));
     } finally {
       setLoading(false);
     }
@@ -90,7 +92,7 @@ export default function CategoriesPage() {
       resetDraft();
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save category");
+      setError(err instanceof Error ? err.message : t("categories.errors.save"));
     } finally {
       setLoading(false);
     }
@@ -117,7 +119,7 @@ export default function CategoriesPage() {
       if (editingId === id) resetDraft();
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete category");
+      setError(err instanceof Error ? err.message : t("categories.errors.delete"));
     } finally {
       setLoading(false);
     }
@@ -144,7 +146,7 @@ export default function CategoriesPage() {
       await apiPost("/api/categories/reorder", { ids: items.map((x) => x.id) });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save category order");
+      setError(err instanceof Error ? err.message : t("categories.errors.saveOrder"));
     } finally {
       setLoading(false);
     }
@@ -152,25 +154,25 @@ export default function CategoriesPage() {
 
   return (
     <>
-      <PageHeader title="Categories" />
+      <PageHeader title={t("categories.title")} />
       {error ? <p className="error-text">{error}</p> : null}
 
       {canEdit ? (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>{editingId ? "Edit category" : "Create category"}</h3>
+          <h3 style={{ marginTop: 0 }}>{editingId ? t("categories.editor.edit") : t("categories.editor.create")}</h3>
           <div className="inline-form">
             <label className="field">
-              <span>Name</span>
+              <span>{t("categories.fields.name")}</span>
               <input value={draft.name} onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))} />
             </label>
             <label className="field">
-              <span>URL Name</span>
-              <input value={draft.url_name} onChange={(e) => setDraft((d) => ({ ...d, url_name: e.target.value }))} placeholder="romania-sports" />
+              <span>{t("categories.fields.urlName")}</span>
+              <input value={draft.url_name} onChange={(e) => setDraft((d) => ({ ...d, url_name: e.target.value }))} placeholder={t("categories.placeholders.urlName")} />
             </label>
           </div>
           <div className="inline-form">
             <label className="field">
-              <span>Type</span>
+              <span>{t("categories.fields.type")}</span>
               <select value={draft.type} onChange={(e) => setDraft((d) => ({ ...d, type: e.target.value as CategoryType }))}>
                 <option value="live">LIVE</option>
                 <option value="vod">VOD</option>
@@ -179,7 +181,7 @@ export default function CategoriesPage() {
               </select>
             </label>
             <label className="field">
-              <span>Parent category</span>
+              <span>{t("categories.fields.parentCategory")}</span>
               <select
                 value={draft.parent_id === "" ? "" : String(draft.parent_id)}
                 onChange={(e) =>
@@ -189,7 +191,7 @@ export default function CategoriesPage() {
                   }))
                 }
               >
-                <option value="">(no parent)</option>
+                <option value="">{t("categories.options.noParent")}</option>
                 {parentCandidates.map((item) => (
                   <option key={item.id} value={item.id}>
                     {`${item.name} [${item.type}]`}
@@ -200,7 +202,7 @@ export default function CategoriesPage() {
           </div>
           <div className="inline-form">
             <label className="field">
-              <span>Sort order</span>
+              <span>{t("categories.fields.sortOrder")}</span>
               <input
                 type="number"
                 value={draft.sort_order}
@@ -208,19 +210,19 @@ export default function CategoriesPage() {
               />
             </label>
             <label className="field">
-              <span>Status</span>
+              <span>{t("categories.fields.status")}</span>
               <select value={draft.status} onChange={(e) => setDraft((d) => ({ ...d, status: e.target.value as CategoryStatus }))}>
-                <option value="active">Active</option>
-                <option value="disabled">Disabled</option>
+                <option value="active">{t("common.active")}</option>
+                <option value="disabled">{t("common.disabled")}</option>
               </select>
             </label>
           </div>
           <div className="actions">
             <button className="btn btn-primary" type="button" onClick={() => void saveDraft()} disabled={loading}>
-              {editingId ? "Save changes" : "Create category"}
+              {editingId ? t("categories.actions.saveChanges") : t("categories.actions.create")}
             </button>
             <button className="btn btn-secondary" type="button" onClick={resetDraft} disabled={loading}>
-              Reset
+              {t("common.reset")}
             </button>
           </div>
         </section>
@@ -230,24 +232,24 @@ export default function CategoriesPage() {
         <div className="actions" style={{ marginBottom: 10 }}>
           {canEdit ? (
             <button className="btn btn-secondary" type="button" onClick={() => void saveOrder()} disabled={loading}>
-              Save drag & drop order
+              {t("categories.actions.saveDragDropOrder")}
             </button>
           ) : null}
           <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>
-            Refresh
+            {t("common.refresh")}
           </button>
         </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Drag</th>
-                <th>Name</th>
-                <th>Type</th>
-                <th>Parent</th>
-                <th>Status</th>
-                <th>Sort</th>
-                <th>Actions</th>
+                <th>{t("categories.columns.drag")}</th>
+                <th>{t("categories.columns.name")}</th>
+                <th>{t("categories.columns.type")}</th>
+                <th>{t("categories.columns.parent")}</th>
+                <th>{t("categories.columns.status")}</th>
+                <th>{t("categories.columns.sort")}</th>
+                <th>{t("categories.columns.actions")}</th>
               </tr>
             </thead>
             <tbody>
@@ -272,10 +274,10 @@ export default function CategoriesPage() {
                       {canEdit ? (
                         <div className="actions">
                           <button className="btn btn-secondary" type="button" onClick={() => onEdit(item)} disabled={loading}>
-                            Edit
+                            {t("common.edit")}
                           </button>
                           <button className="btn btn-danger" type="button" onClick={() => void onDelete(item.id)} disabled={loading}>
-                            Delete
+                            {t("common.delete")}
                           </button>
                         </div>
                       ) : (
@@ -287,7 +289,7 @@ export default function CategoriesPage() {
               ) : (
                 <tr>
                   <td colSpan={7} className="muted-row">
-                    No categories configured.
+                    {t("categories.empty.noItems")}
                   </td>
                 </tr>
               )}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
+import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { formatDateTimeUniversal } from "../lib/datetime";
 
@@ -26,11 +27,12 @@ type Line = {
 };
 
 export default function ConnectionsPage() {
+  const { t } = useI18n();
   const [params] = useSearchParams();
   const [items, setItems] = useState<Line[]>([]);
   const [error, setError] = useState("");
   const view = params.get("view") ?? "open";
-  const title = view === "users" ? "Online Users" : "Open Connections";
+  const title = view === "users" ? t("connections.title.onlineUsers") : t("connections.title.openConnections");
 
   useEffect(() => {
     let mounted = true;
@@ -41,7 +43,7 @@ export default function ConnectionsPage() {
         setItems(resp.items ?? []);
       } catch (err) {
         if (!mounted) return;
-        setError(err instanceof Error ? err.message : "Failed to load connections");
+        setError(err instanceof Error ? err.message : t("connections.errors.loadFailed"));
       }
     }
     void load();
@@ -61,18 +63,18 @@ export default function ConnectionsPage() {
       <PageHeader title={title} />
       {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
-        <p className="page-note">Conexiunile active sunt calculate live din sesiuni, global cross-LB.</p>
+        <p className="page-note">{t("connections.description")}</p>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Username</th>
-                <th>Status</th>
-                <th>Active Slots</th>
-                <th>Current Streams / Last Seen</th>
-                <th>Max Connections</th>
-                <th>Owner</th>
-                <th>Expires</th>
+                <th>{t("connections.columns.username")}</th>
+                <th>{t("connections.columns.status")}</th>
+                <th>{t("connections.columns.activeSlots")}</th>
+                <th>{t("connections.columns.currentStreamsLastSeen")}</th>
+                <th>{t("connections.columns.maxConnections")}</th>
+                <th>{t("connections.columns.owner")}</th>
+                <th>{t("connections.columns.expires")}</th>
               </tr>
             </thead>
             <tbody>
@@ -92,7 +94,7 @@ export default function ConnectionsPage() {
                             const seen = Number(slot.last_seen_unix_ms || 0) > 0
                               ? formatDateTimeUniversal(new Date(Number(slot.last_seen_unix_ms)).toISOString())
                               : "-";
-                            return `stream ${stream} | lb ${lb} | ${seen}`;
+                            return t("connections.slotSummary", { stream, lb, seen });
                           })
                           .join(" | ")
                       : "-"}
@@ -104,7 +106,7 @@ export default function ConnectionsPage() {
               ))}
               {activeItems.length === 0 ? (
                 <tr>
-                  <td colSpan={7}>No active connections right now.</td>
+                  <td colSpan={7}>{t("connections.empty.noActiveNow")}</td>
                 </tr>
               ) : null}
             </tbody>
