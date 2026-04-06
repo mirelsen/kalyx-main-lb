@@ -15078,15 +15078,12 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 
 func (s *Server) buildMainSessionID(lineID int64, clientIP string, userAgent string) string {
 	ip := strings.TrimSpace(clientIP)
-	ua := strings.TrimSpace(strings.ToLower(userAgent))
-	if ua == "" {
-		ua = "-"
-	}
-	uaHash := sha256.Sum256([]byte(ua))
 	if ip == "" {
-		return fmt.Sprintf("line:%d:ua:%s", lineID, hex.EncodeToString(uaHash[:8]))
+		return fmt.Sprintf("line:%d", lineID)
 	}
-	return fmt.Sprintf("line:%d:ip:%s:ua:%s", lineID, ip, hex.EncodeToString(uaHash[:8]))
+	// MAIN admission key should stay stable for the same client IP even when
+	// the player sends mixed User-Agent headers across playlist/segment requests.
+	return fmt.Sprintf("line:%d:ip:%s", lineID, ip)
 }
 
 func (s *Server) enforceGatewayPolicyOnMain(ctx context.Context, ip, path, method, userAgent string) error {
