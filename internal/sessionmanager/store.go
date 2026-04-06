@@ -159,12 +159,14 @@ local sameFpNewest = ""
 local sameFpNewestSeen = 0
 local sameFpCount = 0
 local sameFpInWindow = ""
+local sameFpIDs = {}
 local ids = redis.call("ZRANGE", lineKey, 0, -1)
 for _, sid in ipairs(ids) do
 	local key = slotKey(sid)
 	local fp = redis.call("HGET", key, "fingerprint")
 	if fp == fingerprint then
 		sameFpCount = sameFpCount + 1
+		table.insert(sameFpIDs, sid)
 		local lastSeenRaw = redis.call("HGET", key, "last_seen_unix_ms")
 		local lastSeen = tonumber(lastSeenRaw or "0")
 		if lastSeen > sameFpNewestSeen then
@@ -175,6 +177,19 @@ for _, sid in ipairs(ids) do
 			sameFpInWindow = sid
 		end
 	end
+end
+
+-- Self-heal: if duplicate sessions exist for the same fingerprint, keep only
+-- the newest one so a stale duplicate cannot permanently block max=1 users.
+if sameFpCount > 1 and sameFpNewest ~= "" then
+	for _, sid in ipairs(sameFpIDs) do
+		if sid ~= sameFpNewest then
+			redis.call("DEL", slotKey(sid))
+			redis.call("ZREM", lineKey, sid)
+		end
+	end
+	sameFpCount = 1
+	sameFpInWindow = sameFpNewest
 end
 
 local function allocateSessionID()
