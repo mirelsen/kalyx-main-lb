@@ -814,9 +814,18 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 	if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
 		return strings.TrimSpace(sid)
 	}
-	// Keep one logical session per (line_id, client_ip, ua) so channel zapping
-	// doesn't create transient extra sessions that slow/deny playback.
+	// Fallback without session_id: keep one logical session per (line_id, client_ip, token)
+	// so mixed User-Agent requests from the same player don't create duplicate slots.
 	if lineID, err := readInt64Claim(claims, "line_id"); err == nil && strings.TrimSpace(clientIP) != "" {
+		if tok := strings.TrimSpace(tokenString); tok != "" {
+			tokenHash := sha256.Sum256([]byte(tok))
+			return fmt.Sprintf(
+				"line:%d:ip:%s:tok:%s",
+				lineID,
+				strings.TrimSpace(clientIP),
+				hex.EncodeToString(tokenHash[:8]),
+			)
+		}
 		ua := strings.TrimSpace(strings.ToLower(userAgent))
 		if ua == "" {
 			ua = "-"
@@ -854,7 +863,7 @@ func (a *PlaybackAuthorizer) cleanupLegacyIPOnlyLeases(ctx context.Context, line
 			if k == "" || k == currentLeaseKey {
 				continue
 			}
-			if strings.Contains(k, ":ua:") {
+			if strings.Contains(k, ":ua:") || strings.Contains(k, ":tok:") {
 				continue
 			}
 			toDelete = append(toDelete, k)

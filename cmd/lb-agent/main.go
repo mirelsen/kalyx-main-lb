@@ -1289,6 +1289,15 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 		return strings.TrimSpace(sid)
 	}
 	if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 && strings.TrimSpace(clientIP) != "" {
+		if tok := strings.TrimSpace(tokenString); tok != "" {
+			tokSum := sha256.Sum256([]byte(tok))
+			return fmt.Sprintf(
+				"line:%d:ip:%s:tok:%s",
+				lineID,
+				strings.TrimSpace(clientIP),
+				hex.EncodeToString(tokSum[:8]),
+			)
+		}
 		ua := strings.TrimSpace(strings.ToLower(userAgent))
 		if ua == "" {
 			ua = "-"
