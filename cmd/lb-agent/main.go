@@ -383,7 +383,9 @@ func main() {
 				}
 				return
 			}
-			clearDeniedSession(sessionKey)
+			// Do not clear kill_slot deny state from keepalive success.
+			// Keepalive is informational and must not resurrect a slot that MAIN
+			// explicitly asked LB to kill.
 			sessionRefreshMu.Lock()
 			smKeepaliveCache[sessionKey] = smKeepaliveEntry{RefreshUntil: time.Now().Add(sessionRefreshWindow)}
 			sessionRefreshMu.Unlock()
