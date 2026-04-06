@@ -15044,7 +15044,9 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 			StreamID:       strings.TrimSpace(streamID),
 			SessionID:      sessionID,
 			ClientIP:       strings.TrimSpace(clientIP),
-			UserAgent:      strings.TrimSpace(userAgent),
+			// MAIN admission should be stable for the same IP even if upstream
+			// apps/players alternate User-Agent strings between requests.
+			UserAgent:      "",
 			LBID:           "",
 			MaxConnections: maxConn,
 			TTL:            leaseTTL,
