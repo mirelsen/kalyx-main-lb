@@ -338,14 +338,19 @@ func main() {
 				return
 			}
 			if !smResult.Allowed {
-				setDeniedSession(sessionKey, lineID, "max connections reached")
+				// Keepalive is informational only; do not reject locally.
+				if cfg.SessionManagerShadow {
+					log.Printf("session-manager keepalive not allowed line_id=%d session_id=%s", lineID, sessionKey)
+				}
 				return
 			}
 			smSessionID := strings.TrimSpace(smResult.SessionID)
 			if strings.TrimSpace(sessionKey) != "" && smSessionID != "" && smSessionID != strings.TrimSpace(sessionKey) {
-				// MAIN rotated/replaced this slot. Mark current lease stale so old token
-				// is invalidated quickly and does not keep consuming a connection.
-				setDeniedSession(sessionKey, lineID, "session replaced")
+				// Session id rotation is no longer used for admission.
+				// Slot cleanup comes from MAIN slot-sync kill_slot commands.
+				if cfg.SessionManagerShadow {
+					log.Printf("session-manager keepalive rotated session line_id=%d old=%s new=%s", lineID, sessionKey, smSessionID)
+				}
 				return
 			}
 			clearDeniedSession(sessionKey)
