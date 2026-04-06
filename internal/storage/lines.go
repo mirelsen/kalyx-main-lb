@@ -412,6 +412,61 @@ WHERE l.id = $1
 	return scanLineWithOwnerRow(row)
 }
 
+// GetLineMaxConnectionsByIDs returns authoritative playback limits for lines.
+// Non-active/non-demo or expired lines are returned with limit 0.
+func (r *Repository) GetLineMaxConnectionsByIDs(ctx context.Context, lineIDs []int64) (map[int64]int, error) {
+	out := map[int64]int{}
+	seen := map[int64]bool{}
+	clean := make([]int64, 0, len(lineIDs))
+	for _, id := range lineIDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		clean = append(clean, id)
+	}
+	if len(clean) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id, status, expires_at, max_connections
+FROM lines
+WHERE id = ANY($1::bigint[])
+`, pqInt64Array(clean))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	now := time.Now().UTC()
+	for rows.Next() {
+		var (
+			id      int64
+			status  string
+			expires sql.NullTime
+			maxConn int
+		)
+		if scanErr := rows.Scan(&id, &status, &expires, &maxConn); scanErr != nil {
+			return nil, scanErr
+		}
+		normalizedStatus := strings.ToUpper(strings.TrimSpace(status))
+		limit := maxConn
+		if limit <= 0 {
+			limit = 1
+		}
+		if normalizedStatus != "ACTIVE" && normalizedStatus != "DEMO" {
+			limit = 0
+		}
+		if expires.Valid && now.After(expires.Time.UTC()) {
+			limit = 0
+		}
+		out[id] = limit
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (r *Repository) GetLineByUsername(ctx context.Context, username string) (Line, error) {
 	row := r.db.QueryRowContext(ctx, `
 SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,

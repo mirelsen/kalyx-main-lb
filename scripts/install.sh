@@ -789,6 +789,8 @@ VOD_PLAYBACK_JWT_TTL_SEC=14400
 LB_BANDWIDTH_MBPS=1000
 MAIN_BANDWIDTH_MBPS=1000
 LB_HEARTBEAT_INTERVAL_SEC=${heartbeat_interval}
+LB_DESIRED_SYNC_INTERVAL_SEC=60
+LB_SLOT_SYNC_INTERVAL_SEC=30
 LB_HEARTBEAT_TIMEOUT_SEC=${heartbeat_timeout}
 FFMPEG_BIN=${ffmpeg_bin}
 FFMPEG_OUTPUT_ROOT=${ffmpeg_output_root}
@@ -856,6 +858,8 @@ VOD_PLAYBACK_JWT_TTL_SEC=14400
 LB_BANDWIDTH_MBPS=1000
 MAIN_BANDWIDTH_MBPS=1000
 LB_HEARTBEAT_INTERVAL_SEC=${heartbeat_interval}
+LB_DESIRED_SYNC_INTERVAL_SEC=60
+LB_SLOT_SYNC_INTERVAL_SEC=30
 LB_HEARTBEAT_TIMEOUT_SEC=${heartbeat_timeout}
 FFMPEG_BIN=${ffmpeg_bin}
 FFMPEG_OUTPUT_ROOT=${ffmpeg_output_root}
@@ -931,7 +935,7 @@ main() {
       fi
     fi
     idle_timeout="$(prompt_default "LB_IDLE_TIMEOUT_SEC" "90")"
-    heartbeat_interval="$(prompt_default "LB_HEARTBEAT_INTERVAL_SEC" "2")"
+    heartbeat_interval="$(prompt_default "LB_HEARTBEAT_INTERVAL_SEC" "5")"
     heartbeat_timeout="$(prompt_default "LB_HEARTBEAT_TIMEOUT_SEC" "5")"
     ffmpeg_bin="$(prompt_default "FFMPEG_BIN" "ffmpeg")"
     ffmpeg_output_root="$(prompt_default "FFMPEG_OUTPUT_ROOT" "/tmp/kalyx-streams")"
@@ -987,7 +991,7 @@ main() {
       fi
     fi
     idle_timeout="$(prompt_default "LB_IDLE_TIMEOUT_SEC" "90")"
-    heartbeat_interval="$(prompt_default "LB_HEARTBEAT_INTERVAL_SEC" "2")"
+    heartbeat_interval="$(prompt_default "LB_HEARTBEAT_INTERVAL_SEC" "5")"
     heartbeat_timeout="$(prompt_default "LB_HEARTBEAT_TIMEOUT_SEC" "5")"
     ffmpeg_bin="$(prompt_default "FFMPEG_BIN" "ffmpeg")"
     ffmpeg_output_root="$(prompt_default "FFMPEG_OUTPUT_ROOT" "/tmp/kalyx-streams")"

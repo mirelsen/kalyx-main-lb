@@ -218,7 +218,6 @@ func main() {
 	}
 	sessionTTL = 15 * time.Second
 	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
-	gatewayPolicy := newGatewayPolicyClient(cfg)
 	lineActivity := newLineActivityClient(cfg)
 	sessionManagerURL := resolveSessionManagerURL(cfg)
 	sessionManagerToken := strings.TrimSpace(cfg.SessionManagerToken)
@@ -457,33 +456,6 @@ func main() {
 					return
 				}
 			}
-		}
-		sessionKey := ""
-		if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
-			sessionKey = fmt.Sprintf("%d|%s", lineID, strings.TrimSpace(clientIP))
-		}
-		allowed, reason, policyErr := gatewayPolicy.Allow(r.Context(), clientIP, r.Method, originalURI, r.UserAgent(), sessionKey)
-		if policyErr != nil {
-			log.Printf("gateway policy check unavailable (fail-open): %v", policyErr)
-		}
-		if policyErr == nil && !allowed {
-			// Keep active playback stable even if gateway policy temporarily bans the IP.
-			// New sessions remain blocked, but existing device sessions should not drop.
-			if strings.EqualFold(strings.TrimSpace(reason), "ip_temporarily_banned") {
-				if active, activeErr := authz.HasActiveSession(r.Context(), claims, token, clientIP, r.UserAgent()); activeErr == nil && active {
-					allowed = true
-					reason = ""
-				}
-			}
-		}
-		if policyErr == nil && !allowed {
-			rejectedSessions.Add(1)
-			if strings.TrimSpace(reason) == "" {
-				reason = "forbidden"
-			}
-			log.Printf("auth reject: gateway policy uri=%q ip=%q reason=%q", originalURI, clientIP, reason)
-			http.Error(w, reason, http.StatusForbidden)
-			return
 		}
 		revoked, err := authz.IsRevoked(r.Context(), claims, token)
 		if err != nil {
@@ -870,37 +842,63 @@ func main() {
 		}
 	}()
 
-	interval := time.Duration(cfg.LBHeartbeatIntervalSec) * time.Second
-	if interval <= 0 {
-		interval = 2 * time.Second
+	heartbeatInterval := time.Duration(cfg.LBHeartbeatIntervalSec) * time.Second
+	if heartbeatInterval <= 0 {
+		heartbeatInterval = 5 * time.Second
 	}
-	heartbeatTicker := time.NewTicker(interval)
+	desiredSyncInterval := time.Duration(cfg.LBDesiredSyncIntervalSec) * time.Second
+	if desiredSyncInterval <= 0 {
+		desiredSyncInterval = 60 * time.Second
+	}
+	slotSyncInterval := time.Duration(cfg.LBSlotSyncIntervalSec) * time.Second
+	if slotSyncInterval <= 0 {
+		slotSyncInterval = 30 * time.Second
+	}
+	heartbeatTicker := time.NewTicker(heartbeatInterval)
 	defer heartbeatTicker.Stop()
+	desiredSyncTicker := time.NewTicker(desiredSyncInterval)
+	defer desiredSyncTicker.Stop()
+	slotSyncTicker := time.NewTicker(slotSyncInterval)
+	defer slotSyncTicker.Stop()
 	cleanupTicker := time.NewTicker(10 * time.Second)
 	defer cleanupTicker.Stop()
 
-	// Send first heartbeat immediately for fast ONLINE detection.
-	if desired, err := sendHeartbeat(httpClient, cfg, authz, streams); err != nil {
-		log.Printf("lb-agent initial heartbeat failed: %v", err)
+	// Send initial full sync immediately to prime desired streams/config.
+	if desired, err := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "full"); err != nil {
+		log.Printf("lb-agent initial full sync failed: %v", err)
 	} else {
 		streams.SetFFmpegConfig(desired.FFmpeg)
 		streams.SetWatchdogConfig(desired.Watchdog)
 		streams.SetDesiredCatalog(desired.Catalog)
 		streams.ReconcileDesired(desired.Streams)
 	}
+	if _, err := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "fast"); err != nil {
+		log.Printf("lb-agent initial fast heartbeat failed: %v", err)
+	}
+	if err := sendSlotSync(httpClient, cfg, liveSessions, authz, setDeniedSession); err != nil {
+		log.Printf("lb-agent initial slot sync failed: %v", err)
+	}
 
 	for {
 		select {
 		case <-heartbeatTicker.C:
-			desired, err := sendHeartbeat(httpClient, cfg, authz, streams)
+			if _, err := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "fast"); err != nil {
+				log.Printf("lb-agent fast heartbeat failed: %v", err)
+			}
+		case <-desiredSyncTicker.C:
+			desired, err := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "full")
 			if err != nil {
-				log.Printf("lb-agent heartbeat failed: %v", err)
+				log.Printf("lb-agent desired sync failed: %v", err)
 				continue
 			}
 			streams.SetFFmpegConfig(desired.FFmpeg)
 			streams.SetWatchdogConfig(desired.Watchdog)
 			streams.SetDesiredCatalog(desired.Catalog)
 			streams.ReconcileDesired(desired.Streams)
+		case <-slotSyncTicker.C:
+			if err := sendSlotSync(httpClient, cfg, liveSessions, authz, setDeniedSession); err != nil {
+				log.Printf("lb-agent slot sync failed: %v", err)
+			}
 		case <-cleanupTicker.C:
 			streams.Cleanup()
 		}
@@ -1307,13 +1305,17 @@ func buildLiveSessionKey(claims jwt.MapClaims, clientIP, userAgent string) strin
 	return "live:" + buildSessionID(claims, "", clientIP, userAgent)
 }
 
-func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer, streams *streamManager) (heartbeatDesired, error) {
+func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer, streams *streamManager, liveSessions *liveSessionTracker, syncMode string) (heartbeatDesired, error) {
 	heartbeatURLs := heartbeatURLCandidates(cfg)
 	if len(heartbeatURLs) == 0 {
 		return heartbeatDesired{}, fmt.Errorf("missing MAIN_HEARTBEAT_URL")
 	}
 	if strings.TrimSpace(cfg.InternalAPIToken) == "" {
 		return heartbeatDesired{}, fmt.Errorf("missing INTERNAL_API_TOKEN")
+	}
+	syncMode = strings.ToLower(strings.TrimSpace(syncMode))
+	if syncMode == "" {
+		syncMode = "fast"
 	}
 
 	activeSessions := 0
@@ -1348,9 +1350,56 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 
 	runtimeRows := []runtimeSnapshot{}
 	watchdogApplyNonce := int64(0)
-	if streams != nil {
+	if syncMode != "fast" && streams != nil {
 		runtimeRows = streams.RuntimeSnapshot()
 		watchdogApplyNonce = streams.WatchdogApplyNonce()
+	}
+	metadata := map[string]any{
+		"source":           "lb-agent",
+		"sync_mode":        syncMode,
+		"slots_total":      totalSlots,
+		"slots_used":       activeSessions,
+		"slots_free":       freeSlots,
+		"open_connections": activeSessions,
+		"users_online":     activeSessions,
+		"network_in_mbps":  math.Round(networkInMbps*10) / 10,
+		"network_out_mbps": math.Round(networkOutMbps*10) / 10,
+		"cpu_percent":      math.Round(cpuPct*10) / 10,
+	}
+	if syncMode == "fast" && liveSessions != nil {
+		sessions := liveSessions.Snapshot(time.Now().UTC())
+		fastSessions := make([]map[string]any, 0, len(sessions))
+		for _, item := range sessions {
+			fastSessions = append(fastSessions, map[string]any{
+				"line_id":           item.LineID,
+				"slot_id":           strings.TrimSpace(item.SessionID),
+				"current_stream_id": strings.TrimSpace(item.StreamID),
+				"last_seen":         strings.TrimSpace(item.LastSeenAt),
+			})
+		}
+		metadata["live_sessions"] = fastSessions
+	}
+	if syncMode != "fast" {
+		metadata["cpu_cores"] = runtime.NumCPU()
+		metadata["ram_used_mb"] = ramUsedMB
+		metadata["ram_total_mb"] = ramTotalMB
+		metadata["disk_used_gb"] = diskUsedGB
+		metadata["disk_total_gb"] = diskTotalGB
+		metadata["users_total"] = totalSlots
+		metadata["users_offline"] = freeSlots
+		metadata["bandwidth_mbps"] = cfg.LBBandwidthMbps
+		metadata["stream_http_port"] = strings.TrimSpace(cfg.StreamHTTPPort)
+		metadata["stream_https_port"] = strings.TrimSpace(cfg.StreamHTTPSPort)
+		metadata["stream_http_bind"] = strings.TrimSpace(cfg.StreamHTTPBind)
+		metadata["stream_https_bind"] = strings.TrimSpace(cfg.StreamHTTPSBind)
+		metadata["stream_http_enabled"] = isPublicBind(cfg.StreamHTTPBind)
+		metadata["stream_https_enabled"] = isPublicBind(cfg.StreamHTTPSBind)
+		metadata["stream_https_cert_available"] = sslCertAvailable(cfg)
+		metadata["public_domain"] = strings.TrimSpace(cfg.PublicDomain)
+		metadata["enable_ssl"] = cfg.EnableSSL
+		metadata["watchdog_apply_nonce"] = watchdogApplyNonce
+		metadata["last_error"] = ""
+		metadata["stream_runtime"] = runtimeRows
 	}
 	payload := map[string]any{
 		"lb_id":          strings.TrimSpace(cfg.LBID),
@@ -1358,38 +1407,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		"public_ip":      cfg.LBPublicIP,
 		"status":         "ONLINE",
 		"capacity_score": capacityScore,
-		"metadata": map[string]any{
-			"source":            "lb-agent",
-			"cpu_cores":         runtime.NumCPU(),
-			"cpu_percent":       math.Round(cpuPct*10) / 10,
-			"ram_used_mb":       ramUsedMB,
-			"ram_total_mb":      ramTotalMB,
-			"disk_used_gb":      diskUsedGB,
-			"disk_total_gb":     diskTotalGB,
-			"slots_total":       totalSlots,
-			"slots_used":        activeSessions,
-			"slots_free":        freeSlots,
-			"open_connections":  activeSessions,
-			"users_online":      activeSessions,
-			"users_total":       totalSlots,
-			"users_offline":     freeSlots,
-			"bandwidth_mbps":    cfg.LBBandwidthMbps,
-			"network_in_mbps":   math.Round(networkInMbps*10) / 10,
-			"network_out_mbps":  math.Round(networkOutMbps*10) / 10,
-			"stream_http_port":  strings.TrimSpace(cfg.StreamHTTPPort),
-			"stream_https_port": strings.TrimSpace(cfg.StreamHTTPSPort),
-			"stream_http_bind":  strings.TrimSpace(cfg.StreamHTTPBind),
-			"stream_https_bind": strings.TrimSpace(cfg.StreamHTTPSBind),
-			// Keep "enabled" aligned with configured bind intent (UI checkbox state).
-			"stream_http_enabled":         isPublicBind(cfg.StreamHTTPBind),
-			"stream_https_enabled":        isPublicBind(cfg.StreamHTTPSBind),
-			"stream_https_cert_available": sslCertAvailable(cfg),
-			"public_domain":               strings.TrimSpace(cfg.PublicDomain),
-			"enable_ssl":                  cfg.EnableSSL,
-			"watchdog_apply_nonce":        watchdogApplyNonce,
-			"last_error":                  "",
-			"stream_runtime":              runtimeRows,
-		},
+		"metadata":       metadata,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -1457,6 +1475,115 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		lastErr = fmt.Errorf("all heartbeat targets failed")
 	}
 	return heartbeatDesired{}, lastErr
+}
+
+func hashUserAgent(userAgent string) string {
+	normalized := strings.TrimSpace(strings.ToLower(userAgent))
+	if normalized == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(sum[:])
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func sendSlotSync(client *http.Client, cfg config.Config, liveSessions *liveSessionTracker, authz *edge.PlaybackAuthorizer, deny func(string, int64, string)) error {
+	if client == nil || liveSessions == nil {
+		return nil
+	}
+	if strings.TrimSpace(cfg.InternalAPIToken) == "" {
+		return fmt.Errorf("missing INTERNAL_API_TOKEN")
+	}
+	urls := endpointCandidatesFromHeartbeat(cfg, deriveSlotSyncURL)
+	if len(urls) == 0 {
+		return fmt.Errorf("missing slot-sync endpoint")
+	}
+	sessions := liveSessions.Snapshot(time.Now().UTC())
+	slots := make([]map[string]any, 0, len(sessions))
+	for _, item := range sessions {
+		slots = append(slots, map[string]any{
+			"line_id":           item.LineID,
+			"slot_id":           strings.TrimSpace(item.SessionID),
+			"current_stream_id": strings.TrimSpace(item.StreamID),
+			"last_seen":         strings.TrimSpace(item.LastSeenAt),
+			"lb_id":             strings.TrimSpace(cfg.LBID),
+			"client_ip":         strings.TrimSpace(item.ClientIP),
+			"ua_hash":           hashUserAgent(item.UserAgent),
+		})
+	}
+	payload := map[string]any{
+		"lb_id": strings.TrimSpace(cfg.LBID),
+		"name":  strings.TrimSpace(cfg.LBNodeName),
+		"slots": slots,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	var lastErr error
+	for _, endpoint := range urls {
+		req, reqErr := http.NewRequest(http.MethodPost, endpoint, bytes.NewBuffer(body))
+		if reqErr != nil {
+			lastErr = reqErr
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+cfg.InternalAPIToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			lastErr = doErr
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			lastErr = fmt.Errorf("slot-sync status %d", resp.StatusCode)
+			_ = resp.Body.Close()
+			continue
+		}
+		var out struct {
+			Commands []struct {
+				Action string `json:"action"`
+				LineID int64  `json:"line_id"`
+				SlotID string `json:"slot_id"`
+				Reason string `json:"reason"`
+			} `json:"commands"`
+		}
+		decodeErr := json.NewDecoder(resp.Body).Decode(&out)
+		_ = resp.Body.Close()
+		if decodeErr != nil && decodeErr != io.EOF {
+			lastErr = decodeErr
+			continue
+		}
+		for _, cmd := range out.Commands {
+			slotID := strings.TrimSpace(cmd.SlotID)
+			lineID := cmd.LineID
+			if slotID == "" || lineID <= 0 {
+				continue
+			}
+			if deny != nil {
+				deny(slotID, lineID, firstNonEmpty(strings.TrimSpace(cmd.Reason), "max connections reached"))
+			}
+			if authz != nil {
+				cctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+				_ = authz.DropSessionLease(cctx, lineID, slotID)
+				cancel()
+			}
+			liveSessions.Remove(slotID)
+		}
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("all slot-sync targets failed")
+	}
+	return lastErr
 }
 
 func readNetworkRatesMbps() (inMbps float64, outMbps float64) {
@@ -3233,6 +3360,19 @@ func (t *liveSessionTracker) Total(now time.Time) int {
 	return len(t.Snapshot(now))
 }
 
+func (t *liveSessionTracker) Remove(sessionID string) {
+	if t == nil {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	t.mu.Lock()
+	delete(t.items, sessionID)
+	t.mu.Unlock()
+}
+
 func (t *liveSessionTracker) pruneLocked(now time.Time) {
 	expireBefore := now.Add(-t.ttl)
 	for key, item := range t.items {
@@ -3403,6 +3543,21 @@ func deriveLineActivityURL(heartbeatURL string) string {
 		return ""
 	}
 	u.Path = "/api/internal/lines/activity"
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func deriveSlotSyncURL(heartbeatURL string) string {
+	raw := strings.TrimSpace(heartbeatURL)
+	if raw == "" {
+		return ""
+	}
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.Path = "/api/internal/nodes/slot-sync"
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()

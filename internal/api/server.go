@@ -79,6 +79,8 @@ type Server struct {
 	sessionCountsMu   sync.RWMutex
 	sessionCounts     map[int64]int
 	sessionCountsAt   map[int64]time.Time
+	slotSyncMu        sync.Mutex
+	lbSlotSnapshots   map[string]map[string]slotSyncSnapshotEntry
 	statusMonitor     *monitor.Engine
 	sessionClient     *sessionmanager.Client
 	epgMu             sync.Mutex
@@ -156,6 +158,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		streamViewers:     map[int64]int{},
 		sessionCounts:     map[int64]int{},
 		sessionCountsAt:   map[int64]time.Time{},
+		lbSlotSnapshots:   map[string]map[string]slotSyncSnapshotEntry{},
 		epgRunning:        map[int64]bool{},
 	}
 	sessionToken := strings.TrimSpace(cfg.SessionManagerToken)
@@ -224,6 +227,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/series/", s.handleSeriesRedirect)
 	s.mux.HandleFunc("/", s.handleRootPlaybackRedirect)
 	s.mux.HandleFunc("/api/internal/nodes/heartbeat", s.handleInternalNodeHeartbeat)
+	s.mux.HandleFunc("/api/internal/nodes/slot-sync", s.handleInternalNodeSlotSync)
 	s.mux.HandleFunc("/api/internal/lines/activity", s.handleInternalLineActivity)
 	s.mux.HandleFunc("/api/internal/sessions/open-or-refresh", s.handleInternalSessionOpenOrRefresh)
 	s.mux.HandleFunc("/api/internal/sessions/close", s.handleInternalSessionClose)
@@ -1500,6 +1504,10 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	xtreamUser, xtreamPass, xtreamStreamID := extractXtreamCredentialsAndStreamIDFromLivePath(r.URL.Path)
 	if xtreamUser != "" && xtreamPass != "" && xtreamStreamID != "" {
 		ip := clientIP(r)
+		if err := s.enforceGatewayPolicyOnMain(r.Context(), ip, r.URL.Path, r.Method, r.UserAgent()); err != nil {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		line, geo, _, err := s.getOrValidateXtreamLine(r.Context(), xtreamUser, xtreamPass, ip, "", r.UserAgent(), "playback:xtream-live-path")
 		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -1610,6 +1618,15 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid stream token claims", http.StatusForbidden)
 		return
 	}
+	ip := clientIP(r)
+	if err := s.enforceGatewayPolicyOnMain(r.Context(), ip, r.URL.Path, r.Method, r.UserAgent()); err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if err := s.enforceLivePlaybackPolicyForLine(r.Context(), lineID, streamID, ip, r.UserAgent()); err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	lbClaim, _ := claims["lb_id"].(string)
 	lbBaseClaim, _ := claims["lb_base_url"].(string)
 	target, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim))
@@ -1622,7 +1639,6 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	ip := clientIP(r)
 	tokenForTarget := token
 	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, ip, r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
 		tokenForTarget = leasedToken
@@ -2506,6 +2522,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			_ = json.Unmarshal(b, &metadataMap)
 		}
 	}
+	syncMode := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", metadataMap["sync_mode"])))
 
 	lbNodeID := int64(0)
 	if parsedID, parseErr := strconv.ParseInt(strings.TrimSpace(req.LBID), 10, 64); parseErr == nil && parsedID > 0 {
@@ -2534,7 +2551,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			currentLBNodeID = node.ID
 		}
 	}
-	if currentLBNodeID > 0 {
+	if currentLBNodeID > 0 && syncMode != "fast" {
 		if rawRuntime, ok := metadataMap["stream_runtime"]; ok {
 			type runtimeHeartbeatRow struct {
 				StreamID        string `json:"stream_id"`
@@ -2604,6 +2621,13 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 				_ = s.repo.MarkNodeRuntimeOfflineExcept(r.Context(), currentLBNodeID, keep, "missing in lb runtime heartbeat")
 			}
 		}
+	}
+	if syncMode == "fast" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":    "ok",
+			"sync_mode": "fast",
+		})
+		return
 	}
 	buildDesiredStreamPayloads := func(ids []int64) []map[string]any {
 		out := make([]map[string]any, 0, len(ids))
@@ -15069,6 +15093,88 @@ func (s *Server) buildMainSessionID(lineID int64, clientIP string, userAgent str
 		return fmt.Sprintf("line:%d:ua:%s", lineID, hex.EncodeToString(uaHash[:8]))
 	}
 	return fmt.Sprintf("line:%d:ip:%s:ua:%s", lineID, ip, hex.EncodeToString(uaHash[:8]))
+}
+
+func (s *Server) enforceGatewayPolicyOnMain(ctx context.Context, ip, path, method, userAgent string) error {
+	decision, err := s.evaluateGatewayAccess(
+		ctx,
+		strings.TrimSpace(ip),
+		strings.TrimSpace(path),
+		strings.TrimSpace(method),
+		strings.TrimSpace(userAgent),
+		"main",
+	)
+	if err != nil {
+		return err
+	}
+	if !decision.Allowed {
+		return fmt.Errorf("gateway policy denied")
+	}
+	return nil
+}
+
+func normalizeLinePlaylistLockMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "strict":
+		return "strict"
+	case "soft":
+		return "soft"
+	case "isp":
+		return "isp"
+	default:
+		return "none"
+	}
+}
+
+func (s *Server) enforceLivePlaybackPolicyForLine(ctx context.Context, lineID int64, streamID, ip, userAgent string) error {
+	if lineID <= 0 {
+		return fmt.Errorf("invalid line")
+	}
+	line, err := s.repo.GetLineByID(ctx, lineID)
+	if err != nil {
+		return err
+	}
+	status := strings.ToUpper(strings.TrimSpace(line.Status))
+	if status != "ACTIVE" && status != "DEMO" {
+		return fmt.Errorf("line inactive")
+	}
+	if line.ExpiresAt != nil && time.Now().After(*line.ExpiresAt) {
+		return fmt.Errorf("line expired")
+	}
+	geo := s.lookupGeoIPInfo(strings.TrimSpace(ip))
+	lockMode := normalizeLinePlaylistLockMode(line.PlaylistLockMode)
+	if lockMode == "strict" {
+		boundIP := strings.TrimSpace(line.FirstIP)
+		currentIP := strings.TrimSpace(ip)
+		if boundIP != "" && currentIP != "" && boundIP != currentIP {
+			return fmt.Errorf("playlist ip locked")
+		}
+	}
+	if lockMode == "soft" {
+		boundCountry := strings.TrimSpace(strings.ToUpper(line.FirstCountry))
+		currentCountry := strings.TrimSpace(strings.ToUpper(geo.Country))
+		if boundCountry != "" && currentCountry != "" && boundCountry != currentCountry {
+			return fmt.Errorf("playlist country soft-lock mismatch")
+		}
+	}
+	if lockMode == "isp" {
+		boundISP := strings.TrimSpace(line.FirstISP)
+		currentISP := strings.TrimSpace(geo.ISP)
+		if boundISP != "" && currentISP != "" && !strings.EqualFold(boundISP, currentISP) {
+			return fmt.Errorf("playlist isp lock mismatch")
+		}
+	}
+	return s.repo.ApplyLineLoginMetadata(
+		ctx,
+		line.ID,
+		strings.TrimSpace(ip),
+		geo.Country,
+		geo.City,
+		geo.ISP,
+		geo.ASN,
+		strings.TrimSpace(streamID),
+		strings.TrimSpace(userAgent),
+	)
 }
 
 func int64Claim(claims map[string]any, key string) (int64, bool) {
