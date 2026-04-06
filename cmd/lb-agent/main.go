@@ -227,6 +227,18 @@ func main() {
 	if sessionTTL < minTTL {
 		sessionTTL = minTTL
 	}
+	// Prevent stale "ghost" sessions from lingering for hours (e.g. 12h config)
+	// and inflating per-line lease counts after reconnects.
+	maxTTL := slotSyncInterval * 4
+	if maxTTL < 2*time.Minute {
+		maxTTL = 2 * time.Minute
+	}
+	if maxTTL > 6*time.Minute {
+		maxTTL = 6 * time.Minute
+	}
+	if sessionTTL > maxTTL {
+		sessionTTL = maxTTL
+	}
 	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
 	lineActivity := newLineActivityClient(cfg)
 	sessionManagerURL := resolveSessionManagerURL(cfg)
