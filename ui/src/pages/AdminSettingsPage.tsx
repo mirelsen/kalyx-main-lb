@@ -2,6 +2,7 @@ import { ChangeEvent, useEffect, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import { apiGet, apiPatch } from "../lib/api";
 import { getAdminLogoutTimeoutMinutes, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
+import { useI18n } from "../i18n";
 
 type AdminProfileResponse = {
   email: string;
@@ -10,6 +11,7 @@ type AdminProfileResponse = {
 };
 
 export default function AdminSettingsPage() {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
@@ -38,13 +40,13 @@ export default function AdminSettingsPage() {
     const file = event.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith("image/")) {
-      setError("Fisierul icon trebuie sa fie imagine.");
+      setError(t("adminSettings.errors.iconMustBeImage"));
       return;
     }
     const asDataURL = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result ?? ""));
-      reader.onerror = () => reject(new Error("failed to read image"));
+      reader.onerror = () => reject(new Error(t("adminSettings.errors.readImage")));
       reader.readAsDataURL(file);
     });
     setIconDataURLValue(asDataURL);
@@ -70,9 +72,9 @@ export default function AdminSettingsPage() {
       setIconDataURLValue(icon);
       setAdminIconDataURL(icon);
       setNewPassword("");
-      setOk("Setarile au fost salvate.");
+      setOk(t("adminSettings.saved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Nu am putut salva setarile admin.");
+      setError(err instanceof Error ? err.message : t("adminSettings.errors.save"));
     } finally {
       setBusy(false);
     }
@@ -80,17 +82,17 @@ export default function AdminSettingsPage() {
 
   return (
     <>
-      <PageHeader title="Admin Settings" />
+      <PageHeader title={t("adminSettings.title")} />
       {error ? <p className="error-text">{error}</p> : null}
       {ok ? <p className="page-note">{ok}</p> : null}
       <section className="card">
         <div className="inline-form">
           <label className="field">
-            <span>Email</span>
-            <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@example.com" />
+            <span>{t("adminSettings.email")}</span>
+            <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("adminSettings.emailPlaceholder")} />
           </label>
           <label className="field">
-            <span>Auto logout timeout (minute)</span>
+            <span>{t("adminSettings.logoutTimeout")}</span>
             <input
               type="number"
               min={1}
@@ -100,19 +102,19 @@ export default function AdminSettingsPage() {
             />
           </label>
           <label className="field">
-            <span>New Password</span>
-            <input type="text" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="leave empty to keep current" />
+            <span>{t("adminSettings.newPassword")}</span>
+            <input type="text" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder={t("adminSettings.passwordPlaceholder")} />
           </label>
         </div>
 
         <div className="inline-form" style={{ marginTop: 10 }}>
           <label className="field">
-            <span>Admin Icon (png/jpg/webp)</span>
+            <span>{t("adminSettings.icon")}</span>
             <input type="file" accept="image/png,image/jpeg,image/webp" onChange={onPickIcon} />
           </label>
-          {iconDataURL ? <img src={iconDataURL} alt="admin icon preview" style={{ width: 48, height: 48, borderRadius: 8, objectFit: "cover" }} /> : null}
-          <button className="btn btn-secondary" onClick={() => setIconDataURLValue("")} disabled={busy}>Clear Icon</button>
-          <button className="btn btn-primary" onClick={() => void onSave()} disabled={busy}>Save Settings</button>
+          {iconDataURL ? <img src={iconDataURL} alt={t("adminSettings.iconPreviewAlt")} style={{ width: 48, height: 48, borderRadius: 8, objectFit: "cover" }} /> : null}
+          <button className="btn btn-secondary" onClick={() => setIconDataURLValue("")} disabled={busy}>{t("adminSettings.clearIcon")}</button>
+          <button className="btn btn-primary" onClick={() => void onSave()} disabled={busy}>{t("adminSettings.saveSettings")}</button>
         </div>
       </section>
     </>

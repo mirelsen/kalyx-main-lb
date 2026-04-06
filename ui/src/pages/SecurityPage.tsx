@@ -6,6 +6,7 @@ import GatewaySecurityPage from "./GatewaySecurityPage";
 import MigrationsPage from "./MigrationsPage";
 import RevocationsPage from "./RevocationsPage";
 import { apiPost } from "../lib/api";
+import { useI18n } from "../i18n";
 
 type FoundLine = {
   id: number;
@@ -52,6 +53,7 @@ type UserFindResponse = {
 };
 
 export default function SecurityPage() {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<"gateway" | "migrations" | "revocations" | "user_find">("gateway");
   const [query, setQuery] = useState("");
@@ -63,7 +65,7 @@ export default function SecurityPage() {
     e.preventDefault();
     const input = String(query || "").trim();
     if (!input) {
-      setError("Pune o linie/URL/canal pentru căutare.");
+      setError(t("security.errors.emptyQuery"));
       return;
     }
     try {
@@ -73,7 +75,7 @@ export default function SecurityPage() {
       setResult(resp);
     } catch (err) {
       setResult(null);
-      setError(err instanceof Error ? err.message : "Căutarea a eșuat.");
+      setError(err instanceof Error ? err.message : t("security.errors.searchFailed"));
     } finally {
       setBusy(false);
     }
@@ -81,19 +83,19 @@ export default function SecurityPage() {
 
   return (
     <>
-      <PageHeader title="Security" />
+      <PageHeader title={t("security.title")} />
       <FilterBar>
         <button className={`btn ${activeTab === "gateway" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("gateway")}>
-          Gateway Security
+          {t("security.tabs.gateway")}
         </button>
         <button className={`btn ${activeTab === "migrations" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("migrations")}>
-          Migrations
+          {t("security.tabs.migrations")}
         </button>
         <button className={`btn ${activeTab === "revocations" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("revocations")}>
-          Revocations
+          {t("security.tabs.revocations")}
         </button>
         <button className={`btn ${activeTab === "user_find" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("user_find")}>
-          User find
+          {t("security.tabs.userFind")}
         </button>
       </FilterBar>
 
@@ -105,20 +107,20 @@ export default function SecurityPage() {
 
       {activeTab === "user_find" ? (
         <section className="card">
-          <h2>User find</h2>
+          <h2>{t("security.userFind.title")}</h2>
           <form className="inline-form" onSubmit={onUserFind}>
             <label className="field" style={{ minWidth: 520, flex: 1 }}>
-              <span>Liniă completă / URL playlist / URL canal / URL Xtream</span>
+              <span>{t("security.userFind.inputLabel")}</span>
               <textarea
                 rows={4}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Ex: https://domain/p/KEY , get.php?username=...&password=..., /movie/user/pass/id.mp4 sau link de canal /live/JWT/..."
+                placeholder={t("security.userFind.placeholder")}
               />
             </label>
             <div className="actions" style={{ alignSelf: "end" }}>
               <button className="btn btn-primary" type="submit" disabled={busy}>
-                {busy ? "Searching..." : "Find user"}
+                {busy ? t("security.userFind.searching") : t("security.userFind.findUser")}
               </button>
             </div>
           </form>
@@ -127,37 +129,37 @@ export default function SecurityPage() {
             <>
               <div className="actions" style={{ marginTop: 8 }}>
                 <button className="btn btn-primary" type="button" onClick={() => navigate(`/lines/${result.line.id}/edit`)}>
-                  Open Edit User
+                  {t("security.userFind.openEditUser")}
                 </button>
               </div>
               <div className="table-wrap" style={{ marginTop: 12 }}>
                 <table className="table">
                   <tbody>
-                    <tr><th>Matched by</th><td>{result.matched_by || "-"}</td></tr>
-                    <tr><th>Username</th><td>{result.line?.username || "-"}</td></tr>
-                    <tr><th>Password</th><td>{result.password || "-"}</td></tr>
-                    <tr><th>Owner</th><td>{result.line?.owner_username || `#${result.line?.owner_reseller_id || "-"}`}</td></tr>
-                    <tr><th>Status</th><td>{result.line?.status || "-"}</td></tr>
-                    <tr><th>Expires</th><td>{result.line?.expires_at || "-"}</td></tr>
-                    <tr><th>Max connections</th><td>{result.line?.max_connections ?? "-"}</td></tr>
-                    <tr><th>Playlist lock</th><td>{result.line?.playlist_lock_mode || "-"}</td></tr>
-                    <tr><th>ISP lock</th><td>{result.line?.isp_lock_enabled ? "locked" : "not locked"}</td></tr>
-                    <tr><th>ASN lock</th><td>{result.line?.asn_lock_enabled ? "locked" : "not locked"}</td></tr>
-                    <tr><th>UA lock</th><td>{result.line?.ua_lock_enabled ? (result.line?.ua_lock_rebind_pending ? "temporary unlock" : "locked") : "not locked"}</td></tr>
-                    <tr><th>First ISP</th><td>{result.line?.first_isp || "-"}</td></tr>
-                    <tr><th>First UA</th><td>{result.line?.first_user_agent || "-"}</td></tr>
-                    <tr><th>First IP</th><td>{result.line?.first_ip || "-"}</td></tr>
-                    <tr><th>Last IP</th><td>{result.line?.last_ip || "-"}</td></tr>
-                    <tr><th>Country / City</th><td>{`${result.line?.first_country || "-"} / ${result.line?.first_city || "-"}`}</td></tr>
-                    <tr><th>Last login</th><td>{result.line?.last_login_at || "-"}</td></tr>
-                    <tr><th>Last channel</th><td>{result.line?.last_channel || "-"}</td></tr>
-                    <tr><th>Last user-agent</th><td>{result.line?.last_user_agent || "-"}</td></tr>
-                    <tr><th>Last served by</th><td>{result.line?.last_served_by || "-"}</td></tr>
-                    <tr><th>Notes</th><td>{result.line?.notes || "-"}</td></tr>
-                    <tr><th>Extracted username</th><td>{result.extracted?.username || "-"}</td></tr>
-                    <tr><th>Extracted playlist key</th><td>{result.extracted?.playlist_key || "-"}</td></tr>
-                    <tr><th>JWT detected</th><td>{result.extracted?.jwt_found ? "yes" : "no"}</td></tr>
-                    <tr><th>Password match</th><td>{result.password_match?.checked ? (result.password_match?.value ? "yes" : "no") : "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.matchedBy")}</th><td>{result.matched_by || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.username")}</th><td>{result.line?.username || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.password")}</th><td>{result.password || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.owner")}</th><td>{result.line?.owner_username || `#${result.line?.owner_reseller_id || "-"}`}</td></tr>
+                    <tr><th>{t("security.userFind.fields.status")}</th><td>{result.line?.status || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.expires")}</th><td>{result.line?.expires_at || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.maxConnections")}</th><td>{result.line?.max_connections ?? "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.playlistLock")}</th><td>{result.line?.playlist_lock_mode || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.ispLock")}</th><td>{result.line?.isp_lock_enabled ? t("security.userFind.values.locked") : t("security.userFind.values.notLocked")}</td></tr>
+                    <tr><th>{t("security.userFind.fields.asnLock")}</th><td>{result.line?.asn_lock_enabled ? t("security.userFind.values.locked") : t("security.userFind.values.notLocked")}</td></tr>
+                    <tr><th>{t("security.userFind.fields.uaLock")}</th><td>{result.line?.ua_lock_enabled ? (result.line?.ua_lock_rebind_pending ? t("security.userFind.values.temporaryUnlock") : t("security.userFind.values.locked")) : t("security.userFind.values.notLocked")}</td></tr>
+                    <tr><th>{t("security.userFind.fields.firstIsp")}</th><td>{result.line?.first_isp || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.firstUa")}</th><td>{result.line?.first_user_agent || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.firstIp")}</th><td>{result.line?.first_ip || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.lastIp")}</th><td>{result.line?.last_ip || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.countryCity")}</th><td>{`${result.line?.first_country || "-"} / ${result.line?.first_city || "-"}`}</td></tr>
+                    <tr><th>{t("security.userFind.fields.lastLogin")}</th><td>{result.line?.last_login_at || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.lastChannel")}</th><td>{result.line?.last_channel || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.lastUserAgent")}</th><td>{result.line?.last_user_agent || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.lastServedBy")}</th><td>{result.line?.last_served_by || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.notes")}</th><td>{result.line?.notes || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.extractedUsername")}</th><td>{result.extracted?.username || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.extractedPlaylistKey")}</th><td>{result.extracted?.playlist_key || "-"}</td></tr>
+                    <tr><th>{t("security.userFind.fields.jwtDetected")}</th><td>{result.extracted?.jwt_found ? t("security.userFind.values.yes") : t("security.userFind.values.no")}</td></tr>
+                    <tr><th>{t("security.userFind.fields.passwordMatch")}</th><td>{result.password_match?.checked ? (result.password_match?.value ? t("security.userFind.values.yes") : t("security.userFind.values.no")) : "-"}</td></tr>
                   </tbody>
                 </table>
               </div>
