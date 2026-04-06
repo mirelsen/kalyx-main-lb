@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { apiGet } from "../lib/api";
 import { clearSession, getAdminIconDataURL, getAdminLogoutTimeoutMinutes, getRole, getSession, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
+import { Locale, SUPPORTED_LOCALES, useI18n } from "../i18n";
 import { navItems } from "../lib/navigation";
 import kalyxLogo from "../assets/kalyx-logo.png";
 
@@ -10,22 +11,23 @@ type AppShellProps = {
 };
 
 export default function AppShell({ children }: AppShellProps) {
+  const { locale, setLocale, t } = useI18n();
   const role = getRole();
   const navigate = useNavigate();
   const location = useLocation();
   const visibleItems = navItems.filter((item) => item.roles.includes(role));
-  const navLabel = (path: string, label: string) => {
-    if (role === "RESELLER" && path === "/resellers") return "Subreseller";
-    return label;
+  const navLabel = (path: string, labelKey: string) => {
+    if (role === "RESELLER" && path === "/resellers") return t("nav.subresellers");
+    return t(labelKey);
   };
   const session = getSession();
-  const accountLabel = String(session?.username || "").trim() || role;
+  const accountLabel = String(session?.username || "").trim() || t(`roles.${String(role).toLowerCase()}`);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [adminIcon, setAdminIcon] = useState(getAdminIconDataURL());
   const [creditBalance, setCreditBalance] = useState<number | null>(null);
   const isCreditRole = role === "RESELLER" || role === "SUBRESELLER";
   const creditLabel =
-    creditBalance == null || !Number.isFinite(creditBalance) ? "Credits: -" : `Credits: ${creditBalance.toFixed(2)}`;
+    creditBalance == null || !Number.isFinite(creditBalance) ? t("common.credits", { value: "-" }) : t("common.credits", { value: creditBalance.toFixed(2) });
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -101,6 +103,11 @@ export default function AppShell({ children }: AppShellProps) {
     };
   }, [navigate, location.pathname]);
 
+  const onLanguageChange = (value: string) => {
+    if (!SUPPORTED_LOCALES.includes(value as Locale)) return;
+    setLocale(value as Locale);
+  };
+
   const onLogout = () => {
     clearSession();
     navigate("/login");
@@ -112,7 +119,7 @@ export default function AppShell({ children }: AppShellProps) {
         <button
           className="mobile-menu-btn"
           type="button"
-          aria-label="Toggle navigation menu"
+          aria-label={t("app.toggleMenu")}
           onClick={() => setMobileMenuOpen((prev) => !prev)}
         >
           <span />
@@ -129,27 +136,43 @@ export default function AppShell({ children }: AppShellProps) {
               to={item.path}
               className={({ isActive }) => (isActive ? "menu-link active" : "menu-link")}
             >
-              {navLabel(item.path, item.label)}
+              {navLabel(item.path, item.labelKey)}
             </NavLink>
           ))}
         </nav>
         <div className="nav-actions">
+          <label className="field" style={{ marginBottom: 0 }}>
+            <span style={{ display: "none" }}>{t("common.language")}</span>
+            <select
+              className="input"
+              value={locale}
+              onChange={(e) => onLanguageChange(e.target.value)}
+              aria-label={t("common.language")}
+              style={{ minWidth: 120 }}
+            >
+              {SUPPORTED_LOCALES.map((option) => (
+                <option key={option} value={option}>
+                  {t(`common.language.${option}`)}
+                </option>
+              ))}
+            </select>
+          </label>
           {role === "ADMIN" && adminIcon ? <img src={adminIcon} alt="admin icon" style={{ width: 26, height: 26, borderRadius: 6, objectFit: "cover" }} /> : null}
           {isCreditRole ? <span className="role-badge">{creditLabel}</span> : null}
           {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{accountLabel}</NavLink> : <span className="role-badge">{accountLabel}</span>}
           <button className="btn btn-secondary" onClick={onLogout}>
-            Logout
+            {t("common.logout")}
           </button>
         </div>
       </header>
-      {mobileMenuOpen ? <button className="mobile-overlay" type="button" aria-label="Close menu" onClick={() => setMobileMenuOpen(false)} /> : null}
+      {mobileMenuOpen ? <button className="mobile-overlay" type="button" aria-label={t("app.closeMenu")} onClick={() => setMobileMenuOpen(false)} /> : null}
       <aside className={`mobile-drawer ${mobileMenuOpen ? "open" : ""}`} aria-hidden={!mobileMenuOpen}>
         <div className="mobile-drawer-header">
           <div className="brand">
             <img src={kalyxLogo} alt="Kalyx" className="brand-logo brand-logo-mobile" />
           </div>
           <button className="btn btn-secondary btn-mini" type="button" onClick={() => setMobileMenuOpen(false)}>
-            Close
+            {t("common.close")}
           </button>
         </div>
         <nav className="mobile-menu">
@@ -159,7 +182,7 @@ export default function AppShell({ children }: AppShellProps) {
               to={item.path}
               className={({ isActive }) => (isActive ? "menu-link active" : "menu-link")}
             >
-              {navLabel(item.path, item.label)}
+              {navLabel(item.path, item.labelKey)}
             </NavLink>
           ))}
         </nav>
@@ -167,7 +190,7 @@ export default function AppShell({ children }: AppShellProps) {
           {isCreditRole ? <span className="role-badge">{creditLabel}</span> : null}
           {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{accountLabel}</NavLink> : <span className="role-badge">{accountLabel}</span>}
           <button className="btn btn-secondary" onClick={onLogout}>
-            Logout
+            {t("common.logout")}
           </button>
         </div>
       </aside>

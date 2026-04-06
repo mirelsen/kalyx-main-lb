@@ -1,8 +1,10 @@
 import { FormEvent, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { setSession, type Role } from "../lib/auth";
+import { useI18n } from "../i18n";
 
 export default function LoginPage() {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -12,7 +14,7 @@ export default function LoginPage() {
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!username || !password) {
-      setError("Username and password are required.");
+      setError(t("login.errors.required"));
       return;
     }
     try {
@@ -27,13 +29,13 @@ export default function LoginPage() {
       });
       if (!resp.ok) {
         const text = await resp.text();
-        throw new Error(text || "Invalid credentials");
+        throw new Error(text || t("login.errors.invalidCredentials"));
       }
       const data = (await resp.json()) as {
         user: { id: number; role: Role; owner_reseller_id: number; username?: string };
       };
       if (!data?.user?.role) {
-        throw new Error("Missing role from API");
+        throw new Error(t("login.errors.missingRole"));
       }
       setSession({
         authorization,
@@ -44,7 +46,7 @@ export default function LoginPage() {
       });
       navigate("/dashboard");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Login failed");
+      setError(err instanceof Error ? err.message : t("login.errors.generic"));
     } finally {
       setBusy(false);
     }
@@ -53,13 +55,13 @@ export default function LoginPage() {
   return (
     <div className="login-wrap">
       <form className="card login-card" onSubmit={onSubmit}>
-        <h1>Kalyx Login</h1>
+        <h1>{t("login.title")}</h1>
         <label>
-          Username
+          {t("login.username")}
           <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" />
         </label>
         <label>
-          Password
+          {t("login.password")}
           <input
             type="password"
             value={password}
@@ -69,7 +71,7 @@ export default function LoginPage() {
         </label>
         {error ? <p className="error-text">{error}</p> : null}
         <button className="btn btn-primary" type="submit" disabled={busy}>
-          Sign in
+          {t("login.submit")}
         </button>
       </form>
     </div>

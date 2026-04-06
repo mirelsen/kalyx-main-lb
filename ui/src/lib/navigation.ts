@@ -1,25 +1,25 @@
 import type { Role } from "./auth";
 
 export type NavItem = {
-  label: string;
+  labelKey: string;
   path: string;
   roles: Role[];
 };
 
 export const navItems: NavItem[] = [
-  { label: "Dashboard", path: "/dashboard", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
-  { label: "Streams", path: "/streams", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
-  { label: "Users", path: "/lines", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
-  { label: "Resellers", path: "/resellers", roles: ["ADMIN", "RESELLER"] },
-  { label: "VOD", path: "/vod", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
-  { label: "Series", path: "/series", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
-  { label: "Radio", path: "/catalog/radio", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
-  { label: "Bouquets", path: "/bouquets", roles: ["ADMIN"] },
-  { label: "Tools", path: "/tools", roles: ["ADMIN"] },
-  { label: "Logs", path: "/logs", roles: ["ADMIN"] },
-  { label: "Security", path: "/security", roles: ["ADMIN"] },
-  { label: "Servers", path: "/infrastructure/servers", roles: ["ADMIN"] },
-  { label: "Proxy", path: "/infrastructure/proxies", roles: ["ADMIN"] },
-  { label: "DNS Pool", path: "/infrastructure/dns-pool", roles: ["ADMIN"] },
-  { label: "IP Pool", path: "/infrastructure/ip-pool", roles: ["ADMIN"] }
+  { labelKey: "nav.dashboard", path: "/dashboard", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
+  { labelKey: "nav.streams", path: "/streams", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
+  { labelKey: "nav.users", path: "/lines", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
+  { labelKey: "nav.resellers", path: "/resellers", roles: ["ADMIN", "RESELLER"] },
+  { labelKey: "nav.vod", path: "/vod", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
+  { labelKey: "nav.series", path: "/series", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
+  { labelKey: "nav.radio", path: "/catalog/radio", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
+  { labelKey: "nav.bouquets", path: "/bouquets", roles: ["ADMIN"] },
+  { labelKey: "nav.tools", path: "/tools", roles: ["ADMIN"] },
+  { labelKey: "nav.logs", path: "/logs", roles: ["ADMIN"] },
+  { labelKey: "nav.security", path: "/security", roles: ["ADMIN"] },
+  { labelKey: "nav.servers", path: "/infrastructure/servers", roles: ["ADMIN"] },
+  { labelKey: "nav.proxy", path: "/infrastructure/proxies", roles: ["ADMIN"] },
+  { labelKey: "nav.dnsPool", path: "/infrastructure/dns-pool", roles: ["ADMIN"] },
+  { labelKey: "nav.ipPool", path: "/infrastructure/ip-pool", roles: ["ADMIN"] }
 ];
