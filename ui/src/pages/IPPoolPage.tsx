@@ -3,6 +3,7 @@ import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
+import { useI18n } from "../i18n";
 
 type Entry = {
   id: number;
@@ -27,6 +28,7 @@ type SystemIPDiscoveryItem = {
 };
 
 export default function IPPoolPage() {
+  const { t } = useI18n();
   const [items, setItems] = useState<Entry[]>([]);
   const [systemItems, setSystemItems] = useState<SystemIPDiscoveryItem[]>([]);
   const [activeFamily, setActiveFamily] = useState<"ipv4" | "ipv6">("ipv4");
@@ -50,7 +52,7 @@ export default function IPPoolPage() {
       setItems(resp.items ?? []);
     } catch (err) {
       if (!silent) {
-        setError(err instanceof Error ? err.message : "Failed to load IP pool");
+        setError(err instanceof Error ? err.message : t("ipPool.errors.load"));
       }
     }
   }
@@ -61,7 +63,7 @@ export default function IPPoolPage() {
       const resp = await apiGet<{ items: SystemIPDiscoveryItem[] }>("/api/admin/ip-pool/system-discovery");
       setSystemItems(resp.items ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load system IPs");
+      setError(err instanceof Error ? err.message : t("ipPool.errors.loadSystemIps"));
     } finally {
       setDiscoverBusy(false);
     }
@@ -72,7 +74,7 @@ export default function IPPoolPage() {
       const resp = await apiGet<{ token?: string }>("/api/admin/ip-pool/rotate-token");
       setRotateToken(String(resp.token ?? ""));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load rotate token");
+      setError(err instanceof Error ? err.message : t("ipPool.errors.loadRotateToken"));
     }
   }
 
@@ -191,7 +193,7 @@ export default function IPPoolPage() {
       await apiPatch(`/api/admin/ip-pool/${entry.id}`, { state: nextState });
       await loadEntries();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to change state");
+      setError(err instanceof Error ? err.message : t("ipPool.errors.changeState"));
     } finally {
       setBusy(false);
     }
@@ -207,14 +209,14 @@ export default function IPPoolPage() {
       const resp = await apiPost<{ token?: string }>("/api/admin/ip-pool/rotate-token", {});
       setRotateToken(String(resp.token ?? ""));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to generate rotate token");
+      setError(err instanceof Error ? err.message : t("ipPool.errors.generateRotateToken"));
     } finally {
       setRotateTokenBusy(false);
     }
   };
 
   const onDeleteEntry = async (entry: Entry) => {
-    const ok = await showConfirmDialog(`Sterg IP-ul ${entry.ip} din pool?`);
+    const ok = await showConfirmDialog(t("ipPool.confirm.deleteIp", { ip: entry.ip }));
     if (!ok) return;
     try {
       setBusy(true);
@@ -222,7 +224,7 @@ export default function IPPoolPage() {
       await apiDelete(`/api/admin/ip-pool/${entry.id}`);
       await loadEntries();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete IP entry");
+      setError(err instanceof Error ? err.message : t("ipPool.errors.deleteEntry"));
     } finally {
       setBusy(false);
     }
@@ -239,7 +241,7 @@ export default function IPPoolPage() {
       });
       await Promise.all([loadEntries(), loadSystemIPs()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to import system IPs");
+      setError(err instanceof Error ? err.message : t("ipPool.errors.importSystemIps"));
     } finally {
       setImportBusy(false);
     }
@@ -272,7 +274,7 @@ export default function IPPoolPage() {
       setTestIP("");
       await loadEntries();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add test IP");
+      setError(err instanceof Error ? err.message : t("ipPool.errors.addTestIp"));
     } finally {
       setBusy(false);
     }
@@ -280,7 +282,7 @@ export default function IPPoolPage() {
 
   return (
     <>
-      <PageHeader title="IP Pool" />
+      <PageHeader title={t("ipPool.title")} />
       <FilterBar>
         <button className={`btn ${activeFamily === "ipv4" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveFamily("ipv4")}>
           IPv4
@@ -291,22 +293,22 @@ export default function IPPoolPage() {
       </FilterBar>
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
-        <input placeholder="Search label/IP..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input placeholder={t("ipPool.search")} value={search} onChange={(e) => setSearch(e.target.value)} />
         <select value={state} onChange={(e) => setState(e.target.value)}>
-          <option value="">All States</option>
-          <option value="ACTIVE">ENABLED</option>
-          <option value="DISABLED">DISABLED</option>
+          <option value="">{t("ipPool.allStates")}</option>
+          <option value="ACTIVE">{t("ipPool.enabled")}</option>
+          <option value="DISABLED">{t("ipPool.disabled")}</option>
         </select>
       </FilterBar>
       <section className="card">
         <div className="row-between">
-          <h3>System IP Discovery (netplan)</h3>
+          <h3>{t("ipPool.discoveryTitle")}</h3>
           <div className="inline-actions">
             <select value={testTarget} onChange={(e) => setTestTarget(e.target.value)} disabled={busy || discoverBusy || importBusy}>
-              <option value="main">Test target: MAIN</option>
+              <option value="main">{t("ipPool.testTargetMain")}</option>
               {lbTargets.map((lb) => (
                 <option key={lb.server_id} value={lb.server_id}>
-                  {`Test target: ${lb.name}`}
+                  {t("ipPool.testTarget", { name: lb.name })}
                 </option>
               ))}
             </select>
@@ -317,24 +319,24 @@ export default function IPPoolPage() {
               disabled={busy || discoverBusy || importBusy}
             />
             <button className="btn btn-secondary" onClick={() => void onAddTestIP()} disabled={busy || discoverBusy || importBusy || !testIP.trim()}>
-              Add Test IP
+              {t("ipPool.actions.addTestIp")}
             </button>
             <button className="btn btn-secondary" onClick={() => void loadSystemIPs()} disabled={discoverBusy || importBusy}>
-              Refresh
+              {t("ipPool.actions.refresh")}
             </button>
             <button className="btn btn-primary" onClick={() => void onImportFromSystem("all")} disabled={discoverBusy || importBusy}>
-              Import All
+              {t("ipPool.actions.importAll")}
             </button>
           </div>
         </div>
         <table className="table">
           <thead>
             <tr>
-              <th>Server</th>
-              <th>Role</th>
-              <th>Discovered IPs</th>
-              <th>Status</th>
-              <th>Action</th>
+              <th>{t("ipPool.columns.server")}</th>
+              <th>{t("ipPool.columns.role")}</th>
+              <th>{t("ipPool.columns.discoveredIps")}</th>
+              <th>{t("ipPool.columns.status")}</th>
+              <th>{t("ipPool.columns.action")}</th>
             </tr>
           </thead>
           <tbody>
@@ -359,17 +361,17 @@ export default function IPPoolPage() {
                         })}
                       </div>
                     ) : (
-                      "-"
+                      t("ipPool.none")
                     )}
                   </td>
-                  <td>{item.error ? item.error : "ok"}</td>
+                  <td>{item.error ? item.error : t("ipPool.ok")}</td>
                   <td className="actions">
                     <button
                       className="btn btn-secondary"
                       onClick={() => void onImportFromSystem(item.server_id)}
                       disabled={discoverBusy || importBusy || ips.length === 0}
                     >
-                      Import
+                      {t("ipPool.actions.import")}
                     </button>
                   </td>
                 </tr>
@@ -380,11 +382,11 @@ export default function IPPoolPage() {
       </section>
       <section className="card">
         <div className="row-between">
-          <h3>IP Pools Overview</h3>
+          <h3>{t("ipPool.overviewTitle")}</h3>
           <div className="inline-actions">
-            <span className="pool-chip pool-chip-main">MAIN: {mainPool.length}</span>
+            <span className="pool-chip pool-chip-main">{t("ipPool.main")}: {mainPool.length}</span>
             <span className="pool-chip pool-chip-lb">LB: {lbPool.length}</span>
-            <span className="pool-chip pool-chip-total">TOTAL: {familyFiltered.length}</span>
+            <span className="pool-chip pool-chip-total">{t("ipPool.total")}: {familyFiltered.length}</span>
           </div>
         </div>
 
@@ -393,20 +395,20 @@ export default function IPPoolPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th colSpan={5}>MAIN Pool</th>
+                  <th colSpan={5}>{t("ipPool.mainPool")}</th>
                 </tr>
                 <tr>
                   <th colSpan={5}>
                     <div className="pool-active-banner">
-                      <span>{`Active stream IP: ${mainActiveEntry?.ip ?? "-"}`}</span>
-                      <span>{`UI IP: ${mainUIIP}`}</span>
-                      <span>{`UI DNS: ${mainDiscovery?.ui_domain ?? "-"}`}</span>
+                      <span>{t("ipPool.activeStreamIp", { value: mainActiveEntry?.ip ?? "-" })}</span>
+                      <span>{t("ipPool.uiIp", { value: mainUIIP })}</span>
+                      <span>{t("ipPool.uiDns", { value: mainDiscovery?.ui_domain ?? "-" })}</span>
                     </div>
                     <div className="pool-cmd-wrap">
                       <span className="pool-cmd-label">
-                        Next IP one-liner (MAIN):
+                        {t("ipPool.nextIpOneLinerMain")}
                         <button className="btn btn-secondary btn-mini" onClick={() => void onGenerateRotateToken()} disabled={rotateTokenBusy}>
-                          {rotateTokenBusy ? "..." : "Gen Token"}
+                          {rotateTokenBusy ? "..." : t("ipPool.genToken")}
                         </button>
                       </span>
                       <code className="pool-oneliner">{buildRotateCommand("main")}</code>
@@ -414,11 +416,11 @@ export default function IPPoolPage() {
                   </th>
                 </tr>
                 <tr>
-                  <th>Label</th>
+                  <th>{t("ipPool.columns.label")}</th>
                   <th>IP</th>
-                  <th>State</th>
-                  <th>Node</th>
-                  <th>Actions</th>
+                  <th>{t("ipPool.columns.state")}</th>
+                  <th>{t("ipPool.columns.node")}</th>
+                  <th>{t("ipPool.columns.actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -429,19 +431,19 @@ export default function IPPoolPage() {
                       <td>{entry.ip}</td>
                       <td>
                         <span className={`status status-${String(entry.state).toLowerCase()}`}>
-                          {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                          {String(entry.state).toUpperCase() === "ACTIVE" ? t("ipPool.enabled") : t("ipPool.disabled")}
                         </span>
                       </td>
-                      <td>MAIN</td>
+                      <td>{t("ipPool.main")}</td>
                       <td className="actions">
                       <button className="btn btn-secondary" onClick={() => void onSetState(entry, "ACTIVE")} disabled={busy || String(entry.state).toUpperCase() === "ACTIVE"}>
-                        Enable
+                        {t("ipPool.actions.enable")}
                       </button>
                       <button className="btn btn-secondary" onClick={() => void onSetState(entry, "DISABLED")} disabled={busy || String(entry.state).toUpperCase() === "DISABLED"}>
-                        Disable
+                        {t("ipPool.actions.disable")}
                         </button>
                         <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
-                          Delete
+                          {t("ipPool.actions.delete")}
                         </button>
                       </td>
                     </tr>
@@ -449,7 +451,7 @@ export default function IPPoolPage() {
                 ) : (
                   <tr>
                     <td colSpan={5} className="muted-row">
-                      No MAIN pool entries found.
+                      {t("ipPool.noMainEntries")}
                     </td>
                   </tr>
                 )}
@@ -464,19 +466,19 @@ export default function IPPoolPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th colSpan={5}>{`${group.name} Pool`}</th>
+                      <th colSpan={5}>{t("ipPool.nodePool", { name: group.name })}</th>
                     </tr>
                     <tr>
                       <th colSpan={5}>
                         <div className="pool-active-banner">
-                          <span>{`Active stream IP: ${active?.ip ?? "-"}`}</span>
-                          <span>{`Node: ${group.name}`}</span>
+                          <span>{t("ipPool.activeStreamIp", { value: active?.ip ?? "-" })}</span>
+                          <span>{t("ipPool.nodeName", { name: group.name })}</span>
                         </div>
                         <div className="pool-cmd-wrap">
                           <span className="pool-cmd-label">
-                            {`Next IP one-liner (${group.name}):`}
+                            {t("ipPool.nextIpOneLinerNode", { name: group.name })}
                             <button className="btn btn-secondary btn-mini" onClick={() => void onGenerateRotateToken()} disabled={rotateTokenBusy}>
-                              {rotateTokenBusy ? "..." : "Gen Token"}
+                              {rotateTokenBusy ? "..." : t("ipPool.genToken")}
                             </button>
                           </span>
                           <code className="pool-oneliner">{buildRotateCommand(group.name)}</code>
@@ -484,11 +486,11 @@ export default function IPPoolPage() {
                       </th>
                     </tr>
                     <tr>
-                      <th>Label</th>
+                      <th>{t("ipPool.columns.label")}</th>
                       <th>IP</th>
-                      <th>State</th>
-                      <th>Node</th>
-                      <th>Actions</th>
+                      <th>{t("ipPool.columns.state")}</th>
+                      <th>{t("ipPool.columns.node")}</th>
+                      <th>{t("ipPool.columns.actions")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -499,19 +501,19 @@ export default function IPPoolPage() {
                           <td>{entry.ip}</td>
                           <td>
                             <span className={`status status-${String(entry.state).toLowerCase()}`}>
-                              {String(entry.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                              {String(entry.state).toUpperCase() === "ACTIVE" ? t("ipPool.enabled") : t("ipPool.disabled")}
                             </span>
                           </td>
                           <td>{group.name}</td>
                           <td className="actions">
                             <button className="btn btn-secondary" onClick={() => void onSetState(entry, "ACTIVE")} disabled={busy || String(entry.state).toUpperCase() === "ACTIVE"}>
-                              Enable
+                              {t("ipPool.actions.enable")}
                             </button>
                             <button className="btn btn-secondary" onClick={() => void onSetState(entry, "DISABLED")} disabled={busy || String(entry.state).toUpperCase() === "DISABLED"}>
-                              Disable
+                              {t("ipPool.actions.disable")}
                             </button>
                             <button className="btn btn-danger" onClick={() => void onDeleteEntry(entry)} disabled={busy}>
-                              Delete
+                              {t("ipPool.actions.delete")}
                             </button>
                           </td>
                         </tr>
@@ -519,7 +521,7 @@ export default function IPPoolPage() {
                     ) : (
                       <tr>
                         <td colSpan={5} className="muted-row">
-                          {`No ${group.name} pool entries found.`}
+                          {t("ipPool.noNodeEntries", { name: group.name })}
                         </td>
                       </tr>
                     )}

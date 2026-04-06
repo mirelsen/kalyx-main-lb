@@ -3,6 +3,7 @@ import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
+import { useI18n } from "../i18n";
 
 type DNSEntry = {
   id: number;
@@ -55,6 +56,7 @@ type ManagedUserLite = {
 };
 
 export default function DNSPoolPage() {
+  const { t } = useI18n();
   const [items, setItems] = useState<DNSEntry[]>([]);
   const [nodes, setNodes] = useState<Node[]>([]);
   const [proxies, setProxies] = useState<ProxyNode[]>([]);
@@ -134,7 +136,7 @@ export default function DNSPoolPage() {
       }
     } catch (err) {
       if (!silent) {
-        setError(err instanceof Error ? err.message : "Failed to load DNS pool");
+        setError(err instanceof Error ? err.message : t("dnsPool.errors.load"));
       }
     }
   }
@@ -345,7 +347,7 @@ export default function DNSPoolPage() {
       setHostname("");
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create DNS entry");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.create"));
     } finally {
       setBusy(false);
     }
@@ -358,14 +360,14 @@ export default function DNSPoolPage() {
       await apiPatch(`/api/admin/dns-pool/${item.id}`, { state: nextState });
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update DNS entry");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.update"));
     } finally {
       setBusy(false);
     }
   };
 
   const onDeleteEntry = async (item: DNSEntry) => {
-    const ok = await showConfirmDialog(`Sterg DNS-ul ${item.hostname} din pool?`);
+    const ok = await showConfirmDialog(t("dnsPool.confirm.deleteEntry", { hostname: item.hostname }));
     if (!ok) return;
     try {
       setBusy(true);
@@ -373,7 +375,7 @@ export default function DNSPoolPage() {
       await apiDelete(`/api/admin/dns-pool/${item.id}`);
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete DNS entry");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.delete"));
     } finally {
       setBusy(false);
     }
@@ -385,7 +387,7 @@ export default function DNSPoolPage() {
       const resp = await apiPost<{ token?: string }>("/api/admin/ip-pool/rotate-token", {});
       setRotateToken(String(resp.token ?? ""));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to generate rotate token");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.generateToken"));
     } finally {
       setRotateTokenBusy(false);
     }
@@ -409,7 +411,7 @@ export default function DNSPoolPage() {
       setCopiedScope(scope);
       window.setTimeout(() => setCopiedScope((prev) => (prev === scope ? "" : prev)), 1400);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to copy command");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.copyCommand"));
     }
   };
 
@@ -420,7 +422,7 @@ export default function DNSPoolPage() {
       await apiPost("/api/admin/dns-pool/rotate", { node });
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to rotate DNS");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.rotate"));
     } finally {
       setBusy(false);
     }
@@ -431,9 +433,9 @@ export default function DNSPoolPage() {
       ? `Proxy ${item.proxy_node_name || item.proxy_node_id}`
       : item.lb_node_id
         ? `LB ${item.lb_node_name || item.lb_node_id}`
-        : "MAIN";
+      : t("dnsPool.main");
     const ok = await showConfirmDialog(
-      `Instalez certificat Let's Encrypt pentru ${item.hostname} pe ${targetLabel}? Operatiunea poate restarta nginx pentru scurt timp.`
+      t("dnsPool.confirm.installCert", { hostname: item.hostname, target: targetLabel })
     );
     if (!ok) return;
     try {
@@ -449,7 +451,7 @@ export default function DNSPoolPage() {
       }
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to install certificate");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.installCert"));
     } finally {
       setCertBusyID(0);
     }
@@ -457,9 +459,9 @@ export default function DNSPoolPage() {
 
   const certLabel = (item: DNSEntry) => {
     const status = certStatusByID[item.id];
-    if (!status) return "Unknown";
-    if (status.error) return "Check failed";
-    return status.installed ? "Installed" : "Missing";
+    if (!status) return t("dnsPool.cert.unknown");
+    if (status.error) return t("dnsPool.cert.checkFailed");
+    return status.installed ? t("dnsPool.cert.installed") : t("dnsPool.cert.missing");
   };
 
   const certClassName = (item: DNSEntry) => {
@@ -471,11 +473,11 @@ export default function DNSPoolPage() {
   const onSaveUIDNS = async () => {
     const nextUIDNS = uiDNSDraft.trim();
     if (!nextUIDNS) {
-      setError("Select MAIN UI DNS from certified DNS pool entries.");
+      setError(t("dnsPool.errors.selectUiDns"));
       return;
     }
     if (!uiDNSOptions.includes(nextUIDNS)) {
-      setError("Selected UI DNS must exist in MAIN DNS pool and have installed certificate.");
+      setError(t("dnsPool.errors.invalidUiDns"));
       return;
     }
     try {
@@ -500,7 +502,7 @@ export default function DNSPoolPage() {
         }, 8000);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save MAIN UI DNS");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.saveUiDns"));
     } finally {
       setUIDNSBusy(false);
     }
@@ -514,9 +516,9 @@ export default function DNSPoolPage() {
   };
 
   const ownerLabel = (item: DNSEntry) => {
-    if (!item.owner_user_id || item.owner_user_id <= 0) return "MAIN";
+    if (!item.owner_user_id || item.owner_user_id <= 0) return t("dnsPool.main");
     const role = String(item.owner_role || "").toUpperCase();
-    const roleLabel = role === "SUBRESELLER" ? "SUBRESELLER" : "RESELLER";
+      const roleLabel = role === "SUBRESELLER" ? t("dnsPool.subreseller") : t("dnsPool.reseller");
     return `${roleLabel}:${item.owner_username_cache || `#${item.owner_user_id}`}`;
   };
 
@@ -539,7 +541,7 @@ export default function DNSPoolPage() {
       setOwnershipDNSID(0);
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to assign DNS ownership");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.assignOwnership"));
     } finally {
       setBusy(false);
     }
@@ -547,7 +549,7 @@ export default function DNSPoolPage() {
 
   const onDeleteOwnership = async (item: DNSEntry) => {
     if (!item.owner_user_id || item.owner_user_id <= 0) return;
-    const ok = await showConfirmDialog(`Sterg ownership pentru ${item.hostname}? DNS-ul va reveni la MAIN.`);
+    const ok = await showConfirmDialog(t("dnsPool.confirm.deleteOwnership", { hostname: item.hostname }));
     if (!ok) return;
     try {
       setBusy(true);
@@ -558,7 +560,7 @@ export default function DNSPoolPage() {
       });
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to remove DNS ownership");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.removeOwnership"));
     } finally {
       setBusy(false);
     }
@@ -580,7 +582,7 @@ export default function DNSPoolPage() {
       setTimerDirtyByScope((prev) => ({ ...prev, [scope]: false }));
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save timer");
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.saveTimer"));
     } finally {
       setBusy(false);
     }
@@ -588,14 +590,14 @@ export default function DNSPoolPage() {
 
   return (
     <>
-      <PageHeader title="DNS Pool" />
+      <PageHeader title={t("dnsPool.title")} />
       {error ? <p className="error-text">{error}</p> : null}
       <FilterBar>
         <button className={`btn ${activeViewTab === "pools" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveViewTab("pools")}>
-          DNS Pools
+          {t("dnsPool.tabs.pools")}
         </button>
         <button className={`btn ${activeViewTab === "ownership" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveViewTab("ownership")}>
-          DNS Ownership
+          {t("dnsPool.tabs.ownership")}
         </button>
       </FilterBar>
 
@@ -603,45 +605,45 @@ export default function DNSPoolPage() {
         <>
           <FilterBar>
             <select value={target} onChange={(e) => setTarget(e.target.value)} disabled={busy}>
-              <option value="main">Test target: MAIN</option>
+              <option value="main">{t("dnsPool.testTargetMain")}</option>
               {nodes.map((node) => (
                 <option key={node.id} value={`lb:${node.id}`}>
-                  {`Test target: ${node.name}`}
+                  {t("dnsPool.testTarget", { name: node.name })}
                 </option>
               ))}
               {proxies.map((proxy) => (
                 <option key={`proxy-target-${proxy.id}`} value={`proxy:${proxy.id}`}>
-                  {`Test target: Proxy ${proxy.name}`}
+                  {t("dnsPool.testTargetProxy", { name: proxy.name })}
                 </option>
               ))}
             </select>
-            <input placeholder="DNS (ex: edge1.kalyx.click)" value={hostname} onChange={(e) => setHostname(e.target.value)} />
+            <input placeholder={t("dnsPool.placeholderDns")} value={hostname} onChange={(e) => setHostname(e.target.value)} />
             <button className="btn btn-primary" onClick={() => void onCreate("DISABLED")} disabled={busy || !hostname.trim()}>
-              Add DNS
+              {t("dnsPool.actions.addDns")}
             </button>
             <button className="btn btn-secondary" onClick={() => void onAddTestDNS()} disabled={busy}>
-              Add Test DNS
+              {t("dnsPool.actions.addTestDns")}
             </button>
             <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={busy}>
-              Refresh
+              {t("dnsPool.actions.refresh")}
             </button>
           </FilterBar>
           <FilterBar>
-            <input placeholder="Search hostname..." value={search} onChange={(e) => setSearch(e.target.value)} />
+            <input placeholder={t("dnsPool.search")} value={search} onChange={(e) => setSearch(e.target.value)} />
             <select value={state} onChange={(e) => setState(e.target.value)}>
-              <option value="">All States</option>
-              <option value="ACTIVE">ENABLED</option>
-              <option value="DISABLED">DISABLED</option>
+              <option value="">{t("dnsPool.allStates")}</option>
+              <option value="ACTIVE">{t("dnsPool.enabled")}</option>
+              <option value="DISABLED">{t("dnsPool.disabled")}</option>
             </select>
           </FilterBar>
           <section className="card">
         <div className="row-between">
-          <h3>DNS Pools Overview</h3>
+          <h3>{t("dnsPool.overview")}</h3>
           <div className="inline-actions">
-            <span className="pool-chip pool-chip-main">MAIN: {mainPool.length}</span>
+            <span className="pool-chip pool-chip-main">{t("dnsPool.main")}: {mainPool.length}</span>
             <span className="pool-chip pool-chip-lb">LB: {filtered.filter((entry) => Number(entry.lb_node_id || 0) > 0).length}</span>
             <span className="pool-chip pool-chip-lb">PROXY: {filtered.filter((entry) => Number(entry.proxy_node_id || 0) > 0).length}</span>
-            <span className="pool-chip pool-chip-total">TOTAL: {filtered.length}</span>
+            <span className="pool-chip pool-chip-total">{t("dnsPool.total")}: {filtered.length}</span>
           </div>
         </div>
         <div className="inline-actions" style={{ marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
@@ -661,17 +663,17 @@ export default function DNSPoolPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th colSpan={5}>MAIN DNS Pool</th>
+                  <th colSpan={5}>{t("dnsPool.mainDnsPool")}</th>
                 </tr>
                 <tr>
                   <th colSpan={5}>
                     <div className="pool-active-banner">
-                      <span>{`Active DNS: ${mainPool.find((item) => item.state === "ACTIVE")?.hostname ?? "-"}`}</span>
-                      <span>{`Node: MAIN`}</span>
-                      <span>{`UI DNS (no rotate): ${uiDNSSaved || "-"}`}</span>
+                      <span>{t("dnsPool.activeDns", { value: mainPool.find((item) => item.state === "ACTIVE")?.hostname ?? "-" })}</span>
+                      <span>{t("dnsPool.nodeMain")}</span>
+                      <span>{t("dnsPool.uiDnsNoRotate", { value: uiDNSSaved || "-" })}</span>
                     </div>
                     <div className="pool-ui-dns-wrap">
-                      <span className="pool-cmd-label">MAIN UI DNS (separat, fara rotatie):</span>
+                      <span className="pool-cmd-label">{t("dnsPool.mainUiDnsLabel")}</span>
                       <div className="inline-actions">
                         <select
                           value={uiDNSDraft}
@@ -682,9 +684,9 @@ export default function DNSPoolPage() {
                           }}
                           disabled={uiDNSBusy}
                         >
-                          {uiDNSOptions.length <= 0 ? <option value="">No certified MAIN DNS available</option> : null}
+                          {uiDNSOptions.length <= 0 ? <option value="">{t("dnsPool.noCertifiedMainDns")}</option> : null}
                           {uiDNSOptions.length > 0 && !uiDNSOptions.includes(uiDNSDraft) && uiDNSDraft ? (
-                            <option value={uiDNSDraft}>{`${uiDNSDraft} (invalid selection)`}</option>
+                            <option value={uiDNSDraft}>{`${uiDNSDraft} (${t("dnsPool.invalidSelection")})`}</option>
                           ) : null}
                           {uiDNSOptions.map((host) => (
                             <option key={`ui-dns-option-${host}`} value={host}>
@@ -697,29 +699,29 @@ export default function DNSPoolPage() {
                           onClick={() => void onSaveUIDNS()}
                           disabled={uiDNSBusy || !uiDNSDirty || !uiDNSDraft.trim() || !uiDNSOptions.includes(uiDNSDraft.trim())}
                         >
-                          {uiDNSBusy ? "Saving..." : "Save UI DNS"}
+                          {uiDNSBusy ? t("dnsPool.saving") : t("dnsPool.saveUiDns")}
                         </button>
                       </div>
                     </div>
                     <div className="pool-cmd-wrap">
                       <span className="pool-cmd-label">
-                        Rotate one-liner (MAIN):
+                        {t("dnsPool.rotateOneLinerMain")}
                         <button className="btn btn-secondary btn-mini" onClick={() => void onGenerateRotateToken()} disabled={rotateTokenBusy}>
-                          {rotateTokenBusy ? "..." : "Gen Token"}
+                          {rotateTokenBusy ? "..." : t("dnsPool.genToken")}
                         </button>
                         <button
                           className="btn btn-secondary btn-mini"
                           onClick={() => void copyToClipboard("main", buildRotateCommand("main"))}
                           disabled={rotateTokenBusy}
                         >
-                          {copiedScope === "main" ? "Copied" : "Copy"}
+                          {copiedScope === "main" ? t("dnsPool.copied") : t("dnsPool.copy")}
                         </button>
                       </span>
                       <code className="pool-oneliner">{buildRotateCommand("main")}</code>
                     </div>
                     <div className="inline-actions">
                       <button className="btn btn-primary" onClick={() => void onRotateNow("main")} disabled={busy}>
-                        Rotate Now
+                        {t("dnsPool.actions.rotateNow")}
                       </button>
                       <label>
                         <input
@@ -727,7 +729,7 @@ export default function DNSPoolPage() {
                           checked={settingFor("main").enabled}
                           onChange={(e) => updateTimerDraft("main", { enabled: e.target.checked })}
                         />
-                        Timer ON
+                        {t("dnsPool.timerOn")}
                       </label>
                       <span className="timer-field">
                         <input
@@ -751,17 +753,17 @@ export default function DNSPoolPage() {
                         <span>min</span>
                       </span>
                       <button className="btn btn-secondary" onClick={() => void onSaveTimer("main")} disabled={busy}>
-                        Save Timer
+                        {t("dnsPool.actions.saveTimer")}
                       </button>
                     </div>
                   </th>
                 </tr>
                 <tr>
-                  <th>Hostname</th>
-                  <th>State</th>
-                  <th>Node</th>
-                  <th>Cert</th>
-                  <th>Actions</th>
+                  <th>{t("dnsPool.columns.hostname")}</th>
+                  <th>{t("dnsPool.columns.state")}</th>
+                  <th>{t("dnsPool.columns.node")}</th>
+                  <th>{t("dnsPool.columns.cert")}</th>
+                  <th>{t("dnsPool.columns.actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -771,10 +773,10 @@ export default function DNSPoolPage() {
                       <td>{item.hostname}</td>
                       <td>
                         <span className={`status status-${String(item.state).toLowerCase()}`}>
-                          {String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                          {String(item.state).toUpperCase() === "ACTIVE" ? t("dnsPool.enabled") : t("dnsPool.disabled")}
                         </span>
                       </td>
-                      <td>{nodeLabelWithOwner(item, "MAIN")}</td>
+                      <td>{nodeLabelWithOwner(item, t("dnsPool.main"))}</td>
                       <td>
                         <span className={certClassName(item)} title={certStatusByID[item.id]?.error || ""}>
                           {certLabel(item)}
@@ -782,20 +784,20 @@ export default function DNSPoolPage() {
                       </td>
                       <td className="actions">
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "ACTIVE")} disabled={busy || item.state === "ACTIVE"}>
-                          Enable
+                          {t("dnsPool.actions.enable")}
                         </button>
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
-                          Disable
+                          {t("dnsPool.actions.disable")}
                         </button>
                         <button
                           className="btn btn-secondary"
                           onClick={() => void onInstallCert(item)}
                           disabled={busy || certBusyID === item.id || certStatusByID[item.id]?.installed === true}
                         >
-                          {certBusyID === item.id ? "Installing cert..." : "Install cert"}
+                          {certBusyID === item.id ? t("dnsPool.installingCert") : t("dnsPool.actions.installCert")}
                         </button>
                         <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
-                          Delete
+                          {t("dnsPool.actions.delete")}
                         </button>
                       </td>
                     </tr>
@@ -803,7 +805,7 @@ export default function DNSPoolPage() {
                 ) : (
                   <tr>
                     <td colSpan={5} className="muted-row">
-                      No MAIN DNS entries.
+                      {t("dnsPool.noMainDns")}
                     </td>
                   </tr>
                 )}
@@ -815,33 +817,33 @@ export default function DNSPoolPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th colSpan={5}>{`${activeLBGroup.node.name} DNS Pool`}</th>
+                  <th colSpan={5}>{t("dnsPool.lbDnsPool", { name: activeLBGroup.node.name })}</th>
                 </tr>
                 <tr>
                   <th colSpan={5}>
                     <div className="pool-active-banner">
-                      <span>{`Active DNS: ${activeLBGroup.entries.find((item) => item.state === "ACTIVE")?.hostname ?? "-"}`}</span>
-                      <span>{`Node: ${activeLBGroup.node.name}`}</span>
+                      <span>{t("dnsPool.activeDns", { value: activeLBGroup.entries.find((item) => item.state === "ACTIVE")?.hostname ?? "-" })}</span>
+                      <span>{t("dnsPool.nodeName", { name: activeLBGroup.node.name })}</span>
                     </div>
                     <div className="pool-cmd-wrap">
                       <span className="pool-cmd-label">
-                        {`Rotate one-liner (${activeLBGroup.node.name}):`}
+                        {t("dnsPool.rotateOneLinerNode", { name: activeLBGroup.node.name })}
                         <button className="btn btn-secondary btn-mini" onClick={() => void onGenerateRotateToken()} disabled={rotateTokenBusy}>
-                          {rotateTokenBusy ? "..." : "Gen Token"}
+                          {rotateTokenBusy ? "..." : t("dnsPool.genToken")}
                         </button>
                         <button
                           className="btn btn-secondary btn-mini"
                           onClick={() => void copyToClipboard(resolveScope(activeLBGroup.node.id), buildRotateCommand(`lb:${activeLBGroup.node.id}`))}
                           disabled={rotateTokenBusy}
                         >
-                          {copiedScope === resolveScope(activeLBGroup.node.id) ? "Copied" : "Copy"}
+                          {copiedScope === resolveScope(activeLBGroup.node.id) ? t("dnsPool.copied") : t("dnsPool.copy")}
                         </button>
                       </span>
                       <code className="pool-oneliner">{buildRotateCommand(`lb:${activeLBGroup.node.id}`)}</code>
                     </div>
                     <div className="inline-actions">
                       <button className="btn btn-primary" onClick={() => void onRotateNow(`lb:${activeLBGroup.node.id}`)} disabled={busy}>
-                        Rotate Now
+                        {t("dnsPool.actions.rotateNow")}
                       </button>
                       <label>
                         <input
@@ -849,7 +851,7 @@ export default function DNSPoolPage() {
                           checked={settingFor(resolveScope(activeLBGroup.node.id)).enabled}
                           onChange={(e) => updateTimerDraft(resolveScope(activeLBGroup.node.id), { enabled: e.target.checked })}
                         />
-                        Timer ON
+                        {t("dnsPool.timerOn")}
                       </label>
                       <span className="timer-field">
                         <input
@@ -873,17 +875,17 @@ export default function DNSPoolPage() {
                         <span>min</span>
                       </span>
                       <button className="btn btn-secondary" onClick={() => void onSaveTimer(resolveScope(activeLBGroup.node.id))} disabled={busy}>
-                        Save Timer
+                        {t("dnsPool.actions.saveTimer")}
                       </button>
                     </div>
                   </th>
                 </tr>
                 <tr>
-                  <th>Hostname</th>
-                  <th>State</th>
-                  <th>Node</th>
-                  <th>Cert</th>
-                  <th>Actions</th>
+                  <th>{t("dnsPool.columns.hostname")}</th>
+                  <th>{t("dnsPool.columns.state")}</th>
+                  <th>{t("dnsPool.columns.node")}</th>
+                  <th>{t("dnsPool.columns.cert")}</th>
+                  <th>{t("dnsPool.columns.actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -893,7 +895,7 @@ export default function DNSPoolPage() {
                       <td>{item.hostname}</td>
                       <td>
                         <span className={`status status-${String(item.state).toLowerCase()}`}>
-                          {String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                          {String(item.state).toUpperCase() === "ACTIVE" ? t("dnsPool.enabled") : t("dnsPool.disabled")}
                         </span>
                       </td>
                       <td>{nodeLabelWithOwner(item, activeLBGroup.node.name)}</td>
@@ -904,20 +906,20 @@ export default function DNSPoolPage() {
                       </td>
                       <td className="actions">
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "ACTIVE")} disabled={busy || item.state === "ACTIVE"}>
-                          Enable
+                          {t("dnsPool.actions.enable")}
                         </button>
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
-                          Disable
+                          {t("dnsPool.actions.disable")}
                         </button>
                         <button
                           className="btn btn-secondary"
                           onClick={() => void onInstallCert(item)}
                           disabled={busy || certBusyID === item.id || certStatusByID[item.id]?.installed === true}
                         >
-                          {certBusyID === item.id ? "Installing cert..." : "Install cert"}
+                          {certBusyID === item.id ? t("dnsPool.installingCert") : t("dnsPool.actions.installCert")}
                         </button>
                         <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
-                          Delete
+                          {t("dnsPool.actions.delete")}
                         </button>
                       </td>
                     </tr>
@@ -925,7 +927,7 @@ export default function DNSPoolPage() {
                 ) : (
                   <tr>
                     <td colSpan={5} className="muted-row">
-                      {`No DNS entries for ${activeLBGroup.node.name}.`}
+                      {t("dnsPool.noDnsForNode", { name: activeLBGroup.node.name })}
                     </td>
                   </tr>
                 )}
@@ -937,22 +939,22 @@ export default function DNSPoolPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th colSpan={5}>{`Proxy ${activeProxyGroup.proxy.name} DNS Pool`}</th>
+                  <th colSpan={5}>{t("dnsPool.proxyDnsPool", { name: activeProxyGroup.proxy.name })}</th>
                 </tr>
                 <tr>
                   <th colSpan={5}>
                     <div className="pool-active-banner">
-                      <span>{`Active DNS: ${activeProxyGroup.entries.find((item) => item.state === "ACTIVE")?.hostname ?? "-"}`}</span>
-                      <span>{`Node: Proxy ${activeProxyGroup.proxy.name}`}</span>
+                      <span>{t("dnsPool.activeDns", { value: activeProxyGroup.entries.find((item) => item.state === "ACTIVE")?.hostname ?? "-" })}</span>
+                      <span>{t("dnsPool.nodeProxy", { name: activeProxyGroup.proxy.name })}</span>
                     </div>
                   </th>
                 </tr>
                 <tr>
-                  <th>Hostname</th>
-                  <th>State</th>
-                  <th>Node</th>
-                  <th>Cert</th>
-                  <th>Actions</th>
+                  <th>{t("dnsPool.columns.hostname")}</th>
+                  <th>{t("dnsPool.columns.state")}</th>
+                  <th>{t("dnsPool.columns.node")}</th>
+                  <th>{t("dnsPool.columns.cert")}</th>
+                  <th>{t("dnsPool.columns.actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -962,10 +964,10 @@ export default function DNSPoolPage() {
                       <td>{item.hostname}</td>
                       <td>
                         <span className={`status status-${String(item.state).toLowerCase()}`}>
-                          {String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}
+                          {String(item.state).toUpperCase() === "ACTIVE" ? t("dnsPool.enabled") : t("dnsPool.disabled")}
                         </span>
                       </td>
-                      <td>{`PROXY ${activeProxyGroup.proxy.name}`}</td>
+                      <td>{t("dnsPool.proxyNodeName", { name: activeProxyGroup.proxy.name })}</td>
                       <td>
                         <span className={certClassName(item)} title={certStatusByID[item.id]?.error || ""}>
                           {certLabel(item)}
@@ -973,20 +975,20 @@ export default function DNSPoolPage() {
                       </td>
                       <td className="actions">
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "ACTIVE")} disabled={busy || item.state === "ACTIVE"}>
-                          Enable
+                          {t("dnsPool.actions.enable")}
                         </button>
                         <button className="btn btn-secondary" onClick={() => void onSetState(item, "DISABLED")} disabled={busy || item.state === "DISABLED"}>
-                          Disable
+                          {t("dnsPool.actions.disable")}
                         </button>
                         <button
                           className="btn btn-secondary"
                           onClick={() => void onInstallCert(item)}
                           disabled={busy || certBusyID === item.id || certStatusByID[item.id]?.installed === true}
                         >
-                          {certBusyID === item.id ? "Installing cert..." : "Install cert"}
+                          {certBusyID === item.id ? t("dnsPool.installingCert") : t("dnsPool.actions.installCert")}
                         </button>
                         <button className="btn btn-danger" onClick={() => void onDeleteEntry(item)} disabled={busy}>
-                          Delete
+                          {t("dnsPool.actions.delete")}
                         </button>
                       </td>
                     </tr>
@@ -994,7 +996,7 @@ export default function DNSPoolPage() {
                 ) : (
                   <tr>
                     <td colSpan={5} className="muted-row">
-                      {`No DNS entries for Proxy ${activeProxyGroup.proxy.name}.`}
+                      {t("dnsPool.noDnsForProxy", { name: activeProxyGroup.proxy.name })}
                     </td>
                   </tr>
                 )}
@@ -1006,7 +1008,7 @@ export default function DNSPoolPage() {
             <table className="table">
               <tbody>
                 <tr>
-                  <td className="muted-row">Select a valid pool tab.</td>
+                  <td className="muted-row">{t("dnsPool.selectValidPoolTab")}</td>
                 </tr>
               </tbody>
             </table>
@@ -1016,13 +1018,13 @@ export default function DNSPoolPage() {
         </>
       ) : (
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>DNS Ownership</h3>
-          <p className="page-note">Assign available MAIN/PROXY DNS entries to reseller or subreseller.</p>
+          <h3 style={{ marginTop: 0 }}>{t("dnsPool.ownership.title")}</h3>
+          <p className="page-note">{t("dnsPool.ownership.subtitle")}</p>
           <div className="inline-form">
             <label className="field">
-              <span>DNS Entry (MAIN/PROXY)</span>
+              <span>{t("dnsPool.ownership.dnsEntry")}</span>
               <select value={ownershipDNSID} onChange={(e) => setOwnershipDNSID(Number(e.target.value))} disabled={busy}>
-                <option value={0}>Select MAIN/PROXY DNS</option>
+                <option value={0}>{t("dnsPool.ownership.selectDns")}</option>
                 {ownershipAssignableDNS.map((entry) => (
                   <option key={`ownership-dns-${entry.id}`} value={entry.id}>
                     {entry.proxy_node_id ? `[PROXY ${entry.proxy_node_name || entry.proxy_node_id}] ${entry.hostname}` : `[MAIN] ${entry.hostname}`}
@@ -1031,9 +1033,9 @@ export default function DNSPoolPage() {
               </select>
             </label>
             <label className="field">
-              <span>Owner</span>
+              <span>{t("dnsPool.ownership.owner")}</span>
               <select value={ownershipTarget} onChange={(e) => setOwnershipTarget(e.target.value)} disabled={busy}>
-                <option value="main">MAIN</option>
+                <option value="main">{t("dnsPool.main")}</option>
                 {ownershipTargets.map((user) => (
                   <option key={`ownership-target-${user.id}`} value={`user:${user.id}`}>
                     {`${user.username} (${user.role})`}
@@ -1042,21 +1044,21 @@ export default function DNSPoolPage() {
               </select>
             </label>
             <button className="btn btn-primary" onClick={() => void onAssignOwnershipDNS()} disabled={busy || ownershipDNSID <= 0}>
-              Assign DNS Owner
+              {t("dnsPool.ownership.assign")}
             </button>
             <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={busy}>
-              Refresh
+              {t("dnsPool.actions.refresh")}
             </button>
           </div>
           <div className="table-wrap" style={{ marginTop: 12 }}>
             <table className="table">
               <thead>
                 <tr>
-                  <th>Hostname</th>
-                  <th>State</th>
-                  <th>Node</th>
-                  <th>Owner</th>
-                  <th>Actions</th>
+                  <th>{t("dnsPool.columns.hostname")}</th>
+                  <th>{t("dnsPool.columns.state")}</th>
+                  <th>{t("dnsPool.columns.node")}</th>
+                  <th>{t("dnsPool.ownership.owner")}</th>
+                  <th>{t("dnsPool.columns.actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1064,13 +1066,13 @@ export default function DNSPoolPage() {
                   ownershipRows.map((item) => (
                     <tr key={`ownership-row-${item.id}`}>
                       <td>{item.hostname}</td>
-                      <td>{String(item.state).toUpperCase() === "ACTIVE" ? "ENABLED" : "DISABLED"}</td>
-                      <td>{item.proxy_node_id ? `PROXY ${item.proxy_node_name || item.proxy_node_id}` : "MAIN"}</td>
+                      <td>{String(item.state).toUpperCase() === "ACTIVE" ? t("dnsPool.enabled") : t("dnsPool.disabled")}</td>
+                      <td>{item.proxy_node_id ? t("dnsPool.proxyNodeName", { name: item.proxy_node_name || item.proxy_node_id }) : t("dnsPool.main")}</td>
                       <td>{ownerLabel(item)}</td>
                       <td className="actions">
                         {item.owner_user_id && item.owner_user_id > 0 ? (
                           <button className="btn btn-danger" onClick={() => void onDeleteOwnership(item)} disabled={busy}>
-                            Delete
+                            {t("dnsPool.actions.delete")}
                           </button>
                         ) : (
                           <span className="muted-row">-</span>
@@ -1080,7 +1082,7 @@ export default function DNSPoolPage() {
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={5} className="muted-row">No DNS ownership entries.</td>
+                    <td colSpan={5} className="muted-row">{t("dnsPool.ownership.none")}</td>
                   </tr>
                 )}
               </tbody>
