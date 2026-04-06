@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import { apiGet, apiPost } from "../lib/api";
+import { useI18n } from "../i18n";
 
 type RevocationItem = {
   type: "user_stream";
@@ -21,6 +22,7 @@ type StreamLookupItem = {
 };
 
 export default function RevocationsPage({ embedded = false }: RevocationsPageProps = {}) {
+  const { t } = useI18n();
   const [username, setUsername] = useState("");
   const [streamId, setStreamId] = useState<number>(0);
   const [ttl, setTtl] = useState(3600);
@@ -33,11 +35,11 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
     const user = String(username || "").trim();
     const stream = Number(streamId || 0);
     if (!user) {
-      setError("Username este obligatoriu.");
+      setError(t("revocations.errors.usernameRequired"));
       return;
     }
     if (!Number.isFinite(stream) || stream <= 0) {
-      setError("Stream ID trebuie sa fie un numar > 0.");
+      setError(t("revocations.errors.streamIdInvalid"));
       return;
     }
     try {
@@ -66,12 +68,12 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
       setUsername("");
       setStreamId(0);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to revoke";
+      const message = err instanceof Error ? err.message : t("revocations.errors.revokeFailed");
       if (message.toLowerCase().includes("lb revoke endpoint unavailable")) {
         const details = message.includes(":") ? message.slice(message.indexOf(":") + 1).trim() : "";
         setError(
-          "Bridge-ul MAIN -> LB pentru revocation nu raspunde (502). Inputul poate fi corect; verifica daca LB este ONLINE si endpoint-ul intern de revoke este accesibil." +
-            (details ? ` Detalii: ${details}` : "")
+          t("revocations.errors.bridgeUnavailable") +
+            (details ? ` ${t("revocations.detailsPrefix")}: ${details}` : "")
         );
       } else {
         setError(message);
@@ -83,22 +85,22 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
 
   return (
     <>
-      {!embedded ? <PageHeader title="Revocations" /> : null}
+      {!embedded ? <PageHeader title={t("revocations.title")} /> : null}
       <section className="card">
-        <h2>New Revocation</h2>
+        <h2>{t("revocations.newTitle")}</h2>
         <p className="page-note" style={{ marginBottom: 10 }}>
-          Revocare pe user + canal: introdu username-ul si stream ID. Sistemul blocheaza playback-ul acelui user pe acel canal pentru TTL-ul setat.
+          {t("revocations.newDescription")}
         </p>
         <form className="inline-form" onSubmit={onSubmit}>
           <input
-            placeholder="Username (ex: test001)"
+            placeholder={t("revocations.usernamePlaceholder")}
             value={username}
             onChange={(e) => setUsername(e.target.value)}
           />
           <input
             type="number"
             min={1}
-            placeholder="Stream ID"
+            placeholder={t("revocations.streamIdPlaceholder")}
             value={streamId > 0 ? streamId : ""}
             onChange={(e) => setStreamId(Number(e.target.value))}
           />
@@ -109,28 +111,28 @@ export default function RevocationsPage({ embedded = false }: RevocationsPagePro
             onChange={(e) => setTtl(Number(e.target.value))}
           />
           <button className="btn btn-primary" type="submit" disabled={busy}>
-            Revoke
+            {t("revocations.actions.revoke")}
           </button>
         </form>
         {error ? <p className="error-text">{error}</p> : null}
       </section>
       <section className="card">
-        <h2>Session Revocations</h2>
+        <h2>{t("revocations.sessionTitle")}</h2>
         <table className="table">
           <thead>
             <tr>
-              <th>Type</th>
-              <th>User</th>
-              <th>Line ID</th>
-              <th>Stream ID</th>
-              <th>Channel</th>
-              <th>TTL</th>
+              <th>{t("revocations.columns.type")}</th>
+              <th>{t("revocations.columns.user")}</th>
+              <th>{t("revocations.columns.lineId")}</th>
+              <th>{t("revocations.columns.streamId")}</th>
+              <th>{t("revocations.columns.channel")}</th>
+              <th>{t("revocations.columns.ttl")}</th>
             </tr>
           </thead>
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={6}>No revocations yet.</td>
+                <td colSpan={6}>{t("revocations.empty")}</td>
               </tr>
             ) : (
               rows.map((row, idx) => (

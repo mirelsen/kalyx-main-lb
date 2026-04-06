@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import { apiGet } from "../lib/api";
+import { useI18n } from "../i18n";
 
 type Migration = {
   version: string;
@@ -12,6 +13,7 @@ type MigrationsPageProps = {
 };
 
 export default function MigrationsPage({ embedded = false }: MigrationsPageProps = {}) {
+  const { t } = useI18n();
   const [items, setItems] = useState<Migration[]>([]);
   const [error, setError] = useState("");
 
@@ -24,7 +26,7 @@ export default function MigrationsPage({ embedded = false }: MigrationsPageProps
         setItems(resp.items ?? []);
       } catch (err) {
         if (!mounted) return;
-        setError(err instanceof Error ? err.message : "Failed to load migrations");
+        setError(err instanceof Error ? err.message : t("migrations.errors.load"));
       }
     }
     void load();
@@ -35,14 +37,14 @@ export default function MigrationsPage({ embedded = false }: MigrationsPageProps
 
   return (
     <>
-      {!embedded ? <PageHeader title="Migrations History" /> : null}
+      {!embedded ? <PageHeader title={t("migrations.title")} /> : null}
       {error ? <p className="error-text">{error}</p> : null}
       <section className="card">
         <table className="table">
           <thead>
             <tr>
-              <th>Version</th>
-              <th>Applied At</th>
+              <th>{t("migrations.columns.version")}</th>
+              <th>{t("migrations.columns.appliedAt")}</th>
             </tr>
           </thead>
           <tbody>

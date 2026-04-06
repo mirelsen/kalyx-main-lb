@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPost } from "../lib/api";
 import { formatDateTimeUniversal } from "../lib/datetime";
+import { useI18n } from "../i18n";
 
 type SecurityRule = {
   id?: number;
@@ -52,6 +53,7 @@ type GatewaySecurityPageProps = {
 };
 
 export default function GatewaySecurityPage({ embedded = false }: GatewaySecurityPageProps = {}) {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedAt, setSavedAt] = useState("");
@@ -135,7 +137,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       );
       setBans(banItems);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load gateway security");
+      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.load"));
     } finally {
       setBusy(false);
     }
@@ -220,7 +222,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       setSavedAt(new Date().toISOString());
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save gateway security rules");
+      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.save"));
     } finally {
       setBusy(false);
     }
@@ -233,7 +235,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       await apiDelete(`/api/admin/security/gateway/bans/${id}`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to unban IP");
+      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.unban"));
     } finally {
       setBusy(false);
     }
@@ -256,119 +258,119 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
 
   return (
     <>
-      {!embedded ? <PageHeader title="Gateway Security Layer" /> : null}
+      {!embedded ? <PageHeader title={t("gatewaySecurity.title")} /> : null}
       {error ? <p className="error-text">{error}</p> : null}
 
       <section className="card">
-        <h3 style={{ marginTop: 0 }}>Countries</h3>
+        <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.countries")}</h3>
         <div className="inline-form">
           <label className="field">
-            <span>Allow countries (ISO2, one per line)</span>
+            <span>{t("gatewaySecurity.fields.allowCountries")}</span>
             <select value={countryAllowTarget} onChange={(e) => setCountryAllowTarget(e.target.value as "main" | "lb" | "both")}>
-              <option value="both">Apply to BOTH</option>
-              <option value="main">Apply to MAIN</option>
-              <option value="lb">Apply to LB</option>
+              <option value="both">{t("gatewaySecurity.target.both")}</option>
+              <option value="main">{t("gatewaySecurity.target.main")}</option>
+              <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={countryAllow} onChange={(e) => setCountryAllow(e.target.value)} placeholder={"RO\nDE\nUS"} />
+            <textarea rows={6} value={countryAllow} onChange={(e) => setCountryAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.countryAllow")} />
           </label>
           <label className="field">
-            <span>Deny countries (ISO2, one per line)</span>
+            <span>{t("gatewaySecurity.fields.denyCountries")}</span>
             <select value={countryDenyTarget} onChange={(e) => setCountryDenyTarget(e.target.value as "main" | "lb" | "both")}>
-              <option value="both">Apply to BOTH</option>
-              <option value="main">Apply to MAIN</option>
-              <option value="lb">Apply to LB</option>
+              <option value="both">{t("gatewaySecurity.target.both")}</option>
+              <option value="main">{t("gatewaySecurity.target.main")}</option>
+              <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={countryDeny} onChange={(e) => setCountryDeny(e.target.value)} placeholder={"CN\nRU"} />
+            <textarea rows={6} value={countryDeny} onChange={(e) => setCountryDeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.countryDeny")} />
           </label>
         </div>
       </section>
 
       <section className="card">
-        <h3 style={{ marginTop: 0 }}>ASN / ISP</h3>
+        <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.asnIsp")}</h3>
         <div className="inline-form">
           <label className="field">
-            <span>Allow ASN (one per line)</span>
+            <span>{t("gatewaySecurity.fields.allowAsn")}</span>
             <select value={asnAllowTarget} onChange={(e) => setASNAllowTarget(e.target.value as "main" | "lb" | "both")}>
-              <option value="both">Apply to BOTH</option>
-              <option value="main">Apply to MAIN</option>
-              <option value="lb">Apply to LB</option>
+              <option value="both">{t("gatewaySecurity.target.both")}</option>
+              <option value="main">{t("gatewaySecurity.target.main")}</option>
+              <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={asnAllow} onChange={(e) => setASNAllow(e.target.value)} placeholder={"1234\n5678"} />
+            <textarea rows={6} value={asnAllow} onChange={(e) => setASNAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.asnAllow")} />
           </label>
           <label className="field">
-            <span>Deny ASN (one per line)</span>
+            <span>{t("gatewaySecurity.fields.denyAsn")}</span>
             <select value={asnDenyTarget} onChange={(e) => setASNDenyTarget(e.target.value as "main" | "lb" | "both")}>
-              <option value="both">Apply to BOTH</option>
-              <option value="main">Apply to MAIN</option>
-              <option value="lb">Apply to LB</option>
+              <option value="both">{t("gatewaySecurity.target.both")}</option>
+              <option value="main">{t("gatewaySecurity.target.main")}</option>
+              <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={asnDeny} onChange={(e) => setASNDeny(e.target.value)} placeholder={"4134"} />
+            <textarea rows={6} value={asnDeny} onChange={(e) => setASNDeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.asnDeny")} />
           </label>
         </div>
         <div className="inline-form">
           <label className="field">
-            <span>Allow ISP contains (one pattern per line)</span>
+            <span>{t("gatewaySecurity.fields.allowIsp")}</span>
             <select value={ispAllowTarget} onChange={(e) => setISPAllowTarget(e.target.value as "main" | "lb" | "both")}>
-              <option value="both">Apply to BOTH</option>
-              <option value="main">Apply to MAIN</option>
-              <option value="lb">Apply to LB</option>
+              <option value="both">{t("gatewaySecurity.target.both")}</option>
+              <option value="main">{t("gatewaySecurity.target.main")}</option>
+              <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={4} value={ispAllow} onChange={(e) => setISPAllow(e.target.value)} placeholder={"vodafone\norange"} />
+            <textarea rows={4} value={ispAllow} onChange={(e) => setISPAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.ispAllow")} />
           </label>
           <label className="field">
-            <span>Deny ISP contains (one pattern per line)</span>
+            <span>{t("gatewaySecurity.fields.denyIsp")}</span>
             <select value={ispDenyTarget} onChange={(e) => setISPDenyTarget(e.target.value as "main" | "lb" | "both")}>
-              <option value="both">Apply to BOTH</option>
-              <option value="main">Apply to MAIN</option>
-              <option value="lb">Apply to LB</option>
+              <option value="both">{t("gatewaySecurity.target.both")}</option>
+              <option value="main">{t("gatewaySecurity.target.main")}</option>
+              <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={4} value={ispDeny} onChange={(e) => setISPDeny(e.target.value)} placeholder={"datacenter\nhosting"} />
+            <textarea rows={4} value={ispDeny} onChange={(e) => setISPDeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.ispDeny")} />
           </label>
         </div>
       </section>
 
       <section className="card">
-        <h3 style={{ marginTop: 0 }}>User Agents</h3>
+        <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.userAgents")}</h3>
         <div className="inline-form">
           <label className="field">
-            <span>Allow UA contains (one pattern per line)</span>
+            <span>{t("gatewaySecurity.fields.allowUa")}</span>
             <select value={uaAllowTarget} onChange={(e) => setUAAllowTarget(e.target.value as "main" | "lb" | "both")}>
-              <option value="both">Apply to BOTH</option>
-              <option value="main">Apply to MAIN</option>
-              <option value="lb">Apply to LB</option>
+              <option value="both">{t("gatewaySecurity.target.both")}</option>
+              <option value="main">{t("gatewaySecurity.target.main")}</option>
+              <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={uaAllow} onChange={(e) => setUAAllow(e.target.value)} placeholder={"TiviMate\nVLC"} />
+            <textarea rows={6} value={uaAllow} onChange={(e) => setUAAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.uaAllow")} />
           </label>
           <label className="field">
-            <span>Deny UA contains (one pattern per line)</span>
+            <span>{t("gatewaySecurity.fields.denyUa")}</span>
             <select value={uaDenyTarget} onChange={(e) => setUADenyTarget(e.target.value as "main" | "lb" | "both")}>
-              <option value="both">Apply to BOTH</option>
-              <option value="main">Apply to MAIN</option>
-              <option value="lb">Apply to LB</option>
+              <option value="both">{t("gatewaySecurity.target.both")}</option>
+              <option value="main">{t("gatewaySecurity.target.main")}</option>
+              <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={uaDeny} onChange={(e) => setUADeny(e.target.value)} placeholder={"curl\npython-requests\nGo-http-client"} />
+            <textarea rows={6} value={uaDeny} onChange={(e) => setUADeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.uaDeny")} />
           </label>
         </div>
       </section>
 
       <section className="card">
-        <h3 style={{ marginTop: 0 }}>Rate Limits</h3>
+        <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.rateLimits")}</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-secondary" type="button" onClick={addRateRule} disabled={busy}>
-            Add Rate Rule
+            {t("gatewaySecurity.actions.addRateRule")}
           </button>
         </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Enabled</th>
-                <th>Target</th>
-                <th>Scope (path prefix)</th>
-                <th>Requests</th>
-                <th>Window (sec)</th>
-                <th>Ban (sec)</th>
-                <th>Action</th>
+                <th>{t("gatewaySecurity.columns.enabled")}</th>
+                <th>{t("gatewaySecurity.columns.target")}</th>
+                <th>{t("gatewaySecurity.columns.scope")}</th>
+                <th>{t("gatewaySecurity.columns.requests")}</th>
+                <th>{t("gatewaySecurity.columns.windowSec")}</th>
+                <th>{t("gatewaySecurity.columns.banSec")}</th>
+                <th>{t("gatewaySecurity.columns.action")}</th>
               </tr>
             </thead>
             <tbody>
@@ -393,16 +395,16 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
                           )
                         }
                       >
-                        <option value="both">BOTH</option>
-                        <option value="main">MAIN</option>
-                        <option value="lb">LB</option>
+                        <option value="both">{t("gatewaySecurity.targetShort.both")}</option>
+                        <option value="main">{t("gatewaySecurity.targetShort.main")}</option>
+                        <option value="lb">{t("gatewaySecurity.targetShort.lb")}</option>
                       </select>
                     </td>
                     <td>
                       <input
                         value={row.scope}
                         onChange={(e) => setRateRules((old) => old.map((x, i) => (i === idx ? { ...x, scope: e.target.value } : x)))}
-                        placeholder="/api/"
+                        placeholder={t("gatewaySecurity.placeholders.scope")}
                       />
                     </td>
                     <td>
@@ -437,7 +439,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
                     </td>
                     <td>
                       <button className="btn btn-danger" type="button" onClick={() => removeRateRule(idx)} disabled={busy}>
-                        Remove
+                        {t("gatewaySecurity.actions.remove")}
                       </button>
                     </td>
                   </tr>
@@ -445,7 +447,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               ) : (
                 <tr>
                   <td colSpan={7} className="muted-row">
-                    No rate rules configured.
+                    {t("gatewaySecurity.empty.noRateRules")}
                   </td>
                 </tr>
               )}
@@ -455,24 +457,24 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       </section>
 
       <section className="card">
-        <h3 style={{ marginTop: 0 }}>Active Bans</h3>
+        <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.activeBans")}</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={busy}>
-            Refresh
+            {t("gatewaySecurity.actions.refresh")}
           </button>
         </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>ID</th>
-                <th>IP</th>
-                <th>Scope</th>
-                <th>Reason</th>
-                <th>Country</th>
-                <th>ASN</th>
-                <th>Expires</th>
-                <th>Action</th>
+                <th>{t("gatewaySecurity.columns.id")}</th>
+                <th>{t("gatewaySecurity.columns.ip")}</th>
+                <th>{t("gatewaySecurity.columns.scopeName")}</th>
+                <th>{t("gatewaySecurity.columns.reason")}</th>
+                <th>{t("gatewaySecurity.columns.country")}</th>
+                <th>{t("gatewaySecurity.columns.asn")}</th>
+                <th>{t("gatewaySecurity.columns.expires")}</th>
+                <th>{t("gatewaySecurity.columns.action")}</th>
               </tr>
             </thead>
             <tbody>
@@ -488,7 +490,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
                     <td>{formatDateTimeUniversal(ban.expires_at)}</td>
                     <td>
                       <button className="btn btn-secondary" type="button" onClick={() => void onUnban(ban.id)} disabled={busy}>
-                        Unban
+                        {t("gatewaySecurity.actions.unban")}
                       </button>
                     </td>
                   </tr>
@@ -496,7 +498,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               ) : (
                 <tr>
                   <td colSpan={8} className="muted-row">
-                    No active bans.
+                    {t("gatewaySecurity.empty.noActiveBans")}
                   </td>
                 </tr>
               )}
@@ -508,9 +510,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       <section className="card">
         <div className="actions">
           <button className="btn btn-primary" type="button" onClick={() => void onSave()} disabled={busy}>
-            Save Gateway Security Rules
+            {t("gatewaySecurity.actions.saveRules")}
           </button>
-          {savedAt ? <span className="page-note">{`Saved at: ${formatDateTimeUniversal(savedAt)}`}</span> : null}
+          {savedAt ? <span className="page-note">{t("gatewaySecurity.savedAt", { value: formatDateTimeUniversal(savedAt) })}</span> : null}
         </div>
       </section>
     </>
