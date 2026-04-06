@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
+import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { formatDateTimeUniversal, formatLogTime } from "../lib/datetime";
 
@@ -39,6 +40,7 @@ type LBItem = {
 };
 
 export default function ServerSettingsPage() {
+  const { t } = useI18n();
   const params = useParams();
   const serverID = decodeURIComponent(params.id ?? "main");
   const isMain = serverID === "main";
@@ -110,19 +112,21 @@ export default function ServerSettingsPage() {
         setBandwidthMbps(found?.bandwidth_mbps && found.bandwidth_mbps > 0 ? found.bandwidth_mbps : 1000);
       } catch (err) {
         if (!mounted) return;
-        setError(err instanceof Error ? err.message : "Failed to load settings");
+        setError(err instanceof Error ? err.message : t("serverSettings.errors.load"));
       }
     }
     void load();
     return () => {
       mounted = false;
     };
-  }, [isMain, serverID]);
+  }, [isMain, serverID, t]);
 
   const title = useMemo(() => {
-    if (isMain) return "Main Settings";
-    return lbInfo ? `LB Settings: ${lbInfo.name}` : `LB Settings: ${serverID}`;
-  }, [isMain, lbInfo, serverID]);
+    if (isMain) return t("serverSettings.mainTitle");
+    return lbInfo
+      ? t("serverSettings.lbTitle", { name: lbInfo.name })
+      : t("serverSettings.lbTitle", { name: serverID });
+  }, [isMain, lbInfo, serverID, t]);
 
   const onGenerateCommand = async () => {
     try {
@@ -142,13 +146,13 @@ export default function ServerSettingsPage() {
         ui_port: isMain ? uiPort : "",
         ui_whitelist: isMain ? uiWhitelist : ""
       });
-      appendExecLog("Generated manual apply command:");
+      appendExecLog(t("serverSettings.logs.generatedCommand"));
       if (resp.command) {
         appendExecLog(`$ ${resp.command}`);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to generate command");
-      appendExecLog(`ERROR: ${err instanceof Error ? err.message : "Failed to generate command"}`);
+      setError(err instanceof Error ? err.message : t("serverSettings.errors.generateCommand"));
+      appendExecLog(`ERROR: ${err instanceof Error ? err.message : t("serverSettings.errors.generateCommand")}`);
     }
   };
 
@@ -186,8 +190,8 @@ export default function ServerSettingsPage() {
         appendExecLog(resp.output);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to apply settings");
-      appendExecLog(`ERROR: ${err instanceof Error ? err.message : "Failed to apply settings"}`);
+      setError(err instanceof Error ? err.message : t("serverSettings.errors.apply"));
+      appendExecLog(`ERROR: ${err instanceof Error ? err.message : t("serverSettings.errors.apply")}`);
     } finally {
       setBusyApply(false);
     }
@@ -197,7 +201,7 @@ export default function ServerSettingsPage() {
     if (isMain) return;
     const next = lbNodeName.trim();
     if (!next) {
-      setError("LB name is required");
+      setError(t("serverSettings.errors.lbNameRequired"));
       return;
     }
     try {
@@ -209,9 +213,9 @@ export default function ServerSettingsPage() {
         lb_node_name: next
       });
       setLBInfo((prev) => (prev ? { ...prev, name: next } : prev));
-      appendExecLog("LB name saved.");
+      appendExecLog(t("serverSettings.logs.lbNameSaved"));
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to save LB name";
+      const message = err instanceof Error ? err.message : t("serverSettings.errors.saveLbName");
       setError(message);
       appendExecLog(`ERROR: ${message}`);
     } finally {
@@ -227,60 +231,60 @@ export default function ServerSettingsPage() {
       <section className="card">
         {!isMain && lbInfo ? (
           <p className="page-note">
-            Status: {lbInfo.status} | Public IP: {lbInfo.public_ip || "-"} | SSH Port: {lbInfo.ssh_port || 22} | Last heartbeat:{" "}
+            {t("serverSettings.status")}: {lbInfo.status} | {t("serverSettings.publicIp")}: {lbInfo.public_ip || "-"} | {t("serverSettings.sshPort")}: {lbInfo.ssh_port || 22} | {t("serverSettings.lastHeartbeat")}:{" "}
             {formatDateTimeUniversal(lbInfo.last_heartbeat_at)}
-            {!lbInfo.heartbeat_online ? ` | Offline reason: ${lbInfo.offline_reason || lbInfo.last_error || "heartbeat timeout"}` : ""}
+            {!lbInfo.heartbeat_online ? ` | ${t("serverSettings.offlineReason")}: ${lbInfo.offline_reason || lbInfo.last_error || t("serverSettings.heartbeatTimeout")}` : ""}
           </p>
         ) : null}
 
         <div className="inline-form">
           {!isMain ? (
             <label className="field">
-              <span>LB Name</span>
+              <span>{t("serverSettings.lbName")}</span>
               <span className="actions">
-                <input value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} placeholder="lb-1" />
+                <input value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} placeholder={t("serverSettings.lbNamePlaceholder")} />
                 <button className="btn btn-secondary" type="button" onClick={() => void onSaveLBName()} disabled={busyRename}>
-                  Save Name
+                  {t("serverSettings.saveName")}
                 </button>
               </span>
             </label>
           ) : null}
 
           <label className="field">
-            <span>DNS</span>
-            <input value={publicDomain} onChange={(e) => setPublicDomain(e.target.value)} placeholder="kalyx.click" />
+            <span>{t("serverSettings.dns")}</span>
+            <input value={publicDomain} onChange={(e) => setPublicDomain(e.target.value)} placeholder={t("serverSettings.dnsPlaceholder")} />
           </label>
 
           <label className="field">
-            <span>Streaming HTTP Port</span>
+            <span>{t("serverSettings.streamingHttpPort")}</span>
             <input value={streamHTTPPort} onChange={(e) => setStreamHTTPPort(e.target.value)} placeholder="80" style={{ width: 140 }} />
           </label>
           <label className="field">
-            <span>HTTP Stream Enabled</span>
+            <span>{t("serverSettings.httpStreamEnabled")}</span>
             <span className="checkbox-row">
               <input type="checkbox" checked={streamHTTPEnabled} onChange={(e) => setStreamHTTPEnabled(e.target.checked)} />
-              Enabled
+              {t("serverSettings.enabled")}
             </span>
           </label>
 
           <label className="field">
-            <span>Streaming HTTPS Port</span>
+            <span>{t("serverSettings.streamingHttpsPort")}</span>
             <input value={streamHTTPSPort} onChange={(e) => setStreamHTTPSPort(e.target.value)} placeholder="443" style={{ width: 140 }} />
           </label>
           <label className="field">
-            <span>HTTPS Stream Enabled</span>
+            <span>{t("serverSettings.httpsStreamEnabled")}</span>
             <span className="checkbox-row">
               <input type="checkbox" checked={streamHTTPSEnabled} onChange={(e) => setStreamHTTPSEnabled(e.target.checked)} />
-              Enabled
+              {t("serverSettings.enabled")}
             </span>
           </label>
 
           {!isMain ? (
             <label className="field">
-              <span>Verbose FFmpeg Logs (LB)</span>
+              <span>{t("serverSettings.verboseFfmpegLogs")}</span>
               <span className="checkbox-row">
                 <input type="checkbox" checked={ffmpegDebugLogs} onChange={(e) => setFFmpegDebugLogs(e.target.checked)} />
-                Enable debug log lines (higher I/O)
+                {t("serverSettings.enableDebugLogs")}
               </span>
             </label>
           ) : null}
@@ -288,7 +292,7 @@ export default function ServerSettingsPage() {
           {isMain ? (
             <>
               <label className="field">
-                <span>Total Slots</span>
+                <span>{t("serverSettings.totalSlots")}</span>
                 <input
                   type="number"
                   min={1}
@@ -299,7 +303,7 @@ export default function ServerSettingsPage() {
               </label>
 
               <label className="field">
-                <span>Bandwidth Mbps</span>
+                <span>{t("serverSettings.bandwidthMbps")}</span>
                 <input
                   type="number"
                   min={1}
@@ -310,23 +314,23 @@ export default function ServerSettingsPage() {
               </label>
 
               <label className="field">
-                <span>UI/Admin Port</span>
+                <span>{t("serverSettings.uiAdminPort")}</span>
                 <input value={uiPort} onChange={(e) => setUIPort(e.target.value)} placeholder="8443" style={{ width: 120 }} />
               </label>
 
               <label className="field" style={{ minWidth: 320 }}>
-                <span>UI Whitelist</span>
+                <span>{t("serverSettings.uiWhitelist")}</span>
                 <input
                   value={uiWhitelist}
                   onChange={(e) => setUIWhitelist(e.target.value)}
-                  placeholder="1.2.3.4,10.0.0.0/8 (empty = allow all)"
+                  placeholder={t("serverSettings.uiWhitelistPlaceholder")}
                 />
               </label>
             </>
           ) : (
             <>
               <label className="field">
-                <span>Total Slots</span>
+                <span>{t("serverSettings.totalSlots")}</span>
                 <input
                   type="number"
                   min={1}
@@ -336,7 +340,7 @@ export default function ServerSettingsPage() {
                 />
               </label>
               <label className="field">
-                <span>Bandwidth Mbps</span>
+                <span>{t("serverSettings.bandwidthMbps")}</span>
                 <input
                   type="number"
                   min={1}
@@ -349,22 +353,22 @@ export default function ServerSettingsPage() {
           )}
 
           <label className="field">
-            <span>SSL</span>
+            <span>{t("serverSettings.ssl")}</span>
             <span className="checkbox-row">
               <input type="checkbox" checked={enableSSL} onChange={(e) => setEnableSSL(e.target.checked)} />
-              Enabled
+              {t("serverSettings.enabled")}
             </span>
           </label>
 
           <label className="field">
-            <span>Apply</span>
+            <span>{t("serverSettings.apply")}</span>
             <span className="actions">
               <button className="btn btn-primary" type="button" onClick={() => void onApply()} disabled={busyApply}>
-                {isMain ? "Apply in MAIN Container" : "Apply via SSH"}
+                {isMain ? t("serverSettings.applyMainContainer") : t("serverSettings.applyViaSsh")}
               </button>
               {isMain ? (
                 <button className="btn btn-secondary" type="button" onClick={() => void onGenerateCommand()} disabled={busyApply}>
-                  Generate Manual Command
+                  {t("serverSettings.generateManualCommand")}
                 </button>
               ) : null}
             </span>
@@ -374,9 +378,9 @@ export default function ServerSettingsPage() {
       </section>
       <section className="card">
         <div className="page-header" style={{ marginBottom: 8 }}>
-          <h2 style={{ margin: 0, fontSize: 18 }}>Execution Console</h2>
+          <h2 style={{ margin: 0, fontSize: 18 }}>{t("serverSettings.executionConsole")}</h2>
           <button className="btn btn-secondary" type="button" onClick={() => setExecLogs([])}>
-            Clear
+            {t("serverSettings.clear")}
           </button>
         </div>
         <textarea className="log-view" readOnly value={execLogs.join("\n")} />
