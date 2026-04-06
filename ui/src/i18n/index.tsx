@@ -777,7 +777,28 @@ const dictionaries: Record<Locale, Dictionary> = {
     "revocations.errors.usernameRequired": "Username is required.",
     "revocations.errors.streamIdInvalid": "Stream ID must be a number > 0.",
     "revocations.errors.revokeFailed": "Failed to revoke",
-    "revocations.errors.bridgeUnavailable": "MAIN -> LB revocation bridge is not responding (502). Input may be correct; check if LB is ONLINE and internal revoke endpoint is reachable."
+    "revocations.errors.bridgeUnavailable": "MAIN -> LB revocation bridge is not responding (502). Input may be correct; check if LB is ONLINE and internal revoke endpoint is reachable.",
+
+    "tools.title": "Tools",
+    "tools.tabs.geoip": "GeoIP",
+    "tools.tabs.tmdb": "TMDB",
+    "tools.tabs.ffmpeg": "FFmpeg",
+    "tools.tabs.streamTools": "Stream Tools",
+    "tools.tabs.bulkStreams": "Bulk Streams Edit",
+    "tools.tabs.epg": "EPG",
+    "tools.tabs.watchdog": "Watchdog",
+
+    "vod.title": "VOD",
+    "vod.actions.viewMovies": "View Movies",
+    "vod.actions.addMovie": "Add Movie",
+    "vod.actions.importMultiple": "Import Multiple",
+    "vod.actions.refresh": "Refresh",
+
+    "seriesPage.title": "Series",
+    "seriesPage.actions.viewSeries": "View Series",
+    "seriesPage.actions.addSeries": "Add Series",
+    "seriesPage.actions.importMultiple": "Import Multiple",
+    "seriesPage.actions.refresh": "Refresh"
   },
   ro: {
     "common.close": "Închide",
@@ -1547,7 +1568,28 @@ const dictionaries: Record<Locale, Dictionary> = {
     "revocations.errors.usernameRequired": "Username este obligatoriu.",
     "revocations.errors.streamIdInvalid": "Stream ID trebuie să fie un număr > 0.",
     "revocations.errors.revokeFailed": "Eroare la revoke",
-    "revocations.errors.bridgeUnavailable": "Bridge-ul MAIN -> LB pentru revocation nu răspunde (502). Inputul poate fi corect; verifică dacă LB este ONLINE și endpoint-ul intern de revoke este accesibil."
+    "revocations.errors.bridgeUnavailable": "Bridge-ul MAIN -> LB pentru revocation nu răspunde (502). Inputul poate fi corect; verifică dacă LB este ONLINE și endpoint-ul intern de revoke este accesibil.",
+
+    "tools.title": "Unelte",
+    "tools.tabs.geoip": "GeoIP",
+    "tools.tabs.tmdb": "TMDB",
+    "tools.tabs.ffmpeg": "FFmpeg",
+    "tools.tabs.streamTools": "Unelte stream",
+    "tools.tabs.bulkStreams": "Editare bulk streamuri",
+    "tools.tabs.epg": "EPG",
+    "tools.tabs.watchdog": "Watchdog",
+
+    "vod.title": "VOD",
+    "vod.actions.viewMovies": "Vezi filme",
+    "vod.actions.addMovie": "Adaugă film",
+    "vod.actions.importMultiple": "Import multiplu",
+    "vod.actions.refresh": "Reîncarcă",
+
+    "seriesPage.title": "Seriale",
+    "seriesPage.actions.viewSeries": "Vezi seriale",
+    "seriesPage.actions.addSeries": "Adaugă serial",
+    "seriesPage.actions.importMultiple": "Import multiplu",
+    "seriesPage.actions.refresh": "Reîncarcă"
   }
 };
 

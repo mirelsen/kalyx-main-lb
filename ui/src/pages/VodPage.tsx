@@ -4,6 +4,7 @@ import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
+import { useI18n } from "../i18n";
 
 type VodWizardTab = "details" | "information" | "advanced" | "server";
 type VodMovieStatus = "ACTIVE" | "DISABLED";
@@ -471,6 +472,7 @@ function profileHasSubtitleOption(profile?: FFmpegProfileRef): boolean {
 }
 
 export default function VodPage() {
+  const { t } = useI18n();
   const role = getRole();
   const isResellerViewOnly = role === "RESELLER" || role === "SUBRESELLER";
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
@@ -1456,23 +1458,23 @@ export default function VodPage() {
 
   return (
     <>
-      <PageHeader title="VOD" />
+      <PageHeader title={t("vod.title")} />
       <FilterBar>
         <button className={`btn ${mode === "list" ? "btn-primary" : "btn-secondary"}`} onClick={() => setMode("list")}>
-          View Movies
+          {t("vod.actions.viewMovies")}
         </button>
         {!isResellerViewOnly ? (
           <>
             <button className={`btn ${mode === "editor" ? "btn-primary" : "btn-secondary"}`} onClick={startNewMovie}>
-              Add Movie
+              {t("vod.actions.addMovie")}
             </button>
             <button className={`btn ${mode === "import_multiple" ? "btn-primary" : "btn-secondary"}`} onClick={startImportMultiple}>
-              Import Multiple
+              {t("vod.actions.importMultiple")}
             </button>
           </>
         ) : null}
         <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={loading || saving}>
-          Refresh
+          {t("vod.actions.refresh")}
         </button>
       </FilterBar>
       {error ? <p className="error-text">{error}</p> : null}

@@ -4,6 +4,7 @@ import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
+import { useI18n } from "../i18n";
 
 type SeriesWizardTab = "details" | "information" | "advanced" | "server" | "seasons";
 type SeriesStatus = "ACTIVE" | "DISABLED";
@@ -464,6 +465,7 @@ function newEpisode(index: number): SeasonEpisode {
 }
 
 export default function SeriesPage() {
+  const { t } = useI18n();
   const role = getRole();
   const isResellerViewOnly = role === "RESELLER" || role === "SUBRESELLER";
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
@@ -1367,23 +1369,23 @@ export default function SeriesPage() {
 
   return (
     <>
-      <PageHeader title="Series" />
+      <PageHeader title={t("seriesPage.title")} />
       <FilterBar>
         <button className={`btn ${mode === "list" ? "btn-primary" : "btn-secondary"}`} onClick={() => setMode("list")} disabled={loading || saving || importBusy}>
-          View Series
+          {t("seriesPage.actions.viewSeries")}
         </button>
         {!isResellerViewOnly ? (
           <>
             <button className={`btn ${mode === "editor" ? "btn-primary" : "btn-secondary"}`} onClick={startNewSeries} disabled={loading || saving || importBusy}>
-              Add Series
+              {t("seriesPage.actions.addSeries")}
             </button>
             <button className={`btn ${mode === "import_multiple" ? "btn-primary" : "btn-secondary"}`} onClick={startImportMultiple} disabled={loading || saving || importBusy}>
-              Import Multiple
+              {t("seriesPage.actions.importMultiple")}
             </button>
           </>
         ) : null}
         <button className="btn btn-secondary" onClick={() => void loadAll()} disabled={loading || saving}>
-          Refresh
+          {t("seriesPage.actions.refresh")}
         </button>
       </FilterBar>
       {error ? <p className="error-text">{error}</p> : null}

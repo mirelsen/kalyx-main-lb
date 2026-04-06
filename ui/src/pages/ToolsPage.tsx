@@ -4,6 +4,7 @@ import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPost, apiPut } from "../lib/api";
 import { formatLogTime } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
+import { useI18n } from "../i18n";
 
 type GeoIPResult = {
   id: string;
@@ -245,6 +246,7 @@ function scoreEPGManualCandidate(cand: EPGMatchCandidate, query: string): number
 }
 
 export default function ToolsPage() {
+  const { t } = useI18n();
   const defaultPrimaryLBSourceTemplate = "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}";
   const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg" | "watchdog">("geoip");
   const [username, setUsername] = useState("");
@@ -1736,28 +1738,28 @@ export default function ToolsPage() {
 
   return (
     <>
-      <PageHeader title="Tools" />
+      <PageHeader title={t("tools.title")} />
       <FilterBar>
         <button className={`btn ${activeTab === "geoip" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("geoip")}>
-          GeoIP
+          {t("tools.tabs.geoip")}
         </button>
         <button className={`btn ${activeTab === "tmdb" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("tmdb")}>
-          TMDB
+          {t("tools.tabs.tmdb")}
         </button>
         <button className={`btn ${activeTab === "ffmpeg" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("ffmpeg")}>
-          FFmpeg
+          {t("tools.tabs.ffmpeg")}
         </button>
         <button className={`btn ${activeTab === "stream_tools" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("stream_tools")}>
-          Stream Tools
+          {t("tools.tabs.streamTools")}
         </button>
         <button className={`btn ${activeTab === "bulk_streams" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("bulk_streams")}>
-          Bulk Streams Edit
+          {t("tools.tabs.bulkStreams")}
         </button>
         <button className={`btn ${activeTab === "epg" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("epg")}>
-          EPG
+          {t("tools.tabs.epg")}
         </button>
         <button className={`btn ${activeTab === "watchdog" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("watchdog")}>
-          Watchdog
+          {t("tools.tabs.watchdog")}
         </button>
       </FilterBar>
 
