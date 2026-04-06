@@ -688,14 +688,6 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
             )}
           </>
         ) : null}
-        <label className="field" style={{ minWidth: 190, maxWidth: 260, marginLeft: "auto" }}>
-          <span>{t("streams.filters.search")}</span>
-          <input
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder={t("streams.filters.searchPlaceholder")}
-          />
-        </label>
       </FilterBar>
 
       {!isResellerViewOnly && !selectedStreamID && activeTab === "overview" ? (
@@ -1078,6 +1070,14 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
               <option value="on_demand">{t("streams.filters.runtimeOnDemand")}</option>
               <option value="offline">{t("streams.filters.runtimeOffline")}</option>
             </select>
+          </label>
+          <label className="field" style={{ minWidth: 190, maxWidth: 260 }}>
+            <span>{t("streams.filters.search")}</span>
+            <input
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder={t("streams.filters.searchPlaceholder")}
+            />
           </label>
         </div>
         <div className="table-wrap">
