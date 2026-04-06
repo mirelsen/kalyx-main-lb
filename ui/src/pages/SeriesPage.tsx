@@ -1413,30 +1413,30 @@ export default function SeriesPage() {
       {mode === "list" ? (
       <section className="card">
         <div className="row-between">
-          <h3 style={{ margin: 0 }}>Series</h3>
+          <h3 style={{ margin: 0 }}>{t("seriesPage.sections.series")}</h3>
           <div className="inline-actions">
-            <span className="page-note">{`Total: ${rows.length}`}</span>
-            <span className="page-note">{`Filtered: ${filteredRows.length}`}</span>
+            <span className="page-note">{t("seriesPage.stats.total", { value: rows.length })}</span>
+            <span className="page-note">{t("seriesPage.stats.filtered", { value: filteredRows.length })}</span>
           </div>
         </div>
         <FilterBar>
-          <input placeholder="Search by id, title, bouquet..." value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input placeholder={t("seriesPage.placeholders.search")} value={search} onChange={(e) => setSearch(e.target.value)} />
         </FilterBar>
         <div className="table-wrap" style={{ marginTop: 10 }}>
           <table className="table">
             <thead>
               <tr>
                 <th>ID</th>
-                <th>Poster</th>
-                <th>Name</th>
-                <th>Genre</th>
-                <th>Rating</th>
-                <th>Bouquet</th>
-                {!isResellerViewOnly ? <th>Clients</th> : null}
-                <th>Seasons</th>
-                <th>Episodes</th>
-                <th>Status</th>
-                {!isResellerViewOnly ? <th>Actions</th> : null}
+                <th>{t("seriesPage.columns.poster")}</th>
+                <th>{t("seriesPage.columns.name")}</th>
+                <th>{t("seriesPage.columns.genre")}</th>
+                <th>{t("seriesPage.columns.rating")}</th>
+                <th>{t("seriesPage.columns.bouquet")}</th>
+                {!isResellerViewOnly ? <th>{t("seriesPage.columns.clients")}</th> : null}
+                <th>{t("seriesPage.columns.seasons")}</th>
+                <th>{t("seriesPage.columns.episodes")}</th>
+                <th>{t("seriesPage.columns.status")}</th>
+                {!isResellerViewOnly ? <th>{t("seriesPage.columns.actions")}</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -1478,13 +1478,13 @@ export default function SeriesPage() {
                     {!isResellerViewOnly ? (
                       <td className="actions">
                         <button className="btn btn-secondary" onClick={() => void toggleSeriesStatus(row)} disabled={loading || saving}>
-                          {row.status === "ACTIVE" ? "Disable" : "Enable"}
+                          {row.status === "ACTIVE" ? t("seriesPage.actions.disable") : t("seriesPage.actions.enable")}
                         </button>
                         <button className="btn btn-secondary" onClick={() => void openSeries(row)} disabled={loading || saving}>
-                          Edit
+                          {t("common.edit")}
                         </button>
                         <button className="btn btn-danger" onClick={() => void deleteSeries(row)} disabled={loading || saving}>
-                          Delete
+                          {t("common.delete")}
                         </button>
                       </td>
                     ) : null}
@@ -1493,7 +1493,7 @@ export default function SeriesPage() {
               ) : (
                 <tr>
                   <td colSpan={isResellerViewOnly ? 9 : 11} className="muted-row">
-                    No SERIES entries found.
+                    {t("seriesPage.empty.noEntriesFound")}
                   </td>
                 </tr>
               )}
@@ -1507,42 +1507,42 @@ export default function SeriesPage() {
       <section className="card">
         <div className="vod-wizard-tabs">
           <button className={`btn ${wizardTab === "details" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("details")}>
-            Details
+            {t("seriesPage.tabs.details")}
           </button>
           <button className={`btn ${wizardTab === "information" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("information")}>
-            Information
+            {t("seriesPage.tabs.information")}
           </button>
           <button className={`btn ${wizardTab === "advanced" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("advanced")}>
-            Advanced
+            {t("seriesPage.tabs.advanced")}
           </button>
           <button className={`btn ${wizardTab === "server" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("server")}>
-            Server
+            {t("seriesPage.tabs.server")}
           </button>
           <button className={`btn ${wizardTab === "seasons" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("seasons")}>
-            Seasons & Episodes
+            {t("seriesPage.tabs.seasonsEpisodes")}
           </button>
         </div>
 
         {wizardTab === "details" ? (
           <div className="vod-form-grid">
             <label className="field">
-              <span>Tmdb id</span>
+              <span>{t("seriesPage.fields.tmdbId")}</span>
               <input value={editor.tmdb_id} onChange={(e) => updateEditor({ tmdb_id: e.target.value })} />
             </label>
             <label className="field">
-              <span>Series Name</span>
+              <span>{t("seriesPage.fields.seriesName")}</span>
               <input value={editor.series_name} onChange={(e) => updateEditor({ series_name: e.target.value })} />
             </label>
             <label className="field">
-              <span>TMDB results</span>
+              <span>{t("seriesPage.fields.tmdbResults")}</span>
               <input value={editor.tmdb_results} onChange={(e) => updateEditor({ tmdb_results: e.target.value })} />
             </label>
             <div className="actions" style={{ alignItems: "end" }}>
               <button className="btn btn-secondary" onClick={() => void searchTMDB()} disabled={tmdbBusy || saving || loading}>
-                {tmdbBusy ? "Searching..." : "Search TMDB"}
+                {tmdbBusy ? t("common.searching") : t("seriesPage.actions.searchTmdb")}
               </button>
               <select value={tmdbSelectedID} onChange={(e) => setTMDBSelectedID(Number(e.target.value || 0))}>
-                <option value={0}>Select TMDB result</option>
+                <option value={0}>{t("seriesPage.placeholders.selectTmdbResult")}</option>
                 {tmdbItems.map((item) => (
                   <option key={`series-tmdb-${item.tmdb_id}`} value={item.tmdb_id}>
                     {`${tmdbResultTitle(item)}${tmdbResultYear(item) ? ` (${tmdbResultYear(item)})` : ""}`}
@@ -1550,11 +1550,11 @@ export default function SeriesPage() {
                 ))}
               </select>
               <button className="btn btn-secondary" onClick={() => void applyTMDBSelection()} disabled={!tmdbSelectedID || tmdbBusy}>
-                Apply
+                {t("common.apply")}
               </button>
             </div>
             <label className="field">
-              <span>Plot language</span>
+              <span>{t("seriesPage.fields.plotLanguage")}</span>
               <select value={editor.tmdb_language} onChange={(e) => updateEditor({ tmdb_language: e.target.value })}>
                 {TMDB_LANGUAGE_OPTIONS.map((lang) => (
                   <option key={`series-tmdb-lang-${lang.value}`} value={lang.value}>
@@ -1567,7 +1567,7 @@ export default function SeriesPage() {
               <div className="vod-tmdb-selected-preview">
                 <img src={selectedTMDBItem.poster_url || "https://via.placeholder.com/56x84?text=No+Poster"} alt={tmdbResultTitle(selectedTMDBItem)} className="vod-tmdb-selected-poster" />
                 <div>
-                  <small className="page-note">TMDB</small>
+                  <small className="page-note">{t("seriesPage.labels.tmdb")}</small>
                   <div className="vod-tmdb-selected-title">
                     {tmdbResultTitle(selectedTMDBItem)}
                     {tmdbResultYear(selectedTMDBItem) ? ` (${tmdbResultYear(selectedTMDBItem)})` : ""}
@@ -1577,16 +1577,16 @@ export default function SeriesPage() {
             ) : null}
             <label className="field">
               <span className="vod-field-label-actions">
-                Series Path / URL
+                {t("seriesPage.fields.seriesPathUrl")}
                 <button className="btn btn-secondary btn-mini" type="button" onClick={() => void openFileBrowser("series_file", editor.source_scope || editor.selected_servers[0] || "main")} disabled={loading || saving}>
-                  📁 Browse
+                  {t("common.browse")}
                 </button>
               </span>
               <input value={editor.series_path_url} onChange={(e) => updateEditor({ series_path_url: e.target.value })} />
-              <small className="page-note">{`Path server: ${scopeLabelByID[editor.source_scope] || editor.source_scope || "MAIN"}`}</small>
+              <small className="page-note">{t("seriesPage.labels.pathServerValue", { value: scopeLabelByID[editor.source_scope] || editor.source_scope || "MAIN" })}</small>
             </label>
             <label className="field">
-              <span>Path server</span>
+              <span>{t("seriesPage.fields.pathServer")}</span>
               <select value={editor.source_scope} onChange={(e) => updateEditor({ source_scope: e.target.value })}>
                 {fileBrowserScopeOptions.map((opt) => (
                   <option key={`series-path-scope-${opt.id}`} value={opt.id}>
@@ -1596,9 +1596,9 @@ export default function SeriesPage() {
               </select>
             </label>
             <label className="field">
-              <span>Bouquet (SERIES)</span>
+              <span>{t("seriesPage.fields.bouquetSeries")}</span>
               <select value={editor.bouquet_id} onChange={(e) => updateEditor({ bouquet_id: Number(e.target.value) || "" })}>
-                <option value="">Select bouquet</option>
+                <option value="">{t("seriesPage.placeholders.selectBouquet")}</option>
                 {seriesBouquets.map((bouquet) => (
                   <option key={`series-bouquet-${bouquet.id}`} value={bouquet.id}>
                     {bouquet.name}
@@ -1612,47 +1612,47 @@ export default function SeriesPage() {
         {wizardTab === "information" ? (
           <div className="vod-form-grid">
             <label className="field vod-form-span-2">
-              <span>Plot</span>
+              <span>{t("seriesPage.fields.plot")}</span>
               <textarea rows={4} value={editor.plot} onChange={(e) => updateEditor({ plot: e.target.value })} />
             </label>
             <label className="field">
-              <span>Poster URL</span>
+              <span>{t("seriesPage.fields.posterUrl")}</span>
               <input value={editor.poster_url} onChange={(e) => updateEditor({ poster_url: e.target.value })} />
             </label>
             <label className="field">
-              <span>Backdrop URL</span>
+              <span>{t("seriesPage.fields.backdropUrl")}</span>
               <input value={editor.backdrop_url} onChange={(e) => updateEditor({ backdrop_url: e.target.value })} />
             </label>
             <label className="field">
-              <span>Director</span>
+              <span>{t("seriesPage.fields.director")}</span>
               <input value={editor.director} onChange={(e) => updateEditor({ director: e.target.value })} />
             </label>
             <label className="field">
-              <span>Cast</span>
+              <span>{t("seriesPage.fields.cast")}</span>
               <input value={editor.cast} onChange={(e) => updateEditor({ cast: e.target.value })} />
             </label>
             <label className="field">
-              <span>Release date</span>
+              <span>{t("seriesPage.fields.releaseDate")}</span>
               <input value={editor.release_date} onChange={(e) => updateEditor({ release_date: e.target.value })} />
             </label>
             <label className="field">
-              <span>Country</span>
+              <span>{t("seriesPage.fields.country")}</span>
               <input value={editor.country} onChange={(e) => updateEditor({ country: e.target.value })} />
             </label>
             <label className="field">
-              <span>Genres</span>
+              <span>{t("seriesPage.fields.genres")}</span>
               <input value={editor.genres} onChange={(e) => updateEditor({ genres: e.target.value })} />
             </label>
             <label className="field">
-              <span>Rating</span>
+              <span>{t("seriesPage.fields.rating")}</span>
               <input value={editor.rating} onChange={(e) => updateEditor({ rating: e.target.value })} />
             </label>
             <label className="field">
-              <span>Youtube trailer</span>
+              <span>{t("seriesPage.fields.youtubeTrailer")}</span>
               <input value={editor.youtube_trailer} onChange={(e) => updateEditor({ youtube_trailer: e.target.value })} />
             </label>
             <label className="field vod-form-span-2">
-              <span>Notes</span>
+              <span>{t("seriesPage.fields.notes")}</span>
               <textarea rows={3} value={editor.notes} onChange={(e) => updateEditor({ notes: e.target.value })} />
             </label>
           </div>
@@ -1661,7 +1661,7 @@ export default function SeriesPage() {
         {wizardTab === "advanced" ? (
           <div className="vod-form-grid">
             <label className="field">
-              <span>Transcoding profile</span>
+              <span>{t("seriesPage.fields.transcodingProfile")}</span>
               <select value={editor.transcoding_profile} onChange={(e) => updateEditor({ transcoding_profile: e.target.value })}>
                 <option value={TRANSCODING_DISABLED}>{TRANSCODING_DISABLED}</option>
                 {ffmpegProfiles.map((profile) => (
@@ -1672,18 +1672,18 @@ export default function SeriesPage() {
               </select>
             </label>
             <label className="field">
-              <span>Target container</span>
+              <span>{t("seriesPage.fields.targetContainer")}</span>
               <input value={editor.target_container} onChange={(e) => updateEditor({ target_container: e.target.value })} />
             </label>
             <label className="field">
-              <span>Subtitle location</span>
+              <span>{t("seriesPage.fields.subtitleLocation")}</span>
               <input value={editor.subtitle_location} onChange={(e) => updateEditor({ subtitle_location: e.target.value })} />
             </label>
             <label className="field">
-              <span>Direct source</span>
+              <span>{t("seriesPage.fields.directSource")}</span>
               <select value={editor.direct_source ? "1" : "0"} onChange={(e) => updateEditor({ direct_source: e.target.value === "1" })}>
-                <option value="1">Enabled</option>
-                <option value="0">Disabled</option>
+                <option value="1">{t("common.enabled")}</option>
+                <option value="0">{t("common.disabled")}</option>
               </select>
             </label>
           </div>
@@ -1692,7 +1692,7 @@ export default function SeriesPage() {
         {wizardTab === "server" ? (
           <div className="vod-form-grid">
             <label className="field vod-form-span-2">
-              <span>Execution servers (LB)</span>
+              <span>{t("seriesPage.fields.executionServersLb")}</span>
               <div className="vod-server-tree">
                 {lbNodes.length ? (
                   lbNodes.map((node) => (
@@ -1709,7 +1709,7 @@ export default function SeriesPage() {
                     </label>
                   ))
                 ) : (
-                  <small className="muted-row">No LB servers available.</small>
+                  <small className="muted-row">{t("seriesPage.empty.noLbServersAvailable")}</small>
                 )}
               </div>
             </label>
@@ -1720,12 +1720,12 @@ export default function SeriesPage() {
           <div className="vod-form-grid">
             <div className="field vod-form-span-2">
               <span className="vod-field-label-actions">
-                Seasons & Episodes
+                {t("seriesPage.sections.seasonsEpisodes")}
                 <button className="btn btn-secondary btn-mini" type="button" onClick={addSeason}>
-                  + Add season
+                  {t("seriesPage.actions.addSeason")}
                 </button>
               </span>
-              <small className="page-note">{`Seasons: ${editor.seasons.length} | Episodes: ${totalEpisodes}`}</small>
+              <small className="page-note">{t("seriesPage.stats.seasonsEpisodes", { seasons: editor.seasons.length, episodes: totalEpisodes })}</small>
               <div style={{ display: "grid", gap: 10, marginTop: 8 }}>
                 {editor.seasons.length ? (
                   editor.seasons
@@ -1735,38 +1735,38 @@ export default function SeriesPage() {
                       <div key={`season-card-${season.id}`} className="card" style={{ margin: 0 }}>
                         <FilterBar>
                           <label className="field" style={{ minWidth: 140 }}>
-                            <span>Season #</span>
+                            <span>{t("seriesPage.fields.seasonNumber")}</span>
                             <input type="number" value={season.season_number} onChange={(e) => patchSeason(season.id, { season_number: Number(e.target.value || 0) })} />
                           </label>
                           <label className="field" style={{ minWidth: 260 }}>
-                            <span>Name</span>
+                            <span>{t("seriesPage.columns.name")}</span>
                             <input value={season.name} onChange={(e) => patchSeason(season.id, { name: e.target.value })} />
                           </label>
                           <label className="field" style={{ minWidth: 220 }}>
-                            <span>Release date</span>
+                            <span>{t("seriesPage.fields.releaseDate")}</span>
                             <input value={season.release_date} onChange={(e) => patchSeason(season.id, { release_date: e.target.value })} />
                           </label>
                           <button className="btn btn-secondary" type="button" onClick={() => addEpisode(season.id)}>
-                            + Add episode
+                            {t("seriesPage.actions.addEpisode")}
                           </button>
                           <button className="btn btn-danger" type="button" onClick={() => removeSeason(season.id)}>
-                            Remove season
+                            {t("seriesPage.actions.removeSeason")}
                           </button>
                         </FilterBar>
                         <label className="field">
-                          <span>Season plot</span>
+                          <span>{t("seriesPage.fields.seasonPlot")}</span>
                           <textarea rows={2} value={season.plot} onChange={(e) => patchSeason(season.id, { plot: e.target.value })} />
                         </label>
                         <div className="table-wrap" style={{ marginTop: 8 }}>
                           <table className="table">
                             <thead>
                               <tr>
-                                <th>Ep #</th>
-                                <th>Title</th>
-                                <th>Source URL / Path</th>
-                                <th>Runtime</th>
-                                <th>Release</th>
-                                <th>Actions</th>
+                                <th>{t("seriesPage.columns.episodeNumber")}</th>
+                                <th>{t("seriesPage.columns.title")}</th>
+                                <th>{t("seriesPage.columns.sourceUrlPath")}</th>
+                                <th>{t("seriesPage.columns.runtime")}</th>
+                                <th>{t("seriesPage.columns.release")}</th>
+                                <th>{t("seriesPage.columns.actions")}</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -1793,7 +1793,7 @@ export default function SeriesPage() {
                                               void openFileBrowser("series_file", editor.source_scope || editor.selected_servers[0] || "main");
                                             }}
                                           >
-                                            Browse
+                                            {t("common.browse")}
                                           </button>
                                         </div>
                                       </td>
@@ -1805,7 +1805,7 @@ export default function SeriesPage() {
                                       </td>
                                       <td className="actions" style={{ minWidth: 120 }}>
                                         <button className="btn btn-danger" type="button" onClick={() => removeEpisode(season.id, ep.id)}>
-                                          Remove
+                                          {t("common.remove")}
                                         </button>
                                       </td>
                                     </tr>
@@ -1813,7 +1813,7 @@ export default function SeriesPage() {
                               ) : (
                                 <tr>
                                   <td colSpan={6} className="muted-row">
-                                    No episodes in this season.
+                                    {t("seriesPage.empty.noEpisodesInSeason")}
                                   </td>
                                 </tr>
                               )}
@@ -1823,7 +1823,7 @@ export default function SeriesPage() {
                       </div>
                     ))
                 ) : (
-                  <small className="muted-row">No seasons yet. Add the first season.</small>
+                  <small className="muted-row">{t("seriesPage.empty.noSeasonsYet")}</small>
                 )}
               </div>
             </div>
@@ -1832,13 +1832,13 @@ export default function SeriesPage() {
 
         <div className="inline-actions" style={{ marginTop: 10 }}>
           <button className="btn btn-secondary" onClick={goPrevious} disabled={wizardTab === "details"}>
-            Previous
+            {t("common.previous")}
           </button>
           <button className="btn btn-secondary" onClick={goNext} disabled={wizardTab === "seasons"}>
-            Next
+            {t("common.next")}
           </button>
           <button className="btn btn-primary" onClick={() => void saveSeries()} disabled={saving || loading}>
-            {saving ? "Saving..." : "Save"}
+            {saving ? t("common.saving") : t("common.save")}
           </button>
         </div>
       </section>
@@ -1847,12 +1847,12 @@ export default function SeriesPage() {
       {mode === "import_multiple" ? (
       <section className="card">
         <div className="row-between">
-          <h3 style={{ margin: 0 }}>Import Multiple (Series)</h3>
-          <span className="page-note">{`Rows: ${importRows.length}`}</span>
+          <h3 style={{ margin: 0 }}>{t("seriesPage.sections.importMultiple")}</h3>
+          <span className="page-note">{t("seriesPage.stats.rows", { value: importRows.length })}</span>
         </div>
         <FilterBar>
           <label className="field">
-            <span>Server</span>
+            <span>{t("seriesPage.fields.server")}</span>
             <select value={importScope} onChange={(e) => setImportScope(e.target.value)}>
               {fileBrowserScopeOptions.map((opt) => (
                 <option key={`series-import-scope-${opt.id}`} value={opt.id}>
@@ -1863,15 +1863,15 @@ export default function SeriesPage() {
           </label>
           <label className="field">
             <span className="vod-field-label-actions">
-              Root folder
+              {t("seriesPage.fields.rootFolder")}
               <button className="btn btn-secondary btn-mini" type="button" onClick={() => void openFileBrowser("import_root", importScope, importRootPath)} disabled={importBusy}>
-                📁 Browse
+                {t("common.browse")}
               </button>
             </span>
-            <input value={importRootPath} onChange={(e) => setImportRootPath(e.target.value)} placeholder="/home, /media, /mnt..." />
+            <input value={importRootPath} onChange={(e) => setImportRootPath(e.target.value)} placeholder={t("seriesPage.placeholders.rootFolderPath")} />
           </label>
           <label className="field">
-            <span>TMDB language</span>
+            <span>{t("seriesPage.fields.tmdbLanguage")}</span>
             <select value={importLanguage} onChange={(e) => setImportLanguage(e.target.value)}>
               {TMDB_LANGUAGE_OPTIONS.map((lang) => (
                 <option key={`series-import-lang-${lang.value}`} value={lang.value}>
@@ -1881,30 +1881,30 @@ export default function SeriesPage() {
             </select>
           </label>
           <button className="btn btn-primary" onClick={() => void scanImportMultiple()} disabled={importBusy}>
-            {importBusy ? "Scanning..." : "Scan + Preview"}
+            {importBusy ? t("common.scanning") : t("seriesPage.actions.scanPreview")}
           </button>
         </FilterBar>
         <FilterBar>
-          <input placeholder="Search preview..." value={importSearch} onChange={(e) => setImportSearch(e.target.value)} />
+          <input placeholder={t("seriesPage.placeholders.searchPreview")} value={importSearch} onChange={(e) => setImportSearch(e.target.value)} />
           <button className="btn btn-secondary" onClick={() => toggleImportSelectAll(true)} disabled={importBusy || importRows.length <= 0}>
-            Select all
+            {t("common.selectAll")}
           </button>
           <button className="btn btn-secondary" onClick={() => toggleImportSelectAll(false)} disabled={importBusy || importRows.length <= 0}>
-            Unselect all
+            {t("common.unselectAll")}
           </button>
-          <span className="page-note">{`Selected: ${importRows.filter((row) => row.selected).length}`}</span>
+          <span className="page-note">{t("seriesPage.stats.selected", { value: importRows.filter((row) => row.selected).length })}</span>
         </FilterBar>
         <div className="table-wrap" style={{ marginTop: 10 }}>
           <table className="table">
             <thead>
               <tr>
-                <th>Select</th>
-                <th>Series</th>
-                <th>Season</th>
-                <th>Episode</th>
-                <th>File</th>
-                <th>TMDB match</th>
-                <th>Choose series (year)</th>
+                <th>{t("seriesPage.columns.select")}</th>
+                <th>{t("seriesPage.columns.series")}</th>
+                <th>{t("seriesPage.columns.season")}</th>
+                <th>{t("seriesPage.columns.episode")}</th>
+                <th>{t("seriesPage.columns.file")}</th>
+                <th>{t("seriesPage.columns.tmdbMatch")}</th>
+                <th>{t("seriesPage.columns.chooseSeriesYear")}</th>
               </tr>
             </thead>
             <tbody>
@@ -1949,22 +1949,22 @@ export default function SeriesPage() {
                     </td>
                     <td>
                       <select value={Number(row.selected_tmdb_id || 0)} onChange={(e) => onImportRowTMDBSelect(row, Number(e.target.value || 0))}>
-                        <option value={0}>No TMDB</option>
+                        <option value={0}>{t("seriesPage.labels.noTmdb")}</option>
                         {(row.candidates || []).map((cand) => (
                           <option key={`series-import-cand-${row.id}-${cand.tmdb_id}`} value={cand.tmdb_id}>
                             {importCandidateLabel(cand)}
                           </option>
                         ))}
-                        <option value={-1}>Manual search...</option>
+                        <option value={-1}>{t("seriesPage.labels.manualSearch")}</option>
                       </select>
                       {importManualSearchByRow[row.id]?.enabled ? (
                         <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
                           <input
-                            placeholder="Manual TMDB search..."
+                            placeholder={t("seriesPage.placeholders.manualTmdbSearch")}
                             value={importManualSearchByRow[row.id]?.query || ""}
                             onChange={(e) => queueImportManualSearch(row, e.target.value)}
                           />
-                          {importManualSearchByRow[row.id]?.busy ? <small className="page-note">Searching TMDB...</small> : null}
+                          {importManualSearchByRow[row.id]?.busy ? <small className="page-note">{t("common.searchingTmdb")}</small> : null}
                           {importManualSearchByRow[row.id]?.error ? <small className="error-text">{importManualSearchByRow[row.id]?.error}</small> : null}
                           {(importManualSearchByRow[row.id]?.items || []).length > 0 ? (
                             <div style={{ display: "grid", gap: 6, maxHeight: 220, overflowY: "auto" }}>
@@ -1992,7 +1992,7 @@ export default function SeriesPage() {
                           {!importManualSearchByRow[row.id]?.busy &&
                           (importManualSearchByRow[row.id]?.query || "").trim().length >= 2 &&
                           (importManualSearchByRow[row.id]?.items || []).length <= 0 ? (
-                            <small className="muted-row">No TMDB results for this query.</small>
+                            <small className="muted-row">{t("seriesPage.empty.noTmdbResultsForQuery")}</small>
                           ) : null}
                         </div>
                       ) : null}
@@ -2002,7 +2002,7 @@ export default function SeriesPage() {
               ) : (
                 <tr>
                   <td colSpan={7} className="muted-row">
-                    No preview rows. Select server + root folder and run scan.
+                    {t("seriesPage.empty.noPreviewRows")}
                   </td>
                 </tr>
               )}
@@ -2011,7 +2011,7 @@ export default function SeriesPage() {
         </div>
         <div className="inline-actions" style={{ marginTop: 10 }}>
           <button className="btn btn-primary" onClick={() => void applyImportMultiple()} disabled={importBusy || importRows.filter((row) => row.selected).length <= 0}>
-            {importBusy ? "Importing..." : "Import selected"}
+            {importBusy ? t("common.importing") : t("seriesPage.actions.importSelected")}
           </button>
           {importSummary ? (
             <span className="page-note">{`Created: ${importSummary.created} | Updated: ${importSummary.updated} | Skipped: ${importSummary.skipped} | Errors: ${importSummary.errors.length}`}</span>
@@ -2024,12 +2024,12 @@ export default function SeriesPage() {
         <div className="modal-overlay" onClick={() => setFileBrowserOpen(false)}>
           <section className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>{fileBrowserPurpose === "import_root" ? "Select import root folder" : "Select series file"}</h3>
+              <h3>{fileBrowserPurpose === "import_root" ? t("seriesPage.modal.selectImportRootFolder") : t("seriesPage.modal.selectSeriesFile")}</h3>
             </div>
             <div className="modal-body">
               <div className="inline-form" style={{ marginBottom: 8 }}>
                 <label className="field" style={{ minWidth: 240 }}>
-                  <span>Server</span>
+                  <span>{t("seriesPage.fields.server")}</span>
                   <select
                     value={fileBrowserScope}
                     onChange={(e) => {
@@ -2047,10 +2047,10 @@ export default function SeriesPage() {
                   </select>
                 </label>
                 <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, "/home")} disabled={fileBrowserBusy}>
-                  Home
+                  {t("common.home")}
                 </button>
                 <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, fileBrowserParent)} disabled={fileBrowserBusy || !fileBrowserParent || fileBrowserParent === fileBrowserPath}>
-                  Up
+                  {t("common.up")}
                 </button>
                 {fileBrowserPurpose === "import_root" ? (
                   <button
@@ -2059,7 +2059,7 @@ export default function SeriesPage() {
                     onClick={() => chooseImportRootFromBrowser({ name: fileBrowserPath, path: fileBrowserPath, is_dir: true })}
                     disabled={fileBrowserBusy || !fileBrowserPath}
                   >
-                    Use current folder
+                    {t("seriesPage.actions.useCurrentFolder")}
                   </button>
                 ) : null}
               </div>
@@ -2071,7 +2071,7 @@ export default function SeriesPage() {
                 ))}
               </div>
               <div className="inline-actions" style={{ marginBottom: 8 }}>
-                <small className="page-note">Current path:</small>
+                <small className="page-note">{t("seriesPage.labels.currentPath")}</small>
                 {fileBrowserBreadcrumbs.map((crumb) => (
                   <button
                     key={`series-crumb-${crumb.path}`}
@@ -2089,17 +2089,17 @@ export default function SeriesPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Type</th>
-                      <th>Name</th>
-                      <th>Path</th>
-                      <th>Action</th>
+                      <th>{t("seriesPage.columns.type")}</th>
+                      <th>{t("seriesPage.columns.name")}</th>
+                      <th>{t("seriesPage.columns.path")}</th>
+                      <th>{t("seriesPage.columns.action")}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {visibleFileBrowserEntries.length ? (
                       visibleFileBrowserEntries.map((entry) => (
                         <tr key={`series-fb-${entry.path}`}>
-                          <td>{entry.is_dir ? "DIR" : "FILE"}</td>
+                          <td>{entry.is_dir ? t("seriesPage.labels.dir") : t("seriesPage.labels.file")}</td>
                           <td>
                             {entry.is_dir ? (
                               <button className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
@@ -2116,23 +2116,23 @@ export default function SeriesPage() {
                             {entry.is_dir ? (
                               <div className="actions">
                                 <button className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
-                                  Open
+                                  {t("common.open")}
                                 </button>
                                 {fileBrowserPurpose === "import_root" ? (
                                   <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseImportRootFromBrowser(entry)} disabled={fileBrowserBusy}>
-                                    Use folder
+                                    {t("seriesPage.actions.useFolder")}
                                   </button>
                                 ) : null}
                                 {fileBrowserPurpose === "series_file" ? (
                                   <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
-                                    Use folder
+                                    {t("seriesPage.actions.useFolder")}
                                   </button>
                                 ) : null}
                               </div>
                             ) : (
                               fileBrowserPurpose === "series_file" ? (
                                 <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
-                                  Use file
+                                  {t("seriesPage.actions.useFile")}
                                 </button>
                               ) : <span className="muted-row">-</span>
                             )}
@@ -2142,7 +2142,7 @@ export default function SeriesPage() {
                     ) : (
                       <tr>
                         <td colSpan={4} className="muted-row">
-                          {fileBrowserBusy ? "Loading..." : "No video files in this path."}
+                          {fileBrowserBusy ? t("common.loading") : t("seriesPage.empty.noVideoFilesInPath")}
                         </td>
                       </tr>
                     )}
@@ -2158,7 +2158,7 @@ export default function SeriesPage() {
               </div>
               <div className="actions" style={{ marginTop: 10 }}>
                 <button className="btn btn-secondary" type="button" onClick={() => setFileBrowserOpen(false)}>
-                  Close
+                  {t("common.close")}
                 </button>
               </div>
             </div>
@@ -2170,20 +2170,20 @@ export default function SeriesPage() {
         <div className="modal-overlay" onClick={() => setViewerDialog(null)}>
           <section className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>{`Active viewers - ${viewerDialog.streamName}`}</h3>
+              <h3>{t("seriesPage.titles.activeViewersFor", { name: viewerDialog.streamName })}</h3>
             </div>
             <div className="modal-body">
               <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>User</th>
-                      <th>Line ID</th>
-                      <th>IP</th>
-                      <th>ISP</th>
-                      <th>ASN</th>
-                      <th>Sessions</th>
-                      <th>Action</th>
+                      <th>{t("seriesPage.columns.user")}</th>
+                      <th>{t("seriesPage.columns.lineId")}</th>
+                      <th>{t("seriesPage.columns.ip")}</th>
+                      <th>{t("seriesPage.columns.isp")}</th>
+                      <th>{t("seriesPage.columns.asn")}</th>
+                      <th>{t("seriesPage.columns.sessions")}</th>
+                      <th>{t("seriesPage.columns.action")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2198,7 +2198,7 @@ export default function SeriesPage() {
                           <td>{row.active_sessions || 0}</td>
                           <td className="actions">
                             <button className="btn btn-danger" type="button" onClick={() => void killViewerConnections(row.line_id)} disabled={loading}>
-                              Kill
+                              {t("seriesPage.actions.kill")}
                             </button>
                           </td>
                         </tr>
@@ -2206,7 +2206,7 @@ export default function SeriesPage() {
                     ) : (
                       <tr>
                         <td colSpan={7} className="muted-row">
-                          No active viewers for this series.
+                          {t("seriesPage.empty.noActiveViewers")}
                         </td>
                       </tr>
                     )}
@@ -2216,7 +2216,7 @@ export default function SeriesPage() {
             </div>
             <div className="modal-footer">
               <button className="btn btn-secondary" type="button" onClick={() => setViewerDialog(null)}>
-                Close
+                {t("common.close")}
               </button>
             </div>
           </section>
@@ -2250,11 +2250,11 @@ export default function SeriesPage() {
           >
             <img
               src={importPosterPreview.posterURL}
-              alt={importPosterPreview.title || "TMDB poster"}
+              alt={importPosterPreview.title || t("seriesPage.labels.tmdbPoster")}
               style={{ width: 210, height: 315, objectFit: "cover", borderRadius: 6, display: "block" }}
             />
             <small className="page-note" style={{ display: "block", marginTop: 6, maxWidth: 210, whiteSpace: "normal" }}>
-              {importPosterPreview.title || "TMDB"}
+              {importPosterPreview.title || t("seriesPage.labels.tmdb")}
             </small>
           </div>
         </div>

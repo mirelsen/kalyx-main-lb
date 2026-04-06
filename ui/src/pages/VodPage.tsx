@@ -1502,19 +1502,19 @@ export default function VodPage() {
       {mode !== "import_multiple" ? (
       <section className="card">
         <div className="row-between">
-          <h3 style={{ margin: 0 }}>{mode === "editor" && selectedMovie ? selectedMovie.name : "Movies"}</h3>
+          <h3 style={{ margin: 0 }}>{mode === "editor" && selectedMovie ? selectedMovie.name : t("vod.sections.movies")}</h3>
           <div className="inline-actions">
-            <span className="page-note">{`Total: ${movies.length}`}</span>
-            <span className="page-note">{`Filtered: ${filteredMovies.length}`}</span>
+            <span className="page-note">{t("vod.stats.total", { value: movies.length })}</span>
+            <span className="page-note">{t("vod.stats.filtered", { value: filteredMovies.length })}</span>
           </div>
         </div>
 
         {mode === "list" ? (
           <>
             <FilterBar>
-              <input placeholder="Search by id, title, bouquet..." value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input placeholder={t("vod.placeholders.search")} value={search} onChange={(e) => setSearch(e.target.value)} />
               <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
-                <option value="all">All bouquets</option>
+                <option value="all">{t("vod.filters.allBouquets")}</option>
                 {effectiveCategoryOptions.map((categoryName) => (
                   <option key={`cat-filter-${categoryName}`} value={categoryName}>
                     {categoryName}
@@ -1522,7 +1522,7 @@ export default function VodPage() {
                 ))}
               </select>
               <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as "all" | VodMovieStatus)}>
-                <option value="all">All status</option>
+                <option value="all">{t("vod.filters.allStatus")}</option>
                 <option value="ACTIVE">ACTIVE</option>
                 <option value="DISABLED">DISABLED</option>
               </select>
@@ -1532,14 +1532,14 @@ export default function VodPage() {
                 <thead>
                   <tr>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("id")}>{`ID ${sortArrow("id")}`}</th>
-                    <th>Poster</th>
+                    <th>{t("vod.columns.poster")}</th>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("name")}>{`Name ${sortArrow("name")}`}</th>
-                    <th>Genre</th>
-                    <th>Rating</th>
+                    <th>{t("vod.columns.genre")}</th>
+                    <th>{t("vod.columns.rating")}</th>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("bouquet")}>{`Bouquet ${sortArrow("bouquet")}`}</th>
                     {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("clients")}>{`Clients ${sortArrow("clients")}`}</th> : null}
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`Status ${sortArrow("status")}`}</th>
-                    {!isResellerViewOnly ? <th>Actions</th> : null}
+                    {!isResellerViewOnly ? <th>{t("vod.columns.actions")}</th> : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -1579,13 +1579,13 @@ export default function VodPage() {
                         {!isResellerViewOnly ? (
                           <td className="actions">
                             <button className="btn btn-secondary" onClick={() => void toggleMovieStatus(movie)} disabled={loading || saving}>
-                              {movie.status === "ACTIVE" ? "Disable" : "Enable"}
+                              {movie.status === "ACTIVE" ? t("vod.actions.disable") : t("vod.actions.enable")}
                             </button>
                             <button className="btn btn-secondary" onClick={() => void openMovie(movie)} disabled={loading || saving}>
-                              Edit
+                              {t("common.edit")}
                             </button>
                             <button className="btn btn-danger" onClick={() => void deleteMovie(movie)} disabled={loading || saving}>
-                              Delete
+                              {t("common.delete")}
                             </button>
                           </td>
                         ) : null}
@@ -1594,7 +1594,7 @@ export default function VodPage() {
                   ) : (
                     <tr>
                       <td colSpan={isResellerViewOnly ? 7 : 9} className="muted-row">
-                        No VOD entries match current filters.
+                        {t("vod.empty.noEntriesMatch")}
                       </td>
                     </tr>
                   )}
@@ -1606,39 +1606,39 @@ export default function VodPage() {
           <>
             <div className="vod-wizard-tabs">
               <button className={`btn ${wizardTab === "details" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("details")}>
-                Details
+                {t("vod.tabs.details")}
               </button>
               <button className={`btn ${wizardTab === "information" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("information")}>
-                Information
+                {t("vod.tabs.information")}
               </button>
               <button className={`btn ${wizardTab === "advanced" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("advanced")}>
-                Advanced
+                {t("vod.tabs.advanced")}
               </button>
               <button className={`btn ${wizardTab === "server" ? "btn-primary" : "btn-secondary"}`} onClick={() => setWizardTab("server")}>
-                Server
+                {t("vod.tabs.server")}
               </button>
             </div>
 
             {wizardTab === "details" ? (
               <div className="vod-form-grid">
                 <label className="field">
-                  <span>Tmdb id</span>
+                  <span>{t("vod.fields.tmdbId")}</span>
                   <input value={editor.tmdb_id} onChange={(e) => updateEditor({ tmdb_id: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Movie Name</span>
+                  <span>{t("vod.fields.movieName")}</span>
                   <input value={editor.movie_name} onChange={(e) => updateEditor({ movie_name: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>TMDB results</span>
+                  <span>{t("vod.fields.tmdbResults")}</span>
                   <input value={editor.tmdb_results} onChange={(e) => updateEditor({ tmdb_results: e.target.value })} />
                 </label>
                 <div className="actions" style={{ alignItems: "end" }}>
                   <button className="btn btn-secondary" onClick={() => void searchTMDB()} disabled={tmdbBusy || saving || loading}>
-                    {tmdbBusy ? "Searching..." : "Search TMDB"}
+                    {tmdbBusy ? t("common.searching") : t("vod.actions.searchTmdb")}
                   </button>
                   <select value={tmdbSelectedID} onChange={(e) => setTMDBSelectedID(Number(e.target.value || 0))}>
-                    <option value={0}>Select TMDB result</option>
+                    <option value={0}>{t("vod.placeholders.selectTmdbResult")}</option>
                     {tmdbItems.map((item) => (
                       <option key={`tmdb-${item.tmdb_id}`} value={item.tmdb_id}>
                         {`${tmdbResultTitle(item)}${tmdbResultYear(item) ? ` (${tmdbResultYear(item)})` : ""}`}
@@ -1646,11 +1646,11 @@ export default function VodPage() {
                     ))}
                   </select>
                   <button className="btn btn-secondary" onClick={() => void applyTMDBSelection()} disabled={!tmdbSelectedID || tmdbBusy}>
-                    Apply
+                    {t("common.apply")}
                   </button>
                 </div>
                 <label className="field">
-                  <span>Plot language</span>
+                  <span>{t("vod.fields.plotLanguage")}</span>
                   <select value={editor.tmdb_language} onChange={(e) => updateEditor({ tmdb_language: e.target.value })}>
                     {TMDB_LANGUAGE_OPTIONS.map((lang) => (
                       <option key={`tmdb-lang-${lang.value}`} value={lang.value}>
@@ -1667,7 +1667,7 @@ export default function VodPage() {
                       className="vod-tmdb-selected-poster"
                     />
                     <div>
-                      <small className="page-note">TMDB</small>
+                      <small className="page-note">{t("vod.labels.tmdb")}</small>
                       <div className="vod-tmdb-selected-title">
                         {tmdbResultTitle(selectedTMDBItem)}
                         {tmdbResultYear(selectedTMDBItem) ? ` (${tmdbResultYear(selectedTMDBItem)})` : ""}
@@ -1698,21 +1698,21 @@ export default function VodPage() {
                 ) : null}
                 <label className="field">
                   <span className="vod-field-label-actions">
-                    Movie Path / URL
+                    {t("vod.fields.moviePathUrl")}
                     <button
                       className="btn btn-secondary btn-mini"
                       type="button"
                       onClick={() => void openFileBrowser("movie_file", editor.source_scope || editor.selected_servers[0] || "main")}
                       disabled={loading || saving}
                     >
-                      📁 Browse
+                      {t("common.browse")}
                     </button>
                   </span>
                   <input value={editor.movie_path_url} onChange={(e) => updateEditor({ movie_path_url: e.target.value })} />
-                  <small className="page-note">{`Path server: ${scopeLabelByID[editor.source_scope] || editor.source_scope || "MAIN"}`}</small>
+                  <small className="page-note">{t("vod.labels.pathServerValue", { value: scopeLabelByID[editor.source_scope] || editor.source_scope || "MAIN" })}</small>
                 </label>
                 <label className="field">
-                  <span>Path server</span>
+                  <span>{t("vod.fields.pathServer")}</span>
                   <select value={editor.source_scope} onChange={(e) => updateEditor({ source_scope: e.target.value })}>
                     {fileBrowserScopeOptions.map((opt) => (
                       <option key={`path-scope-${opt.id}`} value={opt.id}>
@@ -1722,9 +1722,9 @@ export default function VodPage() {
                   </select>
                 </label>
                 <label className="field">
-                  <span>Bouquet (VOD)</span>
+                  <span>{t("vod.fields.bouquetVod")}</span>
                   <select value={editor.bouquet_id} onChange={(e) => updateEditor({ bouquet_id: Number(e.target.value) || "" })}>
-                    <option value="">Select bouquet</option>
+                    <option value="">{t("vod.placeholders.selectBouquet")}</option>
                     {vodBouquets.map((bouquet) => (
                       <option key={`bq-id-${bouquet.id}`} value={bouquet.id}>
                         {bouquet.name}
@@ -1733,7 +1733,7 @@ export default function VodPage() {
                   </select>
                 </label>
                 <label className="field">
-                  <span>Category Type</span>
+                  <span>{t("vod.fields.categoryType")}</span>
                   <select value={editor.category_type} onChange={(e) => updateEditor({ category_type: e.target.value })}>
                     {CONTENT_TYPE_OPTIONS.map((item) => (
                       <option key={`cat-details-${item.value}`} value={item.value}>
@@ -1743,9 +1743,9 @@ export default function VodPage() {
                   </select>
                 </label>
                 <label className="field">
-                  <span>Add To Bouquets</span>
+                  <span>{t("vod.fields.addToBouquets")}</span>
                   <select value={editor.add_to_bouquets} onChange={(e) => updateEditor({ add_to_bouquets: e.target.value })}>
-                    <option value="">Select bouquet</option>
+                    <option value="">{t("vod.placeholders.selectBouquet")}</option>
                     {bouquetOptions.map((bouquetName) => (
                       <option key={`bq-details-${bouquetName}`} value={bouquetName}>
                         {bouquetName}
@@ -1754,7 +1754,7 @@ export default function VodPage() {
                   </select>
                 </label>
                 <label className="field vod-form-span-2">
-                  <span>Notes</span>
+                  <span>{t("vod.fields.notes")}</span>
                   <textarea rows={3} value={editor.notes} onChange={(e) => updateEditor({ notes: e.target.value })} />
                 </label>
               </div>
@@ -1763,15 +1763,15 @@ export default function VodPage() {
             {wizardTab === "information" ? (
               <div className="vod-form-grid">
                 <label className="field">
-                  <span>Poster URL</span>
+                  <span>{t("vod.fields.posterUrl")}</span>
                   <input value={editor.poster_url} onChange={(e) => updateEditor({ poster_url: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Backdrop URL</span>
+                  <span>{t("vod.fields.backdropUrl")}</span>
                   <input value={editor.backdrop_url} onChange={(e) => updateEditor({ backdrop_url: e.target.value })} />
                 </label>
                 <label className="field vod-form-span-2">
-                  <span>Plot</span>
+                  <span>{t("vod.fields.plot")}</span>
                   <textarea rows={4} value={editor.plot} onChange={(e) => updateEditor({ plot: e.target.value })} />
                 </label>
                 <label className="field">
@@ -1779,11 +1779,11 @@ export default function VodPage() {
                   <input value={editor.cost} onChange={(e) => updateEditor({ cost: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Director</span>
+                  <span>{t("vod.fields.director")}</span>
                   <input value={editor.director} onChange={(e) => updateEditor({ director: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Release Date</span>
+                  <span>{t("vod.fields.releaseDate")}</span>
                   <input value={editor.release_date} onChange={(e) => updateEditor({ release_date: e.target.value })} />
                 </label>
                 <label className="field">
@@ -1791,23 +1791,23 @@ export default function VodPage() {
                   <input value={editor.youtube_trailer} onChange={(e) => updateEditor({ youtube_trailer: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Country</span>
+                  <span>{t("vod.fields.country")}</span>
                   <input value={editor.country} onChange={(e) => updateEditor({ country: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Genres</span>
+                  <span>{t("vod.fields.genres")}</span>
                   <input value={editor.genres} onChange={(e) => updateEditor({ genres: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Runtime</span>
+                  <span>{t("vod.fields.runtime")}</span>
                   <input value={editor.runtime} onChange={(e) => updateEditor({ runtime: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Rating</span>
+                  <span>{t("vod.fields.rating")}</span>
                   <input value={editor.rating} onChange={(e) => updateEditor({ rating: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>Tmdb id</span>
+                  <span>{t("vod.fields.tmdbId")}</span>
                   <input value={editor.tmdb_id} onChange={(e) => updateEditor({ tmdb_id: e.target.value })} />
                 </label>
               </div>
@@ -1818,20 +1818,20 @@ export default function VodPage() {
                 <label className="field">
                   <span className="checkbox-row">
                     <input type="checkbox" checked={editor.direct_source} onChange={(e) => handleDirectSourceToggle(e.target.checked)} />
-                    Direct Source
+                    {t("vod.fields.directSource")}
                   </span>
                 </label>
                 <label className="field">
-                  <span>Subtitle Location</span>
+                  <span>{t("vod.fields.subtitleLocation")}</span>
                   <input
                     value={editor.subtitle_location}
                     onChange={(e) => updateEditor({ subtitle_location: e.target.value })}
                     disabled={!selectedTranscodingProfileSupportsSubtitles}
-                    placeholder={selectedTranscodingProfileSupportsSubtitles ? "" : "Enable a subtitle-capable transcoding profile"}
+                    placeholder={selectedTranscodingProfileSupportsSubtitles ? "" : t("vod.placeholders.enableSubtitleProfile")}
                   />
                 </label>
                 <label className="field">
-                  <span>Transcoding Profile</span>
+                  <span>{t("vod.fields.transcodingProfile")}</span>
                   <select value={editor.transcoding_profile} onChange={(e) => handleTranscodingProfileChange(e.target.value)}>
                     <option value={TRANSCODING_DISABLED}>{TRANSCODING_DISABLED}</option>
                     {ffmpegProfiles.map((profile) => (
@@ -1842,7 +1842,7 @@ export default function VodPage() {
                   </select>
                 </label>
                 <label className="field">
-                  <span>Target Container</span>
+                  <span>{t("vod.fields.targetContainer")}</span>
                   <select value={editor.target_container} onChange={(e) => updateEditor({ target_container: e.target.value })}>
                     <option value="mp4">mp4</option>
                     <option value="mkv">mkv</option>
@@ -1858,7 +1858,7 @@ export default function VodPage() {
             {wizardTab === "server" ? (
               <div className="vod-form-grid">
                 <label className="field vod-form-span-2">
-                  <span>Server Tree</span>
+                  <span>{t("vod.fields.serverTree")}</span>
                   <div className="vod-server-tree">
                     {lbNodes.length ? lbNodes.map((node) => {
                       const checked = editor.selected_servers.includes(node.id);
@@ -1878,13 +1878,13 @@ export default function VodPage() {
                           <span>{node.name}</span>
                         </label>
                       );
-                    }) : <small className="page-note">No LB nodes detected.</small>}
+                    }) : <small className="page-note">{t("vod.empty.noLbNodesDetected")}</small>}
                   </div>
                 </label>
                 <label className="field">
                   <span className="checkbox-row">
                     <input type="checkbox" checked={editor.process_movie} onChange={(e) => updateEditor({ process_movie: e.target.checked })} />
-                    Process Movie
+                    {t("vod.fields.processMovie")}
                   </span>
                 </label>
               </div>
@@ -1892,13 +1892,13 @@ export default function VodPage() {
 
             <div className="inline-actions" style={{ marginTop: 12 }}>
               <button className="btn btn-secondary" onClick={goPrevious} disabled={wizardTab === "details"}>
-                Previous
+                {t("common.previous")}
               </button>
               <button className="btn btn-secondary" onClick={goNext} disabled={wizardTab === "server"}>
-                Next
+                {t("common.next")}
               </button>
               <button className="btn btn-primary" onClick={() => void saveDraft()} disabled={saving || loading}>
-                {saving ? "Saving..." : "Save"}
+                {saving ? t("common.saving") : t("common.save")}
               </button>
             </div>
           </>
@@ -1908,12 +1908,12 @@ export default function VodPage() {
       {mode === "import_multiple" ? (
         <section className="card">
           <div className="row-between">
-            <h3 style={{ margin: 0 }}>Import Multiple (VOD)</h3>
-            <span className="page-note">{`Rows: ${importRows.length}`}</span>
+            <h3 style={{ margin: 0 }}>{t("vod.sections.importMultiple")}</h3>
+            <span className="page-note">{t("vod.stats.rows", { value: importRows.length })}</span>
           </div>
           <FilterBar>
             <label className="field" style={{ minWidth: 220 }}>
-              <span>Server</span>
+              <span>{t("vod.fields.server")}</span>
               <select value={importScope} onChange={(e) => setImportScope(e.target.value)} disabled={importBusy}>
                 {fileBrowserScopeOptions.map((opt) => (
                   <option key={`imp-scope-${opt.id}`} value={opt.id}>
@@ -1924,20 +1924,20 @@ export default function VodPage() {
             </label>
             <label className="field" style={{ minWidth: 340, flex: 1 }}>
               <span className="vod-field-label-actions">
-                Root folder
+                {t("vod.fields.rootFolder")}
                 <button
                   className="btn btn-secondary btn-mini"
                   type="button"
                   onClick={() => void openFileBrowser("import_root", importScope, importRootPath)}
                   disabled={importBusy}
                 >
-                  📁 Browse
+                  {t("common.browse")}
                 </button>
               </span>
-              <input value={importRootPath} onChange={(e) => setImportRootPath(e.target.value)} placeholder="/media/movies" />
+              <input value={importRootPath} onChange={(e) => setImportRootPath(e.target.value)} placeholder={t("vod.placeholders.rootFolderPath")} />
             </label>
             <label className="field" style={{ minWidth: 220 }}>
-              <span>TMDB language</span>
+              <span>{t("vod.fields.tmdbLanguage")}</span>
               <select value={importLanguage} onChange={(e) => setImportLanguage(e.target.value)}>
                 {TMDB_LANGUAGE_OPTIONS.map((lang) => (
                   <option key={`imp-lang-${lang.value}`} value={lang.value}>
@@ -1947,29 +1947,29 @@ export default function VodPage() {
               </select>
             </label>
             <button className="btn btn-primary" onClick={() => void scanImportMultiple()} disabled={importBusy}>
-              {importBusy ? "Scanning..." : "Scan + Preview"}
+              {importBusy ? t("common.scanning") : t("vod.actions.scanPreview")}
             </button>
           </FilterBar>
           <FilterBar>
-            <input placeholder="Search preview..." value={importSearch} onChange={(e) => setImportSearch(e.target.value)} />
+            <input placeholder={t("vod.placeholders.searchPreview")} value={importSearch} onChange={(e) => setImportSearch(e.target.value)} />
             <button className="btn btn-secondary" onClick={() => toggleImportSelectAll(true)} disabled={importBusy || importRows.length <= 0}>
-              Select all
+              {t("common.selectAll")}
             </button>
             <button className="btn btn-secondary" onClick={() => toggleImportSelectAll(false)} disabled={importBusy || importRows.length <= 0}>
-              Unselect all
+              {t("common.unselectAll")}
             </button>
-            <span className="page-note">{`Selected: ${importRows.filter((row) => row.selected).length}`}</span>
+            <span className="page-note">{t("vod.stats.selected", { value: importRows.filter((row) => row.selected).length })}</span>
           </FilterBar>
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
               <thead>
                 <tr>
-                  <th>Select</th>
-                  <th>Bouquet (from folder)</th>
-                  <th>File</th>
-                  <th>Inferred title</th>
-                  <th>TMDB match</th>
-                  <th>Choose movie (year)</th>
+                  <th>{t("vod.columns.select")}</th>
+                  <th>{t("vod.columns.bouquetFromFolder")}</th>
+                  <th>{t("vod.columns.file")}</th>
+                  <th>{t("vod.columns.inferredTitle")}</th>
+                  <th>{t("vod.columns.tmdbMatch")}</th>
+                  <th>{t("vod.columns.chooseMovieYear")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2013,22 +2013,22 @@ export default function VodPage() {
                       </td>
                       <td>
                         <select value={Number(row.selected_tmdb_id || 0)} onChange={(e) => onImportRowTMDBSelect(row, Number(e.target.value || 0))}>
-                          <option value={0}>No TMDB</option>
+                          <option value={0}>{t("vod.labels.noTmdb")}</option>
                           {(row.candidates || []).map((cand) => (
                             <option key={`vod-import-cand-${row.id}-${cand.tmdb_id}`} value={cand.tmdb_id}>
                               {importCandidateLabel(cand)}
                             </option>
                           ))}
-                          <option value={-1}>Manual search...</option>
+                          <option value={-1}>{t("vod.labels.manualSearch")}</option>
                         </select>
                         {importManualSearchByRow[row.id]?.enabled ? (
                           <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
                             <input
-                              placeholder="Manual TMDB search..."
+                              placeholder={t("vod.placeholders.manualTmdbSearch")}
                               value={importManualSearchByRow[row.id]?.query || ""}
                               onChange={(e) => queueImportManualSearch(row, e.target.value)}
                             />
-                            {importManualSearchByRow[row.id]?.busy ? <small className="page-note">Searching TMDB...</small> : null}
+                            {importManualSearchByRow[row.id]?.busy ? <small className="page-note">{t("common.searchingTmdb")}</small> : null}
                             {importManualSearchByRow[row.id]?.error ? <small className="error-text">{importManualSearchByRow[row.id]?.error}</small> : null}
                             {(importManualSearchByRow[row.id]?.items || []).length > 0 ? (
                               <div style={{ display: "grid", gap: 6, maxHeight: 220, overflowY: "auto" }}>
@@ -2056,7 +2056,7 @@ export default function VodPage() {
                             {!importManualSearchByRow[row.id]?.busy &&
                             (importManualSearchByRow[row.id]?.query || "").trim().length >= 2 &&
                             (importManualSearchByRow[row.id]?.items || []).length <= 0 ? (
-                              <small className="muted-row">No TMDB results for this query.</small>
+                              <small className="muted-row">{t("vod.empty.noTmdbResultsForQuery")}</small>
                             ) : null}
                           </div>
                         ) : null}
@@ -2066,7 +2066,7 @@ export default function VodPage() {
                 ) : (
                   <tr>
                     <td colSpan={6} className="muted-row">
-                      No preview rows. Select server + root folder and run scan.
+                      {t("vod.empty.noPreviewRows")}
                     </td>
                   </tr>
                 )}
@@ -2075,7 +2075,7 @@ export default function VodPage() {
           </div>
           <div className="inline-actions" style={{ marginTop: 10 }}>
             <button className="btn btn-primary" onClick={() => void applyImportMultiple()} disabled={importBusy || importRows.filter((row) => row.selected).length <= 0}>
-              {importBusy ? "Importing..." : "Import selected"}
+              {importBusy ? t("common.importing") : t("vod.actions.importSelected")}
             </button>
             {importSummary ? (
               <span className="page-note">{`Created: ${importSummary.created} | Updated: ${importSummary.updated} | Skipped: ${importSummary.skipped} | Errors: ${importSummary.errors.length}`}</span>
@@ -2087,12 +2087,12 @@ export default function VodPage() {
         <div className="modal-overlay" onClick={() => setFileBrowserOpen(false)}>
           <section className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>{fileBrowserPurpose === "import_root" ? "Select import root folder" : "Select movie file"}</h3>
+              <h3>{fileBrowserPurpose === "import_root" ? t("vod.modal.selectImportRootFolder") : t("vod.modal.selectMovieFile")}</h3>
             </div>
             <div className="modal-body">
               <div className="inline-form" style={{ marginBottom: 8 }}>
                 <label className="field" style={{ minWidth: 240 }}>
-                  <span>Server</span>
+                  <span>{t("vod.fields.server")}</span>
                   <select
                     value={fileBrowserScope}
                     onChange={(e) => {
@@ -2110,14 +2110,14 @@ export default function VodPage() {
                   </select>
                 </label>
                 <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, "/home")} disabled={fileBrowserBusy}>
-                  Home
+                  {t("common.home")}
                 </button>
                 <button className="btn btn-secondary" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, fileBrowserParent)} disabled={fileBrowserBusy || !fileBrowserParent || fileBrowserParent === fileBrowserPath}>
-                  Up
+                  {t("common.up")}
                 </button>
                 {fileBrowserPurpose === "import_root" ? (
                   <button className="btn btn-primary" type="button" onClick={() => chooseImportRootFromBrowser({ name: fileBrowserPath, path: fileBrowserPath, is_dir: true })} disabled={fileBrowserBusy || !fileBrowserPath}>
-                    Use current folder
+                    {t("vod.actions.useCurrentFolder")}
                   </button>
                 ) : null}
               </div>
@@ -2129,7 +2129,7 @@ export default function VodPage() {
                 ))}
               </div>
               <div className="inline-actions" style={{ marginBottom: 8 }}>
-                <small className="page-note">Current path:</small>
+                <small className="page-note">{t("vod.labels.currentPath")}</small>
                 {fileBrowserBreadcrumbs.map((crumb) => (
                   <button
                     key={`crumb-${crumb.path}`}
@@ -2147,17 +2147,17 @@ export default function VodPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Type</th>
-                      <th>Name</th>
-                      <th>Path</th>
-                      <th>Action</th>
+                      <th>{t("vod.columns.type")}</th>
+                      <th>{t("vod.columns.name")}</th>
+                      <th>{t("vod.columns.path")}</th>
+                      <th>{t("vod.columns.action")}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {visibleFileBrowserEntries.length ? (
                       visibleFileBrowserEntries.map((entry) => (
                         <tr key={`fb-${entry.path}`}>
-                          <td>{entry.is_dir ? "DIR" : "FILE"}</td>
+                          <td>{entry.is_dir ? t("vod.labels.dir") : t("vod.labels.file")}</td>
                           <td>
                             {entry.is_dir ? (
                               <button className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
@@ -2174,18 +2174,18 @@ export default function VodPage() {
                             {entry.is_dir ? (
                               <div className="actions">
                                 <button className="btn btn-secondary btn-mini" type="button" onClick={() => void loadFileBrowser(fileBrowserScope, entry.path)} disabled={fileBrowserBusy}>
-                                  Open
+                                  {t("common.open")}
                                 </button>
                                 {fileBrowserPurpose === "import_root" ? (
                                   <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseImportRootFromBrowser(entry)} disabled={fileBrowserBusy}>
-                                    Use folder
+                                    {t("vod.actions.useFolder")}
                                   </button>
                                 ) : null}
                               </div>
                             ) : (
                               fileBrowserPurpose === "movie_file" ? (
                                 <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
-                                  Use file
+                                  {t("vod.actions.useFile")}
                                 </button>
                               ) : <span className="muted-row">-</span>
                             )}
@@ -2195,7 +2195,7 @@ export default function VodPage() {
                     ) : (
                       <tr>
                         <td colSpan={4} className="muted-row">
-                          {fileBrowserBusy ? "Loading..." : "No video files in this path."}
+                          {fileBrowserBusy ? t("common.loading") : t("vod.empty.noVideoFilesInPath")}
                         </td>
                       </tr>
                     )}
@@ -2211,7 +2211,7 @@ export default function VodPage() {
               </div>
               <div className="actions" style={{ marginTop: 10 }}>
                 <button className="btn btn-secondary" type="button" onClick={() => setFileBrowserOpen(false)}>
-                  Close
+                  {t("common.close")}
                 </button>
               </div>
             </div>
@@ -2229,12 +2229,12 @@ export default function VodPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>User</th>
-                      <th>IP</th>
-                      <th>ISP</th>
-                      <th>ASN</th>
-                      <th>Connections</th>
-                      <th>Kill</th>
+                      <th>{t("vod.columns.user")}</th>
+                      <th>{t("vod.columns.ip")}</th>
+                      <th>{t("vod.columns.isp")}</th>
+                      <th>{t("vod.columns.asn")}</th>
+                      <th>{t("vod.columns.connections")}</th>
+                      <th>{t("vod.columns.kill")}</th>
                     </tr>
                   </thead>
                   <tbody>
