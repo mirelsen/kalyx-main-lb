@@ -15036,8 +15036,29 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 	}
 	leaseTTL := 15 * time.Second
 	sessionID := s.buildMainSessionID(lineID, clientIP, userAgent)
-	// MAIN no longer enforces connection admission on redirect.
-	// Global max_connections is enforced by LB slot-sync + kill_slot.
+	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
+		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
+		defer cancel()
+		res, err := s.sessionClient.OpenOrRefresh(cctx, sessionmanager.OpenOrRefreshInput{
+			LineID:         lineID,
+			StreamID:       strings.TrimSpace(streamID),
+			SessionID:      sessionID,
+			ClientIP:       strings.TrimSpace(clientIP),
+			UserAgent:      strings.TrimSpace(userAgent),
+			LBID:           "",
+			MaxConnections: maxConn,
+			TTL:            leaseTTL,
+		})
+		if err != nil {
+			return "", fmt.Errorf("lease admission unavailable")
+		}
+		if !res.Allowed {
+			return "", fmt.Errorf("max connections reached")
+		}
+		if strings.TrimSpace(res.SessionID) != "" {
+			sessionID = strings.TrimSpace(res.SessionID)
+		}
+	}
 	uaHash, _ := claims["ua_hash"].(string)
 	return security.SignPlaybackJWTWithExtraClaims(
 		s.cfg.JWTSignKey,
