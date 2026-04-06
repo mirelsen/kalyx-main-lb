@@ -1309,19 +1309,9 @@ func buildSessionID(claims jwt.MapClaims, tokenString, clientIP, userAgent strin
 }
 
 func buildLiveSessionKey(claims jwt.MapClaims, clientIP, userAgent string) string {
-	if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
-		ip := strings.TrimSpace(clientIP)
-		ua := strings.TrimSpace(strings.ToLower(userAgent))
-		if ua == "" {
-			ua = "-"
-		}
-		uaSum := sha256.Sum256([]byte(ua))
-		if ip != "" {
-			return fmt.Sprintf("live:%d:ip:%s:ua:%s", lineID, ip, hex.EncodeToString(uaSum[:8]))
-		}
-		return fmt.Sprintf("live:%d:ua:%s", lineID, hex.EncodeToString(uaSum[:8]))
-	}
-	return "live:" + buildSessionID(claims, "", clientIP, userAgent)
+	// Keep slot-sync IDs identical to lease/session IDs so kill_slot can
+	// drop the exact Redis lease key and deny the same session key.
+	return buildSessionID(claims, "", clientIP, userAgent)
 }
 
 func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackAuthorizer, streams *streamManager, liveSessions *liveSessionTracker, syncMode string) (heartbeatDesired, error) {
