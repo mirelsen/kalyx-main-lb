@@ -15,6 +15,7 @@ type NodeRole = "primary" | "backup";
 type StreamTab = "overview" | "sources" | "delivery" | "nodes" | "runtime";
 type StreamSortKey = "id" | "name" | "stream_type" | "bouquet_name" | "status" | "source_count" | "runtime_status" | "runtime_viewer_count";
 type SortDirection = "asc" | "desc";
+type RuntimeFilterValue = "all" | "online" | "on_demand" | "offline";
 
 type StreamListItem = {
   id: number;
@@ -114,6 +115,13 @@ const defaultSettings: StreamSettings = {
   custom_headers_json: {}
 };
 
+function getStreamRuntimeState(row: Pick<StreamListItem, "runtime_status" | "running" | "on_demand">): Exclude<RuntimeFilterValue, "all"> {
+  const running = String(row.runtime_status || "").toLowerCase() === "running" || Boolean(row.running);
+  if (running) return "online";
+  if (Boolean(row.on_demand)) return "on_demand";
+  return "offline";
+}
+
 export default function StreamsPage({ pageTitle, lockedStreamType = null }: StreamsPageProps) {
   const { t } = useI18n();
   const resolvedTitle = pageTitle ?? t("streams.title");
@@ -130,6 +138,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
   const [activeTab, setActiveTab] = useState<StreamTab>("overview");
   const [searchTerm, setSearchTerm] = useState("");
   const [listBouquetFilter, setListBouquetFilter] = useState<number | "all">("all");
+  const [runtimeFilter, setRuntimeFilter] = useState<RuntimeFilterValue>("all");
   const [sortKey, setSortKey] = useState<StreamSortKey>("id");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
 
@@ -178,11 +187,14 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     return { total: visibleStreams.length, online, offline };
   }, [visibleStreams]);
   const renderRuntimeBadge = (row: StreamListItem) => {
-    const running = String(row.runtime_status || "").toLowerCase() === "running";
-    if (Boolean(row.on_demand)) {
-      return <span style={{ color: "#f59e0b", fontWeight: 700 }}>{running ? t("streams.online") : t("streams.onDemand")}</span>;
+    const state = getStreamRuntimeState(row);
+    if (state === "online") {
+      return <span style={{ color: "#22c55e", fontWeight: 700 }}>{t("streams.online")}</span>;
     }
-    return <span style={{ color: running ? "#22c55e" : "#ef4444", fontWeight: 700 }}>{running ? t("streams.online") : t("streams.offline")}</span>;
+    if (state === "on_demand") {
+      return <span style={{ color: "#f59e0b", fontWeight: 700 }}>{t("streams.onDemand")}</span>;
+    }
+    return <span style={{ color: "#ef4444", fontWeight: 700 }}>{t("streams.offline")}</span>;
   };
   const isDirectBypassMode = streamType === "direct_source" || settings.delivery_mode === "direct";
 
@@ -207,6 +219,9 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     let rows = visibleStreams;
     if (listBouquetFilter !== "all") {
       rows = rows.filter((row) => row.bouquet_id === listBouquetFilter);
+    }
+    if (runtimeFilter !== "all") {
+      rows = rows.filter((row) => getStreamRuntimeState(row) === runtimeFilter);
     }
     const q = searchTerm.trim().toLowerCase();
     if (q) {
@@ -257,7 +272,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       return sortDirection === "asc" ? result : -result;
     });
     return sorted;
-  }, [visibleStreams, searchTerm, listBouquetFilter, sortKey, sortDirection]);
+  }, [visibleStreams, searchTerm, listBouquetFilter, runtimeFilter, sortKey, sortDirection]);
 
   const toggleSort = (key: StreamSortKey) => {
     if (sortKey === key) {
@@ -1053,6 +1068,15 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                   {`${bq.name} [${bq.content_type.toUpperCase()}]`}
                 </option>
               ))}
+            </select>
+          </label>
+          <label className="field" style={{ minWidth: 180, maxWidth: 240 }}>
+            <span>{t("streams.filters.runtimeFilter")}</span>
+            <select value={runtimeFilter} onChange={(e) => setRuntimeFilter(e.target.value as RuntimeFilterValue)}>
+              <option value="all">{t("streams.filters.allRuntime")}</option>
+              <option value="online">{t("streams.filters.runtimeOnline")}</option>
+              <option value="on_demand">{t("streams.filters.runtimeOnDemand")}</option>
+              <option value="offline">{t("streams.filters.runtimeOffline")}</option>
             </select>
           </label>
         </div>
