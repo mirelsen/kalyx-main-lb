@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
+import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { getRole } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
@@ -180,6 +181,7 @@ function UsageRing({
 }
 
 export default function DashboardPage() {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const [lines, setLines] = useState<Line[]>([]);
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
@@ -232,7 +234,7 @@ export default function DashboardPage() {
         }
       } catch (err) {
         if (!mounted) return;
-        setError(err instanceof Error ? err.message : "Failed to load dashboard");
+        setError(err instanceof Error ? err.message : t("dashboard.errors.loadFailed"));
       }
     }
     void load();
@@ -243,7 +245,7 @@ export default function DashboardPage() {
       mounted = false;
       window.clearInterval(timerID);
     };
-  }, [role]);
+  }, [role, t]);
 
   useEffect(() => {
     if (!canViewRestreamingTab && overviewTab === "restreaming") {
@@ -262,37 +264,37 @@ export default function DashboardPage() {
     const activePool = pool.filter((entry) => entry.state === "ACTIVE").length;
     if (role === "RESELLER" || role === "SUBRESELLER") {
       return [
-        { label: "Open Connections", value: String(openConnections), to: "/connections?view=open" },
-        { label: "Online Users", value: String(onlineLines), to: "/connections?view=users" },
-        { label: "Online Streams", value: String(onlineStreams), to: "/streams?state=online" },
-        { label: "Offline Streams", value: String(offlineStreams), to: "/streams?state=offline" },
-        { label: "Lines", value: String(lines.length), hint: `${activeLines} active`, to: "/lines" },
-        { label: "Movies", value: "0", to: "/vod" },
-        { label: "Series", value: "0", to: "/series" },
-        { label: "Episodes", value: "0", to: "/series" },
-        { label: "Radio Stations", value: "0", to: "/catalog/radio" },
-        { label: role === "RESELLER" ? "Subresellers" : "My Account", value: role === "RESELLER" ? String(subresellerCount) : "-", to: role === "RESELLER" ? "/resellers" : "/lines" }
+        { label: t("dashboard.kpi.openConnections"), value: String(openConnections), to: "/connections?view=open" },
+        { label: t("dashboard.kpi.onlineUsers"), value: String(onlineLines), to: "/connections?view=users" },
+        { label: t("dashboard.kpi.onlineStreams"), value: String(onlineStreams), to: "/streams?state=online" },
+        { label: t("dashboard.kpi.offlineStreams"), value: String(offlineStreams), to: "/streams?state=offline" },
+        { label: t("dashboard.kpi.lines"), value: String(lines.length), hint: t("dashboard.hint.active", { count: activeLines }), to: "/lines" },
+        { label: t("dashboard.kpi.movies"), value: "0", to: "/vod" },
+        { label: t("dashboard.kpi.series"), value: "0", to: "/series" },
+        { label: t("dashboard.kpi.episodes"), value: "0", to: "/series" },
+        { label: t("dashboard.kpi.radioStations"), value: "0", to: "/catalog/radio" },
+        { label: role === "RESELLER" ? t("dashboard.kpi.subresellers") : t("dashboard.kpi.myAccount"), value: role === "RESELLER" ? String(subresellerCount) : "-", to: role === "RESELLER" ? "/resellers" : "/lines" }
       ];
     }
     return [
-      { label: "Open Connections", value: String(openConnections), to: "/connections?view=open" },
-      { label: "Online Users", value: String(onlineLines), to: "/connections?view=users" },
-      { label: "Online Streams", value: String(onlineStreams), to: "/streams?state=online" },
-      { label: "Offline Streams", value: String(offlineStreams), to: "/streams?state=offline" },
-      { label: "Bandwidth Input", value: "0 Mbps", to: "/streams" },
-      { label: "Bandwidth Output", value: "0 Mbps", to: "/streams" },
-      { label: "Lines", value: String(lines.length), hint: `${activeLines} active`, to: "/lines" },
-      { label: "Channels", value: String(streams.length), to: "/catalog/channels" },
-      { label: "Movies", value: "0", to: "/catalog/movies" },
-      { label: "Series", value: "0", to: "/series" },
-      { label: "Episodes", value: "0", to: "/catalog/episodes" },
-      { label: "Radio Stations", value: "0", to: "/catalog/radio" },
-      { label: "Servers", value: String(servers.length), hint: `${onlineServers} online / ${offlineServers} offline`, to: "/infrastructure/servers" },
-      { label: "Resellers", value: "0", to: "/catalog/resellers" },
-      { label: "Restream URLs", value: "0", to: "/catalog/restreams" },
-      { label: "IP Pool Active", value: String(activePool), to: "/infrastructure/ip-pool" }
+      { label: t("dashboard.kpi.openConnections"), value: String(openConnections), to: "/connections?view=open" },
+      { label: t("dashboard.kpi.onlineUsers"), value: String(onlineLines), to: "/connections?view=users" },
+      { label: t("dashboard.kpi.onlineStreams"), value: String(onlineStreams), to: "/streams?state=online" },
+      { label: t("dashboard.kpi.offlineStreams"), value: String(offlineStreams), to: "/streams?state=offline" },
+      { label: t("dashboard.kpi.bandwidthInput"), value: "0 Mbps", to: "/streams" },
+      { label: t("dashboard.kpi.bandwidthOutput"), value: "0 Mbps", to: "/streams" },
+      { label: t("dashboard.kpi.lines"), value: String(lines.length), hint: t("dashboard.hint.active", { count: activeLines }), to: "/lines" },
+      { label: t("dashboard.kpi.channels"), value: String(streams.length), to: "/catalog/channels" },
+      { label: t("dashboard.kpi.movies"), value: "0", to: "/catalog/movies" },
+      { label: t("dashboard.kpi.series"), value: "0", to: "/series" },
+      { label: t("dashboard.kpi.episodes"), value: "0", to: "/catalog/episodes" },
+      { label: t("dashboard.kpi.radioStations"), value: "0", to: "/catalog/radio" },
+      { label: t("dashboard.kpi.servers"), value: String(servers.length), hint: t("dashboard.hint.serverHealth", { online: onlineServers, offline: offlineServers }), to: "/infrastructure/servers" },
+      { label: t("dashboard.kpi.resellers"), value: "0", to: "/catalog/resellers" },
+      { label: t("dashboard.kpi.restreamUrls"), value: "0", to: "/catalog/restreams" },
+      { label: t("dashboard.kpi.ipPoolActive"), value: String(activePool), to: "/infrastructure/ip-pool" }
     ];
-  }, [lines, streams, servers, pool, role, subresellerCount]);
+  }, [lines, streams, servers, pool, role, subresellerCount, t]);
 
   const latestMovies = useMemo<DashboardMediaItem[]>(() => {
     const vodBouquetIDs = new Set(
@@ -312,7 +314,7 @@ export default function DashboardPage() {
           id: Number(item.id || 0),
           name: String(item.name || `Movie #${item.id}`),
           poster_url: String(item.logo_url || "").trim(),
-          description: meta.description || "No TMDB description",
+          description: meta.description || t("dashboard.latest.noTmdbDescription"),
           genres: meta.genres || "-",
           rating: meta.rating || "-"
         };
@@ -337,12 +339,12 @@ export default function DashboardPage() {
           id: Number(item.id || 0),
           name: String(item.name || `Series #${item.id}`),
           poster_url: String(item.logo_url || "").trim(),
-          description: meta.description || "No TMDB description",
+          description: meta.description || t("dashboard.latest.noTmdbDescription"),
           genres: meta.genres || "-",
           rating: meta.rating || "-"
         };
       });
-  }, [bouquets, streams]);
+  }, [bouquets, streams, t]);
 
   const serverOverviewItems = useMemo(() => servers, [servers]);
   const overviewRows = useMemo(() => {
@@ -379,15 +381,15 @@ export default function DashboardPage() {
 
   const tabItems: Array<{ id: OverviewTab; label: string }> = canViewRestreamingTab
     ? [
-      { id: "expiring", label: "Expiring Lines" },
-      { id: "expired", label: "Expired Lines" },
-      { id: "trial", label: "Trial Lines" },
-      { id: "restreaming", label: "Restreaming Lines" }
+      { id: "expiring", label: t("dashboard.tabs.expiring") },
+      { id: "expired", label: t("dashboard.tabs.expired") },
+      { id: "trial", label: t("dashboard.tabs.trial") },
+      { id: "restreaming", label: t("dashboard.tabs.restreaming") }
     ]
     : [
-      { id: "expiring", label: "Expiring Lines" },
-      { id: "expired", label: "Expired Lines" },
-      { id: "trial", label: "Trial Lines" }
+      { id: "expiring", label: t("dashboard.tabs.expiring") },
+      { id: "expired", label: t("dashboard.tabs.expired") },
+      { id: "trial", label: t("dashboard.tabs.trial") }
     ];
 
   const renderNote = (line: Line) => {
@@ -396,9 +398,9 @@ export default function DashboardPage() {
     const expires = parseDateTimeMs(line.expires_at);
     if (expires == null) return "-";
     const hoursLeft = Math.floor((expires - now) / (1000 * 60 * 60));
-    if (overviewTab === "expired") return "expired";
-    if (hoursLeft <= 0) return "expiring now";
-    return `${hoursLeft}h left`;
+    if (overviewTab === "expired") return t("dashboard.note.expired");
+    if (hoursLeft <= 0) return t("dashboard.note.expiringNow");
+    return t("dashboard.note.hoursLeft", { hours: hoursLeft });
   };
 
   const linePlaybackStatus = (line: Line) => {
@@ -406,14 +408,14 @@ export default function DashboardPage() {
   };
 
   const lineTypeLabel = (line: Line) => {
-    return String(line.status || "").toUpperCase() === "DEMO" ? "DEMO" : "PAID";
+    return String(line.status || "").toUpperCase() === "DEMO" ? t("dashboard.lineType.demo") : t("dashboard.lineType.paid");
   };
 
   const lineOwnerLabel = (line: Line) => {
     const ownerName = String(line.owner_username || "").trim();
     if (ownerName) return ownerName;
     if (Number(line.owner_reseller_id) > 0) return `#${line.owner_reseller_id}`;
-    return "System";
+    return t("dashboard.owner.system");
   };
 
   const formatExpiration = (value?: string) => {
@@ -427,14 +429,14 @@ export default function DashboardPage() {
     if (expires == null) return null;
     const diffHours = Math.ceil((expires - now) / (1000 * 60 * 60));
     if (diffHours <= 0 || line.status === "EXPIRED") {
-      return <span className="time-left-chip expired">Expired</span>;
+      return <span className="time-left-chip expired">{t("dashboard.expiration.expired")}</span>;
     }
-    return <span className="time-left-chip">{diffHours} Hours left</span>;
+    return <span className="time-left-chip">{t("dashboard.expiration.hoursLeft", { hours: diffHours })}</span>;
   };
 
   return (
     <>
-      <PageHeader title="Dashboard" />
+      <PageHeader title={t("dashboard.title")} />
       {error ? <p className="error-text">{error}</p> : null}
 
       {role === "ADMIN" ? (
@@ -452,7 +454,7 @@ export default function DashboardPage() {
                     navigate("/infrastructure/servers");
                   }
                 }}
-                title="Open LB settings"
+                title={t("dashboard.lb.openSettings")}
               >
                 <div className="lb-card-header">
                   <strong>
@@ -513,10 +515,10 @@ export default function DashboardPage() {
                 <div className="lb-card-meta">
                   <span
                     className={`heartbeat-icon ${node.heartbeat_online !== false ? "online" : "offline"}`}
-                    title={node.heartbeat_online !== false ? "Online heartbeat OK" : node.offline_reason || node.last_error || "Offline / heartbeat missing"}
+                    title={node.heartbeat_online !== false ? t("dashboard.lb.onlineHeartbeat") : node.offline_reason || node.last_error || t("dashboard.lb.offlineHeartbeat")}
                   />
                   <span style={{ marginLeft: 8 }}>
-                    {node.heartbeat_online !== false ? "online" : "offline"} {node.id === "main" ? "(local)" : ""}
+                    {node.heartbeat_online !== false ? t("dashboard.lb.online") : t("dashboard.lb.offline")} {node.id === "main" ? "(local)" : ""}
                   </span>
                 </div>
               </article>
@@ -524,10 +526,10 @@ export default function DashboardPage() {
           ) : (
             <article className="card lb-card lb-card-empty" onClick={() => navigate("/infrastructure/servers")} role="button" tabIndex={0}>
               <div className="lb-card-header">
-                <strong>No LB nodes registered</strong>
+                <strong>{t("dashboard.lb.noNodes")}</strong>
                 <StatusBadge value="disabled" />
               </div>
-              <div className="lb-card-meta">Click to open servers configuration</div>
+              <div className="lb-card-meta">{t("dashboard.lb.openServersConfig")}</div>
             </article>
           )}
         </section>
@@ -546,7 +548,7 @@ export default function DashboardPage() {
                 navigate(card.to);
               }
             }}
-            title={`Open ${card.label}`}
+            title={`${t("dashboard.lb.openSettings")}: ${card.label}`}
           >
             <div className="kpi-label">{card.label}</div>
             <div className="kpi-value">{card.value}</div>
@@ -557,7 +559,7 @@ export default function DashboardPage() {
 
       <section className="card users-overview">
         <aside className="users-overview-side">
-          <h3>Users Overview</h3>
+          <h3>{t("dashboard.usersOverview")}</h3>
           {tabItems.map((tab) => (
             <button
               key={tab.id}
@@ -574,18 +576,18 @@ export default function DashboardPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Status</th>
-                  <th>Type</th>
-                  <th>Notes</th>
-                  <th>Username</th>
+                  <th>{t("dashboard.table.status")}</th>
+                  <th>{t("dashboard.table.type")}</th>
+                  <th>{t("dashboard.table.notes")}</th>
+                  <th>{t("dashboard.table.username")}</th>
                   <th>
-                    Expiration{" "}
+                    {t("dashboard.table.expiration")}{" "}
                     <button
                       type="button"
                       className="sort-arrow"
                       onClick={() => setExpirationSort("asc")}
-                      aria-label="Sort expiration ascending"
-                      title="Sort ascending"
+                      aria-label={t("dashboard.sort.expirationAsc")}
+                      title={t("dashboard.sort.asc")}
                     >
                       ↑
                     </button>
@@ -593,14 +595,14 @@ export default function DashboardPage() {
                       type="button"
                       className="sort-arrow"
                       onClick={() => setExpirationSort("desc")}
-                      aria-label="Sort expiration descending"
-                      title="Sort descending"
+                      aria-label={t("dashboard.sort.expirationDesc")}
+                      title={t("dashboard.sort.desc")}
                     >
                       ↓
                     </button>
                   </th>
-                  <th>Owner</th>
-                  <th>Action</th>
+                  <th>{t("dashboard.table.owner")}</th>
+                  <th>{t("dashboard.table.action")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -623,14 +625,14 @@ export default function DashboardPage() {
                     <td>{lineOwnerLabel(line)}</td>
                     <td className="actions">
                       <button className="btn btn-secondary" onClick={() => navigate(`/lines/${line.id}/edit`)} type="button">
-                        Edit
+                        {t("dashboard.table.edit")}
                       </button>
                     </td>
                   </tr>
                 ))}
                 {overviewRows.length === 0 ? (
                   <tr>
-                    <td colSpan={7}>No lines in this category.</td>
+                    <td colSpan={7}>{t("dashboard.table.noLinesInCategory")}</td>
                   </tr>
                 ) : null}
               </tbody>
@@ -640,17 +642,17 @@ export default function DashboardPage() {
       </section>
       {(role === "RESELLER" || role === "SUBRESELLER") ? (
         <section className="card" style={{ marginTop: 12 }}>
-          <h3 style={{ marginTop: 0 }}>Latest Movies & Series</h3>
+          <h3 style={{ marginTop: 0 }}>{t("dashboard.latest.title")}</h3>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
             <article>
-              <h4 style={{ marginTop: 0 }}>Last 5 Movies</h4>
+              <h4 style={{ marginTop: 0 }}>{t("dashboard.latest.movies")}</h4>
               <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Poster</th>
-                      <th>Title</th>
-                      <th>Description</th>
+                      <th>{t("dashboard.latest.poster")}</th>
+                      <th>{t("dashboard.latest.itemTitle")}</th>
+                      <th>{t("dashboard.latest.description")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -669,26 +671,26 @@ export default function DashboardPage() {
                         </td>
                         <td>
                           <strong>{item.name}</strong>
-                          <div className="muted-row">{`Genre: ${item.genres} | Rating: ${item.rating}`}</div>
+                          <div className="muted-row">{t("dashboard.latest.genreRating", { genres: item.genres, rating: item.rating })}</div>
                         </td>
                         <td>{item.description}</td>
                       </tr>
                     )) : (
-                      <tr><td colSpan={3} className="muted-row">No movies found.</td></tr>
+                      <tr><td colSpan={3} className="muted-row">{t("dashboard.latest.noMovies")}</td></tr>
                     )}
                   </tbody>
                 </table>
               </div>
             </article>
             <article>
-              <h4 style={{ marginTop: 0 }}>Last 5 Series</h4>
+              <h4 style={{ marginTop: 0 }}>{t("dashboard.latest.series")}</h4>
               <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Poster</th>
-                      <th>Title</th>
-                      <th>Description</th>
+                      <th>{t("dashboard.latest.poster")}</th>
+                      <th>{t("dashboard.latest.itemTitle")}</th>
+                      <th>{t("dashboard.latest.description")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -707,12 +709,12 @@ export default function DashboardPage() {
                         </td>
                         <td>
                           <strong>{item.name}</strong>
-                          <div className="muted-row">{`Genre: ${item.genres} | Rating: ${item.rating}`}</div>
+                          <div className="muted-row">{t("dashboard.latest.genreRating", { genres: item.genres, rating: item.rating })}</div>
                         </td>
                         <td>{item.description}</td>
                       </tr>
                     )) : (
-                      <tr><td colSpan={3} className="muted-row">No series found.</td></tr>
+                      <tr><td colSpan={3} className="muted-row">{t("dashboard.latest.noSeries")}</td></tr>
                     )}
                   </tbody>
                 </table>
