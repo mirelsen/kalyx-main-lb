@@ -212,11 +212,21 @@ func main() {
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	streams := newStreamManager(cfg)
 	sessionTTL := time.Duration(cfg.PlaybackSessionIdleSec) * time.Second
-	// Connection slot profile: short TTL for responsive online/offline.
+	// Keep leases alive across slot-sync windows to avoid false OFFLINE flaps.
 	if sessionTTL <= 0 {
-		sessionTTL = 15 * time.Second
+		sessionTTL = 90 * time.Second
 	}
-	sessionTTL = 15 * time.Second
+	slotSyncInterval := time.Duration(cfg.LBSlotSyncIntervalSec) * time.Second
+	if slotSyncInterval <= 0 {
+		slotSyncInterval = 30 * time.Second
+	}
+	minTTL := slotSyncInterval * 3
+	if minTTL < 90*time.Second {
+		minTTL = 90 * time.Second
+	}
+	if sessionTTL < minTTL {
+		sessionTTL = minTTL
+	}
 	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
 	lineActivity := newLineActivityClient(cfg)
 	sessionManagerURL := resolveSessionManagerURL(cfg)
@@ -854,10 +864,6 @@ func main() {
 	desiredSyncInterval := time.Duration(cfg.LBDesiredSyncIntervalSec) * time.Second
 	if desiredSyncInterval <= 0 {
 		desiredSyncInterval = 60 * time.Second
-	}
-	slotSyncInterval := time.Duration(cfg.LBSlotSyncIntervalSec) * time.Second
-	if slotSyncInterval <= 0 {
-		slotSyncInterval = 30 * time.Second
 	}
 	heartbeatTicker := time.NewTicker(heartbeatInterval)
 	defer heartbeatTicker.Stop()

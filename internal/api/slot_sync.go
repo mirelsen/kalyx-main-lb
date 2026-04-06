@@ -134,9 +134,15 @@ func (s *Server) handleInternalNodeSlotSync(w http.ResponseWriter, r *http.Reque
 	s.slotSyncMu.Unlock()
 
 	limits := map[int64]int{}
+	limitsLoaded := false
 	if len(lineIDs) > 0 {
 		if out, err := s.repo.GetLineMaxConnectionsByIDs(r.Context(), lineIDs); err == nil {
 			limits = out
+			limitsLoaded = true
+		} else {
+			// Fail-open: if limits are temporarily unavailable (e.g. transient DB issue),
+			// do not emit kill_slot commands that can cause playback hiccups.
+			limitsLoaded = false
 		}
 	}
 
@@ -147,7 +153,15 @@ func (s *Server) handleInternalNodeSlotSync(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 		globalCounts[lineID] = len(items)
-		limit := limits[lineID]
+		if !limitsLoaded {
+			continue
+		}
+		limit, ok := limits[lineID]
+		if !ok {
+			// Missing line limit should not be treated as 0 (hard-kill).
+			// Skip enforcement for this line until authoritative limit is available.
+			continue
+		}
 		if limit < 0 {
 			limit = 0
 		}
