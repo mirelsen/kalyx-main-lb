@@ -951,6 +951,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/${stream_domain}/privkey.pem;
 
     client_max_body_size 10m;
+${path_redirect_guard}
 ${country_guard}
     location = /_gateway_auth {
         internal;
