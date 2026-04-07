@@ -501,12 +501,20 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
         <div className="inline-form">
           <label className="field">
             <span>{t("gatewaySecurity.fields.allowCountries")}</span>
-            <textarea rows={6} value={countryAllow} onChange={(e) => setCountryAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.countryAllow")} />
+            <div className="actions" style={{ marginBottom: 8 }}>
+              <button
+                className="btn btn-secondary"
+                type="button"
+                onClick={() => setCountryAllow("")}
+                disabled={parsedAllowCountryCodes.length <= 0}
+              >
+                {t("common.clear")}
+              </button>
+            </div>
             <input
               placeholder={t("gatewaySecurity.countries.searchAllowPlaceholder")}
               value={allowCountrySearch}
               onChange={(e) => setAllowCountrySearch(e.target.value)}
-              style={{ marginTop: 8 }}
             />
             <div className="table-wrap" style={{ maxHeight: 220, marginTop: 8 }}>
               <table className="table">
@@ -532,13 +540,16 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </label>
           <label className="field">
             <span>{t("gatewaySecurity.fields.denyCountries")}</span>
-            <textarea
-              rows={6}
-              value={autoDenyCountriesEnabled ? joinLines(effectiveDenyCountryCodes) : countryDeny}
-              onChange={(e) => setCountryDeny(e.target.value)}
-              placeholder={t("gatewaySecurity.placeholders.countryDeny")}
-              readOnly={autoDenyCountriesEnabled}
-            />
+            <div className="actions" style={{ marginBottom: 8 }}>
+              <button
+                className="btn btn-secondary"
+                type="button"
+                onClick={() => setCountryDeny("")}
+                disabled={autoDenyCountriesEnabled || parsedManualDenyCountryCodes.length <= 0}
+              >
+                {t("common.clear")}
+              </button>
+            </div>
             {autoDenyCountriesEnabled ? <small className="page-note">{t("gatewaySecurity.countries.autoDenyHint")}</small> : null}
             <input
               placeholder={t("gatewaySecurity.countries.searchDenyPlaceholder")}
