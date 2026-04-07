@@ -1429,7 +1429,10 @@ export default function ToolsPage() {
         rows.map((x) => ({
           ...x,
           manual_epg_id: x.suggested_epg_id || x.current_epg_id || "",
-          manual_query: ""
+          manual_query: "",
+          // Keep saved mappings visibly selected after refresh so the UI
+          // does not look like apply was ignored.
+          selected: Boolean(String(x.current_epg_id || "").trim()) || Boolean(x.selected)
         }))
       );
       setEPGManualSearchByStream({});
