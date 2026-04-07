@@ -3462,10 +3462,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	mainRAMUsed, mainRAMTotal := readMemInfoMB()
 	mainDiskUsed, mainDiskTotal := readDiskInfoGB("/")
 	mainNetworkIn, mainNetworkOut := s.sampleMainNetworkMbps()
-	timeoutSec := s.cfg.LBHeartbeatTimeoutSec
-	if timeoutSec <= 0 {
-		timeoutSec = 5
-	}
+	timeoutSec := effectiveLBHeartbeatTimeoutSec(s.cfg)
 	now := time.Now().UTC()
 	mainSlotsTotal := s.cfg.MainSlotsTotal
 	if mainSlotsTotal <= 0 {
@@ -9420,10 +9417,7 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 		Metadata           any    `json:"metadata,omitempty"`
 	}
 	var out []Item
-	timeoutSec := s.cfg.LBHeartbeatTimeoutSec
-	if timeoutSec <= 0 {
-		timeoutSec = 5
-	}
+	timeoutSec := effectiveLBHeartbeatTimeoutSec(s.cfg)
 	now := time.Now().UTC()
 	ffmpegState, ffmpegErr := s.loadFFmpegProfilesState(r.Context())
 	globalDebugLogs := false
@@ -15951,6 +15945,25 @@ func computeHeartbeatState(now time.Time, lastHeartbeatAt string, reportedStatus
 		return false, "heartbeat timeout"
 	}
 	return true, ""
+}
+
+func effectiveLBHeartbeatTimeoutSec(cfg config.Config) int {
+	interval := cfg.LBHeartbeatIntervalSec
+	if interval <= 0 {
+		interval = 5
+	}
+	timeout := cfg.LBHeartbeatTimeoutSec
+	if timeout <= 0 {
+		timeout = interval + 2
+	}
+	minSafe := interval + 2
+	if minSafe < 10 {
+		minSafe = 10
+	}
+	if timeout < minSafe {
+		timeout = minSafe
+	}
+	return timeout
 }
 
 func (s *Server) sampleMainNetworkMbps() (float64, float64) {
