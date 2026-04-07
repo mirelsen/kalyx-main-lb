@@ -51,6 +51,25 @@ type GeoContinent = {
   countries: GeoCountry[];
 };
 
+type GatewayTrafficItem = {
+  id: string;
+  source: "main" | "lb";
+  source_name: string;
+  timestamp: string;
+  ip: string;
+  user: string;
+  method: string;
+  path: string;
+  status: number;
+  bytes: number;
+  referer: string;
+  user_agent: string;
+  country?: string;
+  asn?: number;
+  isp?: string;
+  is_stream_path: boolean;
+};
+
 const parseLines = (raw: string) =>
   raw
     .split("\n")
@@ -58,6 +77,10 @@ const parseLines = (raw: string) =>
     .filter(Boolean);
 
 const joinLines = (items: string[]) => items.join("\n");
+const parseAsnValues = (raw: string) =>
+  parseLines(raw)
+    .map((line) => line.replace(/^AS/i, "").trim())
+    .filter((line) => /^\d+$/.test(line));
 const parseCountryCodes = (raw: string) =>
   parseLines(raw)
     .map((line) => {
@@ -102,6 +125,12 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   const [rateRules, setRateRules] = useState<RateDraft[]>([]);
   const [bans, setBans] = useState<SecurityBan[]>([]);
   const [execLogs, setExecLogs] = useState<string[]>([]);
+  const [trafficRows, setTrafficRows] = useState<GatewayTrafficItem[]>([]);
+  const [trafficWarnings, setTrafficWarnings] = useState<string[]>([]);
+  const [trafficLimit, setTrafficLimit] = useState(300);
+  const [trafficScope, setTrafficScope] = useState<"main" | "lbs" | "both">("both");
+  const [trafficOnlySuspicious, setTrafficOnlySuspicious] = useState(true);
+  const [selectedTrafficRows, setSelectedTrafficRows] = useState<string[]>([]);
 
   const appendExecLog = (line: string) => {
     const stamp = formatLogTime();
@@ -178,6 +207,26 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       setGeoContinents(Array.isArray(resp.items) ? resp.items : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.load"));
+    }
+  };
+
+  const loadTrafficInspector = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      const query = new URLSearchParams({
+        limit: String(Math.max(1, Math.floor(trafficLimit || 1))),
+        scope: trafficScope,
+        only_suspicious: trafficOnlySuspicious ? "1" : "0"
+      });
+      const resp = await apiGet<{ items?: GatewayTrafficItem[]; warnings?: string[] }>(`/api/admin/security/gateway/traffic?${query.toString()}`);
+      setTrafficRows(Array.isArray(resp.items) ? resp.items : []);
+      setTrafficWarnings(Array.isArray(resp.warnings) ? resp.warnings : []);
+      setSelectedTrafficRows([]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.load"));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -396,6 +445,41 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     return rows.filter((row) => `${row.code} ${row.name}`.toLowerCase().includes(q));
   }, [effectiveDenyCountryCodes, countryNameByCode, denyCountrySearch]);
 
+  const selectedTrafficItems = useMemo(() => {
+    const selected = new Set(selectedTrafficRows);
+    return trafficRows.filter((row) => selected.has(row.id));
+  }, [trafficRows, selectedTrafficRows]);
+
+  const selectedTrafficASNs = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          selectedTrafficItems
+            .map((row) => Number(row.asn || 0))
+            .filter((asn) => Number.isFinite(asn) && asn > 0)
+            .map((asn) => String(Math.floor(asn)))
+        )
+      ).sort((a, b) => Number(a) - Number(b)),
+    [selectedTrafficItems]
+  );
+
+  const selectedTrafficISPs = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          selectedTrafficItems
+            .map((row) => String(row.isp || "").trim())
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b)),
+    [selectedTrafficItems]
+  );
+
+  const appendLinesUnique = (baseRaw: string, nextValues: string[]) => {
+    const merged = Array.from(new Set([...parseLines(baseRaw), ...nextValues.map((x) => String(x || "").trim()).filter(Boolean)]));
+    return joinLines(merged);
+  };
+
   return (
     <>
       {!embedded ? <PageHeader title={t("gatewaySecurity.title")} /> : null}
@@ -604,13 +688,147 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
         <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.asnIsp")}</h3>
         <div className="inline-form">
           <label className="field">
+            <span>{t("gatewaySecurity.inspector.limit")}</span>
+            <input
+              type="number"
+              min={1}
+              max={5000}
+              value={trafficLimit}
+              onChange={(e) => setTrafficLimit(Math.max(1, Math.min(5000, Number(e.target.value) || 1)))}
+            />
+          </label>
+          <label className="field">
+            <span>{t("gatewaySecurity.inspector.scope")}</span>
+            <select value={trafficScope} onChange={(e) => setTrafficScope(e.target.value as "main" | "lbs" | "both")}>
+              <option value="both">{t("gatewaySecurity.inspector.scope.both")}</option>
+              <option value="main">{t("gatewaySecurity.inspector.scope.main")}</option>
+              <option value="lbs">{t("gatewaySecurity.inspector.scope.lbs")}</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>{t("gatewaySecurity.inspector.pathType")}</span>
+            <select
+              value={trafficOnlySuspicious ? "suspicious" : "all"}
+              onChange={(e) => setTrafficOnlySuspicious(e.target.value === "suspicious")}
+            >
+              <option value="suspicious">{t("gatewaySecurity.inspector.pathType.suspicious")}</option>
+              <option value="all">{t("gatewaySecurity.inspector.pathType.all")}</option>
+            </select>
+          </label>
+        </div>
+        <div className="actions" style={{ marginBottom: 10 }}>
+          <button className="btn btn-secondary" type="button" onClick={loadTrafficInspector} disabled={busy}>
+            {t("gatewaySecurity.actions.loadInspector")}
+          </button>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => setSelectedTrafficRows(trafficRows.map((row) => row.id))}
+            disabled={trafficRows.length <= 0}
+          >
+            {t("gatewaySecurity.actions.selectAll")}
+          </button>
+          <button className="btn btn-secondary" type="button" onClick={() => setSelectedTrafficRows([])} disabled={selectedTrafficRows.length <= 0}>
+            {t("common.clear")}
+          </button>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => setASNAllow(appendLinesUnique(asnAllow, selectedTrafficASNs))}
+            disabled={selectedTrafficASNs.length <= 0}
+          >
+            {t("gatewaySecurity.actions.addSelectedAsnAllow")}
+          </button>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => setASNDeny(appendLinesUnique(asnDeny, selectedTrafficASNs))}
+            disabled={selectedTrafficASNs.length <= 0}
+          >
+            {t("gatewaySecurity.actions.addSelectedAsnDeny")}
+          </button>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => setISPAllow(appendLinesUnique(ispAllow, selectedTrafficISPs))}
+            disabled={selectedTrafficISPs.length <= 0}
+          >
+            {t("gatewaySecurity.actions.addSelectedIspAllow")}
+          </button>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => setISPDeny(appendLinesUnique(ispDeny, selectedTrafficISPs))}
+            disabled={selectedTrafficISPs.length <= 0}
+          >
+            {t("gatewaySecurity.actions.addSelectedIspDeny")}
+          </button>
+        </div>
+        {trafficWarnings.length > 0 ? (
+          <div className="page-note" style={{ marginBottom: 8 }}>
+            {trafficWarnings.join(" | ")}
+          </div>
+        ) : null}
+        <div className="table-wrap" style={{ maxHeight: 320, marginBottom: 12 }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th style={{ width: 36 }} />
+                <th>{t("gatewaySecurity.columns.source")}</th>
+                <th>{t("gatewaySecurity.columns.time")}</th>
+                <th>{t("gatewaySecurity.columns.ip")}</th>
+                <th>{t("gatewaySecurity.columns.asn")}</th>
+                <th>{t("gatewaySecurity.columns.isp")}</th>
+                <th>{t("gatewaySecurity.columns.country")}</th>
+                <th>{t("gatewaySecurity.columns.pathType")}</th>
+                <th>{t("gatewaySecurity.columns.status")}</th>
+                <th>{t("gatewaySecurity.columns.path")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {trafficRows.map((row) => {
+                const checked = selectedTrafficRows.includes(row.id);
+                return (
+                  <tr key={row.id}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? Array.from(new Set([...selectedTrafficRows, row.id]))
+                            : selectedTrafficRows.filter((id) => id !== row.id);
+                          setSelectedTrafficRows(next);
+                        }}
+                      />
+                    </td>
+                    <td>{row.source_name || row.source}</td>
+                    <td>{row.timestamp || "-"}</td>
+                    <td>{row.ip || "-"}</td>
+                    <td>{row.asn ? `AS${row.asn}` : "-"}</td>
+                    <td>{row.isp || "-"}</td>
+                    <td>{row.country || "-"}</td>
+                    <td>{row.is_stream_path ? t("gatewaySecurity.values.pathType.stream") : t("gatewaySecurity.values.pathType.suspicious")}</td>
+                    <td>{row.status || "-"}</td>
+                    <td>{row.path || "-"}</td>
+                  </tr>
+                );
+              })}
+              {trafficRows.length <= 0 ? (
+                <tr><td colSpan={10} className="muted-row">{t("gatewaySecurity.empty.noTrafficRows")}</td></tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+        <div className="inline-form">
+          <label className="field">
             <span>{t("gatewaySecurity.fields.allowAsn")}</span>
             <select value={asnAllowTarget} onChange={(e) => setASNAllowTarget(e.target.value as "main" | "lb" | "both")}>
               <option value="both">{t("gatewaySecurity.target.both")}</option>
               <option value="main">{t("gatewaySecurity.target.main")}</option>
               <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={asnAllow} onChange={(e) => setASNAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.asnAllow")} />
+            <textarea rows={6} value={asnAllow} onChange={(e) => setASNAllow(joinLines(parseAsnValues(e.target.value)))} placeholder={t("gatewaySecurity.placeholders.asnAllow")} />
           </label>
           <label className="field">
             <span>{t("gatewaySecurity.fields.denyAsn")}</span>
@@ -619,7 +837,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               <option value="main">{t("gatewaySecurity.target.main")}</option>
               <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={asnDeny} onChange={(e) => setASNDeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.asnDeny")} />
+            <textarea rows={6} value={asnDeny} onChange={(e) => setASNDeny(joinLines(parseAsnValues(e.target.value)))} placeholder={t("gatewaySecurity.placeholders.asnDeny")} />
           </label>
         </div>
         <div className="inline-form">

@@ -321,6 +321,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/gateway/rules", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayRules)))
 	s.mux.Handle("/api/admin/security/gateway/deploy-countries", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployCountries)))
 	s.mux.Handle("/api/admin/security/gateway/country-catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayCountryCatalog)))
+	s.mux.Handle("/api/admin/security/gateway/traffic", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayTraffic)))
 	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
 	s.mux.Handle("/api/admin/security/gateway/bans/", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBanByID)))
 	s.mux.Handle("/api/admin/security/user-find", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityUserFind)))
@@ -7019,6 +7020,117 @@ func (s *Server) isValidInternalBearer(r *http.Request) bool {
 	return token != "" && token == expected
 }
 
+var gatewayAccessLogLineRe = regexp.MustCompile(`^(\S+)\s+-\s+(\S+)\s+\[([^\]]+)\]\s+"([A-Z]+)\s+([^"]+?)\s+HTTP/[0-9.]+"\s+(\d{3})\s+(\d+)\s+"([^"]*)"\s+"([^"]*)"(?:\s+"([^"]*)")?$`)
+
+type gatewayTrafficRow struct {
+	ID           string `json:"id"`
+	Source       string `json:"source"`      // main | lb
+	SourceName   string `json:"source_name"` // MAIN | LB name
+	Timestamp    string `json:"timestamp"`
+	IP           string `json:"ip"`
+	User         string `json:"user"`
+	Method       string `json:"method"`
+	Path         string `json:"path"`
+	Status       int    `json:"status"`
+	Bytes        int64  `json:"bytes"`
+	Referer      string `json:"referer"`
+	UserAgent    string `json:"user_agent"`
+	Country      string `json:"country"`
+	ASN          int64  `json:"asn"`
+	ISP          string `json:"isp"`
+	IsStreamPath bool   `json:"is_stream_path"`
+}
+
+type gatewayTrafficRowInternal struct {
+	row   gatewayTrafficRow
+	at    time.Time
+	valid bool
+}
+
+func gatewayTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "y", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func isGatewayStreamPath(path string) bool {
+	pathLower := strings.ToLower(strings.TrimSpace(path))
+	if pathLower == "" {
+		return false
+	}
+	if strings.HasPrefix(pathLower, "/live/") ||
+		strings.HasPrefix(pathLower, "/movie/") ||
+		strings.HasPrefix(pathLower, "/series/") ||
+		strings.HasPrefix(pathLower, "/p/") ||
+		pathLower == "/player_api.php" ||
+		pathLower == "/panel_api.php" ||
+		pathLower == "/get.php" ||
+		pathLower == "/get_xtream.php" ||
+		pathLower == "/xmltv.php" ||
+		(strings.HasPrefix(pathLower, "/") && strings.HasSuffix(pathLower, ".m3u8")) {
+		return true
+	}
+	return false
+}
+
+func parseGatewayAccessLogLine(line, source, sourceName string) (gatewayTrafficRowInternal, bool) {
+	m := gatewayAccessLogLineRe.FindStringSubmatch(strings.TrimSpace(line))
+	if len(m) == 0 {
+		return gatewayTrafficRowInternal{}, false
+	}
+	status, _ := strconv.Atoi(strings.TrimSpace(m[6]))
+	bytesOut, _ := strconv.ParseInt(strings.TrimSpace(m[7]), 10, 64)
+	tsRaw := strings.TrimSpace(m[3])
+	var parsedAt time.Time
+	if tsRaw != "" {
+		if t, err := time.Parse("02/Jan/2006:15:04:05 -0700", tsRaw); err == nil {
+			parsedAt = t
+		}
+	}
+	path := strings.TrimSpace(m[5])
+	ip := strings.TrimSpace(m[1])
+	method := strings.TrimSpace(m[4])
+	ua := strings.TrimSpace(m[9])
+	id := fmt.Sprintf("%s|%s|%s|%d", source, ip, path, status)
+	if !parsedAt.IsZero() {
+		id = fmt.Sprintf("%s|%d", id, parsedAt.Unix())
+	}
+	out := gatewayTrafficRow{
+		ID:           id,
+		Source:       source,
+		SourceName:   sourceName,
+		Timestamp:    tsRaw,
+		IP:           ip,
+		User:         strings.TrimSpace(m[2]),
+		Method:       method,
+		Path:         path,
+		Status:       status,
+		Bytes:        bytesOut,
+		Referer:      strings.TrimSpace(m[8]),
+		UserAgent:    ua,
+		IsStreamPath: isGatewayStreamPath(path),
+	}
+	return gatewayTrafficRowInternal{
+		row:   out,
+		at:    parsedAt,
+		valid: !parsedAt.IsZero(),
+	}, true
+}
+
+func (s *Server) parseGatewayTrafficFromOutput(output, source, sourceName string) []gatewayTrafficRowInternal {
+	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	out := make([]gatewayTrafficRowInternal, 0, len(lines))
+	for _, line := range lines {
+		if row, ok := parseGatewayAccessLogLine(line, source, sourceName); ok {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
 func (s *Server) handleInternalSecurityAuthz(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -7330,6 +7442,137 @@ func (s *Server) handleAdminSecurityGatewayCountryCatalog(w http.ResponseWriter,
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 		"total": len(items),
+	})
+}
+
+func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	limit := 200
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	tailN := limit * 4
+	if tailN < 100 {
+		tailN = 100
+	}
+	if tailN > 20000 {
+		tailN = 20000
+	}
+
+	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	switch scope {
+	case "main", "lb", "lbs", "both":
+	default:
+		scope = "both"
+	}
+	onlySuspicious := gatewayTruthy(r.URL.Query().Get("only_suspicious"))
+
+	includeMain := scope == "main" || scope == "both"
+	includeLBs := scope == "lb" || scope == "lbs" || scope == "both"
+
+	rows := make([]gatewayTrafficRowInternal, 0, limit*2)
+	warnings := make([]string, 0, 4)
+
+	if includeMain {
+		mainCmd := "bash -lc " + shellSingleQuote(fmt.Sprintf("cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; docker logs --tail %d kalyx-nginx 2>&1 || true", tailN))
+		out, runErr := s.runMainLocalApply(r.Context(), mainCmd, 45*time.Second)
+		if runErr != nil {
+			warnings = append(warnings, "main: "+runErr.Error())
+		} else {
+			rows = append(rows, s.parseGatewayTrafficFromOutput(out, "main", "MAIN")...)
+		}
+	}
+
+	if includeLBs {
+		nodes, err := s.repo.ListLBNodes(r.Context())
+		if err != nil {
+			warnings = append(warnings, "failed to list lb nodes: "+err.Error())
+		} else {
+			for _, node := range nodes {
+				remoteBody := fmt.Sprintf("cd /root/kalyx; docker logs --tail %d kalyx-lb-nginx 2>&1 || true", tailN)
+				out, runErr := s.runLBSSH(r.Context(), node.ID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
+				if runErr != nil {
+					warnings = append(warnings, fmt.Sprintf("lb %s: %v", strings.TrimSpace(node.Name), runErr))
+					continue
+				}
+				rows = append(rows, s.parseGatewayTrafficFromOutput(out, "lb", strings.TrimSpace(node.Name))...)
+			}
+		}
+	}
+
+	if len(rows) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"limit":           limit,
+			"scope":           scope,
+			"only_suspicious": onlySuspicious,
+			"items":           []gatewayTrafficRow{},
+			"warnings":        warnings,
+		})
+		return
+	}
+
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].valid && rows[j].valid {
+			return rows[i].at.After(rows[j].at)
+		}
+		if rows[i].valid {
+			return true
+		}
+		if rows[j].valid {
+			return false
+		}
+		return rows[i].row.ID > rows[j].row.ID
+	})
+
+	geoCache := make(map[string]geoIPLookupInfo)
+	items := make([]gatewayTrafficRow, 0, limit)
+	for _, wrapped := range rows {
+		row := wrapped.row
+		if onlySuspicious && row.IsStreamPath {
+			continue
+		}
+		if row.IP != "" && row.IP != "-" {
+			if info, ok := geoCache[row.IP]; ok {
+				row.Country = info.Country
+				row.ASN = info.ASN
+				row.ISP = info.ISP
+			} else {
+				info := s.lookupGeoIPInfo(row.IP)
+				row.Country = info.Country
+				row.ASN = info.ASN
+				row.ISP = info.ISP
+				geoCache[row.IP] = info
+			}
+		}
+		items = append(items, row)
+		if len(items) >= limit {
+			break
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"limit":           limit,
+		"scope":           scope,
+		"only_suspicious": onlySuspicious,
+		"items":           items,
+		"warnings":        warnings,
 	})
 }
 
