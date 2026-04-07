@@ -2604,7 +2604,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 					if lastSeenAt == nil {
 						lastSeenAt = parseTime(row.LastOKAt)
 					}
-					_ = s.repo.UpsertNodeStreamRuntime(r.Context(), currentLBNodeID, storage.StreamRuntimeInput{
+					if rtErr := s.repo.UpsertNodeStreamRuntime(r.Context(), currentLBNodeID, storage.StreamRuntimeInput{
 						NodeID:          currentLBNodeID,
 						CurrentSourceID: currentSourcePtr,
 						IsRunning:       status == "running",
@@ -2616,7 +2616,9 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 						LastSwitchAt:    parseTime(row.LastSwitchAt),
 						LastError:       strings.TrimSpace(row.LastError),
 						LastSeenAt:      lastSeenAt,
-					}, streamID)
+					}, streamID); rtErr != nil {
+						log.Printf("warning: failed runtime upsert lb_node_id=%d stream_id=%d err=%v", currentLBNodeID, streamID, rtErr)
+					}
 				}
 				_ = s.repo.MarkNodeRuntimeOfflineExcept(r.Context(), currentLBNodeID, keep, "missing in lb runtime heartbeat")
 			}
@@ -2666,7 +2668,10 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 					}
 					if overrideURL != "" {
 						activeSources = append(activeSources, map[string]any{
-							"id":         override.ID,
+							// Keep source id empty for node-level override sources.
+							// stream_runtime.current_source_id references stream_sources(id),
+							// while override IDs come from stream_node_source_overrides.
+							"id":         0,
 							"source_url": overrideURL,
 							"priority":   1,
 						})
