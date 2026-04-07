@@ -321,13 +321,16 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     try {
       setBusy(true);
       setError("");
-      appendExecLog(`Start save gateway rules${deployTarget ? ` + deploy ${deployTarget}` : ""}`);
+      const shouldDeployCountries = Boolean(deployTarget) && activeTab === "countries";
+      appendExecLog(`Start save gateway rules${shouldDeployCountries ? ` + deploy ${deployTarget}` : ""}`);
       await apiPost("/api/admin/security/gateway/rules", { items: rulesPayload });
       appendExecLog(`Rules saved (${rulesPayload.length})`);
-      if (deployTarget) {
+      if (shouldDeployCountries && deployTarget) {
         appendExecLog(`Deploy countries -> ${deployTarget.toUpperCase()}`);
         const deployResp = await apiPost<Record<string, unknown>>("/api/admin/security/gateway/deploy-countries", { target: deployTarget });
         appendExecLog(`Deploy result: ${JSON.stringify(deployResp, null, 2)}`);
+      } else if (deployTarget && activeTab !== "countries") {
+        appendExecLog(`Info: country static deploy este disponibil doar in tab-ul Countries; pe acest tab s-au salvat doar regulile.`);
       }
       setSavedAt(new Date().toISOString());
       await load();
@@ -1067,12 +1070,16 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
 
       <section className="card">
         <div className="actions">
-          <button className="btn btn-primary" type="button" onClick={() => void onSave("main")} disabled={busy}>
-            {t("gatewaySecurity.actions.saveToMain")}
-          </button>
-          <button className="btn btn-secondary" type="button" onClick={() => void onSave("lbs")} disabled={busy}>
-            {t("gatewaySecurity.actions.saveToLbs")}
-          </button>
+          {activeTab === "countries" ? (
+            <>
+              <button className="btn btn-primary" type="button" onClick={() => void onSave("main")} disabled={busy}>
+                {t("gatewaySecurity.actions.saveToMain")}
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => void onSave("lbs")} disabled={busy}>
+                {t("gatewaySecurity.actions.saveToLbs")}
+              </button>
+            </>
+          ) : null}
           <button className="btn btn-secondary" type="button" onClick={() => void onSave()} disabled={busy}>
             {t("gatewaySecurity.actions.saveRules")}
           </button>
