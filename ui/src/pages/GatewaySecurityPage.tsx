@@ -52,11 +52,14 @@ type GatewaySecurityPageProps = {
   embedded?: boolean;
 };
 
+type GatewaySecurityTab = "countries" | "asnIsp" | "userAgents" | "rateLimits" | "activeBans";
+
 export default function GatewaySecurityPage({ embedded = false }: GatewaySecurityPageProps = {}) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedAt, setSavedAt] = useState("");
+  const [activeTab, setActiveTab] = useState<GatewaySecurityTab>("countries");
 
   const [countryAllow, setCountryAllow] = useState("");
   const [countryAllowTarget, setCountryAllowTarget] = useState<"main" | "lb" | "both">("both");
@@ -262,6 +265,27 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       {error ? <p className="error-text">{error}</p> : null}
 
       <section className="card">
+        <div className="actions">
+          <button className={`btn ${activeTab === "countries" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("countries")}>
+            {t("gatewaySecurity.sections.countries")}
+          </button>
+          <button className={`btn ${activeTab === "asnIsp" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("asnIsp")}>
+            {t("gatewaySecurity.sections.asnIsp")}
+          </button>
+          <button className={`btn ${activeTab === "userAgents" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("userAgents")}>
+            {t("gatewaySecurity.sections.userAgents")}
+          </button>
+          <button className={`btn ${activeTab === "rateLimits" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("rateLimits")}>
+            {t("gatewaySecurity.sections.rateLimits")}
+          </button>
+          <button className={`btn ${activeTab === "activeBans" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("activeBans")}>
+            {t("gatewaySecurity.sections.activeBans")}
+          </button>
+        </div>
+      </section>
+
+      {activeTab === "countries" ? (
+      <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.countries")}</h3>
         <div className="inline-form">
           <label className="field">
@@ -284,7 +308,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </label>
         </div>
       </section>
+      ) : null}
 
+      {activeTab === "asnIsp" ? (
       <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.asnIsp")}</h3>
         <div className="inline-form">
@@ -328,7 +354,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </label>
         </div>
       </section>
+      ) : null}
 
+      {activeTab === "userAgents" ? (
       <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.userAgents")}</h3>
         <div className="inline-form">
@@ -352,7 +380,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </label>
         </div>
       </section>
+      ) : null}
 
+      {activeTab === "rateLimits" ? (
       <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.rateLimits")}</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
@@ -455,7 +485,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </table>
         </div>
       </section>
+      ) : null}
 
+      {activeTab === "activeBans" ? (
       <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.activeBans")}</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
@@ -506,6 +538,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </table>
         </div>
       </section>
+      ) : null}
 
       <section className="card">
         <div className="actions">
