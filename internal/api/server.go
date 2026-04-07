@@ -11801,6 +11801,22 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		}
 		nodes, _ := s.repo.ListStreamNodes(r.Context(), streamID)
 		runtimeRows, _ := s.repo.ListStreamRuntime(r.Context(), streamID)
+		for i := range runtimeRows {
+			override, hasOverride, ovErr := s.repo.GetActiveStreamNodeSourceOverride(r.Context(), streamID, runtimeRows[i].NodeID)
+			if ovErr != nil || !hasOverride {
+				continue
+			}
+			overrideURL := s.resolveDynamicRelaySourceURL(r.Context(), strings.TrimSpace(override.SourceURL), streamID)
+			if strings.Contains(strings.ToLower(overrideURL), "/cluster-live/") && !strings.Contains(overrideURL, "{lb_host}") {
+				sourceLBNodeID := s.resolveSourceLBNodeForStream(r.Context(), streamID, runtimeRows[i].NodeID)
+				if sourceLBHost := s.resolveLBRelayHostByID(r.Context(), sourceLBNodeID); sourceLBHost != "" {
+					overrideURL = rewriteURLHost(overrideURL, sourceLBHost)
+				}
+			}
+			if strings.TrimSpace(overrideURL) != "" {
+				runtimeRows[i].CurrentSource = strings.TrimSpace(overrideURL)
+			}
+		}
 		if viewersByStream, viewersErr := s.getActiveViewerCountsByStreamCached(r.Context()); viewersErr == nil {
 			if viewers := viewersByStream[streamID]; viewers > 0 {
 				for i := range runtimeRows {
