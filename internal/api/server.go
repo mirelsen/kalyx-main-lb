@@ -7125,6 +7125,14 @@ func (s *Server) collectGatewayKnownIPs(ctx context.Context) (map[string]struct{
 			addKnownIPToSet(known, node.Host)
 		}
 	}
+	panelLoginIPs, err := s.repo.ListKnownLoginIPsByRoles(ctx, []string{"ADMIN", "RESELLER", "SUBRESELLER"}, 10000)
+	if err != nil {
+		warnings = append(warnings, "known_ips panel_logins: "+err.Error())
+	} else {
+		for _, ip := range panelLoginIPs {
+			addKnownIPToSet(known, ip)
+		}
+	}
 	return known, warnings
 }
 

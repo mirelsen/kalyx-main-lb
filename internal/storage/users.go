@@ -257,6 +257,52 @@ WHERE 1=1
 	return out, rows.Err()
 }
 
+func (r *Repository) ListKnownLoginIPsByRoles(ctx context.Context, roles []string, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 5000
+	}
+	if limit > 20000 {
+		limit = 20000
+	}
+	cleanRoles := make([]string, 0, len(roles))
+	for _, role := range roles {
+		norm := strings.TrimSpace(strings.ToUpper(role))
+		if norm == "" {
+			continue
+		}
+		cleanRoles = append(cleanRoles, norm)
+	}
+	if len(cleanRoles) == 0 {
+		return []string{}, nil
+	}
+	query := `
+SELECT DISTINCT host(u.last_ip)
+FROM users u
+WHERE u.last_ip IS NOT NULL
+  AND u.last_login_at IS NOT NULL
+  AND u.status = 'ACTIVE'
+  AND u.role = ANY($1::text[])
+ORDER BY host(u.last_ip) ASC
+LIMIT $2
+`
+	rows, err := r.db.QueryContext(ctx, query, cleanRoles, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0, 256)
+	for rows.Next() {
+		var ip sql.NullString
+		if err := rows.Scan(&ip); err != nil {
+			return nil, err
+		}
+		if ip.Valid && strings.TrimSpace(ip.String) != "" {
+			out = append(out, strings.TrimSpace(ip.String))
+		}
+	}
+	return out, rows.Err()
+}
+
 func (r *Repository) CreateManagedUser(ctx context.Context, in CreateUserInput, encKey string) (UserAccount, error) {
 	role := strings.TrimSpace(strings.ToUpper(in.Role))
 	if role != "ADMIN" && role != "RESELLER" && role != "SUBRESELLER" && role != "CLIENT" {
