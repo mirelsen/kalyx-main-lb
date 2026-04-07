@@ -58,6 +58,14 @@ const parseLines = (raw: string) =>
     .filter(Boolean);
 
 const joinLines = (items: string[]) => items.join("\n");
+const parseCountryCodes = (raw: string) =>
+  parseLines(raw)
+    .map((line) => {
+      const first = String(line || "").trim().split(/\s+/)[0] || "";
+      const normalized = first.replace(/[^A-Za-z]/g, "").toUpperCase();
+      return normalized.length === 2 ? normalized : "";
+    })
+    .filter(Boolean);
 
 type GatewaySecurityPageProps = {
   embedded?: boolean;
@@ -77,6 +85,8 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   const [geoContinents, setGeoContinents] = useState<GeoContinent[]>([]);
   const [selectedContinents, setSelectedContinents] = useState<string[]>([]);
   const [selectedCountries, setSelectedCountries] = useState<string[]>([]);
+  const [allowCountrySearch, setAllowCountrySearch] = useState("");
+  const [denyCountrySearch, setDenyCountrySearch] = useState("");
   const [asnAllow, setASNAllow] = useState("");
   const [asnAllowTarget, setASNAllowTarget] = useState<"main" | "lb" | "both">("both");
   const [asnDeny, setASNDeny] = useState("");
@@ -172,6 +182,19 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   const rulesPayload = useMemo(() => {
     const items: SecurityRule[] = [];
     let pos = 0;
+    const allowCountryCodes = Array.from(new Set(parseCountryCodes(countryAllow)));
+    const manualDenyCountryCodes = Array.from(new Set(parseCountryCodes(countryDeny)));
+    const allCountryCodes = Array.from(
+      new Set(
+        geoContinents.flatMap((cont) =>
+          (cont.countries || []).map((country) => String(country.code || "").trim().toUpperCase()).filter(Boolean)
+        )
+      )
+    ).sort();
+    const denyCountryCodes =
+      allowCountryCodes.length > 0 && allCountryCodes.length > 0
+        ? allCountryCodes.filter((code) => !allowCountryCodes.includes(code))
+        : manualDenyCountryCodes;
     const pushMany = (ruleType: string, action: string, target: "main" | "lb" | "both", values: string[]) => {
       values.forEach((value) => {
         items.push({
@@ -193,13 +216,13 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       "country",
       "allow",
       "both",
-      parseLines(countryAllow).map((x) => x.toUpperCase())
+      allowCountryCodes
     );
     pushMany(
       "country",
       "deny",
       "both",
-      parseLines(countryDeny).map((x) => x.toUpperCase())
+      denyCountryCodes
     );
     pushMany("asn", "allow", asnAllowTarget, parseLines(asnAllow));
     pushMany("asn", "deny", asnDenyTarget, parseLines(asnDeny));
@@ -227,6 +250,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   }, [
     countryAllow,
     countryDeny,
+    geoContinents,
     asnAllow, asnAllowTarget,
     asnDeny, asnDenyTarget,
     ispAllow, ispAllowTarget,
@@ -308,6 +332,53 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       setCountryDeny(joinLines(merged));
     }
   };
+
+  const countryNameByCode = useMemo(() => {
+    const out = new Map<string, string>();
+    for (const cont of geoContinents) {
+      for (const country of cont.countries || []) {
+        const code = String(country.code || "").trim().toUpperCase();
+        if (!code) continue;
+        out.set(code, String(country.name || code));
+      }
+    }
+    return out;
+  }, [geoContinents]);
+
+  const allCatalogCountryCodes = useMemo(
+    () => Array.from(countryNameByCode.keys()).sort(),
+    [countryNameByCode]
+  );
+
+  const parsedAllowCountryCodes = useMemo(
+    () => Array.from(new Set(parseCountryCodes(countryAllow))),
+    [countryAllow]
+  );
+  const parsedManualDenyCountryCodes = useMemo(
+    () => Array.from(new Set(parseCountryCodes(countryDeny))),
+    [countryDeny]
+  );
+
+  const autoDenyCountriesEnabled = parsedAllowCountryCodes.length > 0 && allCatalogCountryCodes.length > 0;
+  const effectiveDenyCountryCodes = useMemo(() => {
+    if (!autoDenyCountriesEnabled) return parsedManualDenyCountryCodes;
+    const allowSet = new Set(parsedAllowCountryCodes);
+    return allCatalogCountryCodes.filter((code) => !allowSet.has(code));
+  }, [autoDenyCountriesEnabled, parsedManualDenyCountryCodes, parsedAllowCountryCodes, allCatalogCountryCodes]);
+
+  const filteredAllowCountryRows = useMemo(() => {
+    const q = allowCountrySearch.trim().toLowerCase();
+    const rows = parsedAllowCountryCodes.map((code) => ({ code, name: countryNameByCode.get(code) || code }));
+    if (!q) return rows;
+    return rows.filter((row) => `${row.code} ${row.name}`.toLowerCase().includes(q));
+  }, [parsedAllowCountryCodes, countryNameByCode, allowCountrySearch]);
+
+  const filteredDenyCountryRows = useMemo(() => {
+    const q = denyCountrySearch.trim().toLowerCase();
+    const rows = effectiveDenyCountryCodes.map((code) => ({ code, name: countryNameByCode.get(code) || code }));
+    if (!q) return rows;
+    return rows.filter((row) => `${row.code} ${row.name}`.toLowerCase().includes(q));
+  }, [effectiveDenyCountryCodes, countryNameByCode, denyCountrySearch]);
 
   return (
     <>
@@ -431,10 +502,71 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           <label className="field">
             <span>{t("gatewaySecurity.fields.allowCountries")}</span>
             <textarea rows={6} value={countryAllow} onChange={(e) => setCountryAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.countryAllow")} />
+            <input
+              placeholder={t("gatewaySecurity.countries.searchAllowPlaceholder")}
+              value={allowCountrySearch}
+              onChange={(e) => setAllowCountrySearch(e.target.value)}
+              style={{ marginTop: 8 }}
+            />
+            <div className="table-wrap" style={{ maxHeight: 220, marginTop: 8 }}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Code</th>
+                    <th>{t("gatewaySecurity.countries.countryName")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredAllowCountryRows.map((row) => (
+                    <tr key={`allow-row-${row.code}`}>
+                      <td>{row.code}</td>
+                      <td>{row.name}</td>
+                    </tr>
+                  ))}
+                  {filteredAllowCountryRows.length <= 0 ? (
+                    <tr><td colSpan={2} className="muted-row">{t("gatewaySecurity.empty.noCountriesInAllow")}</td></tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
           </label>
           <label className="field">
             <span>{t("gatewaySecurity.fields.denyCountries")}</span>
-            <textarea rows={6} value={countryDeny} onChange={(e) => setCountryDeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.countryDeny")} />
+            <textarea
+              rows={6}
+              value={autoDenyCountriesEnabled ? joinLines(effectiveDenyCountryCodes) : countryDeny}
+              onChange={(e) => setCountryDeny(e.target.value)}
+              placeholder={t("gatewaySecurity.placeholders.countryDeny")}
+              readOnly={autoDenyCountriesEnabled}
+            />
+            {autoDenyCountriesEnabled ? <small className="page-note">{t("gatewaySecurity.countries.autoDenyHint")}</small> : null}
+            <input
+              placeholder={t("gatewaySecurity.countries.searchDenyPlaceholder")}
+              value={denyCountrySearch}
+              onChange={(e) => setDenyCountrySearch(e.target.value)}
+              style={{ marginTop: 8 }}
+            />
+            <div className="table-wrap" style={{ maxHeight: 220, marginTop: 8 }}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Code</th>
+                    <th>{t("gatewaySecurity.countries.countryName")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredDenyCountryRows.map((row) => (
+                    <tr key={`deny-row-${row.code}`}>
+                      <td>{row.code}</td>
+                      <td>{row.name}</td>
+                    </tr>
+                  ))}
+                  {filteredDenyCountryRows.length <= 0 ? (
+                    <tr><td colSpan={2} className="muted-row">{t("gatewaySecurity.empty.noCountriesInDeny")}</td></tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
           </label>
         </div>
       </section>
