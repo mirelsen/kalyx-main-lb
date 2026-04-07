@@ -70,6 +70,12 @@ type GatewayTrafficItem = {
   is_stream_path: boolean;
 };
 
+type GatewayPathRedirectSettings = {
+  enabled: boolean;
+  redirect_url: string;
+  paths: string[];
+};
+
 const parseLines = (raw: string) =>
   raw
     .split("\n")
@@ -90,11 +96,34 @@ const parseCountryCodes = (raw: string) =>
     })
     .filter(Boolean);
 
+const normalizeRedirectPathValues = (raw: string) =>
+  parseLines(raw)
+    .map((line) => {
+      let v = String(line || "").trim().replace(/\\/g, "/");
+      if (!v) return "";
+      if (v.includes("://")) {
+        try {
+          const url = new URL(v);
+          v = url.pathname || "/";
+        } catch {
+          // keep raw path if URL parsing fails
+        }
+      }
+      const qIdx = v.search(/[?#]/);
+      if (qIdx >= 0) v = v.slice(0, qIdx);
+      if (!v) v = "/";
+      if (!v.startsWith("/")) v = `/${v}`;
+      v = v.replace(/\/{2,}/g, "/");
+      if (v.length > 1 && v.endsWith("/")) v = v.slice(0, -1);
+      return v || "/";
+    })
+    .filter(Boolean);
+
 type GatewaySecurityPageProps = {
   embedded?: boolean;
 };
 
-type GatewaySecurityTab = "countries" | "asnIsp" | "userAgents" | "rateLimits" | "activeBans";
+type GatewaySecurityTab = "countries" | "asnIsp" | "userAgents" | "rateLimits" | "activeBans" | "pathRedirect";
 
 export default function GatewaySecurityPage({ embedded = false }: GatewaySecurityPageProps = {}) {
   const { t } = useI18n();
@@ -132,6 +161,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   const [trafficOnlySuspicious, setTrafficOnlySuspicious] = useState(true);
   const [trafficHideKnownIPs, setTrafficHideKnownIPs] = useState(true);
   const [selectedTrafficRows, setSelectedTrafficRows] = useState<string[]>([]);
+  const [pathRedirectEnabled, setPathRedirectEnabled] = useState(false);
+  const [pathRedirectURL, setPathRedirectURL] = useState("");
+  const [pathRedirectPaths, setPathRedirectPaths] = useState("");
 
   const appendExecLog = (line: string) => {
     const stamp = formatLogTime();
@@ -211,6 +243,17 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     }
   };
 
+  const loadPathRedirectSettings = async () => {
+    try {
+      const resp = await apiGet<GatewayPathRedirectSettings>("/api/admin/security/gateway/path-redirect");
+      setPathRedirectEnabled(Boolean(resp.enabled));
+      setPathRedirectURL(String(resp.redirect_url || ""));
+      setPathRedirectPaths(joinLines(Array.isArray(resp.paths) ? normalizeRedirectPathValues(joinLines(resp.paths)) : []));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.load"));
+    }
+  };
+
   const loadTrafficInspector = async () => {
     try {
       setBusy(true);
@@ -233,7 +276,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   };
 
   useEffect(() => {
-    void Promise.all([load(), loadCountryCatalog()]);
+    void Promise.all([load(), loadCountryCatalog(), loadPathRedirectSettings()]);
   }, []);
 
   const rulesPayload = useMemo(() => {
@@ -322,18 +365,35 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       setBusy(true);
       setError("");
       const shouldDeployCountries = Boolean(deployTarget) && activeTab === "countries";
-      appendExecLog(`Start save gateway rules${shouldDeployCountries ? ` + deploy ${deployTarget}` : ""}`);
+      const shouldDeployPathRedirect = Boolean(deployTarget) && activeTab === "pathRedirect";
+      appendExecLog(`Start save gateway rules${shouldDeployCountries || shouldDeployPathRedirect ? ` + deploy ${deployTarget}` : ""}`);
       await apiPost("/api/admin/security/gateway/rules", { items: rulesPayload });
       appendExecLog(`Rules saved (${rulesPayload.length})`);
+      if (activeTab === "pathRedirect" || shouldDeployPathRedirect) {
+        const normalizedPaths = normalizeRedirectPathValues(pathRedirectPaths);
+        await apiPost("/api/admin/security/gateway/path-redirect", {
+          enabled: pathRedirectEnabled,
+          redirect_url: pathRedirectURL.trim(),
+          paths: normalizedPaths
+        });
+        appendExecLog(`Path redirect settings saved (${normalizedPaths.length})`);
+      }
       if (shouldDeployCountries && deployTarget) {
         appendExecLog(`Deploy countries -> ${deployTarget.toUpperCase()}`);
         const deployResp = await apiPost<Record<string, unknown>>("/api/admin/security/gateway/deploy-countries", { target: deployTarget });
         appendExecLog(`Deploy result: ${JSON.stringify(deployResp, null, 2)}`);
+      } else if (shouldDeployPathRedirect && deployTarget) {
+        appendExecLog(`Deploy path redirect -> ${deployTarget.toUpperCase()}`);
+        const deployResp = await apiPost<Record<string, unknown>>("/api/admin/security/gateway/deploy-path-redirect", { target: deployTarget });
+        appendExecLog(`Deploy result: ${JSON.stringify(deployResp, null, 2)}`);
       } else if (deployTarget && activeTab !== "countries") {
-        appendExecLog(`Info: country static deploy este disponibil doar in tab-ul Countries; pe acest tab s-au salvat doar regulile.`);
+        appendExecLog(`Info: deploy static este disponibil doar pe tab-urile Countries / Path Redirect; pe acest tab s-au salvat doar regulile.`);
       }
       setSavedAt(new Date().toISOString());
       await load();
+      if (activeTab === "pathRedirect") {
+        await loadPathRedirectSettings();
+      }
       appendExecLog("Done");
     } catch (err) {
       const message = err instanceof Error ? err.message : t("gatewaySecurity.errors.save");
@@ -480,8 +540,30 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     [selectedTrafficItems]
   );
 
+  const selectedTrafficPaths = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          selectedTrafficItems
+            .map((row) => String(row.path || "").trim())
+            .filter(Boolean)
+            .map((path) => {
+              const qIdx = path.search(/[?#]/);
+              return qIdx >= 0 ? path.slice(0, qIdx) : path;
+            })
+            .map((path) => path || "/")
+        )
+      ),
+    [selectedTrafficItems]
+  );
+
   const appendLinesUnique = (baseRaw: string, nextValues: string[]) => {
     const merged = Array.from(new Set([...parseLines(baseRaw), ...nextValues.map((x) => String(x || "").trim()).filter(Boolean)]));
+    return joinLines(merged);
+  };
+
+  const appendRedirectPathsUnique = (baseRaw: string, nextValues: string[]) => {
+    const merged = Array.from(new Set([...normalizeRedirectPathValues(baseRaw), ...normalizeRedirectPathValues(joinLines(nextValues))]));
     return joinLines(merged);
   };
 
@@ -511,6 +593,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </button>
           <button className={`btn ${activeTab === "activeBans" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("activeBans")}>
             {t("gatewaySecurity.sections.activeBans")}
+          </button>
+          <button className={`btn ${activeTab === "pathRedirect" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("pathRedirect")}>
+            {t("gatewaySecurity.sections.pathRedirect")}
           </button>
         </div>
       </section>
@@ -783,6 +868,14 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
             disabled={selectedTrafficISPs.length <= 0}
           >
             {t("gatewaySecurity.actions.addSelectedIspDeny")}
+          </button>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => setPathRedirectPaths(appendRedirectPathsUnique(pathRedirectPaths, selectedTrafficPaths))}
+            disabled={selectedTrafficPaths.length <= 0}
+          >
+            {t("gatewaySecurity.actions.addSelectedPathsToRedirect")}
           </button>
         </div>
         {trafficWarnings.length > 0 ? (
@@ -1068,9 +1161,47 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       </section>
       ) : null}
 
+      {activeTab === "pathRedirect" ? (
+      <section className="card">
+        <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.pathRedirect")}</h3>
+        <p className="page-note">{t("gatewaySecurity.pathRedirect.pathsHint")}</p>
+        <div className="inline-form">
+          <label className="field">
+            <span>{t("gatewaySecurity.pathRedirect.enabled")}</span>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={pathRedirectEnabled}
+                onChange={(e) => setPathRedirectEnabled(e.target.checked)}
+              />
+              <span>{pathRedirectEnabled ? t("common.enabled") : t("common.disabled")}</span>
+            </label>
+          </label>
+          <label className="field">
+            <span>{t("gatewaySecurity.pathRedirect.redirectUrl")}</span>
+            <input
+              value={pathRedirectURL}
+              onChange={(e) => setPathRedirectURL(e.target.value)}
+              placeholder="https://www.google.com"
+            />
+          </label>
+        </div>
+        <label className="field">
+          <span>{t("gatewaySecurity.pathRedirect.paths")}</span>
+          <textarea
+            className="gateway-security-list-editor"
+            rows={10}
+            value={pathRedirectPaths}
+            onChange={(e) => setPathRedirectPaths(joinLines(normalizeRedirectPathValues(e.target.value)))}
+            placeholder={"/\n/wp-admin\n/xmlrpc.php"}
+          />
+        </label>
+      </section>
+      ) : null}
+
       <section className="card">
         <div className="actions">
-          {activeTab === "countries" ? (
+          {activeTab === "countries" || activeTab === "pathRedirect" ? (
             <>
               <button className="btn btn-primary" type="button" onClick={() => void onSave("main")} disabled={busy}>
                 {t("gatewaySecurity.actions.saveToMain")}

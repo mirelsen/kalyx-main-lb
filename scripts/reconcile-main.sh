@@ -15,6 +15,9 @@ UI_WHITELIST=""
 GATEWAY_COUNTRY_ALLOW=""
 GATEWAY_COUNTRY_DENY=""
 GATEWAY_COUNTRY_STATIC_NGINX=""
+GATEWAY_PATH_REDIRECT_ENABLED=""
+GATEWAY_PATH_REDIRECT_URL=""
+GATEWAY_PATH_REDIRECT_PATHS=""
 DB_PASSWORD=""
 DEPLOY_MODE=""
 COMPOSE_BIN=()
@@ -64,6 +67,9 @@ load_env_values() {
   GATEWAY_COUNTRY_ALLOW="$(read_env_value "GATEWAY_COUNTRY_ALLOW")"
   GATEWAY_COUNTRY_DENY="$(read_env_value "GATEWAY_COUNTRY_DENY")"
   GATEWAY_COUNTRY_STATIC_NGINX="$(to_lower "$(read_env_value "GATEWAY_COUNTRY_STATIC_NGINX")")"
+  GATEWAY_PATH_REDIRECT_ENABLED="$(to_lower "$(read_env_value "GATEWAY_PATH_REDIRECT_ENABLED")")"
+  GATEWAY_PATH_REDIRECT_URL="$(read_env_value "GATEWAY_PATH_REDIRECT_URL")"
+  GATEWAY_PATH_REDIRECT_PATHS="$(read_env_value "GATEWAY_PATH_REDIRECT_PATHS")"
   DB_PASSWORD="$(read_env_value "DB_PASSWORD")"
   export DB_PASSWORD
 }
@@ -166,6 +172,77 @@ gateway_country_guard_lines() {
   if [[ -n "${deny_re}" ]]; then
     echo "    if (\$kalyx_geo_country_code ~* \"^(${deny_re})$\") { return 403; }"
   fi
+}
+
+gateway_path_redirect_enabled() {
+  case "${GATEWAY_PATH_REDIRECT_ENABLED:-}" in
+    1|true|yes|y|on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+sanitize_redirect_url() {
+  local raw="${1:-}"
+  raw="$(echo "${raw}" | tr -d '\r' | tr -d '\n' | sed 's/;//g' | sed "s/'//g")"
+  printf "%s" "${raw}"
+}
+
+normalize_path_redirect_item() {
+  local v="${1:-}"
+  v="$(echo "${v}" | tr -d '\r' | tr -d '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [[ -z "${v}" ]]; then
+    echo ""
+    return 0
+  fi
+  v="${v%%\?*}"
+  v="${v%%#*}"
+  v="$(echo "${v}" | sed 's|\\|/|g')"
+  if [[ "${v}" != /* ]]; then
+    v="/${v}"
+  fi
+  while [[ "${v}" == *"//"* ]]; do
+    v="${v//\/\//\/}"
+  done
+  if [[ "${v}" != "/" ]]; then
+    v="${v%/}"
+  fi
+  echo "${v}"
+}
+
+gateway_path_redirect_lines() {
+  if ! gateway_path_redirect_enabled; then
+    echo ""
+    return 0
+  fi
+  local redirect_url
+  redirect_url="$(sanitize_redirect_url "${GATEWAY_PATH_REDIRECT_URL:-}")"
+  if [[ -z "${redirect_url}" ]]; then
+    echo ""
+    return 0
+  fi
+  local raw="${GATEWAY_PATH_REDIRECT_PATHS:-}"
+  raw="$(echo "${raw}" | tr ',;' '\n')"
+  local out=""
+  local seen="|"
+  local item=""
+  while IFS= read -r item; do
+    item="$(normalize_path_redirect_item "${item}")"
+    if [[ -z "${item}" ]]; then
+      continue
+    fi
+    if [[ "${seen}" == *"|${item}|"* ]]; then
+      continue
+    fi
+    seen="${seen}${item}|"
+    if [[ "${item}" == "/" ]]; then
+      out="${out}    if (\$uri = \"/\") { return 302 ${redirect_url}; }"$'\n'
+    else
+      local esc
+      esc="$(printf '%s' "${item}" | sed -e 's/[.[\*^$+?{}|()]/\\&/g' -e 's/\//\\\//g')"
+      out="${out}    if (\$uri ~* \"^${esc}(?:/|$)\") { return 302 ${redirect_url}; }"$'\n'
+    fi
+  done <<< "${raw}"
+  printf "%s" "${out}"
 }
 
 detect_compose_bin() {
@@ -331,7 +408,9 @@ render_lb_conf_ssl() {
   local cert_available="$2"
   local include_acme="$3"
   local country_guard
+  local path_redirect_guard
   country_guard="$(gateway_country_guard_lines)"
+  path_redirect_guard="$(gateway_path_redirect_lines)"
   cat >> "${lb_conf_file}" <<EOF
 server {
     listen 80;
@@ -347,6 +426,7 @@ EOF
 
     client_max_body_size 10m;
 ${country_guard}
+${path_redirect_guard}
 
     # Keep HTTP live path available even when SSL mode is enabled.
     # MAIN may temporarily route http:// when LB reports https unavailable.
@@ -415,6 +495,7 @@ server {
 
     client_max_body_size 10m;
 ${country_guard}
+${path_redirect_guard}
 
     location /live/ {
         auth_request /_auth;
@@ -473,7 +554,9 @@ render_lb_conf_http() {
   local lb_conf_file="${ROOT_DIR}/deploy/nginx/lb.conf"
   local include_acme="$2"
   local country_guard
+  local path_redirect_guard
   country_guard="$(gateway_country_guard_lines)"
+  path_redirect_guard="$(gateway_path_redirect_lines)"
   cat >> "${lb_conf_file}" <<EOF
 server {
     listen 80;
@@ -489,6 +572,7 @@ EOF
 
     client_max_body_size 10m;
 ${country_guard}
+${path_redirect_guard}
 
     location /live/ {
         auth_request /_auth;
@@ -597,7 +681,9 @@ build_main_domain_list() {
 append_main_stream_http_server() {
   local stream_domain="$1"
   local country_guard
+  local path_redirect_guard
   country_guard="$(gateway_country_guard_lines)"
+  path_redirect_guard="$(gateway_path_redirect_lines)"
   cat >> "${CONF_FILE}" <<EOF
 
 server {
@@ -609,6 +695,7 @@ server {
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
     client_max_body_size 10m;
 ${country_guard}
+${path_redirect_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -644,7 +731,9 @@ EOF
 append_main_stream_ssl_server() {
   local stream_domain="$1"
   local country_guard
+  local path_redirect_guard
   country_guard="$(gateway_country_guard_lines)"
+  path_redirect_guard="$(gateway_path_redirect_lines)"
   cat >> "${CONF_FILE}" <<EOF
 
 server {
@@ -659,6 +748,7 @@ server {
 
     client_max_body_size 10m;
 ${country_guard}
+${path_redirect_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -698,9 +788,11 @@ render_main_conf_ssl() {
   local allowlist
   local geoip_lines
   local country_guard
+  local path_redirect_guard
   allowlist="$(nginx_allowlist_lines)"
   geoip_lines="$(gateway_country_geoip_lines)"
   country_guard="$(gateway_country_guard_lines)"
+  path_redirect_guard="$(gateway_path_redirect_lines)"
   cat > "${CONF_FILE}" <<EOF
 ${geoip_lines}
 limit_req_zone \$binary_remote_addr zone=api_auth:10m rate=10r/s;
@@ -724,6 +816,7 @@ server {
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
 ${country_guard}
+${path_redirect_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -1059,9 +1152,11 @@ render_main_conf_http() {
   local allowlist
   local geoip_lines
   local country_guard
+  local path_redirect_guard
   allowlist="$(nginx_allowlist_lines)"
   geoip_lines="$(gateway_country_geoip_lines)"
   country_guard="$(gateway_country_guard_lines)"
+  path_redirect_guard="$(gateway_path_redirect_lines)"
   cat > "${CONF_FILE}" <<EOF
 ${geoip_lines}
 limit_req_zone \$binary_remote_addr zone=api_auth:10m rate=10r/s;
@@ -1085,6 +1180,7 @@ server {
 
     client_max_body_size 10m;
 ${country_guard}
+${path_redirect_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;

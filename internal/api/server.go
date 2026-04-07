@@ -320,6 +320,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/logs/cleanup", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCleanup)))
 	s.mux.Handle("/api/admin/security/gateway/rules", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayRules)))
 	s.mux.Handle("/api/admin/security/gateway/deploy-countries", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployCountries)))
+	s.mux.Handle("/api/admin/security/gateway/path-redirect", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayPathRedirect)))
+	s.mux.Handle("/api/admin/security/gateway/deploy-path-redirect", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployPathRedirect)))
 	s.mux.Handle("/api/admin/security/gateway/country-catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayCountryCatalog)))
 	s.mux.Handle("/api/admin/security/gateway/traffic", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayTraffic)))
 	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
@@ -7500,6 +7502,254 @@ func (s *Server) handleAdminSecurityGatewayDeployCountries(w http.ResponseWriter
 		"lb_allow":    len(lbAllow),
 		"lb_deny":     len(lbDeny),
 		"rules_count": len(items),
+	})
+	writeJSON(w, http.StatusOK, result)
+}
+
+type gatewayPathRedirectSettings struct {
+	Enabled     bool     `json:"enabled"`
+	RedirectURL string   `json:"redirect_url"`
+	Paths       []string `json:"paths"`
+}
+
+func normalizeGatewayRedirectURL(raw string) string {
+	v := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "\r", ""), "\n", ""))
+	v = strings.ReplaceAll(v, ";", "")
+	return v
+}
+
+func normalizeGatewayRedirectPaths(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, raw := range values {
+		parts := strings.FieldsFunc(strings.ReplaceAll(strings.ReplaceAll(raw, "\r", "\n"), ",", "\n"), func(r rune) bool {
+			return r == '\n' || r == ';'
+		})
+		for _, part := range parts {
+			v := strings.TrimSpace(strings.ReplaceAll(part, "\\", "/"))
+			if v == "" {
+				continue
+			}
+			if strings.Contains(v, "://") {
+				if parsed, err := neturl.Parse(v); err == nil {
+					v = parsed.Path
+				}
+			}
+			if idx := strings.IndexAny(v, "?#"); idx >= 0 {
+				v = v[:idx]
+			}
+			if v == "" {
+				v = "/"
+			}
+			if !strings.HasPrefix(v, "/") {
+				v = "/" + v
+			}
+			for strings.Contains(v, "//") {
+				v = strings.ReplaceAll(v, "//", "/")
+			}
+			if len(v) > 1 && strings.HasSuffix(v, "/") {
+				v = strings.TrimSuffix(v, "/")
+			}
+			if v == "" {
+				v = "/"
+			}
+			if _, ok := seen[v]; ok {
+				continue
+			}
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (s *Server) loadGatewayPathRedirectSettings(ctx context.Context) (gatewayPathRedirectSettings, error) {
+	raw, err := s.repo.GetRuntimeSecret(ctx, "gateway_path_redirect_settings")
+	if err != nil {
+		return gatewayPathRedirectSettings{}, nil
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return gatewayPathRedirectSettings{}, nil
+	}
+	var cfg gatewayPathRedirectSettings
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return gatewayPathRedirectSettings{}, nil
+	}
+	cfg.RedirectURL = normalizeGatewayRedirectURL(cfg.RedirectURL)
+	cfg.Paths = normalizeGatewayRedirectPaths(cfg.Paths)
+	return cfg, nil
+}
+
+func (s *Server) saveGatewayPathRedirectSettings(ctx context.Context, cfg gatewayPathRedirectSettings) error {
+	cfg.RedirectURL = normalizeGatewayRedirectURL(cfg.RedirectURL)
+	cfg.Paths = normalizeGatewayRedirectPaths(cfg.Paths)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, "gateway_path_redirect_settings", string(raw))
+}
+
+func buildGatewayPathRedirectApplyCommand(cfg gatewayPathRedirectSettings) string {
+	redirectURL := strings.ReplaceAll(strings.TrimSpace(cfg.RedirectURL), "'", "")
+	pathsCSV := strings.ReplaceAll(strings.Join(normalizeGatewayRedirectPaths(cfg.Paths), ","), "'", "")
+	enabled := "false"
+	if cfg.Enabled {
+		enabled = "true"
+	}
+	var b strings.Builder
+	b.WriteString("bash -lc 'set -e; cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; f=.env; ")
+	b.WriteString("upsert(){ k=\"$1\"; v=\"$2\"; ")
+	b.WriteString("if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then ")
+	b.WriteString("sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; ")
+	b.WriteString("else echo \"${k}=${v}\" >> \"$f\"; fi; }; ")
+	b.WriteString("upsert GATEWAY_PATH_REDIRECT_ENABLED " + enabled + "; ")
+	b.WriteString("upsert GATEWAY_PATH_REDIRECT_URL " + redirectURL + "; ")
+	b.WriteString("upsert GATEWAY_PATH_REDIRECT_PATHS " + pathsCSV + "; ")
+	b.WriteString("chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh'")
+	return b.String()
+}
+
+func (s *Server) handleAdminSecurityGatewayPathRedirect(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		cfg, err := s.loadGatewayPathRedirectSettings(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load gateway path redirect settings", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, cfg)
+	case http.MethodPost:
+		var req struct {
+			Enabled     bool     `json:"enabled"`
+			RedirectURL string   `json:"redirect_url"`
+			Paths       []string `json:"paths"`
+			PathsText   string   `json:"paths_text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		pathsInput := append([]string{}, req.Paths...)
+		if strings.TrimSpace(req.PathsText) != "" {
+			pathsInput = append(pathsInput, req.PathsText)
+		}
+		cfg := gatewayPathRedirectSettings{
+			Enabled:     req.Enabled,
+			RedirectURL: normalizeGatewayRedirectURL(req.RedirectURL),
+			Paths:       normalizeGatewayRedirectPaths(pathsInput),
+		}
+		if cfg.Enabled {
+			lc := strings.ToLower(cfg.RedirectURL)
+			if !strings.HasPrefix(lc, "http://") && !strings.HasPrefix(lc, "https://") {
+				http.Error(w, "redirect_url must start with http:// or https://", http.StatusBadRequest)
+				return
+			}
+			if len(cfg.Paths) == 0 {
+				http.Error(w, "at least one path is required when redirect is enabled", http.StatusBadRequest)
+				return
+			}
+		}
+		if err := s.saveGatewayPathRedirectSettings(r.Context(), cfg); err != nil {
+			http.Error(w, "failed to save gateway path redirect settings", http.StatusInternalServerError)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "UPDATE_GATEWAY_PATH_REDIRECT_SETTINGS", "security", "gateway", clientIP(r), r.UserAgent(), map[string]any{
+			"enabled":    cfg.Enabled,
+			"path_count": len(cfg.Paths),
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminSecurityGatewayDeployPathRedirect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		Target string `json:"target"` // main | lbs | both
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.ToLower(strings.TrimSpace(req.Target))
+	if target == "" {
+		target = "main"
+	}
+	if target != "main" && target != "lbs" && target != "both" {
+		http.Error(w, "invalid target (allowed: main, lbs, both)", http.StatusBadRequest)
+		return
+	}
+	cfg, err := s.loadGatewayPathRedirectSettings(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load path redirect settings", http.StatusInternalServerError)
+		return
+	}
+	cmd := buildGatewayPathRedirectApplyCommand(cfg)
+	result := map[string]any{
+		"target":      target,
+		"enabled":     cfg.Enabled,
+		"path_count":  len(cfg.Paths),
+		"redirect_url": cfg.RedirectURL,
+	}
+	if target == "main" || target == "both" {
+		out, runErr := s.runMainLocalApply(r.Context(), cmd, 180*time.Second)
+		if runErr != nil {
+			http.Error(w, "failed to deploy gateway path redirect on main: "+runErr.Error(), http.StatusBadGateway)
+			return
+		}
+		result["main"] = map[string]any{
+			"status": "ok",
+			"output": out,
+		}
+	}
+	if target == "lbs" || target == "both" {
+		nodes, listErr := s.repo.ListLBNodes(r.Context())
+		if listErr != nil {
+			http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
+			return
+		}
+		lbResults := make([]map[string]any, 0, len(nodes))
+		for _, node := range nodes {
+			if node.ID <= 0 {
+				continue
+			}
+			out, runErr := s.runLBSSH(r.Context(), node.ID, cmd, 180*time.Second)
+			item := map[string]any{
+				"lb_id":   node.ID,
+				"lb_name": strings.TrimSpace(node.Name),
+			}
+			if runErr != nil {
+				item["status"] = "error"
+				item["error"] = runErr.Error()
+			} else {
+				item["status"] = "ok"
+				item["output"] = out
+			}
+			lbResults = append(lbResults, item)
+		}
+		result["lbs"] = lbResults
+	}
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "DEPLOY_GATEWAY_PATH_REDIRECT", "security", "gateway", clientIP(r), r.UserAgent(), map[string]any{
+		"target":      target,
+		"enabled":     cfg.Enabled,
+		"path_count":  len(cfg.Paths),
+		"redirect_url": cfg.RedirectURL,
 	})
 	writeJSON(w, http.StatusOK, result)
 }
