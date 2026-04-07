@@ -787,7 +787,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
             {trafficWarnings.join(" | ")}
           </div>
         ) : null}
-        <div className="table-wrap" style={{ maxHeight: 320, marginBottom: 12 }}>
+        <div className="table-wrap gateway-security-inspector-wrap" style={{ maxHeight: 320, marginBottom: 12 }}>
           <table className="table">
             <thead>
               <tr>

@@ -778,6 +778,13 @@ select {
   padding: 8px;
 }
 
+.gateway-security-inspector-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #121b2d;
+}
+
 .field .checkbox-row {
   display: flex;
   align-items: center;
