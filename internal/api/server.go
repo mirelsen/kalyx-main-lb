@@ -15266,6 +15266,7 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 	if nodesErr != nil {
 		return "", fmt.Errorf("no active lb target")
 	}
+	cascadeNodeByID := map[int64]bool{}
 	nodeByID := make(map[int64]storage.LBNode, len(nodes))
 	nodeByName := make(map[string]storage.LBNode, len(nodes))
 	for _, node := range nodes {
@@ -15296,6 +15297,10 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 	}
 
 	resolveFromNode := func(node storage.LBNode) (string, bool) {
+		if cascadeNodeByID[node.ID] {
+			// Do not route end-users directly to cascade delivery nodes.
+			return "", false
+		}
 		if !strings.EqualFold(strings.TrimSpace(node.Status), "ONLINE") {
 			return "", false
 		}
@@ -15351,10 +15356,29 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 	if err != nil || streamID <= 0 {
 		return "", fmt.Errorf("invalid stream id")
 	}
+	streamNodes, nodesErr := s.repo.ListStreamNodes(ctx, streamID)
+	if nodesErr == nil {
+		for _, sn := range streamNodes {
+			if !sn.IsEnabled || sn.NodeID <= 0 || !strings.EqualFold(strings.TrimSpace(sn.Role), "backup") {
+				continue
+			}
+			override, hasOverride, ovErr := s.repo.GetActiveStreamNodeSourceOverride(ctx, streamID, sn.NodeID)
+			if ovErr != nil || !hasOverride {
+				continue
+			}
+			overrideURL := s.resolveDynamicRelaySourceURL(ctx, strings.TrimSpace(override.SourceURL), streamID)
+			if strings.Contains(strings.ToLower(overrideURL), "/cluster-live/") {
+				cascadeNodeByID[sn.NodeID] = true
+			}
+		}
+	}
 
 	if runtimeRows, rtErr := s.repo.ListStreamRuntime(ctx, streamID); rtErr == nil {
 		for _, row := range runtimeRows {
 			if !row.IsRunning || row.NodeID <= 0 {
+				continue
+			}
+			if cascadeNodeByID[row.NodeID] {
 				continue
 			}
 			node, ok := nodeByID[row.NodeID]
@@ -15368,9 +15392,12 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 	}
 
 	// Fallback for on-demand or fresh streams: use assigned stream nodes.
-	if streamNodes, nodesErr := s.repo.ListStreamNodes(ctx, streamID); nodesErr == nil {
+	if nodesErr == nil {
 		for _, sn := range streamNodes {
 			if !sn.IsEnabled || sn.NodeID <= 0 {
+				continue
+			}
+			if cascadeNodeByID[sn.NodeID] {
 				continue
 			}
 			node, ok := nodeByID[sn.NodeID]
