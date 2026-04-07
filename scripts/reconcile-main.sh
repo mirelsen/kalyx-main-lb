@@ -425,8 +425,8 @@ EOF
   cat >> "${lb_conf_file}" <<EOF
 
     client_max_body_size 10m;
-${country_guard}
 ${path_redirect_guard}
+${country_guard}
 
     # Keep HTTP live path available even when SSL mode is enabled.
     # MAIN may temporarily route http:// when LB reports https unavailable.
@@ -494,8 +494,8 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
 
     client_max_body_size 10m;
-${country_guard}
 ${path_redirect_guard}
+${country_guard}
 
     location /live/ {
         auth_request /_auth;
@@ -571,8 +571,8 @@ EOF
   cat >> "${lb_conf_file}" <<EOF
 
     client_max_body_size 10m;
-${country_guard}
 ${path_redirect_guard}
+${country_guard}
 
     location /live/ {
         auth_request /_auth;
@@ -694,8 +694,8 @@ server {
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
     client_max_body_size 10m;
-${country_guard}
 ${path_redirect_guard}
+${country_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -747,8 +747,8 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/${stream_domain}/privkey.pem;
 
     client_max_body_size 10m;
-${country_guard}
 ${path_redirect_guard}
+${country_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -815,8 +815,8 @@ server {
     set \$api_upstream http://kalyx-api:8080;
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
-${country_guard}
 ${path_redirect_guard}
+${country_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -1179,8 +1179,8 @@ server {
     set \$api_upstream http://kalyx-api:8080;
 
     client_max_body_size 10m;
-${country_guard}
 ${path_redirect_guard}
+${country_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
