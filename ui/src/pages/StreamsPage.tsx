@@ -693,6 +693,11 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                 </button>
               </>
             )}
+            {selectedStreamID || showCreateEditor ? (
+              <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
+                {t("streams.actions.cancel")}
+              </button>
+            ) : null}
           </>
         ) : null}
       </FilterBar>
