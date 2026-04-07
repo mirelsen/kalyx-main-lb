@@ -11928,6 +11928,15 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if req.Nodes != nil {
+			cascadeTargetLBIDs := map[int64]bool{}
+			for _, rawNode := range *req.Nodes {
+				if rawNode.NodeID <= 0 {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(rawNode.Role), "cascade") && rawNode.IsEnabled {
+					cascadeTargetLBIDs[rawNode.NodeID] = true
+				}
+			}
 			nodes, err := normalizeStreamNodesPayload(*req.Nodes)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -11940,6 +11949,25 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			if err := s.repo.ReplaceStreamNodes(r.Context(), streamID, nodes); err != nil {
 				http.Error(w, "failed to update stream nodes", http.StatusInternalServerError)
 				return
+			}
+			for targetLBID := range cascadeTargetLBIDs {
+				sourceLBNodeID := s.resolveSourceLBNodeForStream(r.Context(), streamID, targetLBID)
+				if sourceLBNodeID <= 0 {
+					continue
+				}
+				templateURL := "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}"
+				templateURL = strings.ReplaceAll(templateURL, "{stream_id}", strconv.FormatInt(streamID, 10))
+				templateURL = strings.ReplaceAll(templateURL, "{id}", strconv.FormatInt(streamID, 10))
+				templateURL = strings.ReplaceAll(templateURL, "{stream_name_slug}", normalizeSlug(fmt.Sprintf("stream-%d", streamID)))
+				templateURL = strings.ReplaceAll(templateURL, "{internal_token}", neturl.QueryEscape(strings.TrimSpace(s.cfg.InternalAPIToken)))
+				if sourceLBHost := s.resolveLBRelayHostByID(r.Context(), sourceLBNodeID); sourceLBHost != "" {
+					templateURL = strings.ReplaceAll(templateURL, "{lb_host}", sourceLBHost)
+				}
+				templateURL = addSourceLBIDMarker(strings.TrimSpace(templateURL), sourceLBNodeID)
+				if strings.TrimSpace(templateURL) == "" {
+					continue
+				}
+				_ = s.repo.UpsertStreamNodeSourceOverride(r.Context(), streamID, targetLBID, templateURL, "https", true)
 			}
 		}
 		if _, err := s.reconcileStreamRuntime(r.Context(), streamID, false); err != nil {
@@ -13467,6 +13495,9 @@ func normalizeStreamNodeRole(v string) string {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "primary", "backup":
 		return strings.ToLower(strings.TrimSpace(v))
+	case "cascade":
+		// Cascade behaves as backup delivery with LB-specific relay override.
+		return "backup"
 	default:
 		return ""
 	}

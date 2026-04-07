@@ -11,7 +11,7 @@ type StreamType = "live" | "radio" | "direct_source" | "ts_source";
 type EntityStatus = "active" | "disabled";
 type DeliveryMode = "direct" | "hls" | "pts" | "ts";
 type SourceType = "http" | "https" | "udp" | "rtmp" | "rtp" | "ts";
-type NodeRole = "primary" | "backup";
+type NodeRole = "primary" | "backup" | "cascade";
 type StreamTab = "overview" | "sources" | "delivery" | "nodes" | "runtime";
 type StreamSortKey = "id" | "name" | "stream_type" | "bouquet_name" | "status" | "source_count" | "runtime_status" | "runtime_viewer_count";
 type SortDirection = "asc" | "desc";
@@ -985,6 +985,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                       <select value={node.role} onChange={(e) => updateNode(idx, { role: e.target.value as NodeRole })}>
                         <option value="primary">primary</option>
                         <option value="backup">backup</option>
+                        <option value="cascade">cascade</option>
                       </select>
                     </td>
                     <td>
@@ -1454,6 +1455,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                                           <select value={node.role} onChange={(e) => updateNode(idx, { role: e.target.value as NodeRole })}>
                                             <option value="primary">primary</option>
                                             <option value="backup">backup</option>
+                                            <option value="cascade">cascade</option>
                                           </select>
                                         </td>
                                         <td>
