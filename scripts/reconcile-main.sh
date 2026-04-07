@@ -12,6 +12,8 @@ MAIN_UI_DNS=""
 MAIN_DNS_ALIASES=""
 LB_DNS_ALIASES=""
 UI_WHITELIST=""
+GATEWAY_COUNTRY_ALLOW=""
+GATEWAY_COUNTRY_DENY=""
 DB_PASSWORD=""
 DEPLOY_MODE=""
 COMPOSE_BIN=()
@@ -58,6 +60,8 @@ load_env_values() {
   LB_DNS_ALIASES="$(read_env_value "LB_DNS_ALIASES")"
   ENABLE_SSL="$(read_env_value "ENABLE_SSL")"
   UI_WHITELIST="$(read_env_value "UI_WHITELIST")"
+  GATEWAY_COUNTRY_ALLOW="$(read_env_value "GATEWAY_COUNTRY_ALLOW")"
+  GATEWAY_COUNTRY_DENY="$(read_env_value "GATEWAY_COUNTRY_DENY")"
   DB_PASSWORD="$(read_env_value "DB_PASSWORD")"
   export DB_PASSWORD
 }
@@ -80,6 +84,71 @@ nginx_allowlist_lines() {
   done
   out="${out}    deny all;"$'\n'
   printf "%s" "${out}"
+}
+
+normalize_country_csv() {
+  local raw="${1:-}"
+  raw="$(echo "${raw}" | tr ',;' ' ')"
+  local out=()
+  local seen="|"
+  local item=""
+  for item in ${raw}; do
+    item="$(echo "${item}" | tr '[:lower:]' '[:upper:]' | sed 's/[^A-Z]//g')"
+    if [[ ${#item} -ne 2 ]]; then
+      continue
+    fi
+    if [[ "${seen}" == *"|${item}|"* ]]; then
+      continue
+    fi
+    seen="${seen}${item}|"
+    out+=("${item}")
+  done
+  if [[ ${#out[@]} -eq 0 ]]; then
+    echo ""
+    return 0
+  fi
+  local joined=""
+  local c
+  for c in "${out[@]}"; do
+    if [[ -n "${joined}" ]]; then
+      joined="${joined}|"
+    fi
+    joined="${joined}${c}"
+  done
+  printf "%s" "${joined}"
+}
+
+gateway_country_geoip_lines() {
+  if [[ ! -f "${ROOT_DIR}/data/geoip/GeoLite2-Country.mmdb" && ! -f "${ROOT_DIR}/data/geoip/GeoIP2-Country.mmdb" ]]; then
+    echo ""
+    return 0
+  fi
+  local mmdb="/etc/nginx/geoip/GeoLite2-Country.mmdb"
+  if [[ -f "${ROOT_DIR}/data/geoip/GeoIP2-Country.mmdb" ]]; then
+    mmdb="/etc/nginx/geoip/GeoIP2-Country.mmdb"
+  fi
+  cat <<EOF
+    geoip2 ${mmdb} {
+        \$kalyx_geo_country_code country iso_code;
+    }
+EOF
+}
+
+gateway_country_guard_lines() {
+  if [[ ! -f "${ROOT_DIR}/data/geoip/GeoLite2-Country.mmdb" && ! -f "${ROOT_DIR}/data/geoip/GeoIP2-Country.mmdb" ]]; then
+    echo ""
+    return 0
+  fi
+  local allow_re
+  local deny_re
+  allow_re="$(normalize_country_csv "${GATEWAY_COUNTRY_ALLOW:-}")"
+  deny_re="$(normalize_country_csv "${GATEWAY_COUNTRY_DENY:-}")"
+  if [[ -n "${allow_re}" ]]; then
+    echo "    if (\$kalyx_geo_country_code !~* \"^(${allow_re})$\") { return 403; }"
+  fi
+  if [[ -n "${deny_re}" ]]; then
+    echo "    if (\$kalyx_geo_country_code ~* \"^(${deny_re})$\") { return 403; }"
+  fi
 }
 
 detect_compose_bin() {
@@ -244,6 +313,8 @@ render_lb_conf_ssl() {
   local lb_conf_file="${ROOT_DIR}/deploy/nginx/lb.conf"
   local cert_available="$2"
   local include_acme="$3"
+  local country_guard
+  country_guard="$(gateway_country_guard_lines)"
   cat >> "${lb_conf_file}" <<EOF
 server {
     listen 80;
@@ -258,6 +329,7 @@ EOF
   cat >> "${lb_conf_file}" <<EOF
 
     client_max_body_size 10m;
+${country_guard}
 
     # Keep HTTP live path available even when SSL mode is enabled.
     # MAIN may temporarily route http:// when LB reports https unavailable.
@@ -325,6 +397,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
 
     client_max_body_size 10m;
+${country_guard}
 
     location /live/ {
         auth_request /_auth;
@@ -382,6 +455,8 @@ render_lb_conf_http() {
   local domain="$1"
   local lb_conf_file="${ROOT_DIR}/deploy/nginx/lb.conf"
   local include_acme="$2"
+  local country_guard
+  country_guard="$(gateway_country_guard_lines)"
   cat >> "${lb_conf_file}" <<EOF
 server {
     listen 80;
@@ -396,6 +471,7 @@ EOF
   cat >> "${lb_conf_file}" <<EOF
 
     client_max_body_size 10m;
+${country_guard}
 
     location /live/ {
         auth_request /_auth;
@@ -503,6 +579,8 @@ build_main_domain_list() {
 
 append_main_stream_http_server() {
   local stream_domain="$1"
+  local country_guard
+  country_guard="$(gateway_country_guard_lines)"
   cat >> "${CONF_FILE}" <<EOF
 
 server {
@@ -513,6 +591,7 @@ server {
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
     client_max_body_size 10m;
+${country_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -547,6 +626,8 @@ EOF
 
 append_main_stream_ssl_server() {
   local stream_domain="$1"
+  local country_guard
+  country_guard="$(gateway_country_guard_lines)"
   cat >> "${CONF_FILE}" <<EOF
 
 server {
@@ -560,6 +641,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/${stream_domain}/privkey.pem;
 
     client_max_body_size 10m;
+${country_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -597,8 +679,13 @@ render_main_conf_ssl() {
   local ui_domain="$2"
   local ui_cert_domain="$3"
   local allowlist
+  local geoip_lines
+  local country_guard
   allowlist="$(nginx_allowlist_lines)"
+  geoip_lines="$(gateway_country_geoip_lines)"
+  country_guard="$(gateway_country_guard_lines)"
   cat > "${CONF_FILE}" <<EOF
+${geoip_lines}
 limit_req_zone \$binary_remote_addr zone=api_auth:10m rate=10r/s;
 limit_req_zone \$binary_remote_addr zone=playlist_req:10m rate=20r/s;
 limit_req_zone \$binary_remote_addr zone=playback_req:10m rate=40r/s;
@@ -619,6 +706,7 @@ server {
     set \$api_upstream http://kalyx-api:8080;
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
+${country_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -753,6 +841,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/${stream_domain}/privkey.pem;
 
     client_max_body_size 10m;
+${country_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -951,8 +1040,13 @@ render_main_conf_http() {
   local stream_domain="$1"
   local ui_domain="$2"
   local allowlist
+  local geoip_lines
+  local country_guard
   allowlist="$(nginx_allowlist_lines)"
+  geoip_lines="$(gateway_country_geoip_lines)"
+  country_guard="$(gateway_country_guard_lines)"
   cat > "${CONF_FILE}" <<EOF
+${geoip_lines}
 limit_req_zone \$binary_remote_addr zone=api_auth:10m rate=10r/s;
 limit_req_zone \$binary_remote_addr zone=playlist_req:10m rate=20r/s;
 limit_req_zone \$binary_remote_addr zone=playback_req:10m rate=40r/s;
@@ -973,6 +1067,7 @@ server {
     set \$api_upstream http://kalyx-api:8080;
 
     client_max_body_size 10m;
+${country_guard}
     location = /_gateway_auth {
         internal;
         proxy_pass \$api_upstream/api/internal/security/authz;
@@ -1177,6 +1272,7 @@ main() {
     fi
     mapfile -t lb_domains < <(build_lb_domain_list "${lb_domain}" "${LB_DNS_ALIASES}")
     : > "${ROOT_DIR}/deploy/nginx/lb.conf"
+    gateway_country_geoip_lines >> "${ROOT_DIR}/deploy/nginx/lb.conf"
     if is_ssl_enabled; then
       local has_ssl_domain=0
       local d

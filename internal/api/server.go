@@ -319,6 +319,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/logs/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsSettings)))
 	s.mux.Handle("/api/admin/logs/cleanup", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCleanup)))
 	s.mux.Handle("/api/admin/security/gateway/rules", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayRules)))
+	s.mux.Handle("/api/admin/security/gateway/deploy-countries", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployCountries)))
 	s.mux.Handle("/api/admin/security/gateway/country-catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayCountryCatalog)))
 	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
 	s.mux.Handle("/api/admin/security/gateway/bans/", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBanByID)))
@@ -7161,6 +7162,153 @@ func (s *Server) handleAdminSecurityGatewayRules(w http.ResponseWriter, r *http.
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func normalizeGatewayCountryList(values []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, raw := range values {
+		v := strings.ToUpper(strings.TrimSpace(raw))
+		if len(v) != 2 {
+			continue
+		}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func collectGatewayCountryRules(items []storage.SecurityRule, target string) ([]string, []string) {
+	allows := []string{}
+	denies := []string{}
+	for _, item := range items {
+		if !item.Enabled {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(item.RuleType), "country") {
+			continue
+		}
+		if !gatewayRuleAppliesToSource(strings.TrimSpace(item.Target), target) {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(item.Action)) {
+		case "allow":
+			allows = append(allows, item.Value)
+		case "deny":
+			denies = append(denies, item.Value)
+		}
+	}
+	return normalizeGatewayCountryList(allows), normalizeGatewayCountryList(denies)
+}
+
+func buildGatewayCountryApplyCommand(allowCSV, denyCSV string) string {
+	allowCSV = strings.ReplaceAll(strings.TrimSpace(allowCSV), "'", "")
+	denyCSV = strings.ReplaceAll(strings.TrimSpace(denyCSV), "'", "")
+	var b strings.Builder
+	b.WriteString("bash -lc 'set -e; cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; f=.env; ")
+	b.WriteString("upsert(){ k=\"$1\"; v=\"$2\"; ")
+	b.WriteString("if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then ")
+	b.WriteString("sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; ")
+	b.WriteString("else echo \"${k}=${v}\" >> \"$f\"; fi; }; ")
+	b.WriteString("upsert GATEWAY_COUNTRY_ALLOW " + allowCSV + "; ")
+	b.WriteString("upsert GATEWAY_COUNTRY_DENY " + denyCSV + "; ")
+	b.WriteString("chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh'")
+	return b.String()
+}
+
+func (s *Server) handleAdminSecurityGatewayDeployCountries(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		Target string `json:"target"` // main | lbs | both
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.ToLower(strings.TrimSpace(req.Target))
+	if target == "" {
+		target = "main"
+	}
+	if target != "main" && target != "lbs" && target != "both" {
+		http.Error(w, "invalid target (allowed: main, lbs, both)", http.StatusBadRequest)
+		return
+	}
+	items, err := s.repo.ListSecurityRules(r.Context())
+	if err != nil {
+		http.Error(w, "failed to list security rules", http.StatusInternalServerError)
+		return
+	}
+
+	mainAllow, mainDeny := collectGatewayCountryRules(items, "main")
+	lbAllow, lbDeny := collectGatewayCountryRules(items, "lb")
+	mainCmd := buildGatewayCountryApplyCommand(strings.Join(mainAllow, ","), strings.Join(mainDeny, ","))
+	lbCmd := buildGatewayCountryApplyCommand(strings.Join(lbAllow, ","), strings.Join(lbDeny, ","))
+
+	result := map[string]any{
+		"target": target,
+	}
+	if target == "main" || target == "both" {
+		out, runErr := s.runMainLocalApply(r.Context(), mainCmd, 180*time.Second)
+		if runErr != nil {
+			http.Error(w, "failed to deploy gateway country rules on main: "+runErr.Error(), http.StatusBadGateway)
+			return
+		}
+		result["main"] = map[string]any{
+			"allow_count": len(mainAllow),
+			"deny_count":  len(mainDeny),
+			"output":      out,
+		}
+	}
+	if target == "lbs" || target == "both" {
+		nodes, listErr := s.repo.ListLBNodes(r.Context())
+		if listErr != nil {
+			http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
+			return
+		}
+		lbResults := make([]map[string]any, 0, len(nodes))
+		for _, node := range nodes {
+			if node.ID <= 0 {
+				continue
+			}
+			out, runErr := s.runLBSSH(r.Context(), node.ID, lbCmd, 180*time.Second)
+			item := map[string]any{
+				"lb_id":       node.ID,
+				"lb_name":     strings.TrimSpace(node.Name),
+				"allow_count": len(lbAllow),
+				"deny_count":  len(lbDeny),
+			}
+			if runErr != nil {
+				item["status"] = "error"
+				item["error"] = runErr.Error()
+			} else {
+				item["status"] = "ok"
+				item["output"] = out
+			}
+			lbResults = append(lbResults, item)
+		}
+		result["lbs"] = lbResults
+	}
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "DEPLOY_GATEWAY_COUNTRY_RULES", "security", "gateway", clientIP(r), r.UserAgent(), map[string]any{
+		"target":      target,
+		"main_allow":  len(mainAllow),
+		"main_deny":   len(mainDeny),
+		"lb_allow":    len(lbAllow),
+		"lb_deny":     len(lbDeny),
+		"rules_count": len(items),
+	})
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleAdminSecurityGatewayCountryCatalog(w http.ResponseWriter, r *http.Request) {

@@ -260,11 +260,14 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     rateRules
   ]);
 
-  const onSave = async () => {
+  const onSave = async (deployTarget?: "main" | "lbs") => {
     try {
       setBusy(true);
       setError("");
       await apiPost("/api/admin/security/gateway/rules", { items: rulesPayload });
+      if (deployTarget) {
+        await apiPost("/api/admin/security/gateway/deploy-countries", { target: deployTarget });
+      }
       setSavedAt(new Date().toISOString());
       await load();
     } catch (err) {
@@ -815,7 +818,13 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
 
       <section className="card">
         <div className="actions">
-          <button className="btn btn-primary" type="button" onClick={() => void onSave()} disabled={busy}>
+          <button className="btn btn-primary" type="button" onClick={() => void onSave("main")} disabled={busy}>
+            {t("gatewaySecurity.actions.saveToMain")}
+          </button>
+          <button className="btn btn-secondary" type="button" onClick={() => void onSave("lbs")} disabled={busy}>
+            {t("gatewaySecurity.actions.saveToLbs")}
+          </button>
+          <button className="btn btn-secondary" type="button" onClick={() => void onSave()} disabled={busy}>
             {t("gatewaySecurity.actions.saveRules")}
           </button>
           {savedAt ? <span className="page-note">{t("gatewaySecurity.savedAt", { value: formatDateTimeUniversal(savedAt) })}</span> : null}
