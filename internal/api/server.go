@@ -11805,6 +11805,21 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			settings, _ = s.repo.GetStreamSettings(r.Context(), streamID)
 		}
 		nodes, _ := s.repo.ListStreamNodes(r.Context(), streamID)
+		for i := range nodes {
+			if !strings.EqualFold(strings.TrimSpace(nodes[i].Role), "backup") {
+				continue
+			}
+			override, hasOverride, ovErr := s.repo.GetActiveStreamNodeSourceOverride(r.Context(), streamID, nodes[i].NodeID)
+			if ovErr != nil || !hasOverride {
+				continue
+			}
+			overrideURL := s.resolveDynamicRelaySourceURL(r.Context(), strings.TrimSpace(override.SourceURL), streamID)
+			if strings.Contains(strings.ToLower(overrideURL), "/cluster-live/") {
+				// Keep internal storage role as "backup", but expose "cascade"
+				// in stream editor so UI reflects the configured behavior.
+				nodes[i].Role = "cascade"
+			}
+		}
 		runtimeRows, _ := s.repo.ListStreamRuntime(r.Context(), streamID)
 		for i := range runtimeRows {
 			override, hasOverride, ovErr := s.repo.GetActiveStreamNodeSourceOverride(r.Context(), streamID, runtimeRows[i].NodeID)
