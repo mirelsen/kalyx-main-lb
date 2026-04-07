@@ -40,6 +40,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/oschwald/geoip2-golang"
+	"github.com/oschwald/maxminddb-golang"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -62,6 +63,9 @@ type Server struct {
 	geoIPReaders      map[string]*geoip2.Reader
 	geoIPCacheMu      sync.RWMutex
 	geoIPCache        map[string]geoIPLookupInfo
+	geoCatalogMu      sync.RWMutex
+	geoCountryCatalog []gatewayGeoContinent
+	geoCatalogLoaded  time.Time
 	playbackAuthz     *edge.PlaybackAuthorizer
 	gatewayRedis      *redis.Client
 	gatewayPolicyMu   sync.RWMutex
@@ -98,6 +102,17 @@ type geoIPLookupInfo struct {
 	ASN       int64
 	ISP       string
 	CheckedAt time.Time
+}
+
+type gatewayGeoCountry struct {
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+type gatewayGeoContinent struct {
+	Code      string              `json:"code"`
+	Name      string              `json:"name"`
+	Countries []gatewayGeoCountry `json:"countries"`
 }
 
 type xtreamAuthSession struct {
@@ -151,6 +166,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		provisionSSHKey:   "/app/deploy/ssh/main_lb_ed25519",
 		geoIPReaders:      map[string]*geoip2.Reader{},
 		geoIPCache:        map[string]geoIPLookupInfo{},
+		geoCountryCatalog: []gatewayGeoContinent{},
 		playbackAuthz:     edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, time.Duration(cfg.PlaybackSessionIdleSec)*time.Second),
 		gatewayRedis:      gatewayRedis,
 		xtreamAuthCache:   map[string]xtreamAuthSession{},
@@ -303,6 +319,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/logs/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsSettings)))
 	s.mux.Handle("/api/admin/logs/cleanup", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCleanup)))
 	s.mux.Handle("/api/admin/security/gateway/rules", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayRules)))
+	s.mux.Handle("/api/admin/security/gateway/country-catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayCountryCatalog)))
 	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
 	s.mux.Handle("/api/admin/security/gateway/bans/", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBanByID)))
 	s.mux.Handle("/api/admin/security/user-find", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityUserFind)))
@@ -7144,6 +7161,27 @@ func (s *Server) handleAdminSecurityGatewayRules(w http.ResponseWriter, r *http.
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleAdminSecurityGatewayCountryCatalog(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	items, err := s.loadGatewayGeoCountryCatalog(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load geoip country catalog", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+		"total": len(items),
+	})
 }
 
 func (s *Server) handleAdminSecurityUserFind(w http.ResponseWriter, r *http.Request) {
@@ -14397,6 +14435,132 @@ func (s *Server) getGeoIPReader(paths []string) *geoip2.Reader {
 		return db
 	}
 	return nil
+}
+
+func preferredGeoName(names map[string]string, fallbackCode string) string {
+	if len(names) > 0 {
+		if v := strings.TrimSpace(names["en"]); v != "" {
+			return v
+		}
+		keys := make([]string, 0, len(names))
+		for k := range names {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if v := strings.TrimSpace(names[k]); v != "" {
+				return v
+			}
+		}
+	}
+	return strings.TrimSpace(fallbackCode)
+}
+
+func (s *Server) loadGatewayGeoCountryCatalog(ctx context.Context) ([]gatewayGeoContinent, error) {
+	now := time.Now().UTC()
+	s.geoCatalogMu.RLock()
+	if len(s.geoCountryCatalog) > 0 && now.Sub(s.geoCatalogLoaded) <= 12*time.Hour {
+		out := make([]gatewayGeoContinent, len(s.geoCountryCatalog))
+		copy(out, s.geoCountryCatalog)
+		s.geoCatalogMu.RUnlock()
+		return out, nil
+	}
+	s.geoCatalogMu.RUnlock()
+
+	_ = ctx
+	dbPath := ""
+	for _, p := range []string{
+		"/app/data/geoip/GeoLite2-Country.mmdb",
+		"/app/data/geoip/GeoIP2-Country.mmdb",
+	} {
+		if _, err := os.Stat(p); err == nil {
+			dbPath = p
+			break
+		}
+	}
+	if dbPath == "" {
+		return nil, fmt.Errorf("country geoip database not found")
+	}
+	reader, err := maxminddb.Open(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+
+	type countryRecord struct {
+		Continent struct {
+			Code  string            `maxminddb:"code"`
+			Names map[string]string `maxminddb:"names"`
+		} `maxminddb:"continent"`
+		Country struct {
+			ISOCode string            `maxminddb:"iso_code"`
+			Names   map[string]string `maxminddb:"names"`
+		} `maxminddb:"country"`
+	}
+
+	continents := map[string]gatewayGeoContinent{}
+	countryByContinent := map[string]map[string]string{}
+	networks := reader.Networks(maxminddb.SkipAliasedNetworks)
+	for networks.Next() {
+		var rec countryRecord
+		_, err := networks.Network(&rec)
+		if err != nil {
+			continue
+		}
+		contCode := strings.ToUpper(strings.TrimSpace(rec.Continent.Code))
+		countryCode := strings.ToUpper(strings.TrimSpace(rec.Country.ISOCode))
+		if contCode == "" || countryCode == "" {
+			continue
+		}
+		if _, ok := countryByContinent[contCode]; !ok {
+			countryByContinent[contCode] = map[string]string{}
+		}
+		if _, ok := continents[contCode]; !ok {
+			continents[contCode] = gatewayGeoContinent{
+				Code:      contCode,
+				Name:      preferredGeoName(rec.Continent.Names, contCode),
+				Countries: []gatewayGeoCountry{},
+			}
+		}
+		if _, exists := countryByContinent[contCode][countryCode]; !exists {
+			countryByContinent[contCode][countryCode] = preferredGeoName(rec.Country.Names, countryCode)
+		}
+	}
+	if err := networks.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]gatewayGeoContinent, 0, len(continents))
+	for contCode, cont := range continents {
+		countries := make([]gatewayGeoCountry, 0, len(countryByContinent[contCode]))
+		for code, name := range countryByContinent[contCode] {
+			countries = append(countries, gatewayGeoCountry{
+				Code: code,
+				Name: name,
+			})
+		}
+		sort.Slice(countries, func(i, j int) bool {
+			if countries[i].Name == countries[j].Name {
+				return countries[i].Code < countries[j].Code
+			}
+			return countries[i].Name < countries[j].Name
+		})
+		cont.Countries = countries
+		out = append(out, cont)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name == out[j].Name {
+			return out[i].Code < out[j].Code
+		}
+		return out[i].Name < out[j].Name
+	})
+
+	s.geoCatalogMu.Lock()
+	s.geoCountryCatalog = make([]gatewayGeoContinent, len(out))
+	copy(s.geoCountryCatalog, out)
+	s.geoCatalogLoaded = now
+	s.geoCatalogMu.Unlock()
+	return out, nil
 }
 
 func (s *Server) validateInternalToken(r *http.Request) bool {

@@ -40,6 +40,17 @@ type RateDraft = {
   enabled: boolean;
 };
 
+type GeoCountry = {
+  code: string;
+  name: string;
+};
+
+type GeoContinent = {
+  code: string;
+  name: string;
+  countries: GeoCountry[];
+};
+
 const parseLines = (raw: string) =>
   raw
     .split("\n")
@@ -62,9 +73,10 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   const [activeTab, setActiveTab] = useState<GatewaySecurityTab>("countries");
 
   const [countryAllow, setCountryAllow] = useState("");
-  const [countryAllowTarget, setCountryAllowTarget] = useState<"main" | "lb" | "both">("both");
   const [countryDeny, setCountryDeny] = useState("");
-  const [countryDenyTarget, setCountryDenyTarget] = useState<"main" | "lb" | "both">("both");
+  const [geoContinents, setGeoContinents] = useState<GeoContinent[]>([]);
+  const [selectedContinents, setSelectedContinents] = useState<string[]>([]);
+  const [selectedCountries, setSelectedCountries] = useState<string[]>([]);
   const [asnAllow, setASNAllow] = useState("");
   const [asnAllowTarget, setASNAllowTarget] = useState<"main" | "lb" | "both">("both");
   const [asnDeny, setASNDeny] = useState("");
@@ -99,9 +111,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       };
       const getValues = (ruleType: string, action: string, target: "main" | "lb" | "both") =>
         rules.filter((r) => r.enabled && r.rule_type === ruleType && r.action === action && r.target === target).map((r) => r.value);
+      const getValuesAnyTarget = (ruleType: string, action: string) =>
+        rules.filter((r) => r.enabled && r.rule_type === ruleType && r.action === action).map((r) => r.value);
 
-      const countryAllowT = pickTarget("country", "allow");
-      const countryDenyT = pickTarget("country", "deny");
       const asnAllowT = pickTarget("asn", "allow");
       const asnDenyT = pickTarget("asn", "deny");
       const ispAllowT = pickTarget("isp", "allow");
@@ -109,8 +121,6 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       const uaAllowT = pickTarget("user_agent", "allow");
       const uaDenyT = pickTarget("user_agent", "deny");
 
-      setCountryAllowTarget(countryAllowT);
-      setCountryDenyTarget(countryDenyT);
       setASNAllowTarget(asnAllowT);
       setASNDenyTarget(asnDenyT);
       setISPAllowTarget(ispAllowT);
@@ -118,8 +128,8 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       setUAAllowTarget(uaAllowT);
       setUADenyTarget(uaDenyT);
 
-      setCountryAllow(joinLines(getValues("country", "allow", countryAllowT)));
-      setCountryDeny(joinLines(getValues("country", "deny", countryDenyT)));
+      setCountryAllow(joinLines(getValuesAnyTarget("country", "allow")));
+      setCountryDeny(joinLines(getValuesAnyTarget("country", "deny")));
       setASNAllow(joinLines(getValues("asn", "allow", asnAllowT)));
       setASNDeny(joinLines(getValues("asn", "deny", asnDenyT)));
       setISPAllow(joinLines(getValues("isp", "allow", ispAllowT)));
@@ -146,8 +156,17 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     }
   };
 
+  const loadCountryCatalog = async () => {
+    try {
+      const resp = await apiGet<{ items: GeoContinent[] }>("/api/admin/security/gateway/country-catalog");
+      setGeoContinents(Array.isArray(resp.items) ? resp.items : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.load"));
+    }
+  };
+
   useEffect(() => {
-    void load();
+    void Promise.all([load(), loadCountryCatalog()]);
   }, []);
 
   const rulesPayload = useMemo(() => {
@@ -173,13 +192,13 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     pushMany(
       "country",
       "allow",
-      countryAllowTarget,
+      "both",
       parseLines(countryAllow).map((x) => x.toUpperCase())
     );
     pushMany(
       "country",
       "deny",
-      countryDenyTarget,
+      "both",
       parseLines(countryDeny).map((x) => x.toUpperCase())
     );
     pushMany("asn", "allow", asnAllowTarget, parseLines(asnAllow));
@@ -206,8 +225,8 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
 
     return items;
   }, [
-    countryAllow, countryAllowTarget,
-    countryDeny, countryDenyTarget,
+    countryAllow,
+    countryDeny,
     asnAllow, asnAllowTarget,
     asnDeny, asnDenyTarget,
     ispAllow, ispAllowTarget,
@@ -259,6 +278,37 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
 
   const removeRateRule = (idx: number) => setRateRules((old) => old.filter((_, i) => i !== idx));
 
+  const visibleCountries = useMemo(() => {
+    const selected = new Set(selectedContinents.map((x) => x.trim().toUpperCase()).filter(Boolean));
+    if (selected.size <= 0) return [] as GeoCountry[];
+    const out: GeoCountry[] = [];
+    const seen = new Set<string>();
+    for (const cont of geoContinents) {
+      const cc = String(cont.code || "").trim().toUpperCase();
+      if (!selected.has(cc)) continue;
+      for (const c of cont.countries || []) {
+        const code = String(c.code || "").trim().toUpperCase();
+        if (!code || seen.has(code)) continue;
+        seen.add(code);
+        out.push({ code, name: String(c.name || code) });
+      }
+    }
+    out.sort((a, b) => (a.name === b.name ? a.code.localeCompare(b.code) : a.name.localeCompare(b.name)));
+    return out;
+  }, [geoContinents, selectedContinents]);
+
+  const appendCountriesToList = (target: "allow" | "deny") => {
+    const nextCodes = selectedCountries.map((x) => x.trim().toUpperCase()).filter(Boolean);
+    if (nextCodes.length <= 0) return;
+    const base = parseLines(target === "allow" ? countryAllow : countryDeny).map((x) => x.toUpperCase());
+    const merged = Array.from(new Set([...base, ...nextCodes])).sort();
+    if (target === "allow") {
+      setCountryAllow(joinLines(merged));
+    } else {
+      setCountryDeny(joinLines(merged));
+    }
+  };
+
   return (
     <>
       {!embedded ? <PageHeader title={t("gatewaySecurity.title")} /> : null}
@@ -287,23 +337,103 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       {activeTab === "countries" ? (
       <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.countries")}</h3>
+        <p className="page-note">{t("gatewaySecurity.countries.applyScopeBoth")}</p>
+        <div className="inline-form">
+          <label className="field" style={{ minWidth: 280 }}>
+            <span>{t("gatewaySecurity.countries.continents")}</span>
+            <div className="table-wrap" style={{ maxHeight: 180 }}>
+              <table className="table">
+                <tbody>
+                  {geoContinents.map((cont) => {
+                    const code = String(cont.code || "").toUpperCase();
+                    const checked = selectedContinents.includes(code);
+                    return (
+                      <tr key={`cont-${code}`}>
+                        <td style={{ width: 36 }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? Array.from(new Set([...selectedContinents, code]))
+                                : selectedContinents.filter((x) => x !== code);
+                              setSelectedContinents(next);
+                            }}
+                          />
+                        </td>
+                        <td>{`${cont.name} (${code})`}</td>
+                      </tr>
+                    );
+                  })}
+                  {geoContinents.length <= 0 ? (
+                    <tr><td className="muted-row">{t("gatewaySecurity.empty.noGeoCatalog")}</td></tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </label>
+          <label className="field" style={{ minWidth: 320 }}>
+            <span>{t("gatewaySecurity.countries.countries")}</span>
+            <div className="actions" style={{ marginBottom: 8 }}>
+              <button
+                className="btn btn-secondary"
+                type="button"
+                onClick={() => setSelectedCountries(visibleCountries.map((c) => c.code))}
+                disabled={visibleCountries.length <= 0}
+              >
+                {t("gatewaySecurity.countries.selectAllVisible")}
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => setSelectedCountries([])}>
+                {t("common.clear")}
+              </button>
+            </div>
+            <div className="table-wrap" style={{ maxHeight: 220 }}>
+              <table className="table">
+                <tbody>
+                  {visibleCountries.map((country) => {
+                    const code = country.code.toUpperCase();
+                    const checked = selectedCountries.includes(code);
+                    return (
+                      <tr key={`country-${code}`}>
+                        <td style={{ width: 36 }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? Array.from(new Set([...selectedCountries, code]))
+                                : selectedCountries.filter((x) => x !== code);
+                              setSelectedCountries(next);
+                            }}
+                          />
+                        </td>
+                        <td>{`${country.name} (${code})`}</td>
+                      </tr>
+                    );
+                  })}
+                  {visibleCountries.length <= 0 ? (
+                    <tr><td className="muted-row">{t("gatewaySecurity.empty.noCountriesForContinents")}</td></tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+            <div className="actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-secondary" type="button" onClick={() => appendCountriesToList("allow")} disabled={selectedCountries.length <= 0}>
+                {t("gatewaySecurity.countries.addToAllow")}
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => appendCountriesToList("deny")} disabled={selectedCountries.length <= 0}>
+                {t("gatewaySecurity.countries.addToDeny")}
+              </button>
+            </div>
+          </label>
+        </div>
         <div className="inline-form">
           <label className="field">
             <span>{t("gatewaySecurity.fields.allowCountries")}</span>
-            <select value={countryAllowTarget} onChange={(e) => setCountryAllowTarget(e.target.value as "main" | "lb" | "both")}>
-              <option value="both">{t("gatewaySecurity.target.both")}</option>
-              <option value="main">{t("gatewaySecurity.target.main")}</option>
-              <option value="lb">{t("gatewaySecurity.target.lb")}</option>
-            </select>
             <textarea rows={6} value={countryAllow} onChange={(e) => setCountryAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.countryAllow")} />
           </label>
           <label className="field">
             <span>{t("gatewaySecurity.fields.denyCountries")}</span>
-            <select value={countryDenyTarget} onChange={(e) => setCountryDenyTarget(e.target.value as "main" | "lb" | "both")}>
-              <option value="both">{t("gatewaySecurity.target.both")}</option>
-              <option value="main">{t("gatewaySecurity.target.main")}</option>
-              <option value="lb">{t("gatewaySecurity.target.lb")}</option>
-            </select>
             <textarea rows={6} value={countryDeny} onChange={(e) => setCountryDeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.countryDeny")} />
           </label>
         </div>
