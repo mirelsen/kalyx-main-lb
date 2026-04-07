@@ -1,4 +1,4 @@
-FROM nginx:1.27-alpine
+FROM nginx:1.26-alpine
 
 RUN set -eux; \
     apk add --no-cache nginx-mod-http-geoip2 || apk add --no-cache nginx-module-geoip2; \
