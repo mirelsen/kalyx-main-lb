@@ -7209,7 +7209,7 @@ func buildGatewayCountryApplyCommand(allowCSV, denyCSV string) string {
 	allowCSV = strings.ReplaceAll(strings.TrimSpace(allowCSV), "'", "")
 	denyCSV = strings.ReplaceAll(strings.TrimSpace(denyCSV), "'", "")
 	var b strings.Builder
-	b.WriteString("bash -lc 'set -e; cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; f=.env; ")
+	b.WriteString("bash -lc 'set -e; cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; f=.env; ")
 	b.WriteString("upsert(){ k=\"$1\"; v=\"$2\"; ")
 	b.WriteString("if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then ")
 	b.WriteString("sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; ")
