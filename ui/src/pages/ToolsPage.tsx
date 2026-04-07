@@ -147,6 +147,14 @@ type BulkStreamItem = {
   stream_nodes?: Array<{ node_id: number; node_name?: string; role: string; is_enabled: boolean }>;
 };
 
+type BulkSourceCloneMode =
+  | "nochange"
+  | "append_template"
+  | "replace_template"
+  | "append_primary_lb_template"
+  | "replace_primary_lb_template"
+  | "cascade";
+
 type EPGSourceItem = {
   id: number;
   name: string;
@@ -302,9 +310,7 @@ export default function ToolsPage() {
   const [bulkReplaceWith, setBulkReplaceWith] = useState("");
   const [bulkTargetLBID, setBulkTargetLBID] = useState<number | "">("");
   const [bulkTargetLBRole, setBulkTargetLBRole] = useState<"primary" | "backup">("backup");
-  const [bulkSourceCloneMode, setBulkSourceCloneMode] = useState<
-    "nochange" | "append_template" | "replace_template" | "append_primary_lb_template" | "replace_primary_lb_template"
-  >("nochange");
+  const [bulkSourceCloneMode, setBulkSourceCloneMode] = useState<BulkSourceCloneMode>("nochange");
   const [bulkSourceTemplateURL, setBulkSourceTemplateURL] = useState("");
   const [bulkSourceTemplateType, setBulkSourceTemplateType] = useState<"http" | "https" | "udp" | "rtmp" | "rtp" | "ts">("http");
   const [bulkMoveSourceLBID, setBulkMoveSourceLBID] = useState<number | "">("");
@@ -358,7 +364,13 @@ export default function ToolsPage() {
   };
 
   useEffect(() => {
-    if (bulkSourceCloneMode !== "append_primary_lb_template" && bulkSourceCloneMode !== "replace_primary_lb_template") return;
+    if (
+      bulkSourceCloneMode !== "append_primary_lb_template" &&
+      bulkSourceCloneMode !== "replace_primary_lb_template" &&
+      bulkSourceCloneMode !== "cascade"
+    ) {
+      return;
+    }
     const current = String(bulkSourceTemplateURL || "").trim();
     const lower = current.toLowerCase();
     const looksLegacyUserPass = lower.includes("/live/user/pass/");
@@ -367,7 +379,14 @@ export default function ToolsPage() {
     if (!current || looksLegacyUserPass || missingRequiredPrimaryPlaceholders) {
       setBulkSourceTemplateURL(defaultPrimaryLBSourceTemplate);
     }
-  }, [bulkSourceCloneMode]);
+    if (bulkSourceCloneMode === "cascade") {
+      setBulkTargetLBRole("backup");
+      setBulkSourceTemplateType("https");
+      if (!bulkTargetLBID && bulkFilterLBID !== "all") {
+        setBulkTargetLBID(bulkFilterLBID);
+      }
+    }
+  }, [bulkSourceCloneMode, bulkSourceTemplateURL, bulkTargetLBID, bulkFilterLBID]);
 
   const loadAutoConfig = async () => {
     const cfg = await apiGet<AutoUpdateResponse>("/api/admin/tools/geoip/auto-update");
@@ -1580,11 +1599,20 @@ export default function ToolsPage() {
       setError(t("tools.errors.selectFfmpegProfileForSpecificMode"));
       return;
     }
+    if (bulkSourceCloneMode === "cascade" && !bulkTargetLBID) {
+      setError(t("tools.errors.selectTargetLbForCascade"));
+      return;
+    }
+    const effectiveSourceCloneMode: Exclude<BulkSourceCloneMode, "cascade"> =
+      bulkSourceCloneMode === "cascade" ? "replace_primary_lb_template" : bulkSourceCloneMode;
+    const effectiveTargetLBRole: "primary" | "backup" = bulkSourceCloneMode === "cascade" ? "backup" : bulkTargetLBRole;
+    const effectiveSourceTemplateType: "http" | "https" | "udp" | "rtmp" | "rtp" | "ts" =
+      bulkSourceCloneMode === "cascade" ? "https" : bulkSourceTemplateType;
     const effectiveSourceTemplateURL =
-      bulkSourceCloneMode === "append_primary_lb_template" || bulkSourceCloneMode === "replace_primary_lb_template"
+      effectiveSourceCloneMode === "append_primary_lb_template" || effectiveSourceCloneMode === "replace_primary_lb_template"
         ? String(bulkSourceTemplateURL || "").trim() || defaultPrimaryLBSourceTemplate
         : String(bulkSourceTemplateURL || "").trim();
-    if (bulkSourceCloneMode !== "nochange" && !effectiveSourceTemplateURL.includes("{stream_id}")) {
+    if (effectiveSourceCloneMode !== "nochange" && !effectiveSourceTemplateURL.includes("{stream_id}")) {
       setError(t("tools.errors.sourceTemplateMustIncludeStreamId"));
       return;
     }
@@ -1595,7 +1623,7 @@ export default function ToolsPage() {
       bulkUseCacheMode === "nochange" &&
       bulkRestartOnFailMode === "nochange" &&
       !bulkReplaceFind &&
-      bulkSourceCloneMode === "nochange" &&
+      effectiveSourceCloneMode === "nochange" &&
       !bulkTargetLBID
     ) {
       setError(t("tools.errors.configureBulkMode"));
@@ -1624,10 +1652,10 @@ export default function ToolsPage() {
         source_replace_find: bulkReplaceFind,
         source_replace_with: bulkReplaceWith,
         target_lb_id: bulkTargetLBID || 0,
-        target_lb_role: bulkTargetLBRole,
-        source_clone_mode: bulkSourceCloneMode,
+        target_lb_role: effectiveTargetLBRole,
+        source_clone_mode: effectiveSourceCloneMode,
         source_template_url: effectiveSourceTemplateURL,
-        source_template_type: bulkSourceTemplateType
+        source_template_type: effectiveSourceTemplateType
       });
       setBulkResult(resp);
       await loadBulkStreams();
@@ -2303,7 +2331,11 @@ export default function ToolsPage() {
             </label>
             <label className="field" style={{ minWidth: 180 }}>
               <span>{t("tools.bulk.fields.targetLbRole")}</span>
-              <select value={bulkTargetLBRole} onChange={(e) => setBulkTargetLBRole(e.target.value as "primary" | "backup")}>
+              <select
+                value={bulkTargetLBRole}
+                onChange={(e) => setBulkTargetLBRole(e.target.value as "primary" | "backup")}
+                disabled={bulkSourceCloneMode === "cascade"}
+              >
                 <option value="backup">backup</option>
                 <option value="primary">primary</option>
               </select>
@@ -2313,14 +2345,7 @@ export default function ToolsPage() {
               <select
                 value={bulkSourceCloneMode}
                 onChange={(e) =>
-                  setBulkSourceCloneMode(
-                    e.target.value as
-                      | "nochange"
-                      | "append_template"
-                      | "replace_template"
-                      | "append_primary_lb_template"
-                      | "replace_primary_lb_template"
-                  )
+                  setBulkSourceCloneMode(e.target.value as BulkSourceCloneMode)
                 }
               >
                 <option value="nochange">{t("tools.bulk.options.noChange")}</option>
@@ -2328,6 +2353,7 @@ export default function ToolsPage() {
                 <option value="replace_template">{t("tools.bulk.options.replaceTemplate")}</option>
                 <option value="append_primary_lb_template">{t("tools.bulk.options.appendPrimaryLbTemplate")}</option>
                 <option value="replace_primary_lb_template">{t("tools.bulk.options.replacePrimaryLbTemplate")}</option>
+                <option value="cascade">{t("tools.bulk.options.cascadeMode")}</option>
               </select>
             </label>
             <label className="field" style={{ minWidth: 180 }}>
@@ -2335,7 +2361,7 @@ export default function ToolsPage() {
               <select
                 value={bulkSourceTemplateType}
                 onChange={(e) => setBulkSourceTemplateType(e.target.value as "http" | "https" | "udp" | "rtmp" | "rtp" | "ts")}
-                disabled={bulkSourceCloneMode === "nochange"}
+                disabled={bulkSourceCloneMode === "nochange" || bulkSourceCloneMode === "cascade"}
               >
                 <option value="http">http</option>
                 <option value="https">https</option>
@@ -2351,7 +2377,7 @@ export default function ToolsPage() {
                 value={bulkSourceTemplateURL}
                 onChange={(e) => setBulkSourceTemplateURL(e.target.value)}
                 placeholder={t("tools.bulk.placeholders.sourceTemplateUrl")}
-                disabled={bulkSourceCloneMode === "nochange"}
+                disabled={bulkSourceCloneMode === "nochange" || bulkSourceCloneMode === "cascade"}
               />
             </label>
             <small className="page-note">
