@@ -197,6 +197,7 @@ type EPGMatchPreviewItem = {
   stream_id: number;
   stream_name: string;
   current_epg_id: string;
+  is_mapped?: boolean;
   suggested_epg_id: string;
   score: number;
   selected: boolean;
@@ -587,7 +588,7 @@ export default function ToolsPage() {
   const filteredEPGMatchRows = useMemo(() => {
     const q = epgMatchSearch.trim().toLowerCase();
     const rows = epgHideMapped
-      ? epgMatchRows.filter((row) => String(row.current_epg_id || "").trim() === "")
+      ? epgMatchRows.filter((row) => !Boolean(row.is_mapped))
       : epgMatchRows;
     if (!q) return rows;
     return rows.filter((row) =>
@@ -1458,6 +1459,7 @@ export default function ToolsPage() {
         }))
       });
       await loadEPGBootstrap();
+      await onEPGPreviewMatches();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tools.errors.applyEpgMatches"));
     } finally {

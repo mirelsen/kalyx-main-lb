@@ -352,6 +352,7 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 		StreamID       int64               `json:"stream_id"`
 		StreamName     string              `json:"stream_name"`
 		CurrentEPGID   string              `json:"current_epg_id"`
+		IsMapped       bool                `json:"is_mapped"`
 		SuggestedEPGID string              `json:"suggested_epg_id"`
 		Score          int                 `json:"score"`
 		Selected       bool                `json:"selected"`
@@ -359,12 +360,14 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 	}
 	channelRows := make([]epgMatchCandidate, 0, len(channels))
 	seenTVG := map[string]bool{}
+	validTVG := map[string]bool{}
 	for _, ch := range channels {
 		tvgID := strings.TrimSpace(ch.TVGID)
 		if tvgID == "" || seenTVG[tvgID] {
 			continue
 		}
 		seenTVG[tvgID] = true
+		validTVG[tvgID] = true
 		name := strings.TrimSpace(ch.DisplayName)
 		if name == "" {
 			name = tvgID
@@ -377,7 +380,9 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 	}
 	rows := make([]previewRow, 0, len(streams))
 	for _, st := range streams {
-		if req.IncludeUnmappedOnly && strings.TrimSpace(st.CurrentEPG) != "" {
+		currentEPG := strings.TrimSpace(st.CurrentEPG)
+		isMapped := currentEPG != "" && validTVG[currentEPG]
+		if req.IncludeUnmappedOnly && isMapped {
 			continue
 		}
 		cands := rankEPGCandidates(st.StreamName, channelRows)
@@ -390,7 +395,8 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 		rows = append(rows, previewRow{
 			StreamID:       st.StreamID,
 			StreamName:     st.StreamName,
-			CurrentEPGID:   st.CurrentEPG,
+			CurrentEPGID:   currentEPG,
+			IsMapped:       isMapped,
 			SuggestedEPGID: bestID,
 			Score:          bestScore,
 			Selected:       bestScore >= 70,
