@@ -769,6 +769,15 @@ select {
   min-width: 180px;
 }
 
+.gateway-security-list-editor {
+  width: 100%;
+  background: #0c1423;
+  color: #d7def3;
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  padding: 8px;
+}
+
 .field .checkbox-row {
   display: flex;
   align-items: center;

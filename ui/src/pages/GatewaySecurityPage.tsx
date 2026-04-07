@@ -480,6 +480,11 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     return joinLines(merged);
   };
 
+  useEffect(() => {
+    if (activeTab !== "asnIsp") return;
+    void loadTrafficInspector();
+  }, [activeTab]);
+
   return (
     <>
       {!embedded ? <PageHeader title={t("gatewaySecurity.title")} /> : null}
@@ -828,7 +833,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               <option value="main">{t("gatewaySecurity.target.main")}</option>
               <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={asnAllow} onChange={(e) => setASNAllow(joinLines(parseAsnValues(e.target.value)))} placeholder={t("gatewaySecurity.placeholders.asnAllow")} />
+            <textarea className="gateway-security-list-editor" rows={6} value={asnAllow} onChange={(e) => setASNAllow(joinLines(parseAsnValues(e.target.value)))} placeholder={t("gatewaySecurity.placeholders.asnAllow")} />
           </label>
           <label className="field">
             <span>{t("gatewaySecurity.fields.denyAsn")}</span>
@@ -837,7 +842,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               <option value="main">{t("gatewaySecurity.target.main")}</option>
               <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={asnDeny} onChange={(e) => setASNDeny(joinLines(parseAsnValues(e.target.value)))} placeholder={t("gatewaySecurity.placeholders.asnDeny")} />
+            <textarea className="gateway-security-list-editor" rows={6} value={asnDeny} onChange={(e) => setASNDeny(joinLines(parseAsnValues(e.target.value)))} placeholder={t("gatewaySecurity.placeholders.asnDeny")} />
           </label>
         </div>
         <div className="inline-form">
@@ -848,7 +853,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               <option value="main">{t("gatewaySecurity.target.main")}</option>
               <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={4} value={ispAllow} onChange={(e) => setISPAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.ispAllow")} />
+            <textarea className="gateway-security-list-editor" rows={4} value={ispAllow} onChange={(e) => setISPAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.ispAllow")} />
           </label>
           <label className="field">
             <span>{t("gatewaySecurity.fields.denyIsp")}</span>
@@ -857,7 +862,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               <option value="main">{t("gatewaySecurity.target.main")}</option>
               <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={4} value={ispDeny} onChange={(e) => setISPDeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.ispDeny")} />
+            <textarea className="gateway-security-list-editor" rows={4} value={ispDeny} onChange={(e) => setISPDeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.ispDeny")} />
           </label>
         </div>
       </section>

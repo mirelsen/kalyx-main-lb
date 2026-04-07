@@ -7491,7 +7491,8 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 	warnings := make([]string, 0, 4)
 
 	if includeMain {
-		mainCmd := "bash -lc " + shellSingleQuote(fmt.Sprintf("cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; docker logs --tail %d kalyx-nginx 2>&1 || true", tailN))
+		mainBody := fmt.Sprintf("set -e; cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; n=%d; for c in kalyx-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
+		mainCmd := "bash -lc " + shellSingleQuote(mainBody)
 		out, runErr := s.runMainLocalApply(r.Context(), mainCmd, 45*time.Second)
 		if runErr != nil {
 			warnings = append(warnings, "main: "+runErr.Error())
@@ -7506,7 +7507,7 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 			warnings = append(warnings, "failed to list lb nodes: "+err.Error())
 		} else {
 			for _, node := range nodes {
-				remoteBody := fmt.Sprintf("cd /root/kalyx; docker logs --tail %d kalyx-lb-nginx 2>&1 || true", tailN)
+				remoteBody := fmt.Sprintf("set -e; cd /root/kalyx; n=%d; for c in kalyx-lb-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
 				out, runErr := s.runLBSSH(r.Context(), node.ID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 				if runErr != nil {
 					warnings = append(warnings, fmt.Sprintf("lb %s: %v", strings.TrimSpace(node.Name), runErr))
@@ -7540,6 +7541,20 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 		}
 		return rows[i].row.ID > rows[j].row.ID
 	})
+	seen := make(map[string]struct{}, len(rows))
+	uniq := make([]gatewayTrafficRowInternal, 0, len(rows))
+	for _, wrapped := range rows {
+		id := strings.TrimSpace(wrapped.row.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniq = append(uniq, wrapped)
+	}
+	rows = uniq
 
 	geoCache := make(map[string]geoIPLookupInfo)
 	items := make([]gatewayTrafficRow, 0, limit)
