@@ -7056,6 +7056,78 @@ func gatewayTruthy(v string) bool {
 	}
 }
 
+func normalizeKnownIP(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	if strings.HasPrefix(v, "[") && strings.Contains(v, "]") {
+		if host, _, err := net.SplitHostPort(v); err == nil {
+			v = host
+		}
+	}
+	if ip := net.ParseIP(v); ip != nil {
+		return ip.String()
+	}
+	if host, _, err := net.SplitHostPort(v); err == nil {
+		if ip := net.ParseIP(strings.TrimSpace(host)); ip != nil {
+			return ip.String()
+		}
+	}
+	if strings.Count(v, ":") == 1 {
+		if host, _, ok := strings.Cut(v, ":"); ok {
+			if ip := net.ParseIP(strings.TrimSpace(host)); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	return ""
+}
+
+func addKnownIPToSet(set map[string]struct{}, raw string) {
+	if set == nil {
+		return
+	}
+	if ip := normalizeKnownIP(raw); ip != "" {
+		set[ip] = struct{}{}
+	}
+}
+
+func (s *Server) collectGatewayKnownIPs(ctx context.Context) (map[string]struct{}, []string) {
+	known := make(map[string]struct{}, 1024)
+	warnings := make([]string, 0, 3)
+
+	lines, err := s.repo.ListLines(ctx, nil, 5000)
+	if err != nil {
+		warnings = append(warnings, "known_ips lines: "+err.Error())
+	} else {
+		for _, ln := range lines {
+			addKnownIPToSet(known, ln.LastIP)
+			addKnownIPToSet(known, ln.FirstIP)
+		}
+	}
+
+	nodes, err := s.repo.ListLBNodes(ctx)
+	if err != nil {
+		warnings = append(warnings, "known_ips lb_nodes: "+err.Error())
+	} else {
+		for _, node := range nodes {
+			addKnownIPToSet(known, node.PublicIP)
+		}
+	}
+
+	proxies, err := s.repo.ListProxyNodes(ctx)
+	if err != nil {
+		warnings = append(warnings, "known_ips proxy_nodes: "+err.Error())
+	} else {
+		for _, node := range proxies {
+			addKnownIPToSet(known, node.PublicIP)
+			addKnownIPToSet(known, node.Host)
+		}
+	}
+	return known, warnings
+}
+
 func isGatewayStreamPath(path string) bool {
 	pathLower := strings.ToLower(strings.TrimSpace(path))
 	if pathLower == "" {
@@ -7483,12 +7555,21 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 		scope = "both"
 	}
 	onlySuspicious := gatewayTruthy(r.URL.Query().Get("only_suspicious"))
+	hideKnownIPs := gatewayTruthy(r.URL.Query().Get("hide_known_ips"))
 
 	includeMain := scope == "main" || scope == "both"
 	includeLBs := scope == "lb" || scope == "lbs" || scope == "both"
 
 	rows := make([]gatewayTrafficRowInternal, 0, limit*2)
 	warnings := make([]string, 0, 4)
+	knownIPs := make(map[string]struct{})
+	if hideKnownIPs {
+		collected, knownWarnings := s.collectGatewayKnownIPs(r.Context())
+		knownIPs = collected
+		if len(knownWarnings) > 0 {
+			warnings = append(warnings, knownWarnings...)
+		}
+	}
 
 	if includeMain {
 		mainBody := fmt.Sprintf("set -e; cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; n=%d; for c in kalyx-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
@@ -7523,6 +7604,7 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 			"limit":           limit,
 			"scope":           scope,
 			"only_suspicious": onlySuspicious,
+			"hide_known_ips":  hideKnownIPs,
 			"items":           []gatewayTrafficRow{},
 			"warnings":        warnings,
 		})
@@ -7563,6 +7645,13 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 		if onlySuspicious && row.IsStreamPath {
 			continue
 		}
+		if hideKnownIPs {
+			if ip := normalizeKnownIP(row.IP); ip != "" {
+				if _, ok := knownIPs[ip]; ok {
+					continue
+				}
+			}
+		}
 		if row.IP != "" && row.IP != "-" {
 			if info, ok := geoCache[row.IP]; ok {
 				row.Country = info.Country
@@ -7586,6 +7675,7 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 		"limit":           limit,
 		"scope":           scope,
 		"only_suspicious": onlySuspicious,
+		"hide_known_ips":  hideKnownIPs,
 		"items":           items,
 		"warnings":        warnings,
 	})

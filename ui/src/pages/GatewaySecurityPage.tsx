@@ -130,6 +130,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   const [trafficLimit, setTrafficLimit] = useState(300);
   const [trafficScope, setTrafficScope] = useState<"main" | "lbs" | "both">("both");
   const [trafficOnlySuspicious, setTrafficOnlySuspicious] = useState(true);
+  const [trafficHideKnownIPs, setTrafficHideKnownIPs] = useState(true);
   const [selectedTrafficRows, setSelectedTrafficRows] = useState<string[]>([]);
 
   const appendExecLog = (line: string) => {
@@ -217,7 +218,8 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       const query = new URLSearchParams({
         limit: String(Math.max(1, Math.floor(trafficLimit || 1))),
         scope: trafficScope,
-        only_suspicious: trafficOnlySuspicious ? "1" : "0"
+        only_suspicious: trafficOnlySuspicious ? "1" : "0",
+        hide_known_ips: trafficHideKnownIPs ? "1" : "0"
       });
       const resp = await apiGet<{ items?: GatewayTrafficItem[]; warnings?: string[] }>(`/api/admin/security/gateway/traffic?${query.toString()}`);
       setTrafficRows(Array.isArray(resp.items) ? resp.items : []);
@@ -719,6 +721,17 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               <option value="suspicious">{t("gatewaySecurity.inspector.pathType.suspicious")}</option>
               <option value="all">{t("gatewaySecurity.inspector.pathType.all")}</option>
             </select>
+          </label>
+          <label className="field">
+            <span>{t("gatewaySecurity.inspector.knownIpFilter")}</span>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={trafficHideKnownIPs}
+                onChange={(e) => setTrafficHideKnownIPs(e.target.checked)}
+              />
+              <span>{t("gatewaySecurity.inspector.hideKnownIps")}</span>
+            </label>
           </label>
         </div>
         <div className="actions" style={{ marginBottom: 10 }}>
