@@ -874,6 +874,12 @@ func main() {
 		streams.SetWatchdogConfig(desired.Watchdog)
 		streams.SetDesiredCatalog(desired.Catalog)
 		streams.ReconcileDesired(desired.Streams)
+		// Emit a second full heartbeat right after reconcile so MAIN receives
+		// fresh runtime rows (running/restarting) instead of keeping stale
+		// "missing in lb runtime heartbeat" statuses until next full interval.
+		if _, postErr := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "full"); postErr != nil {
+			log.Printf("lb-agent post-reconcile full sync failed: %v", postErr)
+		}
 	}
 	if _, err := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "fast"); err != nil {
 		log.Printf("lb-agent initial fast heartbeat failed: %v", err)
