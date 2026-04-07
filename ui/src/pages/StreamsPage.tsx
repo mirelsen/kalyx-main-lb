@@ -135,6 +135,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
   const [nodes, setNodes] = useState<LBNode[]>([]);
   const [selectedStreamID, setSelectedStreamID] = useState<number | null>(null);
+  const [showCreateEditor, setShowCreateEditor] = useState(false);
   const [activeTab, setActiveTab] = useState<StreamTab>("overview");
   const [searchTerm, setSearchTerm] = useState("");
   const [listBouquetFilter, setListBouquetFilter] = useState<number | "all">("all");
@@ -392,6 +393,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
   }, [selectedStreamID]);
 
   const resetEditor = () => {
+    setShowCreateEditor(false);
     setActiveTab("overview");
     setSelectedStreamID(null);
     setName("");
@@ -405,6 +407,11 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     setSettings({ ...defaultSettings });
     setStreamNodes([]);
     setRuntimeRows([]);
+  };
+
+  const openCreateEditor = () => {
+    resetEditor();
+    setShowCreateEditor(true);
   };
 
   const openStream = async (id: number) => {
@@ -664,7 +671,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
         </button>
         {!isResellerViewOnly ? (
           <>
-            <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
+            <button className="btn btn-secondary" type="button" onClick={openCreateEditor} disabled={loading}>
               {lockedStreamType === "radio" ? t("streams.actions.newRadio") : t("streams.actions.newStream")}
             </button>
             <button
@@ -675,7 +682,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
             >
               {t("streams.actions.newBouquet")}
             </button>
-            {selectedStreamID ? null : (
+            {selectedStreamID || !showCreateEditor ? null : (
               <>
                 {editorActions}
                 <button className="btn btn-primary" type="button" onClick={() => void saveStream()} disabled={loading}>
@@ -690,7 +697,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
         ) : null}
       </FilterBar>
 
-      {!isResellerViewOnly && !selectedStreamID && activeTab === "overview" ? (
+      {!isResellerViewOnly && !selectedStreamID && showCreateEditor && activeTab === "overview" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>{selectedStreamID ? t("streams.editor.edit", { id: selectedStreamID }) : t("streams.editor.create")}</h3>
         <div className="inline-form">
@@ -760,7 +767,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
         </section>
       ) : null}
 
-      {!isResellerViewOnly && !selectedStreamID && activeTab === "sources" ? (
+      {!isResellerViewOnly && !selectedStreamID && showCreateEditor && activeTab === "sources" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("streams.sources.title")}</h3>
         <div className="actions" style={{ marginBottom: 10 }}>
@@ -819,7 +826,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
         </section>
       ) : null}
 
-      {!isResellerViewOnly && !selectedStreamID && activeTab === "delivery" ? (
+      {!isResellerViewOnly && !selectedStreamID && showCreateEditor && activeTab === "delivery" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("streams.delivery.title")}</h3>
         <div className="inline-form">
@@ -930,7 +937,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
         </section>
       ) : null}
 
-      {!isResellerViewOnly && !selectedStreamID && activeTab === "nodes" ? (
+      {!isResellerViewOnly && !selectedStreamID && showCreateEditor && activeTab === "nodes" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("streams.nodes.title")}</h3>
         {isDirectBypassMode ? (
@@ -1000,7 +1007,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
         </section>
       ) : null}
 
-      {!isResellerViewOnly && !selectedStreamID && activeTab === "runtime" ? (
+      {!isResellerViewOnly && !selectedStreamID && showCreateEditor && activeTab === "runtime" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("streams.runtime.title")}</h3>
         <div className="table-wrap">
