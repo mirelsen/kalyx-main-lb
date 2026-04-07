@@ -1900,6 +1900,10 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	desiredSet := map[string]bool{}
+	catalogSet := map[string]bool{}
+	for key := range m.desiredMeta {
+		catalogSet[key] = true
+	}
 	nextDesiredMeta := map[string]desiredAutoStartStream{}
 	for _, item := range desired {
 		key := strings.TrimSpace(item.ID)
@@ -1954,14 +1958,23 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		})
 	}
 	for streamID, proc := range m.streams {
-		if !proc.auto {
+		if desiredSet[streamID] {
 			continue
 		}
-		if desiredSet[streamID] {
+		if catalogSet[streamID] {
+			// Keep streams that still belong to this LB catalog (e.g. on-demand
+			// currently watched sessions), even if they are not autostart.
 			continue
 		}
 		m.stopFFmpegProcess(streamID, proc, "autostart_removed")
 		delete(m.streams, streamID)
+		delete(m.pendingStarts, streamID)
+		delete(m.restartBlockedUntil, streamID)
+	}
+	for streamID := range m.pendingStarts {
+		if desiredSet[streamID] || catalogSet[streamID] {
+			continue
+		}
 		delete(m.pendingStarts, streamID)
 		delete(m.restartBlockedUntil, streamID)
 	}
