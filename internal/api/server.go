@@ -11799,12 +11799,15 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			settings, _ = s.repo.GetStreamSettings(r.Context(), streamID)
 		}
 		nodes, _ := s.repo.ListStreamNodes(r.Context(), streamID)
+		nodeRoleByID := map[int64]string{}
 		for i := range nodes {
 			if !strings.EqualFold(strings.TrimSpace(nodes[i].Role), "backup") {
+				nodeRoleByID[nodes[i].NodeID] = strings.ToLower(strings.TrimSpace(nodes[i].Role))
 				continue
 			}
 			override, hasOverride, ovErr := s.repo.GetActiveStreamNodeSourceOverride(r.Context(), streamID, nodes[i].NodeID)
 			if ovErr != nil || !hasOverride {
+				nodeRoleByID[nodes[i].NodeID] = strings.ToLower(strings.TrimSpace(nodes[i].Role))
 				continue
 			}
 			overrideURL := s.resolveDynamicRelaySourceURL(r.Context(), strings.TrimSpace(override.SourceURL), streamID)
@@ -11813,6 +11816,7 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 				// in stream editor so UI reflects the configured behavior.
 				nodes[i].Role = "cascade"
 			}
+			nodeRoleByID[nodes[i].NodeID] = strings.ToLower(strings.TrimSpace(nodes[i].Role))
 		}
 		runtimeRows, _ := s.repo.ListStreamRuntime(r.Context(), streamID)
 		for i := range runtimeRows {
@@ -11833,15 +11837,41 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if viewersByStream, viewersErr := s.getActiveViewerCountsByStreamCached(r.Context()); viewersErr == nil {
 			if viewers := viewersByStream[streamID]; viewers > 0 {
+				targetIdx := -1
 				for i := range runtimeRows {
-					// Keep Runtime tab aligned with active viewer sessions from LB cache.
-					if viewers > runtimeRows[i].ViewerCount {
-						runtimeRows[i].ViewerCount = viewers
+					if strings.EqualFold(strings.TrimSpace(nodeRoleByID[runtimeRows[i].NodeID]), "primary") {
+						targetIdx = i
+						break
 					}
-					if strings.TrimSpace(runtimeRows[i].RuntimeStatus) == "" || strings.EqualFold(runtimeRows[i].RuntimeStatus, "offline") {
-						runtimeRows[i].RuntimeStatus = "running"
+				}
+				if targetIdx < 0 {
+					for i := range runtimeRows {
+						if strings.EqualFold(strings.TrimSpace(nodeRoleByID[runtimeRows[i].NodeID]), "cascade") {
+							continue
+						}
+						targetIdx = i
+						break
 					}
-					runtimeRows[i].IsRunning = true
+				}
+				if targetIdx < 0 && len(runtimeRows) > 0 {
+					targetIdx = 0
+				}
+				for i := range runtimeRows {
+					// Do not duplicate stream viewers on all LB rows.
+					// Keep cascade rows at zero and pin aggregate viewers to one target row.
+					if i == targetIdx {
+						if viewers > runtimeRows[i].ViewerCount {
+							runtimeRows[i].ViewerCount = viewers
+						}
+						if strings.TrimSpace(runtimeRows[i].RuntimeStatus) == "" || strings.EqualFold(runtimeRows[i].RuntimeStatus, "offline") {
+							runtimeRows[i].RuntimeStatus = "running"
+						}
+						runtimeRows[i].IsRunning = true
+						continue
+					}
+					if strings.EqualFold(strings.TrimSpace(nodeRoleByID[runtimeRows[i].NodeID]), "cascade") {
+						runtimeRows[i].ViewerCount = 0
+					}
 				}
 			}
 		}
