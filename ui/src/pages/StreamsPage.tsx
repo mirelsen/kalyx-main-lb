@@ -31,6 +31,7 @@ type StreamListItem = {
   runtime_viewer_count: number;
   runtime_last_seen_at?: string;
   runtime_last_error?: string;
+  stream_nodes?: Array<{ node_id: number; role: string; is_enabled: boolean }>;
 };
 
 type StreamSource = {
@@ -139,6 +140,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
   const [activeTab, setActiveTab] = useState<StreamTab>("overview");
   const [searchTerm, setSearchTerm] = useState("");
   const [listBouquetFilter, setListBouquetFilter] = useState<number | "all">("all");
+  const [listLBFilter, setListLBFilter] = useState<number | "all">("all");
   const [runtimeFilter, setRuntimeFilter] = useState<RuntimeFilterValue>("all");
   const [sortKey, setSortKey] = useState<StreamSortKey>("id");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
@@ -221,6 +223,11 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     if (listBouquetFilter !== "all") {
       rows = rows.filter((row) => row.bouquet_id === listBouquetFilter);
     }
+    if (listLBFilter !== "all") {
+      rows = rows.filter((row) =>
+        (row.stream_nodes ?? []).some((node) => Number(node.node_id || 0) === listLBFilter && Boolean(node.is_enabled))
+      );
+    }
     if (runtimeFilter !== "all") {
       rows = rows.filter((row) => getStreamRuntimeState(row) === runtimeFilter);
     }
@@ -273,7 +280,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       return sortDirection === "asc" ? result : -result;
     });
     return sorted;
-  }, [visibleStreams, searchTerm, listBouquetFilter, runtimeFilter, sortKey, sortDirection]);
+  }, [visibleStreams, searchTerm, listBouquetFilter, listLBFilter, runtimeFilter, sortKey, sortDirection]);
 
   const toggleSort = (key: StreamSortKey) => {
     if (sortKey === key) {
@@ -301,7 +308,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       setLoading(true);
       setError("");
       const [streamResp, bouquetResp] = await Promise.all([
-        apiGet<{ items: StreamListItem[] }>("/api/streams?include_disabled=1"),
+        apiGet<{ items: StreamListItem[] }>("/api/streams?include_disabled=1&include_nodes=1"),
         apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1")
       ]);
       setStreams(Array.isArray(streamResp.items) ? streamResp.items : []);
@@ -352,7 +359,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       if (autoRefreshBusyRef.current || cancelled) return;
       autoRefreshBusyRef.current = true;
       try {
-        const streamResp = await apiGet<{ items: StreamListItem[] }>("/api/streams?include_disabled=1");
+        const streamResp = await apiGet<{ items: StreamListItem[] }>("/api/streams?include_disabled=1&include_nodes=1");
         if (!cancelled) {
           setStreams(Array.isArray(streamResp.items) ? streamResp.items : []);
         }
@@ -1064,16 +1071,13 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       ) : null}
       <section className="card">
         <div className="inline-form" style={{ marginBottom: 10 }}>
-          <label className="field" style={{ minWidth: 240, maxWidth: 320 }}>
-            <span>{t("streams.filters.bouquetFilter")}</span>
-            <select value={listBouquetFilter} onChange={(e) => setListBouquetFilter(e.target.value === "all" ? "all" : Number(e.target.value))}>
-              <option value="all">{t("streams.filters.allStreams")}</option>
-              {listFilterBouquets.map((bq) => (
-                <option key={`list-bq-${bq.id}`} value={bq.id}>
-                  {`${bq.name} [${bq.content_type.toUpperCase()}]`}
-                </option>
-              ))}
-            </select>
+          <label className="field" style={{ minWidth: 190, maxWidth: 260 }}>
+            <span>{t("streams.filters.search")}</span>
+            <input
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder={t("streams.filters.searchPlaceholder")}
+            />
           </label>
           <label className="field" style={{ minWidth: 180, maxWidth: 240 }}>
             <span>{t("streams.filters.runtimeFilter")}</span>
@@ -1084,13 +1088,29 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
               <option value="offline">{t("streams.filters.runtimeOffline")}</option>
             </select>
           </label>
-          <label className="field" style={{ minWidth: 190, maxWidth: 260 }}>
-            <span>{t("streams.filters.search")}</span>
-            <input
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder={t("streams.filters.searchPlaceholder")}
-            />
+          {!isResellerViewOnly ? (
+            <label className="field" style={{ minWidth: 190, maxWidth: 260 }}>
+              <span>{t("streams.filters.lbFilter")}</span>
+              <select value={listLBFilter} onChange={(e) => setListLBFilter(e.target.value === "all" ? "all" : Number(e.target.value))}>
+                <option value="all">{t("streams.filters.allLbs")}</option>
+                {nodes.map((n) => (
+                  <option key={`list-lb-${n.id}`} value={Number(String(n.id).replace("lb:", ""))}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <label className="field" style={{ minWidth: 240, maxWidth: 320 }}>
+            <span>{t("streams.filters.bouquetFilter")}</span>
+            <select value={listBouquetFilter} onChange={(e) => setListBouquetFilter(e.target.value === "all" ? "all" : Number(e.target.value))}>
+              <option value="all">{t("streams.filters.allStreams")}</option>
+              {listFilterBouquets.map((bq) => (
+                <option key={`list-bq-${bq.id}`} value={bq.id}>
+                  {`${bq.name} [${bq.content_type.toUpperCase()}]`}
+                </option>
+              ))}
+            </select>
           </label>
         </div>
         <div className="table-wrap">
