@@ -7216,6 +7216,7 @@ func buildGatewayCountryApplyCommand(allowCSV, denyCSV string) string {
 	b.WriteString("else echo \"${k}=${v}\" >> \"$f\"; fi; }; ")
 	b.WriteString("upsert GATEWAY_COUNTRY_ALLOW " + allowCSV + "; ")
 	b.WriteString("upsert GATEWAY_COUNTRY_DENY " + denyCSV + "; ")
+	b.WriteString("upsert GATEWAY_COUNTRY_STATIC_NGINX true; ")
 	b.WriteString("chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh'")
 	return b.String()
 }
