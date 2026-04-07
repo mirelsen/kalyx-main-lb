@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPost } from "../lib/api";
-import { formatDateTimeUniversal } from "../lib/datetime";
+import { formatDateTimeUniversal, formatLogTime } from "../lib/datetime";
 import { useI18n } from "../i18n";
 
 type SecurityRule = {
@@ -101,6 +101,12 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   const [uaDenyTarget, setUADenyTarget] = useState<"main" | "lb" | "both">("both");
   const [rateRules, setRateRules] = useState<RateDraft[]>([]);
   const [bans, setBans] = useState<SecurityBan[]>([]);
+  const [execLogs, setExecLogs] = useState<string[]>([]);
+
+  const appendExecLog = (line: string) => {
+    const stamp = formatLogTime();
+    setExecLogs((prev) => [...prev, `[${stamp}] ${line}`]);
+  };
 
   const load = async () => {
     try {
@@ -264,14 +270,21 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     try {
       setBusy(true);
       setError("");
+      appendExecLog(`Start save gateway rules${deployTarget ? ` + deploy ${deployTarget}` : ""}`);
       await apiPost("/api/admin/security/gateway/rules", { items: rulesPayload });
+      appendExecLog(`Rules saved (${rulesPayload.length})`);
       if (deployTarget) {
-        await apiPost("/api/admin/security/gateway/deploy-countries", { target: deployTarget });
+        appendExecLog(`Deploy countries -> ${deployTarget.toUpperCase()}`);
+        const deployResp = await apiPost<Record<string, unknown>>("/api/admin/security/gateway/deploy-countries", { target: deployTarget });
+        appendExecLog(`Deploy result: ${JSON.stringify(deployResp, null, 2)}`);
       }
       setSavedAt(new Date().toISOString());
       await load();
+      appendExecLog("Done");
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.save"));
+      const message = err instanceof Error ? err.message : t("gatewaySecurity.errors.save");
+      setError(message);
+      appendExecLog(`ERROR: ${message}`);
     } finally {
       setBusy(false);
     }
@@ -829,6 +842,15 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </button>
           {savedAt ? <span className="page-note">{t("gatewaySecurity.savedAt", { value: formatDateTimeUniversal(savedAt) })}</span> : null}
         </div>
+      </section>
+      <section className="card">
+        <div className="page-header" style={{ marginBottom: 8 }}>
+          <h2 style={{ margin: 0, fontSize: 18 }}>{t("gatewaySecurity.executionConsole")}</h2>
+          <button className="btn btn-secondary" type="button" onClick={() => setExecLogs([])}>
+            {t("common.clear")}
+          </button>
+        </div>
+        <textarea className="log-view" readOnly value={execLogs.join("\n")} />
       </section>
     </>
   );
