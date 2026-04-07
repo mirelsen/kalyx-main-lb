@@ -14,6 +14,7 @@ LB_DNS_ALIASES=""
 UI_WHITELIST=""
 GATEWAY_COUNTRY_ALLOW=""
 GATEWAY_COUNTRY_DENY=""
+GATEWAY_COUNTRY_STATIC_NGINX=""
 DB_PASSWORD=""
 DEPLOY_MODE=""
 COMPOSE_BIN=()
@@ -62,6 +63,7 @@ load_env_values() {
   UI_WHITELIST="$(read_env_value "UI_WHITELIST")"
   GATEWAY_COUNTRY_ALLOW="$(read_env_value "GATEWAY_COUNTRY_ALLOW")"
   GATEWAY_COUNTRY_DENY="$(read_env_value "GATEWAY_COUNTRY_DENY")"
+  GATEWAY_COUNTRY_STATIC_NGINX="$(to_lower "$(read_env_value "GATEWAY_COUNTRY_STATIC_NGINX")")"
   DB_PASSWORD="$(read_env_value "DB_PASSWORD")"
   export DB_PASSWORD
 }
@@ -84,6 +86,13 @@ nginx_allowlist_lines() {
   done
   out="${out}    deny all;"$'\n'
   printf "%s" "${out}"
+}
+
+gateway_country_static_enabled() {
+  case "${GATEWAY_COUNTRY_STATIC_NGINX:-}" in
+    1|true|yes|y|on) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 normalize_country_csv() {
@@ -119,6 +128,10 @@ normalize_country_csv() {
 }
 
 gateway_country_geoip_lines() {
+  if ! gateway_country_static_enabled; then
+    echo ""
+    return 0
+  fi
   if [[ ! -f "${ROOT_DIR}/data/geoip/GeoLite2-Country.mmdb" && ! -f "${ROOT_DIR}/data/geoip/GeoIP2-Country.mmdb" ]]; then
     echo ""
     return 0
@@ -135,6 +148,10 @@ EOF
 }
 
 gateway_country_guard_lines() {
+  if ! gateway_country_static_enabled; then
+    echo ""
+    return 0
+  fi
   if [[ ! -f "${ROOT_DIR}/data/geoip/GeoLite2-Country.mmdb" && ! -f "${ROOT_DIR}/data/geoip/GeoIP2-Country.mmdb" ]]; then
     echo ""
     return 0
