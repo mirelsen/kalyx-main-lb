@@ -573,12 +573,16 @@ ORDER BY CASE WHEN sn.role = 'primary' THEN 0 ELSE 1 END, sn.id ASC
 func (r *Repository) ListStreamRuntime(ctx context.Context, streamID int64) ([]StreamRuntime, error) {
 	rows, err := r.db.QueryContext(ctx, `
 SELECT sr.id, sr.stream_id, sr.node_id, COALESCE(n.name, ''), sr.current_source_id,
-       COALESCE(ss.source_url, ''),
+       COALESCE(sno.source_url, ss.source_url, ''),
        sr.is_running, sr.runtime_status, sr.last_ok_at, sr.last_output_at, sr.restart_count, sr.source_fail_count, sr.last_switch_at,
        sr.last_start_at, sr.last_stop_at, sr.last_error, sr.last_seen_at,
        sr.viewer_count, sr.updated_at
 FROM stream_runtime sr
 JOIN lb_nodes n ON n.id = sr.node_id
+LEFT JOIN stream_node_source_overrides sno
+       ON sno.id = sr.current_source_id
+      AND sno.stream_id = sr.stream_id
+      AND sno.node_id = sr.node_id
 LEFT JOIN stream_sources ss ON ss.id = sr.current_source_id
 WHERE sr.stream_id = $1
 ORDER BY sr.updated_at DESC, sr.id DESC

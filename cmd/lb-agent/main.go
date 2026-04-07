@@ -664,7 +664,10 @@ func main() {
 		if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
 			target = filepath.Join(streamDir, "index.m3u8")
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			deadline := time.Now().Add(8 * time.Second)
+			// Cascade relay can briefly request the playlist while the source LB
+			// is restarting ffmpeg. Keep a longer grace window to avoid transient
+			// 404 failures that flip backup nodes offline.
+			deadline := time.Now().Add(25 * time.Second)
 			for {
 				if _, err := os.Stat(target); err == nil {
 					break
