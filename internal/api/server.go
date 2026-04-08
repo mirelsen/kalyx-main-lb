@@ -12449,6 +12449,10 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid stream id", http.StatusBadRequest)
 			return
 		}
+		rotated, rotateErr := s.rotateStreamSourceOnManualRestart(r.Context(), streamID)
+		if rotateErr != nil {
+			log.Printf("warning: failed to rotate stream source on manual restart stream_id=%d err=%v", streamID, rotateErr)
+		}
 		decision, err := s.reconcileStreamRuntime(r.Context(), streamID, true)
 		if err != nil {
 			http.Error(w, "failed to restart stream", http.StatusInternalServerError)
@@ -12459,6 +12463,7 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			"stream_id": streamID,
 			"running":   decision.Running,
 			"reason":    decision.Reason,
+			"rotated":   rotated,
 		})
 		return
 	}
@@ -14043,6 +14048,67 @@ func normalizeBouquetPayload(name, urlName, contentType, description, status str
 type streamRuntimeDecision struct {
 	Running bool
 	Reason  string
+}
+
+func (s *Server) rotateStreamSourceOnManualRestart(ctx context.Context, streamID int64) (bool, error) {
+	sources, err := s.repo.ListStreamSources(ctx, streamID)
+	if err != nil {
+		return false, err
+	}
+	active := make([]storage.StreamSource, 0, len(sources))
+	inactive := make([]storage.StreamSource, 0, len(sources))
+	for _, src := range sources {
+		if src.IsActive && strings.TrimSpace(src.SourceURL) != "" {
+			active = append(active, src)
+			continue
+		}
+		inactive = append(inactive, src)
+	}
+	if len(active) <= 1 {
+		return false, nil
+	}
+	currentSourceID := int64(0)
+	if runtimeRows, rtErr := s.repo.ListStreamRuntime(ctx, streamID); rtErr == nil {
+		for _, row := range runtimeRows {
+			if row.IsRunning && row.CurrentSourceID != nil && *row.CurrentSourceID > 0 {
+				currentSourceID = *row.CurrentSourceID
+				break
+			}
+		}
+		if currentSourceID <= 0 {
+			for _, row := range runtimeRows {
+				if row.CurrentSourceID != nil && *row.CurrentSourceID > 0 {
+					currentSourceID = *row.CurrentSourceID
+					break
+				}
+			}
+		}
+	}
+	currentIdx := 0
+	if currentSourceID > 0 {
+		for idx, src := range active {
+			if src.ID == currentSourceID {
+				currentIdx = idx
+				break
+			}
+		}
+	}
+	nextIdx := (currentIdx + 1) % len(active)
+	if nextIdx == currentIdx {
+		return false, nil
+	}
+	rotatedActive := append([]storage.StreamSource{}, active[nextIdx:]...)
+	rotatedActive = append(rotatedActive, active[:nextIdx]...)
+	rebuilt := make([]storage.StreamSource, 0, len(sources))
+	rebuilt = append(rebuilt, rotatedActive...)
+	rebuilt = append(rebuilt, inactive...)
+	for i := range rebuilt {
+		rebuilt[i].Priority = i + 1
+	}
+	if err := s.repo.ReplaceStreamSources(ctx, streamID, rebuilt); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Server) reconcileStreamRuntime(ctx context.Context, streamID int64, forceRestart bool) (streamRuntimeDecision, error) {
