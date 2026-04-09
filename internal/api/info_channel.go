@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ const (
 	infoChannelSecretKey      = "tools_info_channel_templates_v1"
 	infoChannelVirtualBaseID  = int64(990000000000)
 	infoChannelFFmpegBinary   = "/app/bin/ffmpeg"
+	infoChannelFontFile       = "/usr/share/fonts/TTF/DejaVuSans.ttf"
 	infoChannelProbeTempFile  = "/tmp/kalyx-info-channel-probe.ts"
 	infoChannelTextTempPrefix = "kalyx-info-channel-"
 	infoChannelBGTempPrefix   = "kalyx-info-channel-bg-"
@@ -294,6 +296,13 @@ func (s *Server) probeInfoChannelFFmpeg(ctx context.Context) (bool, string) {
 }
 
 func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request, line storage.Line, tpl infoChannelTemplate) error {
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "video/mp2t")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
+		return nil
+	}
 	tempFile, err := os.CreateTemp("/tmp", infoChannelTextTempPrefix+"*.txt")
 	if err != nil {
 		return err
@@ -337,6 +346,14 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 		}
 	}()
 	videoFilter := fmt.Sprintf("drawtext=textfile='%s':reload=1:fontcolor=%s:fontsize=38:x=80:y=80:line_spacing=14", strings.ReplaceAll(textPath, "'", "'\\''"), tpl.PrimaryTextColor)
+	if _, statErr := os.Stat(infoChannelFontFile); statErr == nil {
+		videoFilter = fmt.Sprintf(
+			"drawtext=fontfile='%s':textfile='%s':reload=1:fontcolor=%s:fontsize=38:x=80:y=80:line_spacing=14",
+			strings.ReplaceAll(infoChannelFontFile, "'", "'\\''"),
+			strings.ReplaceAll(textPath, "'", "'\\''"),
+			tpl.PrimaryTextColor,
+		)
+	}
 	cmd := exec.CommandContext(
 		ctx,
 		infoChannelFFmpegBinary,
@@ -378,16 +395,69 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 	defer func() {
 		<-done
 	}()
+
+	type firstPacketResult struct {
+		data []byte
+		err  error
+	}
+	firstPacketCh := make(chan firstPacketResult, 1)
+	go func() {
+		buf := make([]byte, 1316)
+		n, readErr := stdout.Read(buf)
+		if n > 0 {
+			firstPacketCh <- firstPacketResult{data: buf[:n], err: nil}
+			return
+		}
+		firstPacketCh <- firstPacketResult{data: nil, err: readErr}
+	}()
+	var firstPacket []byte
+	select {
+	case got := <-firstPacketCh:
+		if len(got.data) == 0 {
+			_ = cmd.Process.Kill()
+			waitErr := cmd.Wait()
+			msg := strings.TrimSpace(stderr.String())
+			if msg == "" && got.err != nil && !errors.Is(got.err, io.EOF) {
+				msg = got.err.Error()
+			}
+			if msg == "" && waitErr != nil {
+				msg = waitErr.Error()
+			}
+			if msg == "" {
+				msg = "no TS packet produced"
+			}
+			return fmt.Errorf("info channel ffmpeg startup failed: %s", msg)
+		}
+		firstPacket = got.data
+	case <-time.After(8 * time.Second):
+		_ = cmd.Process.Kill()
+		waitErr := cmd.Wait()
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" && waitErr != nil {
+			msg = waitErr.Error()
+		}
+		if msg == "" {
+			msg = "timeout waiting for first TS packet"
+		}
+		return fmt.Errorf("info channel ffmpeg startup timeout: %s", msg)
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return ctx.Err()
+	}
+
 	w.Header().Set("Content-Type", "video/mp2t")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Connection", "keep-alive")
-	if r.Method == http.MethodHead {
-		w.WriteHeader(http.StatusOK)
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(firstPacket); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil
+		return err
 	}
-	w.WriteHeader(http.StatusOK)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
 	_, copyErr := io.Copy(w, stdout)
 	waitErr := cmd.Wait()
 	if copyErr != nil && !strings.Contains(strings.ToLower(copyErr.Error()), "broken pipe") {
