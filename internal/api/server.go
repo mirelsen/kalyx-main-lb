@@ -16537,9 +16537,6 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 				if !row.IsRunning || row.NodeID <= 0 || !preferredNodeByID[row.NodeID] {
 					continue
 				}
-				if cascadeNodeByID[row.NodeID] {
-					continue
-				}
 				node, ok := nodeByID[row.NodeID]
 				if !ok {
 					continue
@@ -16571,9 +16568,6 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 		if len(preferredNodeByID) > 0 {
 			for _, sn := range streamNodes {
 				if !sn.IsEnabled || sn.NodeID <= 0 || !preferredNodeByID[sn.NodeID] {
-					continue
-				}
-				if cascadeNodeByID[sn.NodeID] {
 					continue
 				}
 				node, ok := nodeByID[sn.NodeID]
