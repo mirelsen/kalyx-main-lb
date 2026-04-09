@@ -10,7 +10,7 @@ RUN go build -o /bin/kalyx-api ./cmd/api
 FROM alpine:3.20
 RUN adduser -D -u 10001 appuser
 RUN apk add --no-cache bash openssh-client sshpass git docker-cli docker-cli-compose \
-    fontconfig ttf-dejavu freetype fribidi
+    fontconfig ttf-dejavu freetype fribidi ffmpeg
 WORKDIR /app
 COPY . /app
 COPY --from=builder /bin/kalyx-api /usr/local/bin/kalyx-api

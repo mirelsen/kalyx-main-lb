@@ -21,11 +21,34 @@ const (
 	infoChannelSecretKey      = "tools_info_channel_templates_v1"
 	infoChannelVirtualBaseID  = int64(990000000000)
 	infoChannelFFmpegBinary   = "/app/bin/ffmpeg"
+	infoChannelSystemFFmpeg   = "/usr/bin/ffmpeg"
 	infoChannelFontFile       = "/usr/share/fonts/TTF/DejaVuSans.ttf"
 	infoChannelProbeTempFile  = "/tmp/kalyx-info-channel-probe.ts"
 	infoChannelTextTempPrefix = "kalyx-info-channel-"
 	infoChannelBGTempPrefix   = "kalyx-info-channel-bg-"
 )
+
+func infoChannelSupportsDrawtext(ctx context.Context, ffmpegBin string) bool {
+	cmd := exec.CommandContext(ctx, ffmpegBin, "-hide_banner", "-filters")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(string(out)), "drawtext")
+}
+
+func infoChannelResolveFFmpegBinary(ctx context.Context, requireDrawtext bool) (string, error) {
+	candidates := []string{infoChannelFFmpegBinary, infoChannelSystemFFmpeg}
+	for _, candidate := range candidates {
+		if _, err := os.Stat(candidate); err != nil {
+			continue
+		}
+		if !requireDrawtext || infoChannelSupportsDrawtext(ctx, candidate) {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("no ffmpeg binary with required capabilities found")
+}
 
 type infoChannelTemplate struct {
 	OwnerUserID       int64  `json:"owner_user_id"`
@@ -246,8 +269,9 @@ func buildInfoChannelText(line storage.Line, tpl infoChannelTemplate) string {
 }
 
 func (s *Server) probeInfoChannelFFmpeg(ctx context.Context) (bool, string) {
-	if _, err := os.Stat(infoChannelFFmpegBinary); err != nil {
-		return false, "ffmpeg binary missing at /app/bin/ffmpeg"
+	ffmpegBin, resolveErr := infoChannelResolveFFmpegBinary(ctx, true)
+	if resolveErr != nil {
+		return false, "ffmpeg/drawtext missing (checked /app/bin/ffmpeg and /usr/bin/ffmpeg)"
 	}
 	_ = os.Remove(infoChannelProbeTempFile)
 	bgFile, err := os.CreateTemp("/tmp", infoChannelBGTempPrefix+"*.ppm")
@@ -264,7 +288,7 @@ func (s *Server) probeInfoChannelFFmpeg(ctx context.Context) (bool, string) {
 	}
 	cmd := exec.CommandContext(
 		ctx,
-		infoChannelFFmpegBinary,
+		ffmpegBin,
 		"-hide_banner",
 		"-loglevel", "error",
 		"-f", "image2",
@@ -348,9 +372,13 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 			tpl.PrimaryTextColor,
 		)
 	}
+	ffmpegBin, resolveErr := infoChannelResolveFFmpegBinary(ctx, true)
+	if resolveErr != nil {
+		return resolveErr
+	}
 	cmd := exec.CommandContext(
 		ctx,
-		infoChannelFFmpegBinary,
+		ffmpegBin,
 		"-hide_banner",
 		"-loglevel", "error",
 		"-f", "image2",
