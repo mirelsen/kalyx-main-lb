@@ -26,6 +26,7 @@ const (
 	infoChannelSystemFFmpeg   = "/usr/bin/ffmpeg"
 	infoChannelFontFile       = "/usr/share/fonts/TTF/DejaVuSans.ttf"
 	infoChannelLogoDir        = "/app/data/info-channel"
+	infoChannelBackgroundDir  = "/app/data/info-channel/backgrounds"
 	infoChannelProbeTempFile  = "/tmp/kalyx-info-channel-probe.ts"
 	infoChannelTextTempPrefix = "kalyx-info-channel-"
 	infoChannelBGTempPrefix   = "kalyx-info-channel-bg-"
@@ -78,6 +79,7 @@ type infoChannelTemplate struct {
 	MaxConnectionsTextColor string `json:"max_connections_text_color"`
 	WhatsAppTextColor string `json:"whatsapp_text_color"`
 	FooterTextColor   string `json:"footer_text_color"`
+	BackgroundImagePath string `json:"background_image_path"`
 	BackgroundColor   string `json:"background_color"`
 	PrimaryTextColor  string `json:"primary_text_color"`
 	HighlightTextColor string `json:"highlight_text_color"`
@@ -196,6 +198,7 @@ func normalizeInfoChannelTemplate(in infoChannelTemplate) infoChannelTemplate {
 	if strings.TrimSpace(out.FooterTextColor) == "" {
 		out.FooterTextColor = out.PrimaryTextColor
 	}
+	out.BackgroundImagePath = strings.TrimSpace(in.BackgroundImagePath)
 	return out
 }
 
@@ -483,8 +486,16 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 			_ = os.Remove(p)
 		}
 	}()
-	if err := writeSolidPPM(bgPath, 1280, 720, tpl.BackgroundColor); err != nil {
-		return err
+	bgInputPath := bgPath
+	if candidate := strings.TrimSpace(tpl.BackgroundImagePath); candidate != "" {
+		if _, statErr := os.Stat(candidate); statErr == nil {
+			bgInputPath = candidate
+		}
+	}
+	if bgInputPath == bgPath {
+		if err := writeSolidPPM(bgPath, 1280, 720, tpl.BackgroundColor); err != nil {
+			return err
+		}
 	}
 	writeLines := func(lines []infoChannelRenderedLine) {
 		for i, item := range lines {
@@ -528,7 +539,7 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 		"-f", "image2",
 		"-loop", "1",
 		"-framerate", "10",
-		"-i", bgPath,
+		"-i", bgInputPath,
 	}
 	filterParts := []string{"[0:v]scale=1280:720[v0]"}
 	currentLabel := "v0"
@@ -877,5 +888,80 @@ func (s *Server) handleAdminToolsInfoChannelUploadLogo(w http.ResponseWriter, r 
 		"detected_mime":  contentType,
 		"original_name":  header.Filename,
 		"recommended_ui": containerPath,
+	})
+}
+
+func (s *Server) handleAdminToolsInfoChannelUploadBackground(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseMultipartForm(12 << 20); err != nil {
+		http.Error(w, "invalid multipart payload", http.StatusBadRequest)
+		return
+	}
+	file, header, err := r.FormFile("background")
+	if err != nil {
+		http.Error(w, "background file is required", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	const maxBytes = 10 << 20
+	data, readErr := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if readErr != nil {
+		http.Error(w, "failed to read uploaded background", http.StatusBadRequest)
+		return
+	}
+	if len(data) == 0 {
+		http.Error(w, "background file is empty", http.StatusBadRequest)
+		return
+	}
+	if len(data) > maxBytes {
+		http.Error(w, "background file is too large (max 10MB)", http.StatusBadRequest)
+		return
+	}
+
+	contentType := strings.ToLower(strings.TrimSpace(http.DetectContentType(data)))
+	extByMime := map[string]string{
+		"image/png":  ".png",
+		"image/jpeg": ".jpg",
+		"image/webp": ".webp",
+		"image/gif":  ".gif",
+	}
+	ext := extByMime[contentType]
+	if ext == "" {
+		http.Error(w, "unsupported background format (use png/jpg/webp/gif)", http.StatusBadRequest)
+		return
+	}
+	if origExt := strings.ToLower(strings.TrimSpace(filepath.Ext(header.Filename))); origExt != "" {
+		if extFromName := strings.ToLower(strings.TrimSpace(mime.TypeByExtension(origExt))); extFromName == contentType {
+			ext = origExt
+		}
+	}
+
+	if err := os.MkdirAll(infoChannelBackgroundDir, 0o755); err != nil {
+		http.Error(w, "failed to prepare background directory", http.StatusInternalServerError)
+		return
+	}
+	ownerID, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("owner_user_id")), 10, 64)
+	fileName := fmt.Sprintf("background-%d-%d%s", max(1, int(ownerID)), time.Now().Unix(), ext)
+	containerPath := filepath.ToSlash(filepath.Join(infoChannelBackgroundDir, fileName))
+	if err := os.WriteFile(containerPath, data, 0o644); err != nil {
+		http.Error(w, "failed to save background file", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":                "ok",
+		"background_image_path": containerPath,
+		"size_bytes":            len(data),
+		"detected_mime":         contentType,
+		"original_name":         header.Filename,
+		"recommended_ui":        containerPath,
 	})
 }

@@ -299,6 +299,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/info-channel/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelBootstrap)))
 	s.mux.Handle("/api/admin/tools/info-channel/template", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelTemplate)))
 	s.mux.Handle("/api/admin/tools/info-channel/upload-logo", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelUploadLogo)))
+	s.mux.Handle("/api/admin/tools/info-channel/upload-background", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelUploadBackground)))
 	s.mux.Handle("/api/admin/tools/watchdog/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsWatchdogSettings)))
 	s.mux.Handle("/api/admin/tools/watchdog/apply-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsWatchdogApplyAll)))
 	s.mux.Handle("/api/admin/tools/epg/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGBootstrap)))

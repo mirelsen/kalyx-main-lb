@@ -34,6 +34,7 @@ type InfoChannelTemplate = {
   max_connections_text_color: string;
   whatsapp_text_color: string;
   footer_text_color: string;
+  background_image_path: string;
   background_color: string;
   primary_text_color: string;
   highlight_text_color: string;
@@ -48,6 +49,10 @@ type BootstrapResponse = {
 
 type UploadLogoResponse = {
   logo_path?: string;
+};
+
+type UploadBackgroundResponse = {
+  background_image_path?: string;
 };
 
 type LayoutTokenKey =
@@ -83,6 +88,7 @@ const emptyTemplate: InfoChannelTemplate = {
   max_connections_text_color: "#ffffff",
   whatsapp_text_color: "#ffffff",
   footer_text_color: "#ffffff",
+  background_image_path: "",
   background_color: "0x070b38",
   primary_text_color: "white",
   highlight_text_color: "0x00d34f"
@@ -201,6 +207,7 @@ export default function InfoChannelTool() {
   const [ffmpegReady, setFfmpegReady] = useState(false);
   const [ffmpegMessage, setFfmpegMessage] = useState("");
   const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [backgroundFile, setBackgroundFile] = useState<File | null>(null);
   const [layoutRows, setLayoutRows] = useState<LayoutTokenKey[]>(defaultLayoutRows);
   const [layoutIncludeFooter, setLayoutIncludeFooter] = useState(true);
 
@@ -326,6 +333,32 @@ export default function InfoChannelTool() {
     }
   };
 
+  const onUploadBackground = async () => {
+    if (!backgroundFile) {
+      setError(t("tools.infoChannel.errors.backgroundFileRequired"));
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      const fd = new FormData();
+      fd.append("background", backgroundFile);
+      if (typeof selectedOwnerID === "number" && selectedOwnerID > 0) {
+        fd.append("owner_user_id", String(selectedOwnerID));
+      }
+      const resp = await apiPostForm<UploadBackgroundResponse>("/api/admin/tools/info-channel/upload-background", fd);
+      const nextPath = String(resp.background_image_path || "").trim();
+      if (nextPath) {
+        setTemplate((prev) => ({ ...prev, background_image_path: nextPath }));
+      }
+      setBackgroundFile(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.infoChannel.errors.uploadBackground"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const moveLayoutRow = (index: number, direction: -1 | 1) => {
     setLayoutRows((prev) => {
       const nextIndex = index + direction;
@@ -416,6 +449,11 @@ export default function InfoChannelTool() {
           <input value={template.logo_path} onChange={(e) => setTemplate((prev) => ({ ...prev, logo_path: e.target.value }))} placeholder="/app/data/info-channel/logo.png" />
           <small className="page-note" style={{ margin: 0 }}>{t("tools.infoChannel.fields.logoPathHint")}</small>
         </label>
+        <label className="field" style={{ minWidth: 420 }}>
+          <span>{t("tools.infoChannel.fields.backgroundImagePath")}</span>
+          <input value={template.background_image_path} onChange={(e) => setTemplate((prev) => ({ ...prev, background_image_path: e.target.value }))} placeholder="/app/data/info-channel/backgrounds/background-7-123.png" />
+          <small className="page-note" style={{ margin: 0 }}>{t("tools.infoChannel.fields.backgroundImagePathHint")}</small>
+        </label>
         <label className="field" style={{ minWidth: 220 }}>
           <span>{t("tools.infoChannel.fields.logoPosition")}</span>
           <select value={template.logo_position} onChange={(e) => setTemplate((prev) => ({ ...prev, logo_position: e.target.value }))}>
@@ -432,6 +470,13 @@ export default function InfoChannelTool() {
         </label>
         <button className="btn" type="button" onClick={() => void onUploadLogo()} disabled={busy || !logoFile}>
           {t("tools.infoChannel.actions.uploadLogo")}
+        </button>
+        <label className="field" style={{ minWidth: 380 }}>
+          <span>{t("tools.infoChannel.fields.backgroundUpload")}</span>
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => setBackgroundFile(e.target.files?.[0] || null)} />
+        </label>
+        <button className="btn" type="button" onClick={() => void onUploadBackground()} disabled={busy || !backgroundFile}>
+          {t("tools.infoChannel.actions.uploadBackground")}
         </button>
       </div>
 
@@ -565,7 +610,7 @@ export default function InfoChannelTool() {
 
       <div className="card" style={{ marginTop: 12 }}>
         <h4 style={{ marginTop: 0 }}>{t("tools.infoChannel.preview.title")}</h4>
-        <div style={{ width: "100%", maxWidth: 960, aspectRatio: "16 / 9", position: "relative", background: normalizeHexColor(template.background_color, "#070b38"), color: normalizeHexColor(template.primary_text_color, "#ffffff"), borderRadius: 10, overflow: "hidden", border: "1px solid #35507a" }}>
+        <div style={{ width: "100%", maxWidth: 960, aspectRatio: "16 / 9", position: "relative", background: normalizeHexColor(template.background_color, "#070b38"), backgroundImage: template.background_image_path ? `url(${template.background_image_path})` : undefined, backgroundSize: "cover", backgroundPosition: "center", color: normalizeHexColor(template.primary_text_color, "#ffffff"), borderRadius: 10, overflow: "hidden", border: "1px solid #35507a" }}>
           <div
             style={{
               position: "absolute",
