@@ -17,6 +17,7 @@ type InfoChannelTemplate = {
   footer: string;
   account_type_label: string;
   whatsapp_label: string;
+  logo_path: string;
   background_color: string;
   primary_text_color: string;
   highlight_text_color: string;
@@ -37,10 +38,31 @@ const emptyTemplate: InfoChannelTemplate = {
   footer: "Pentru a nu pierde accesul la vizionare, contactati distribuitorul dvs.",
   account_type_label: "PREMIUM",
   whatsapp_label: "",
+  logo_path: "/app/data/info-channel/logo.png",
   background_color: "0x070b38",
   primary_text_color: "white",
   highlight_text_color: "0x00d34f"
 };
+
+const namedColorHex: Record<string, string> = {
+  white: "#ffffff",
+  black: "#000000",
+  red: "#ff0000",
+  green: "#00ff00",
+  blue: "#0000ff",
+  yellow: "#ffff00",
+  cyan: "#00ffff",
+  magenta: "#ff00ff"
+};
+
+function normalizeHexColor(input: string, fallback: string): string {
+  const raw = String(input || "").trim().toLowerCase();
+  if (!raw) return fallback;
+  if (raw in namedColorHex) return namedColorHex[raw];
+  const plain = raw.replace(/^0x/, "").replace(/^#/, "");
+  if (/^[0-9a-f]{6}$/.test(plain)) return `#${plain}`;
+  return fallback;
+}
 
 export default function InfoChannelTool() {
   const { t } = useI18n();
@@ -179,6 +201,11 @@ export default function InfoChannelTool() {
           <span>{t("tools.infoChannel.fields.whatsapp")}</span>
           <input value={template.whatsapp_label} onChange={(e) => setTemplate((prev) => ({ ...prev, whatsapp_label: e.target.value }))} />
         </label>
+        <label className="field" style={{ minWidth: 380 }}>
+          <span>{t("tools.infoChannel.fields.logoPath")}</span>
+          <input value={template.logo_path} onChange={(e) => setTemplate((prev) => ({ ...prev, logo_path: e.target.value }))} placeholder="/app/data/info-channel/logo.png" />
+          <small className="page-note" style={{ margin: 0 }}>{t("tools.infoChannel.fields.logoPathHint")}</small>
+        </label>
       </div>
 
       <div className="inline-form">
@@ -195,15 +222,30 @@ export default function InfoChannelTool() {
       <div className="inline-form">
         <label className="field">
           <span>{t("tools.infoChannel.fields.backgroundColor")}</span>
-          <input value={template.background_color} onChange={(e) => setTemplate((prev) => ({ ...prev, background_color: e.target.value }))} placeholder="0x070b38" />
+          <input
+            type="color"
+            value={normalizeHexColor(template.background_color, "#070b38")}
+            onChange={(e) => setTemplate((prev) => ({ ...prev, background_color: e.target.value }))}
+          />
+          <input value={template.background_color} onChange={(e) => setTemplate((prev) => ({ ...prev, background_color: e.target.value }))} placeholder="#070b38" />
         </label>
         <label className="field">
           <span>{t("tools.infoChannel.fields.primaryTextColor")}</span>
-          <input value={template.primary_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, primary_text_color: e.target.value }))} placeholder="white" />
+          <input
+            type="color"
+            value={normalizeHexColor(template.primary_text_color, "#ffffff")}
+            onChange={(e) => setTemplate((prev) => ({ ...prev, primary_text_color: e.target.value }))}
+          />
+          <input value={template.primary_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, primary_text_color: e.target.value }))} placeholder="#ffffff" />
         </label>
         <label className="field">
           <span>{t("tools.infoChannel.fields.highlightTextColor")}</span>
-          <input value={template.highlight_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, highlight_text_color: e.target.value }))} placeholder="0x00d34f" />
+          <input
+            type="color"
+            value={normalizeHexColor(template.highlight_text_color, "#00d34f")}
+            onChange={(e) => setTemplate((prev) => ({ ...prev, highlight_text_color: e.target.value }))}
+          />
+          <input value={template.highlight_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, highlight_text_color: e.target.value }))} placeholder="#00d34f" />
         </label>
       </div>
 

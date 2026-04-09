@@ -58,6 +58,7 @@ type infoChannelTemplate struct {
 	Footer            string `json:"footer"`
 	AccountTypeLabel  string `json:"account_type_label"`
 	WhatsAppLabel     string `json:"whatsapp_label"`
+	LogoPath          string `json:"logo_path"`
 	BackgroundColor   string `json:"background_color"`
 	PrimaryTextColor  string `json:"primary_text_color"`
 	HighlightTextColor string `json:"highlight_text_color"`
@@ -87,6 +88,7 @@ func normalizeInfoChannelTemplate(in infoChannelTemplate) infoChannelTemplate {
 		out.AccountTypeLabel = "PREMIUM"
 	}
 	out.WhatsAppLabel = strings.TrimSpace(in.WhatsAppLabel)
+	out.LogoPath = strings.TrimSpace(in.LogoPath)
 	out.BackgroundColor = strings.TrimSpace(in.BackgroundColor)
 	if out.BackgroundColor == "" {
 		out.BackgroundColor = "0x070b38"
@@ -244,26 +246,19 @@ func buildInfoChannelText(line storage.Line, tpl infoChannelTemplate) string {
 	}
 	rows := []string{
 		title,
-		"",
-		"Status-",
-		infoChannelStatusLabel(line),
-		"",
-		"Expira la-",
-		infoChannelExpireLabel(line),
-		"",
-		"Timp ramas-",
-		infoChannelRemainingLabel(line),
-		"",
-		"Conexiuni max-",
-		fmt.Sprintf("%d", max(1, line.MaxConnections)),
-		"",
-		"Tip cont-",
-		strings.TrimSpace(tpl.AccountTypeLabel),
-		"",
-		"WhatsApp-",
-		strings.TrimSpace(tpl.WhatsAppLabel),
-		"",
-		footer,
+		fmt.Sprintf("Status: %s", infoChannelStatusLabel(line)),
+		fmt.Sprintf("Expira la: %s", infoChannelExpireLabel(line)),
+		fmt.Sprintf("Timp ramas: %s", infoChannelRemainingLabel(line)),
+		fmt.Sprintf("Conexiuni max: %d", max(1, line.MaxConnections)),
+	}
+	if accountType := strings.TrimSpace(tpl.AccountTypeLabel); accountType != "" {
+		rows = append(rows, fmt.Sprintf("Tip cont: %s", accountType))
+	}
+	if wa := strings.TrimSpace(tpl.WhatsAppLabel); wa != "" {
+		rows = append(rows, fmt.Sprintf("WhatsApp: %s", wa))
+	}
+	if footer != "" {
+		rows = append(rows, "", footer)
 	}
 	return strings.Join(rows, "\n")
 }
@@ -363,10 +358,10 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}()
-	videoFilter := fmt.Sprintf("drawtext=textfile='%s':reload=1:fontcolor=%s:fontsize=38:x=80:y=80:line_spacing=14", strings.ReplaceAll(textPath, "'", "'\\''"), tpl.PrimaryTextColor)
+	videoFilter := fmt.Sprintf("drawtext=textfile='%s':reload=1:fontcolor=%s:fontsize=30:x=70:y=70:line_spacing=10", strings.ReplaceAll(textPath, "'", "'\\''"), tpl.PrimaryTextColor)
 	if _, statErr := os.Stat(infoChannelFontFile); statErr == nil {
 		videoFilter = fmt.Sprintf(
-			"drawtext=fontfile='%s':textfile='%s':reload=1:fontcolor=%s:fontsize=38:x=80:y=80:line_spacing=14",
+			"drawtext=fontfile='%s':textfile='%s':reload=1:fontcolor=%s:fontsize=30:x=70:y=70:line_spacing=10",
 			strings.ReplaceAll(infoChannelFontFile, "'", "'\\''"),
 			strings.ReplaceAll(textPath, "'", "'\\''"),
 			tpl.PrimaryTextColor,
@@ -376,16 +371,31 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 	if resolveErr != nil {
 		return resolveErr
 	}
-	cmd := exec.CommandContext(
-		ctx,
-		ffmpegBin,
+	ffArgs := []string{
 		"-hide_banner",
 		"-loglevel", "error",
 		"-f", "image2",
 		"-loop", "1",
 		"-framerate", "10",
 		"-i", bgPath,
-		"-vf", videoFilter,
+	}
+	if logoPath := strings.TrimSpace(tpl.LogoPath); logoPath != "" {
+		if _, statErr := os.Stat(logoPath); statErr == nil {
+			ffArgs = append(
+				ffArgs,
+				"-loop", "1",
+				"-i", logoPath,
+				"-filter_complex", fmt.Sprintf("[0:v]%s,scale=1280:720[txt];[1:v]scale=160:-1[logo];[txt][logo]overlay=30:24[v]", videoFilter),
+				"-map", "[v]",
+			)
+		} else {
+			ffArgs = append(ffArgs, "-vf", videoFilter)
+		}
+	} else {
+		ffArgs = append(ffArgs, "-vf", videoFilter)
+	}
+	ffArgs = append(
+		ffArgs,
 		"-c:v", "mpeg2video",
 		"-pix_fmt", "yuv420p",
 		"-b:v", "1300k",
@@ -398,6 +408,7 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 		"-f", "mpegts",
 		"pipe:1",
 	)
+	cmd := exec.CommandContext(ctx, ffmpegBin, ffArgs...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
