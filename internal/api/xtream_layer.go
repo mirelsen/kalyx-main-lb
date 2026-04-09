@@ -239,6 +239,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 
 		streamsAll, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
+		streamsAll = s.appendInfoChannelStreamForLine(r.Context(), line, streamsAll)
 		for _, it := range streamsAll {
 			row := xtreamLineStream{
 				ID:        it.ID,
@@ -300,6 +301,9 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			directSourceByID[streamID] = ""
 			return ""
 		}
+		if _, isInfoChannel := infoChannelOwnerFromStreamID(streamIDStr); isInfoChannel {
+			playURL = strings.TrimSuffix(playURL, ".m3u8") + ".ts"
+		}
 		directSourceByID[streamID] = playURL
 		return playURL
 	}
@@ -329,14 +333,16 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			for _, st := range lineStreams {
 				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
 				tt := normalizeXtreamType(st.Type)
-				if !(tt == "live" || tt == "radio" || bt == "live" || bt == "radio") {
+				streamIDStr := strconv.FormatInt(st.ID, 10)
+				_, isInfoChannel := infoChannelOwnerFromStreamID(streamIDStr)
+				if !isInfoChannel && !(tt == "live" || tt == "radio" || bt == "live" || bt == "radio") {
 					continue
 				}
 				categoryID := strconv.FormatInt(st.BouquetID, 10)
 				if categoryFilter != "" && categoryFilter != categoryID {
 					continue
 				}
-				isRadio := tt == "radio" || bt == "radio"
+				isRadio := !isInfoChannel && (tt == "radio" || bt == "radio")
 				hasEPG := strings.TrimSpace(st.EPGID) != ""
 				tvArchive := 0
 				tvArchiveDuration := 0
