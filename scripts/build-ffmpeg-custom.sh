@@ -69,7 +69,8 @@ echo "[4/7] Configuring minimal feature set..."
   --enable-ffprobe \
   --enable-openssl \
   --enable-network \
-  --enable-demuxer=lavfi \
+  --enable-avdevice \
+  --enable-indev=lavfi \
   --disable-everything \
   --enable-protocol=file \
   --enable-protocol=http \
