@@ -157,15 +157,15 @@ func (s *Server) appendInfoChannelStreamForLine(ctx context.Context, line storag
 	if bouquetID <= 0 {
 		return streams
 	}
-	streams = append(streams, storage.PlayableStream{
+	infoStream := storage.PlayableStream{
 		ID:        virtualID,
 		BouquetID: bouquetID,
 		Name:      tpl.ChannelName,
 		LogoURL:   "",
 		EPGID:     "",
 		Type:      "live",
-	})
-	return streams
+	}
+	return append([]storage.PlayableStream{infoStream}, streams...)
 }
 
 func (s *Server) resolveInfoChannelTemplateForLineStream(ctx context.Context, line storage.Line, streamID string) (infoChannelTemplate, bool) {
