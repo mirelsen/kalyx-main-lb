@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +25,7 @@ const (
 	infoChannelFFmpegBinary   = "/app/bin/ffmpeg"
 	infoChannelSystemFFmpeg   = "/usr/bin/ffmpeg"
 	infoChannelFontFile       = "/usr/share/fonts/TTF/DejaVuSans.ttf"
+	infoChannelLogoDir        = "/app/data/info-channel"
 	infoChannelProbeTempFile  = "/tmp/kalyx-info-channel-probe.ts"
 	infoChannelTextTempPrefix = "kalyx-info-channel-"
 	infoChannelBGTempPrefix   = "kalyx-info-channel-bg-"
@@ -619,5 +622,80 @@ func (s *Server) handleAdminToolsInfoChannelTemplate(w http.ResponseWriter, r *h
 		"template":  template,
 		"deleted":   req.Delete,
 		"templates": state.Templates,
+	})
+}
+
+func (s *Server) handleAdminToolsInfoChannelUploadLogo(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		http.Error(w, "invalid multipart payload", http.StatusBadRequest)
+		return
+	}
+	file, header, err := r.FormFile("logo")
+	if err != nil {
+		http.Error(w, "logo file is required", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	const maxLogoBytes = 5 << 20
+	data, readErr := io.ReadAll(io.LimitReader(file, maxLogoBytes+1))
+	if readErr != nil {
+		http.Error(w, "failed to read uploaded logo", http.StatusBadRequest)
+		return
+	}
+	if len(data) == 0 {
+		http.Error(w, "logo file is empty", http.StatusBadRequest)
+		return
+	}
+	if len(data) > maxLogoBytes {
+		http.Error(w, "logo file is too large (max 5MB)", http.StatusBadRequest)
+		return
+	}
+
+	contentType := strings.ToLower(strings.TrimSpace(http.DetectContentType(data)))
+	extByMime := map[string]string{
+		"image/png":  ".png",
+		"image/jpeg": ".jpg",
+		"image/webp": ".webp",
+		"image/gif":  ".gif",
+	}
+	ext := extByMime[contentType]
+	if ext == "" {
+		http.Error(w, "unsupported logo format (use png/jpg/webp/gif)", http.StatusBadRequest)
+		return
+	}
+	if origExt := strings.ToLower(strings.TrimSpace(filepath.Ext(header.Filename))); origExt != "" {
+		if extFromName := strings.ToLower(strings.TrimSpace(mime.TypeByExtension(origExt))); extFromName == contentType {
+			ext = origExt
+		}
+	}
+
+	if err := os.MkdirAll(infoChannelLogoDir, 0o755); err != nil {
+		http.Error(w, "failed to prepare logo directory", http.StatusInternalServerError)
+		return
+	}
+	ownerID, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("owner_user_id")), 10, 64)
+	fileName := fmt.Sprintf("logo-%d-%d%s", max(1, int(ownerID)), time.Now().Unix(), ext)
+	containerPath := filepath.ToSlash(filepath.Join(infoChannelLogoDir, fileName))
+	if err := os.WriteFile(containerPath, data, 0o644); err != nil {
+		http.Error(w, "failed to save logo file", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":         "ok",
+		"logo_path":      containerPath,
+		"size_bytes":     len(data),
+		"detected_mime":  contentType,
+		"original_name":  header.Filename,
+		"recommended_ui": containerPath,
 	})
 }

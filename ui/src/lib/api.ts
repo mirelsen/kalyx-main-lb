@@ -74,6 +74,22 @@ export async function apiPost<T>(path: string, payload: unknown): Promise<T> {
   return (await resp.json()) as T;
 }
 
+export async function apiPostForm<T>(path: string, formData: FormData): Promise<T> {
+  const resp = await fetch(buildUrl(path), {
+    method: "POST",
+    headers: buildHeaders(false),
+    body: formData
+  });
+  if (!resp.ok) {
+    throw await buildHttpError(resp, "POST", path);
+  }
+  const contentType = resp.headers.get("content-type") ?? "";
+  if (!contentType.includes("application/json")) {
+    return {} as T;
+  }
+  return (await resp.json()) as T;
+}
+
 export async function apiPatch<T>(path: string, payload: unknown): Promise<T> {
   const resp = await fetch(buildUrl(path), {
     method: "PATCH",

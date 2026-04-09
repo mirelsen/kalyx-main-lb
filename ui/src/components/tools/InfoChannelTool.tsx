@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { apiGet, apiPost } from "../../lib/api";
+import { apiGet, apiPost, apiPostForm } from "../../lib/api";
 import { useI18n } from "../../i18n";
 
 type InfoChannelOwner = {
@@ -28,6 +28,10 @@ type BootstrapResponse = {
   templates: InfoChannelTemplate[];
   ffmpeg_ready: boolean;
   ffmpeg_message?: string;
+};
+
+type UploadLogoResponse = {
+  logo_path?: string;
 };
 
 const emptyTemplate: InfoChannelTemplate = {
@@ -74,6 +78,7 @@ export default function InfoChannelTool() {
   const [template, setTemplate] = useState<InfoChannelTemplate>(emptyTemplate);
   const [ffmpegReady, setFfmpegReady] = useState(false);
   const [ffmpegMessage, setFfmpegMessage] = useState("");
+  const [logoFile, setLogoFile] = useState<File | null>(null);
 
   const ownerByID = useMemo(() => {
     const map = new Map<number, InfoChannelOwner>();
@@ -158,6 +163,32 @@ export default function InfoChannelTool() {
     }
   };
 
+  const onUploadLogo = async () => {
+    if (!logoFile) {
+      setError(t("tools.infoChannel.errors.logoFileRequired"));
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      const fd = new FormData();
+      fd.append("logo", logoFile);
+      if (typeof selectedOwnerID === "number" && selectedOwnerID > 0) {
+        fd.append("owner_user_id", String(selectedOwnerID));
+      }
+      const resp = await apiPostForm<UploadLogoResponse>("/api/admin/tools/info-channel/upload-logo", fd);
+      const nextPath = String(resp.logo_path || "").trim();
+      if (nextPath) {
+        setTemplate((prev) => ({ ...prev, logo_path: nextPath }));
+      }
+      setLogoFile(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.infoChannel.errors.uploadLogo"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="card">
       <h3 style={{ marginTop: 0 }}>{t("tools.infoChannel.title")}</h3>
@@ -206,6 +237,16 @@ export default function InfoChannelTool() {
           <input value={template.logo_path} onChange={(e) => setTemplate((prev) => ({ ...prev, logo_path: e.target.value }))} placeholder="/app/data/info-channel/logo.png" />
           <small className="page-note" style={{ margin: 0 }}>{t("tools.infoChannel.fields.logoPathHint")}</small>
         </label>
+      </div>
+
+      <div className="inline-form">
+        <label className="field" style={{ minWidth: 380 }}>
+          <span>{t("tools.infoChannel.fields.logoUpload")}</span>
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => setLogoFile(e.target.files?.[0] || null)} />
+        </label>
+        <button className="btn" type="button" onClick={() => void onUploadLogo()} disabled={busy || !logoFile}>
+          {t("tools.infoChannel.actions.uploadLogo")}
+        </button>
       </div>
 
       <div className="inline-form">
