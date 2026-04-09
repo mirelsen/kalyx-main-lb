@@ -322,6 +322,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/gateway/deploy-countries", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployCountries)))
 	s.mux.Handle("/api/admin/security/gateway/path-redirect", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayPathRedirect)))
 	s.mux.Handle("/api/admin/security/gateway/deploy-path-redirect", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployPathRedirect)))
+	s.mux.Handle("/api/admin/security/gateway/deploy-user-agents", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployUserAgents)))
 	s.mux.Handle("/api/admin/security/gateway/country-catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayCountryCatalog)))
 	s.mux.Handle("/api/admin/security/gateway/traffic", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayTraffic)))
 	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
@@ -7399,6 +7400,10 @@ func collectGatewayCountryRules(items []storage.SecurityRule, target string) ([]
 	return normalizeGatewayCountryList(allows), normalizeGatewayCountryList(denies)
 }
 
+func buildGatewayQuickReconcileCommand() string {
+	return "bash -lc 'set -e; cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh'"
+}
+
 func buildGatewayCountryApplyCommand(allowCSV, denyCSV string) string {
 	allowCSV = strings.ReplaceAll(strings.TrimSpace(allowCSV), "'", "")
 	denyCSV = strings.ReplaceAll(strings.TrimSpace(denyCSV), "'", "")
@@ -7750,6 +7755,119 @@ func (s *Server) handleAdminSecurityGatewayDeployPathRedirect(w http.ResponseWri
 		"enabled":     cfg.Enabled,
 		"path_count":  len(cfg.Paths),
 		"redirect_url": cfg.RedirectURL,
+	})
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleAdminSecurityGatewayDeployUserAgents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		Target string `json:"target"` // main | lbs | both
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.ToLower(strings.TrimSpace(req.Target))
+	if target == "" {
+		target = "main"
+	}
+	if target != "main" && target != "lbs" && target != "both" {
+		http.Error(w, "invalid target (allowed: main, lbs, both)", http.StatusBadRequest)
+		return
+	}
+	items, err := s.repo.ListSecurityRules(r.Context())
+	if err != nil {
+		http.Error(w, "failed to list security rules", http.StatusInternalServerError)
+		return
+	}
+	countRules := func(source, action string) int {
+		n := 0
+		for _, item := range items {
+			if !item.Enabled {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(item.RuleType), "user_agent") {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(item.Action), action) {
+				continue
+			}
+			if !gatewayRuleAppliesToSource(strings.TrimSpace(item.Target), source) {
+				continue
+			}
+			if strings.TrimSpace(item.Value) == "" {
+				continue
+			}
+			n++
+		}
+		return n
+	}
+	mainAllowCount := countRules("main", "allow")
+	mainDenyCount := countRules("main", "deny")
+	lbAllowCount := countRules("lb", "allow")
+	lbDenyCount := countRules("lb", "deny")
+
+	cmd := buildGatewayQuickReconcileCommand()
+	result := map[string]any{
+		"target": target,
+	}
+	if target == "main" || target == "both" {
+		out, runErr := s.runMainLocalApply(r.Context(), cmd, 180*time.Second)
+		if runErr != nil {
+			http.Error(w, "failed to deploy gateway user agent rules on main: "+runErr.Error(), http.StatusBadGateway)
+			return
+		}
+		result["main"] = map[string]any{
+			"allow_count": mainAllowCount,
+			"deny_count":  mainDenyCount,
+			"output":      out,
+		}
+	}
+	if target == "lbs" || target == "both" {
+		nodes, listErr := s.repo.ListLBNodes(r.Context())
+		if listErr != nil {
+			http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
+			return
+		}
+		lbResults := make([]map[string]any, 0, len(nodes))
+		for _, node := range nodes {
+			if node.ID <= 0 {
+				continue
+			}
+			out, runErr := s.runLBSSH(r.Context(), node.ID, cmd, 180*time.Second)
+			item := map[string]any{
+				"lb_id":       node.ID,
+				"lb_name":     strings.TrimSpace(node.Name),
+				"allow_count": lbAllowCount,
+				"deny_count":  lbDenyCount,
+			}
+			if runErr != nil {
+				item["status"] = "error"
+				item["error"] = runErr.Error()
+			} else {
+				item["status"] = "ok"
+				item["output"] = out
+			}
+			lbResults = append(lbResults, item)
+		}
+		result["lbs"] = lbResults
+	}
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "DEPLOY_GATEWAY_USER_AGENT_RULES", "security", "gateway", clientIP(r), r.UserAgent(), map[string]any{
+		"target":      target,
+		"main_allow":  mainAllowCount,
+		"main_deny":   mainDenyCount,
+		"lb_allow":    lbAllowCount,
+		"lb_deny":     lbDenyCount,
+		"rules_count": len(items),
 	})
 	writeJSON(w, http.StatusOK, result)
 }

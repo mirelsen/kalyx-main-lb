@@ -366,7 +366,8 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       setError("");
       const shouldDeployCountries = Boolean(deployTarget) && activeTab === "countries";
       const shouldDeployPathRedirect = Boolean(deployTarget) && activeTab === "pathRedirect";
-      appendExecLog(`Start save gateway rules${shouldDeployCountries || shouldDeployPathRedirect ? ` + deploy ${deployTarget}` : ""}`);
+      const shouldDeployUserAgents = Boolean(deployTarget) && activeTab === "userAgents";
+      appendExecLog(`Start save gateway rules${shouldDeployCountries || shouldDeployPathRedirect || shouldDeployUserAgents ? ` + deploy ${deployTarget}` : ""}`);
       await apiPost("/api/admin/security/gateway/rules", { items: rulesPayload });
       appendExecLog(`Rules saved (${rulesPayload.length})`);
       if (activeTab === "pathRedirect" || shouldDeployPathRedirect) {
@@ -386,8 +387,12 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
         appendExecLog(`Deploy path redirect -> ${deployTarget.toUpperCase()}`);
         const deployResp = await apiPost<Record<string, unknown>>("/api/admin/security/gateway/deploy-path-redirect", { target: deployTarget });
         appendExecLog(`Deploy result: ${JSON.stringify(deployResp, null, 2)}`);
-      } else if (deployTarget && activeTab !== "countries") {
-        appendExecLog(`Info: deploy static este disponibil doar pe tab-urile Countries / Path Redirect; pe acest tab s-au salvat doar regulile.`);
+      } else if (shouldDeployUserAgents && deployTarget) {
+        appendExecLog(`Deploy user agents -> ${deployTarget.toUpperCase()}`);
+        const deployResp = await apiPost<Record<string, unknown>>("/api/admin/security/gateway/deploy-user-agents", { target: deployTarget });
+        appendExecLog(`Deploy result: ${JSON.stringify(deployResp, null, 2)}`);
+      } else if (deployTarget && activeTab !== "countries" && activeTab !== "pathRedirect" && activeTab !== "userAgents") {
+        appendExecLog(`Info: deploy este disponibil doar pe tab-urile Countries / Path Redirect / User Agents; pe acest tab s-au salvat doar regulile.`);
       }
       setSavedAt(new Date().toISOString());
       await load();
@@ -554,6 +559,18 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
             .map((path) => path || "/")
         )
       ),
+    [selectedTrafficItems]
+  );
+
+  const selectedTrafficUAs = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          selectedTrafficItems
+            .map((row) => String(row.user_agent || "").trim())
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b)),
     [selectedTrafficItems]
   );
 
@@ -877,6 +894,14 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           >
             {t("gatewaySecurity.actions.addSelectedPathsToRedirect")}
           </button>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => setUADeny(appendLinesUnique(uaDeny, selectedTrafficUAs))}
+            disabled={selectedTrafficUAs.length <= 0}
+          >
+            {t("gatewaySecurity.actions.addSelectedUaDeny")}
+          </button>
         </div>
         {trafficWarnings.length > 0 ? (
           <div className="page-note" style={{ marginBottom: 8 }}>
@@ -896,6 +921,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
                 <th>{t("gatewaySecurity.columns.country")}</th>
                 <th>{t("gatewaySecurity.columns.pathType")}</th>
                 <th>{t("gatewaySecurity.columns.status")}</th>
+                <th>{t("gatewaySecurity.columns.userAgent")}</th>
                 <th>{t("gatewaySecurity.columns.path")}</th>
               </tr>
             </thead>
@@ -924,12 +950,13 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
                     <td>{row.country || "-"}</td>
                     <td>{row.is_stream_path ? t("gatewaySecurity.values.pathType.stream") : t("gatewaySecurity.values.pathType.suspicious")}</td>
                     <td>{row.status || "-"}</td>
+                    <td>{row.user_agent || "-"}</td>
                     <td>{row.path || "-"}</td>
                   </tr>
                 );
               })}
               {trafficRows.length <= 0 ? (
-                <tr><td colSpan={10} className="muted-row">{t("gatewaySecurity.empty.noTrafficRows")}</td></tr>
+                <tr><td colSpan={11} className="muted-row">{t("gatewaySecurity.empty.noTrafficRows")}</td></tr>
               ) : null}
             </tbody>
           </table>
@@ -1201,7 +1228,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
 
       <section className="card">
         <div className="actions">
-          {activeTab === "countries" || activeTab === "pathRedirect" ? (
+          {activeTab === "countries" || activeTab === "pathRedirect" || activeTab === "userAgents" ? (
             <>
               <button className="btn btn-primary" type="button" onClick={() => void onSave("main")} disabled={busy}>
                 {t("gatewaySecurity.actions.saveToMain")}
