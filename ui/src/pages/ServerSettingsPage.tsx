@@ -40,6 +40,23 @@ type LBItem = {
   status: string;
 };
 
+type GeoCountry = {
+  code: string;
+  name: string;
+};
+
+type GeoContinent = {
+  code: string;
+  name: string;
+  countries: GeoCountry[];
+};
+
+const parseCountryCodes = (raw: string) =>
+  String(raw || "")
+    .split(/[\n\r,; \t]+/)
+    .map((value) => value.trim().toUpperCase().replace(/[^A-Z]/g, ""))
+    .filter((value) => value.length === 2);
+
 export default function ServerSettingsPage() {
   const { t } = useI18n();
   const params = useParams();
@@ -64,6 +81,8 @@ export default function ServerSettingsPage() {
   const [uiPort, setUIPort] = useState("8443");
   const [uiWhitelist, setUIWhitelist] = useState("");
   const [lbCountryRoutes, setLBCountryRoutes] = useState("");
+  const [geoContinents, setGeoContinents] = useState<GeoContinent[]>([]);
+  const [routeCountrySearch, setRouteCountrySearch] = useState("");
 
   const [lbInfo, setLBInfo] = useState<LBItem | null>(null);
 
@@ -78,9 +97,14 @@ export default function ServerSettingsPage() {
       try {
         setError("");
         setExecLogs([]);
+        const countryCatalogPromise = apiGet<{ items: GeoContinent[] }>("/api/admin/security/gateway/country-catalog")
+          .then((resp) => (Array.isArray(resp.items) ? resp.items : []))
+          .catch(() => []);
         if (isMain) {
           const resp = await apiGet<MainSettings>("/api/admin/settings/main");
+          const geoItems = await countryCatalogPromise;
           if (!mounted) return;
+          setGeoContinents(geoItems);
           setPublicDomain(resp.public_domain ?? "");
           setEnableSSL(Boolean(resp.enable_ssl));
           setStreamHTTPPort(resp.stream_http_port ?? "80");
@@ -99,7 +123,9 @@ export default function ServerSettingsPage() {
         }
 
         const lbs = await apiGet<{ items: LBItem[] }>("/api/admin/settings/lb");
+        const geoItems = await countryCatalogPromise;
         if (!mounted) return;
+        setGeoContinents(geoItems);
         const found = (lbs.items ?? []).find((x) => x.id === serverID) ?? null;
         setLBInfo(found);
         setLBNodeName(found?.name ?? "");
@@ -131,6 +157,52 @@ export default function ServerSettingsPage() {
       ? t("serverSettings.lbTitle", { name: lbInfo.name })
       : t("serverSettings.lbTitle", { name: serverID });
   }, [isMain, lbInfo, serverID, t]);
+
+  const countryNameByCode = useMemo(() => {
+    const out = new Map<string, string>();
+    for (const cont of geoContinents) {
+      for (const country of cont.countries || []) {
+        const code = String(country.code || "").trim().toUpperCase();
+        if (!code) continue;
+        out.set(code, String(country.name || code));
+      }
+    }
+    return out;
+  }, [geoContinents]);
+
+  const selectedRouteCountries = useMemo(
+    () => Array.from(new Set(parseCountryCodes(lbCountryRoutes))).sort(),
+    [lbCountryRoutes]
+  );
+
+  const filteredCatalogCountries = useMemo(() => {
+    const all: GeoCountry[] = [];
+    const seen = new Set<string>();
+    for (const cont of geoContinents) {
+      for (const country of cont.countries || []) {
+        const code = String(country.code || "").trim().toUpperCase();
+        if (!code || seen.has(code)) continue;
+        seen.add(code);
+        all.push({ code, name: String(country.name || code) });
+      }
+    }
+    all.sort((a, b) => (a.name === b.name ? a.code.localeCompare(b.code) : a.name.localeCompare(b.name)));
+    const q = routeCountrySearch.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter((country) => country.code.toLowerCase().includes(q) || country.name.toLowerCase().includes(q));
+  }, [geoContinents, routeCountrySearch]);
+
+  const setRouteCountries = (codes: string[]) => {
+    const normalized = Array.from(new Set(codes.map((code) => code.trim().toUpperCase()).filter((code) => code.length === 2))).sort();
+    setLBCountryRoutes(normalized.join("\n"));
+  };
+
+  const toggleRouteCountry = (code: string, enabled: boolean) => {
+    const current = new Set(selectedRouteCountries);
+    if (enabled) current.add(code);
+    else current.delete(code);
+    setRouteCountries(Array.from(current));
+  };
 
   const onGenerateCommand = async () => {
     try {
@@ -356,12 +428,57 @@ export default function ServerSettingsPage() {
               <h3>{t("serverSettings.sections.routing")}</h3>
               <label className="field server-settings-country-field">
                 <span>{t("serverSettings.lbCountryRoutes")}</span>
-                <textarea
-                  value={lbCountryRoutes}
-                  onChange={(e) => setLBCountryRoutes(e.target.value)}
-                  placeholder={t("serverSettings.lbCountryRoutesPlaceholder")}
-                  rows={4}
+                <input
+                  value={routeCountrySearch}
+                  onChange={(e) => setRouteCountrySearch(e.target.value)}
+                  placeholder={t("serverSettings.lbCountryRoutesSearchPlaceholder")}
                 />
+                <div className="server-settings-country-picker">
+                  {filteredCatalogCountries.map((country) => {
+                    const checked = selectedRouteCountries.includes(country.code);
+                    return (
+                      <label key={country.code} className="server-settings-country-option">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => toggleRouteCountry(country.code, e.target.checked)}
+                        />
+                        <span>{country.name} ({country.code})</span>
+                      </label>
+                    );
+                  })}
+                  {filteredCatalogCountries.length <= 0 ? <p className="page-note">{t("serverSettings.noCountriesFound")}</p> : null}
+                </div>
+                <div className="inline-form">
+                  <button
+                    className="btn btn-secondary"
+                    type="button"
+                    onClick={() => setRouteCountries([...selectedRouteCountries, ...filteredCatalogCountries.map((country) => country.code)])}
+                    disabled={filteredCatalogCountries.length <= 0}
+                  >
+                    {t("serverSettings.selectAllVisibleCountries")}
+                  </button>
+                  <button
+                    className="btn btn-secondary"
+                    type="button"
+                    onClick={() => setRouteCountries(selectedRouteCountries.filter((code) => !filteredCatalogCountries.some((country) => country.code === code)))}
+                    disabled={filteredCatalogCountries.length <= 0 || selectedRouteCountries.length <= 0}
+                  >
+                    {t("serverSettings.clearVisibleCountries")}
+                  </button>
+                  <button className="btn btn-secondary" type="button" onClick={() => setRouteCountries([])} disabled={selectedRouteCountries.length <= 0}>
+                    {t("serverSettings.clearAllCountries")}
+                  </button>
+                </div>
+                {selectedRouteCountries.length > 0 ? (
+                  <div className="server-settings-selected-countries">
+                    {selectedRouteCountries.map((code) => (
+                      <button key={code} className="server-settings-country-chip" type="button" onClick={() => toggleRouteCountry(code, false)}>
+                        {(countryNameByCode.get(code) || code)} ({code}) ×
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
                 <small className="muted-row">{t("serverSettings.lbCountryRoutesHint")}</small>
               </label>
             </div>

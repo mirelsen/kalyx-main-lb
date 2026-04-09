@@ -571,6 +571,40 @@ select {
   padding: 10px;
 }
 
+.server-settings-country-picker {
+  display: grid;
+  gap: 6px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid #273a5f;
+  border-radius: 8px;
+  padding: 8px;
+  background: #0f1b31;
+}
+
+.server-settings-country-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #dce9ff;
+  font-size: 13px;
+}
+
+.server-settings-selected-countries {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.server-settings-country-chip {
+  border: 1px solid #2d4b78;
+  background: #12213a;
+  color: #cbe1ff;
+  border-radius: 999px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
 .row-between {
   display: flex;
   align-items: center;
