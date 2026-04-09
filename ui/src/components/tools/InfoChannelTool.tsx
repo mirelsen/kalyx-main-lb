@@ -43,6 +43,15 @@ type UploadLogoResponse = {
   logo_path?: string;
 };
 
+type LayoutTokenKey =
+  | "title"
+  | "status"
+  | "expire_at"
+  | "remaining"
+  | "max_connections"
+  | "account_type"
+  | "whatsapp";
+
 const emptyTemplate: InfoChannelTemplate = {
   owner_user_id: 0,
   enabled: true,
@@ -107,6 +116,56 @@ function buildPreviewText(template: InfoChannelTemplate): string {
   return out;
 }
 
+const layoutLineByKey: Record<LayoutTokenKey, string> = {
+  title: "{title}",
+  status: "Status: {status}",
+  expire_at: "Expira la: {expire_at}",
+  remaining: "Timp ramas: {remaining}",
+  max_connections: "Conexiuni max: {max_connections}",
+  account_type: "Tip cont: {account_type}",
+  whatsapp: "WhatsApp: {whatsapp}"
+};
+
+const defaultLayoutRows: LayoutTokenKey[] = ["title", "status", "expire_at", "remaining", "max_connections", "account_type", "whatsapp"];
+
+function buildLayoutTemplateFromRows(rows: LayoutTokenKey[], includeFooter: boolean): string {
+  const lines = rows.map((k) => layoutLineByKey[k]);
+  if (includeFooter) {
+    lines.push("", "{footer}");
+  }
+  return lines.join("\n");
+}
+
+function parseLayoutTemplateRows(templateRaw: string): { rows: LayoutTokenKey[]; includeFooter: boolean } {
+  const raw = String(templateRaw || "").trim();
+  if (!raw) {
+    return { rows: defaultLayoutRows, includeFooter: true };
+  }
+  const rows: LayoutTokenKey[] = [];
+  const pushUnique = (key: LayoutTokenKey) => {
+    if (!rows.includes(key)) rows.push(key);
+  };
+  const includeFooter = raw.includes("{footer}");
+  const lines = raw.split(/\r?\n/);
+  for (const line of lines) {
+    const l = line.toLowerCase();
+    if (l.includes("{title}")) pushUnique("title");
+    else if (l.includes("{status}")) pushUnique("status");
+    else if (l.includes("{expire_at}")) pushUnique("expire_at");
+    else if (l.includes("{remaining}")) pushUnique("remaining");
+    else if (l.includes("{max_connections}")) pushUnique("max_connections");
+    else if (l.includes("{account_type}")) pushUnique("account_type");
+    else if (l.includes("{whatsapp}")) pushUnique("whatsapp");
+  }
+  if (rows.length <= 0) {
+    return { rows: defaultLayoutRows, includeFooter: true };
+  }
+  for (const key of defaultLayoutRows) {
+    if (!rows.includes(key)) rows.push(key);
+  }
+  return { rows, includeFooter };
+}
+
 export default function InfoChannelTool() {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -118,6 +177,8 @@ export default function InfoChannelTool() {
   const [ffmpegReady, setFfmpegReady] = useState(false);
   const [ffmpegMessage, setFfmpegMessage] = useState("");
   const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [layoutRows, setLayoutRows] = useState<LayoutTokenKey[]>(defaultLayoutRows);
+  const [layoutIncludeFooter, setLayoutIncludeFooter] = useState(true);
 
   const ownerByID = useMemo(() => {
     const map = new Map<number, InfoChannelOwner>();
@@ -157,11 +218,24 @@ export default function InfoChannelTool() {
   useEffect(() => {
     if (typeof selectedOwnerID !== "number") {
       setTemplate(emptyTemplate);
+      setLayoutRows(defaultLayoutRows);
+      setLayoutIncludeFooter(true);
       return;
     }
     const existing = templates.find((row) => row.owner_user_id === selectedOwnerID);
-    setTemplate(existing ? { ...emptyTemplate, ...existing } : { ...emptyTemplate, owner_user_id: selectedOwnerID });
+    const nextTemplate = existing ? { ...emptyTemplate, ...existing } : { ...emptyTemplate, owner_user_id: selectedOwnerID };
+    setTemplate(nextTemplate);
+    const parsed = parseLayoutTemplateRows(nextTemplate.layout_template);
+    setLayoutRows(parsed.rows);
+    setLayoutIncludeFooter(parsed.includeFooter);
   }, [selectedOwnerID, templates]);
+
+  useEffect(() => {
+    setTemplate((prev) => ({
+      ...prev,
+      layout_template: buildLayoutTemplateFromRows(layoutRows, layoutIncludeFooter)
+    }));
+  }, [layoutRows, layoutIncludeFooter]);
 
   const onSave = async () => {
     if (typeof selectedOwnerID !== "number" || selectedOwnerID <= 0) {
@@ -226,6 +300,18 @@ export default function InfoChannelTool() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const moveLayoutRow = (index: number, direction: -1 | 1) => {
+    setLayoutRows((prev) => {
+      const nextIndex = index + direction;
+      if (nextIndex < 0 || nextIndex >= prev.length) return prev;
+      const next = [...prev];
+      const temp = next[index];
+      next[index] = next[nextIndex];
+      next[nextIndex] = temp;
+      return next;
+    });
   };
 
   return (
@@ -324,12 +410,33 @@ export default function InfoChannelTool() {
       <div className="inline-form">
         <label className="field" style={{ minWidth: 760 }}>
           <span>{t("tools.infoChannel.fields.layoutTemplate")}</span>
-          <textarea
-            rows={8}
-            value={template.layout_template}
-            onChange={(e) => setTemplate((prev) => ({ ...prev, layout_template: e.target.value }))}
-            placeholder="{title}\nStatus: {status}\nExpira la: {expire_at}\nTimp ramas: {remaining}\nConexiuni max: {max_connections}\nTip cont: {account_type}\nWhatsApp: {whatsapp}\n\n{footer}"
-          />
+          <div style={{ display: "grid", gap: 8 }}>
+            {layoutRows.map((row, index) => {
+              const rowLabel =
+                row === "title" ? t("tools.infoChannel.layoutRows.title")
+                : row === "status" ? t("tools.infoChannel.layoutRows.status")
+                : row === "expire_at" ? t("tools.infoChannel.layoutRows.expireAt")
+                : row === "remaining" ? t("tools.infoChannel.layoutRows.remaining")
+                : row === "max_connections" ? t("tools.infoChannel.layoutRows.maxConnections")
+                : row === "account_type" ? t("tools.infoChannel.layoutRows.accountType")
+                : t("tools.infoChannel.layoutRows.whatsapp");
+              return (
+                <div key={`layout-row-${row}-${index}`} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ minWidth: 220 }}>{index + 1}. {rowLabel}</span>
+                  <button className="btn" type="button" onClick={() => moveLayoutRow(index, -1)} disabled={index <= 0 || busy}>
+                    ↑
+                  </button>
+                  <button className="btn" type="button" onClick={() => moveLayoutRow(index, 1)} disabled={index >= layoutRows.length - 1 || busy}>
+                    ↓
+                  </button>
+                </div>
+              );
+            })}
+            <label className="checkbox-row">
+              <input type="checkbox" checked={layoutIncludeFooter} onChange={(e) => setLayoutIncludeFooter(e.target.checked)} />
+              {t("tools.infoChannel.fields.layoutFooter")}
+            </label>
+          </div>
           <small className="page-note" style={{ margin: 0 }}>
             {t("tools.infoChannel.fields.layoutTemplateHint")}
           </small>
@@ -363,7 +470,10 @@ export default function InfoChannelTool() {
             value={normalizeHexColor(template.background_color, "#070b38")}
             onChange={(e) => setTemplate((prev) => ({ ...prev, background_color: e.target.value }))}
           />
-          <input value={template.background_color} onChange={(e) => setTemplate((prev) => ({ ...prev, background_color: e.target.value }))} placeholder="#070b38" />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input value={template.background_color} onChange={(e) => setTemplate((prev) => ({ ...prev, background_color: e.target.value }))} placeholder="#070b38" />
+            <span style={{ width: 18, height: 18, borderRadius: 4, border: "1px solid #35507a", background: normalizeHexColor(template.background_color, "#070b38"), display: "inline-block" }} />
+          </div>
         </label>
         <label className="field">
           <span>{t("tools.infoChannel.fields.primaryTextColor")}</span>
@@ -372,7 +482,10 @@ export default function InfoChannelTool() {
             value={normalizeHexColor(template.primary_text_color, "#ffffff")}
             onChange={(e) => setTemplate((prev) => ({ ...prev, primary_text_color: e.target.value }))}
           />
-          <input value={template.primary_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, primary_text_color: e.target.value }))} placeholder="#ffffff" />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input value={template.primary_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, primary_text_color: e.target.value }))} placeholder="#ffffff" />
+            <span style={{ width: 18, height: 18, borderRadius: 4, border: "1px solid #35507a", background: normalizeHexColor(template.primary_text_color, "#ffffff"), display: "inline-block" }} />
+          </div>
         </label>
         <label className="field">
           <span>{t("tools.infoChannel.fields.highlightTextColor")}</span>
@@ -381,7 +494,10 @@ export default function InfoChannelTool() {
             value={normalizeHexColor(template.highlight_text_color, "#00d34f")}
             onChange={(e) => setTemplate((prev) => ({ ...prev, highlight_text_color: e.target.value }))}
           />
-          <input value={template.highlight_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, highlight_text_color: e.target.value }))} placeholder="#00d34f" />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input value={template.highlight_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, highlight_text_color: e.target.value }))} placeholder="#00d34f" />
+            <span style={{ width: 18, height: 18, borderRadius: 4, border: "1px solid #35507a", background: normalizeHexColor(template.highlight_text_color, "#00d34f"), display: "inline-block" }} />
+          </div>
         </label>
       </div>
 
@@ -394,9 +510,9 @@ export default function InfoChannelTool() {
         </button>
       </div>
 
-      <div className="card" style={{ marginTop: 12, background: normalizeHexColor(template.background_color, "#070b38"), color: normalizeHexColor(template.primary_text_color, "#ffffff"), minHeight: 280 }}>
+      <div className="card" style={{ marginTop: 12 }}>
         <h4 style={{ marginTop: 0 }}>{t("tools.infoChannel.preview.title")}</h4>
-        <div style={{ position: "relative", minHeight: 260 }}>
+        <div style={{ width: "100%", maxWidth: 960, aspectRatio: "16 / 9", position: "relative", background: normalizeHexColor(template.background_color, "#070b38"), color: normalizeHexColor(template.primary_text_color, "#ffffff"), borderRadius: 10, overflow: "hidden", border: "1px solid #35507a" }}>
           <div
             style={{
               position: "absolute",
