@@ -1,0 +1,460 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"kalyx/internal/storage"
+)
+
+const (
+	infoChannelSecretKey      = "tools_info_channel_templates_v1"
+	infoChannelVirtualBaseID  = int64(990000000000)
+	infoChannelFFmpegBinary   = "/app/bin/ffmpeg"
+	infoChannelProbeTempFile  = "/tmp/kalyx-info-channel-probe.ts"
+	infoChannelTextTempPrefix = "kalyx-info-channel-"
+)
+
+type infoChannelTemplate struct {
+	OwnerUserID       int64  `json:"owner_user_id"`
+	Enabled           bool   `json:"enabled"`
+	ChannelName       string `json:"channel_name"`
+	Title             string `json:"title"`
+	Footer            string `json:"footer"`
+	AccountTypeLabel  string `json:"account_type_label"`
+	WhatsAppLabel     string `json:"whatsapp_label"`
+	BackgroundColor   string `json:"background_color"`
+	PrimaryTextColor  string `json:"primary_text_color"`
+	HighlightTextColor string `json:"highlight_text_color"`
+}
+
+type infoChannelState struct {
+	Templates []infoChannelTemplate `json:"templates"`
+}
+
+func normalizeInfoChannelTemplate(in infoChannelTemplate) infoChannelTemplate {
+	out := in
+	out.OwnerUserID = in.OwnerUserID
+	out.ChannelName = strings.TrimSpace(in.ChannelName)
+	if out.ChannelName == "" {
+		out.ChannelName = "Informatii abonament"
+	}
+	out.Title = strings.TrimSpace(in.Title)
+	if out.Title == "" {
+		out.Title = "INFORMATII ABONAMENT"
+	}
+	out.Footer = strings.TrimSpace(in.Footer)
+	if out.Footer == "" {
+		out.Footer = "Pentru a nu pierde accesul la vizionare, contactati distribuitorul dvs."
+	}
+	out.AccountTypeLabel = strings.TrimSpace(in.AccountTypeLabel)
+	if out.AccountTypeLabel == "" {
+		out.AccountTypeLabel = "PREMIUM"
+	}
+	out.WhatsAppLabel = strings.TrimSpace(in.WhatsAppLabel)
+	out.BackgroundColor = strings.TrimSpace(in.BackgroundColor)
+	if out.BackgroundColor == "" {
+		out.BackgroundColor = "0x070b38"
+	}
+	out.PrimaryTextColor = strings.TrimSpace(in.PrimaryTextColor)
+	if out.PrimaryTextColor == "" {
+		out.PrimaryTextColor = "white"
+	}
+	out.HighlightTextColor = strings.TrimSpace(in.HighlightTextColor)
+	if out.HighlightTextColor == "" {
+		out.HighlightTextColor = "0x00d34f"
+	}
+	return out
+}
+
+func infoChannelStreamIDForOwner(ownerUserID int64) int64 {
+	if ownerUserID <= 0 {
+		return 0
+	}
+	return infoChannelVirtualBaseID + ownerUserID
+}
+
+func infoChannelOwnerFromStreamID(streamID string) (int64, bool) {
+	id, err := strconv.ParseInt(strings.TrimSpace(streamID), 10, 64)
+	if err != nil || id <= infoChannelVirtualBaseID {
+		return 0, false
+	}
+	return id - infoChannelVirtualBaseID, true
+}
+
+func (s *Server) loadInfoChannelState(ctx context.Context) (infoChannelState, error) {
+	var state infoChannelState
+	raw, err := s.repo.GetRuntimeSecret(ctx, infoChannelSecretKey)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return infoChannelState{Templates: []infoChannelTemplate{}}, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &state); err != nil {
+		return infoChannelState{Templates: []infoChannelTemplate{}}, nil
+	}
+	state.Templates = append([]infoChannelTemplate{}, state.Templates...)
+	return state, nil
+}
+
+func (s *Server) saveInfoChannelState(ctx context.Context, state infoChannelState) error {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, infoChannelSecretKey, string(raw))
+}
+
+func (s *Server) getInfoChannelTemplateForOwner(ctx context.Context, ownerUserID int64) (infoChannelTemplate, bool) {
+	if ownerUserID <= 0 {
+		return infoChannelTemplate{}, false
+	}
+	state, err := s.loadInfoChannelState(ctx)
+	if err != nil {
+		return infoChannelTemplate{}, false
+	}
+	for _, tpl := range state.Templates {
+		if tpl.OwnerUserID == ownerUserID && tpl.Enabled {
+			return normalizeInfoChannelTemplate(tpl), true
+		}
+	}
+	return infoChannelTemplate{}, false
+}
+
+func (s *Server) appendInfoChannelStreamForLine(ctx context.Context, line storage.Line, streams []storage.PlayableStream) []storage.PlayableStream {
+	tpl, ok := s.getInfoChannelTemplateForOwner(ctx, line.OwnerResellerID)
+	if !ok {
+		return streams
+	}
+	virtualID := infoChannelStreamIDForOwner(line.OwnerResellerID)
+	if virtualID <= 0 {
+		return streams
+	}
+	for _, item := range streams {
+		if item.ID == virtualID {
+			return streams
+		}
+	}
+	var bouquetID int64
+	for _, item := range streams {
+		t := normalizeContentType(item.Type)
+		if t == "live" || t == "radio" || t == "tv" {
+			bouquetID = item.BouquetID
+			break
+		}
+	}
+	if bouquetID <= 0 && len(streams) > 0 {
+		bouquetID = streams[0].BouquetID
+	}
+	if bouquetID <= 0 {
+		return streams
+	}
+	streams = append(streams, storage.PlayableStream{
+		ID:        virtualID,
+		BouquetID: bouquetID,
+		Name:      tpl.ChannelName,
+		LogoURL:   "",
+		EPGID:     "",
+		Type:      "live",
+	})
+	return streams
+}
+
+func (s *Server) resolveInfoChannelTemplateForLineStream(ctx context.Context, line storage.Line, streamID string) (infoChannelTemplate, bool) {
+	ownerUserID, ok := infoChannelOwnerFromStreamID(streamID)
+	if !ok || ownerUserID <= 0 || line.OwnerResellerID != ownerUserID {
+		return infoChannelTemplate{}, false
+	}
+	return s.getInfoChannelTemplateForOwner(ctx, ownerUserID)
+}
+
+func infoChannelRemainingLabel(line storage.Line) string {
+	if line.ExpiresAt == nil {
+		return "Infinit"
+	}
+	remaining := time.Until(*line.ExpiresAt)
+	if remaining <= 0 {
+		return "Expirat"
+	}
+	days := int(remaining.Hours()) / 24
+	hours := int(remaining.Hours()) % 24
+	if days > 0 {
+		return fmt.Sprintf("%d zile %d ore", days, hours)
+	}
+	minutes := int(remaining.Minutes())
+	return fmt.Sprintf("%d minute", minutes)
+}
+
+func infoChannelExpireLabel(line storage.Line) string {
+	if line.ExpiresAt == nil {
+		return "NELIMITAT"
+	}
+	return line.ExpiresAt.UTC().Format("02.01.2006 15:04")
+}
+
+func infoChannelStatusLabel(line storage.Line) string {
+	status := strings.ToUpper(strings.TrimSpace(line.Status))
+	if status == "" {
+		return "ACTIV"
+	}
+	return status
+}
+
+func buildInfoChannelText(line storage.Line, tpl infoChannelTemplate) string {
+	title := strings.TrimSpace(tpl.Title)
+	if title == "" {
+		title = "INFORMATII ABONAMENT"
+	}
+	footer := strings.TrimSpace(tpl.Footer)
+	if footer == "" {
+		footer = "Pentru a nu pierde accesul la vizionare, contactati distribuitorul dvs."
+	}
+	rows := []string{
+		title,
+		"",
+		"Status-",
+		infoChannelStatusLabel(line),
+		"",
+		"Expira la-",
+		infoChannelExpireLabel(line),
+		"",
+		"Timp ramas-",
+		infoChannelRemainingLabel(line),
+		"",
+		"Conexiuni max-",
+		fmt.Sprintf("%d", max(1, line.MaxConnections)),
+		"",
+		"Tip cont-",
+		strings.TrimSpace(tpl.AccountTypeLabel),
+		"",
+		"WhatsApp-",
+		strings.TrimSpace(tpl.WhatsAppLabel),
+		"",
+		footer,
+	}
+	return strings.Join(rows, "\n")
+}
+
+func (s *Server) probeInfoChannelFFmpeg(ctx context.Context) (bool, string) {
+	if _, err := os.Stat(infoChannelFFmpegBinary); err != nil {
+		return false, "ffmpeg binary missing at /app/bin/ffmpeg"
+	}
+	_ = os.Remove(infoChannelProbeTempFile)
+	cmd := exec.CommandContext(
+		ctx,
+		infoChannelFFmpegBinary,
+		"-hide_banner",
+		"-loglevel", "error",
+		"-f", "lavfi",
+		"-i", "color=c=0x070b38:s=320x180:r=5",
+		"-f", "lavfi",
+		"-i", "anullsrc=r=48000:cl=stereo",
+		"-t", "0.2",
+		"-c:v", "mpeg2video",
+		"-c:a", "mp2",
+		"-f", "mpegts",
+		"-y", infoChannelProbeTempFile,
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return false, msg
+	}
+	_ = os.Remove(infoChannelProbeTempFile)
+	return true, ""
+}
+
+func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request, line storage.Line, tpl infoChannelTemplate) error {
+	tempFile, err := os.CreateTemp("/tmp", infoChannelTextTempPrefix+"*.txt")
+	if err != nil {
+		return err
+	}
+	textPath := tempFile.Name()
+	_ = tempFile.Close()
+	defer func() {
+		_ = os.Remove(textPath)
+	}()
+	writeText := func(content string) {
+		_ = os.WriteFile(textPath, []byte(content), 0o644)
+	}
+	writeText(buildInfoChannelText(line, tpl))
+	ctx := r.Context()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				latest, err := s.repo.GetLineByID(ctx, line.ID)
+				if err != nil {
+					continue
+				}
+				writeText(buildInfoChannelText(latest, tpl))
+			}
+		}
+	}()
+	videoFilter := fmt.Sprintf("drawtext=textfile='%s':reload=1:fontcolor=%s:fontsize=38:x=80:y=80:line_spacing=14", strings.ReplaceAll(textPath, "'", "'\\''"), tpl.PrimaryTextColor)
+	cmd := exec.CommandContext(
+		ctx,
+		infoChannelFFmpegBinary,
+		"-hide_banner",
+		"-loglevel", "error",
+		"-re",
+		"-f", "lavfi",
+		"-i", "color=c="+tpl.BackgroundColor+":s=1280x720:r=10",
+		"-f", "lavfi",
+		"-i", "anullsrc=r=48000:cl=stereo",
+		"-vf", videoFilter,
+		"-c:v", "mpeg2video",
+		"-pix_fmt", "yuv420p",
+		"-b:v", "1300k",
+		"-maxrate", "1300k",
+		"-bufsize", "2600k",
+		"-g", "20",
+		"-c:a", "mp2",
+		"-b:a", "96k",
+		"-ar", "48000",
+		"-ac", "2",
+		"-f", "mpegts",
+		"pipe:1",
+	)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		<-done
+	}()
+	w.Header().Set("Content-Type", "video/mp2t")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Connection", "keep-alive")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil
+	}
+	w.WriteHeader(http.StatusOK)
+	_, copyErr := io.Copy(w, stdout)
+	waitErr := cmd.Wait()
+	if copyErr != nil && !strings.Contains(strings.ToLower(copyErr.Error()), "broken pipe") {
+		return copyErr
+	}
+	if waitErr != nil && ctx.Err() == nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		return fmt.Errorf("info channel ffmpeg exited: %s", msg)
+	}
+	return nil
+}
+
+func (s *Server) handleAdminToolsInfoChannelBootstrap(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	state, _ := s.loadInfoChannelState(r.Context())
+	resellerRole := "RESELLER"
+	subRole := "SUBRESELLER"
+	resellers, _ := s.repo.ListUsers(r.Context(), &resellerRole, nil, 3000)
+	subresellers, _ := s.repo.ListUsers(r.Context(), &subRole, nil, 3000)
+	owners := make([]map[string]any, 0, len(resellers)+len(subresellers))
+	for _, item := range append(resellers, subresellers...) {
+		owners = append(owners, map[string]any{
+			"id":       item.ID,
+			"username": item.Username,
+			"role":     strings.ToUpper(strings.TrimSpace(item.Role)),
+			"status":   item.Status,
+		})
+	}
+	ffmpegReady, ffmpegMessage := s.probeInfoChannelFFmpeg(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"owners":         owners,
+		"templates":      state.Templates,
+		"ffmpeg_ready":   ffmpegReady,
+		"ffmpeg_message": ffmpegMessage,
+	})
+}
+
+func (s *Server) handleAdminToolsInfoChannelTemplate(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Template infoChannelTemplate `json:"template"`
+		Delete   bool                `json:"delete"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	template := normalizeInfoChannelTemplate(req.Template)
+	if template.OwnerUserID <= 0 {
+		http.Error(w, "owner_user_id is required", http.StatusBadRequest)
+		return
+	}
+	state, err := s.loadInfoChannelState(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load info channel state", http.StatusInternalServerError)
+		return
+	}
+	next := make([]infoChannelTemplate, 0, len(state.Templates))
+	updated := false
+	for _, item := range state.Templates {
+		if item.OwnerUserID != template.OwnerUserID {
+			next = append(next, item)
+			continue
+		}
+		if !req.Delete {
+			next = append(next, template)
+		}
+		updated = true
+	}
+	if !updated && !req.Delete {
+		next = append(next, template)
+	}
+	state.Templates = next
+	if err := s.saveInfoChannelState(r.Context(), state); err != nil {
+		http.Error(w, "failed to save info channel state", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":    "ok",
+		"template":  template,
+		"deleted":   req.Delete,
+		"templates": state.Templates,
+	})
+}

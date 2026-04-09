@@ -296,6 +296,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/stream-tools/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsBootstrap)))
 	s.mux.Handle("/api/admin/tools/stream-tools/m3u/preview", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsM3UPreview)))
 	s.mux.Handle("/api/admin/tools/stream-tools/m3u/import", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamToolsM3UImport)))
+	s.mux.Handle("/api/admin/tools/info-channel/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelBootstrap)))
+	s.mux.Handle("/api/admin/tools/info-channel/template", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelTemplate)))
 	s.mux.Handle("/api/admin/tools/watchdog/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsWatchdogSettings)))
 	s.mux.Handle("/api/admin/tools/watchdog/apply-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsWatchdogApplyAll)))
 	s.mux.Handle("/api/admin/tools/epg/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGBootstrap)))
@@ -489,6 +491,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		"last_stream": line.LastChannel,
 	})
 	streams, _ := s.repo.ListLinePlayableStreams(r.Context(), line.ID)
+	streams = s.appendInfoChannelStreamForLine(r.Context(), line, streams)
 	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
 	logXtreamResponse := func(actionName string, payload any) {
 		total := 0
@@ -1535,6 +1538,12 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		if tpl, ok := s.resolveInfoChannelTemplateForLineStream(r.Context(), line, xtreamStreamID); ok {
+			if err := s.serveInfoChannelPlayback(w, r, line, tpl); err != nil {
+				http.Error(w, "info channel unavailable", http.StatusServiceUnavailable)
+			}
+			return
+		}
 		targets, err := s.getActiveDeliveryTargetsCached(r.Context())
 		if err != nil || len(targets) == 0 {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
@@ -1648,6 +1657,16 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	if err := s.enforceLivePlaybackPolicyForLine(r.Context(), lineID, streamID, ip, r.UserAgent()); err != nil {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
+	}
+	if ownerID, ok := infoChannelOwnerFromStreamID(streamID); ok && ownerID > 0 {
+		if line, lineErr := s.repo.GetLineByID(r.Context(), lineID); lineErr == nil {
+			if tpl, matched := s.resolveInfoChannelTemplateForLineStream(r.Context(), line, streamID); matched {
+				if err := s.serveInfoChannelPlayback(w, r, line, tpl); err != nil {
+					http.Error(w, "info channel unavailable", http.StatusServiceUnavailable)
+				}
+				return
+			}
+		}
 	}
 	lbClaim, _ := claims["lb_id"].(string)
 	lbBaseClaim, _ := claims["lb_base_url"].(string)
@@ -2017,6 +2036,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 	if err != nil {
 		return "", fmt.Errorf("failed to read line streams")
 	}
+	streams = s.appendInfoChannelStreamForLine(ctx, line, streams)
 	bouquets, err := s.repo.ListBouquets(ctx, false, "")
 	if err != nil {
 		return "", fmt.Errorf("failed to read bouquets")

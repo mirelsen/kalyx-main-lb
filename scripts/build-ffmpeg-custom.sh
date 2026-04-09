@@ -45,7 +45,10 @@ if command -v apt-get >/dev/null 2>&1; then
     curl \
     ca-certificates \
     libssl-dev \
-    zlib1g-dev
+    zlib1g-dev \
+    libfreetype6-dev \
+    libfontconfig1-dev \
+    libfribidi-dev
 else
   echo "Unsupported package manager. Install deps manually and re-run."
   exit 1
@@ -66,6 +69,7 @@ echo "[4/7] Configuring minimal feature set..."
   --enable-ffprobe \
   --enable-openssl \
   --enable-network \
+  --enable-indev=lavfi \
   --disable-everything \
   --enable-protocol=file \
   --enable-protocol=http \
@@ -83,6 +87,14 @@ echo "[4/7] Configuring minimal feature set..."
   --enable-muxer=mpegts \
   --enable-muxer=hls \
   --enable-muxer=null \
+  --enable-encoder=mpeg2video \
+  --enable-encoder=mp2 \
+  --enable-filter=drawtext \
+  --enable-filter=format \
+  --enable-filter=scale \
+  --enable-libfreetype \
+  --enable-libfontconfig \
+  --enable-libfribidi \
   --enable-parser=aac \
   --enable-parser=h264 \
   --enable-parser=hevc \

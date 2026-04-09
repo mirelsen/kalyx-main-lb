@@ -1,0 +1,250 @@
+import { useEffect, useMemo, useState } from "react";
+import { apiGet, apiPost } from "../../lib/api";
+import { useI18n } from "../../i18n";
+
+type InfoChannelOwner = {
+  id: number;
+  username: string;
+  role: string;
+  status: string;
+};
+
+type InfoChannelTemplate = {
+  owner_user_id: number;
+  enabled: boolean;
+  channel_name: string;
+  title: string;
+  footer: string;
+  account_type_label: string;
+  whatsapp_label: string;
+  background_color: string;
+  primary_text_color: string;
+  highlight_text_color: string;
+};
+
+type BootstrapResponse = {
+  owners: InfoChannelOwner[];
+  templates: InfoChannelTemplate[];
+  ffmpeg_ready: boolean;
+  ffmpeg_message?: string;
+};
+
+const emptyTemplate: InfoChannelTemplate = {
+  owner_user_id: 0,
+  enabled: true,
+  channel_name: "Informatii abonament",
+  title: "INFORMATII ABONAMENT",
+  footer: "Pentru a nu pierde accesul la vizionare, contactati distribuitorul dvs.",
+  account_type_label: "PREMIUM",
+  whatsapp_label: "",
+  background_color: "0x070b38",
+  primary_text_color: "white",
+  highlight_text_color: "0x00d34f"
+};
+
+export default function InfoChannelTool() {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [owners, setOwners] = useState<InfoChannelOwner[]>([]);
+  const [templates, setTemplates] = useState<InfoChannelTemplate[]>([]);
+  const [selectedOwnerID, setSelectedOwnerID] = useState<number | "">("");
+  const [template, setTemplate] = useState<InfoChannelTemplate>(emptyTemplate);
+  const [ffmpegReady, setFfmpegReady] = useState(false);
+  const [ffmpegMessage, setFfmpegMessage] = useState("");
+
+  const ownerByID = useMemo(() => {
+    const map = new Map<number, InfoChannelOwner>();
+    for (const owner of owners) map.set(owner.id, owner);
+    return map;
+  }, [owners]);
+
+  const load = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiGet<BootstrapResponse>("/api/admin/tools/info-channel/bootstrap");
+      const nextOwners = Array.isArray(resp.owners) ? resp.owners : [];
+      const nextTemplates = Array.isArray(resp.templates) ? resp.templates : [];
+      setOwners(nextOwners);
+      setTemplates(nextTemplates);
+      setFfmpegReady(Boolean(resp.ffmpeg_ready));
+      setFfmpegMessage(String(resp.ffmpeg_message || ""));
+      if (nextOwners.length > 0) {
+        const current = typeof selectedOwnerID === "number" ? selectedOwnerID : nextOwners[0].id;
+        const existing = nextOwners.some((owner) => owner.id === current) ? current : nextOwners[0].id;
+        setSelectedOwnerID(existing);
+      } else {
+        setSelectedOwnerID("");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.load"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  useEffect(() => {
+    if (typeof selectedOwnerID !== "number") {
+      setTemplate(emptyTemplate);
+      return;
+    }
+    const existing = templates.find((row) => row.owner_user_id === selectedOwnerID);
+    setTemplate(existing ? { ...emptyTemplate, ...existing } : { ...emptyTemplate, owner_user_id: selectedOwnerID });
+  }, [selectedOwnerID, templates]);
+
+  const onSave = async () => {
+    if (typeof selectedOwnerID !== "number" || selectedOwnerID <= 0) {
+      setError(t("tools.infoChannel.errors.ownerRequired"));
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/info-channel/template", {
+        template: {
+          ...template,
+          owner_user_id: selectedOwnerID
+        }
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.infoChannel.errors.saveTemplate"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDelete = async () => {
+    if (typeof selectedOwnerID !== "number" || selectedOwnerID <= 0) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/info-channel/template", {
+        template: { owner_user_id: selectedOwnerID },
+        delete: true
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.infoChannel.errors.deleteTemplate"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card">
+      <h3 style={{ marginTop: 0 }}>{t("tools.infoChannel.title")}</h3>
+      <p className="page-note">{t("tools.infoChannel.description")}</p>
+      {error ? <p className="error-text">{error}</p> : null}
+      <p className={`page-note ${ffmpegReady ? "" : "error-text"}`}>
+        {ffmpegReady ? t("tools.infoChannel.ffmpegReady") : `${t("tools.infoChannel.ffmpegNotReady")}${ffmpegMessage ? `: ${ffmpegMessage}` : ""}`}
+      </p>
+
+      <div className="inline-form">
+        <label className="field" style={{ minWidth: 320 }}>
+          <span>{t("tools.infoChannel.fields.owner")}</span>
+          <select value={selectedOwnerID === "" ? "" : String(selectedOwnerID)} onChange={(e) => setSelectedOwnerID(Number(e.target.value || 0) || "")}>
+            <option value="">{t("tools.infoChannel.placeholders.selectOwner")}</option>
+            {owners.map((owner) => (
+              <option key={`owner-${owner.id}`} value={owner.id}>
+                #{owner.id} {owner.username} ({owner.role})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.enabled")}</span>
+          <span className="checkbox-row">
+            <input type="checkbox" checked={Boolean(template.enabled)} onChange={(e) => setTemplate((prev) => ({ ...prev, enabled: e.target.checked }))} />
+            {t("common.yes")}
+          </span>
+        </label>
+      </div>
+
+      <div className="inline-form">
+        <label className="field" style={{ minWidth: 280 }}>
+          <span>{t("tools.infoChannel.fields.channelName")}</span>
+          <input value={template.channel_name} onChange={(e) => setTemplate((prev) => ({ ...prev, channel_name: e.target.value }))} />
+        </label>
+        <label className="field" style={{ minWidth: 280 }}>
+          <span>{t("tools.infoChannel.fields.accountType")}</span>
+          <input value={template.account_type_label} onChange={(e) => setTemplate((prev) => ({ ...prev, account_type_label: e.target.value }))} />
+        </label>
+        <label className="field" style={{ minWidth: 280 }}>
+          <span>{t("tools.infoChannel.fields.whatsapp")}</span>
+          <input value={template.whatsapp_label} onChange={(e) => setTemplate((prev) => ({ ...prev, whatsapp_label: e.target.value }))} />
+        </label>
+      </div>
+
+      <div className="inline-form">
+        <label className="field" style={{ minWidth: 360 }}>
+          <span>{t("tools.infoChannel.fields.titleText")}</span>
+          <input value={template.title} onChange={(e) => setTemplate((prev) => ({ ...prev, title: e.target.value }))} />
+        </label>
+        <label className="field" style={{ minWidth: 360 }}>
+          <span>{t("tools.infoChannel.fields.footerText")}</span>
+          <input value={template.footer} onChange={(e) => setTemplate((prev) => ({ ...prev, footer: e.target.value }))} />
+        </label>
+      </div>
+
+      <div className="inline-form">
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.backgroundColor")}</span>
+          <input value={template.background_color} onChange={(e) => setTemplate((prev) => ({ ...prev, background_color: e.target.value }))} placeholder="0x070b38" />
+        </label>
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.primaryTextColor")}</span>
+          <input value={template.primary_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, primary_text_color: e.target.value }))} placeholder="white" />
+        </label>
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.highlightTextColor")}</span>
+          <input value={template.highlight_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, highlight_text_color: e.target.value }))} placeholder="0x00d34f" />
+        </label>
+      </div>
+
+      <div className="inline-form">
+        <button className="btn btn-primary" type="button" onClick={() => void onSave()} disabled={busy}>
+          {t("common.save")}
+        </button>
+        <button className="btn btn-danger" type="button" onClick={() => void onDelete()} disabled={busy || typeof selectedOwnerID !== "number"}>
+          {t("common.delete")}
+        </button>
+      </div>
+
+      <div className="table-wrap" style={{ marginTop: 12 }}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>{t("tools.infoChannel.columns.owner")}</th>
+              <th>{t("tools.infoChannel.columns.channelName")}</th>
+              <th>{t("tools.infoChannel.columns.enabled")}</th>
+              <th>{t("tools.infoChannel.columns.accountType")}</th>
+              <th>{t("tools.infoChannel.columns.whatsapp")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {templates.map((row) => (
+              <tr key={`tpl-${row.owner_user_id}`}>
+                <td>{ownerByID.get(row.owner_user_id)?.username || `#${row.owner_user_id}`}</td>
+                <td>{row.channel_name || "-"}</td>
+                <td>{row.enabled ? t("common.yes") : t("common.no")}</td>
+                <td>{row.account_type_label || "-"}</td>
+                <td>{row.whatsapp_label || "-"}</td>
+              </tr>
+            ))}
+            {templates.length <= 0 ? (
+              <tr>
+                <td colSpan={5} className="muted-row">{t("tools.infoChannel.empty.noTemplates")}</td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}

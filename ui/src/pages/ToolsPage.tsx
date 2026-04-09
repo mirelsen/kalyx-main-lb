@@ -5,6 +5,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from "../lib/api";
 import { formatLogTime } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useI18n } from "../i18n";
+import InfoChannelTool from "../components/tools/InfoChannelTool";
 
 type GeoIPResult = {
   id: string;
@@ -257,7 +258,7 @@ function scoreEPGManualCandidate(cand: EPGMatchCandidate, query: string): number
 export default function ToolsPage() {
   const { t } = useI18n();
   const defaultPrimaryLBSourceTemplate = "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}";
-  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg" | "watchdog">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg" | "info_channel" | "watchdog">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1791,6 +1792,9 @@ export default function ToolsPage() {
         <button className={`btn ${activeTab === "epg" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("epg")}>
           {t("tools.tabs.epg")}
         </button>
+        <button className={`btn ${activeTab === "info_channel" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("info_channel")}>
+          {t("tools.tabs.infoChannel")}
+        </button>
         <button className={`btn ${activeTab === "watchdog" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("watchdog")}>
           {t("tools.tabs.watchdog")}
         </button>
@@ -2767,6 +2771,7 @@ export default function ToolsPage() {
           </div>
         </section>
       ) : null}
+      {activeTab === "info_channel" ? <InfoChannelTool /> : null}
       {activeTab === "watchdog" ? (
         <section className="card">
           <h3 style={{ marginTop: 0 }}>{t("tools.watchdog.title")}</h3>

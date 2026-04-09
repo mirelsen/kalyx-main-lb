@@ -45,7 +45,10 @@ docker run --rm \
       curl \
       ca-certificates \
       openssl-dev \
-      zlib-dev
+      zlib-dev \
+      freetype-dev \
+      fontconfig-dev \
+      fribidi-dev
 
     rm -rf /tmp/ffmpeg-src /tmp/ffmpeg-prefix
     git clone --depth 1 --branch "${FFMPEG_VERSION}" https://github.com/FFmpeg/FFmpeg.git /tmp/ffmpeg-src
@@ -60,6 +63,7 @@ docker run --rm \
       --enable-ffprobe \
       --enable-openssl \
       --enable-network \
+      --enable-indev=lavfi \
       --disable-everything \
       --enable-protocol=file \
       --enable-protocol=http \
@@ -77,6 +81,14 @@ docker run --rm \
       --enable-muxer=mpegts \
       --enable-muxer=hls \
       --enable-muxer=null \
+      --enable-encoder=mpeg2video \
+      --enable-encoder=mp2 \
+      --enable-filter=drawtext \
+      --enable-filter=format \
+      --enable-filter=scale \
+      --enable-libfreetype \
+      --enable-libfontconfig \
+      --enable-libfribidi \
       --enable-parser=aac \
       --enable-parser=h264 \
       --enable-parser=hevc \
