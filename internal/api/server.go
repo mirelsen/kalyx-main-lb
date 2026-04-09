@@ -766,8 +766,10 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			out := make([]xtreamLiveStream, 0, len(streams))
 			for _, ch := range streams {
+				streamIDStr := strconv.FormatInt(ch.ID, 10)
+				_, isInfoChannel := infoChannelOwnerFromStreamID(streamIDStr)
 				chType := normalizeStreamType(ch.Type)
-				if chType != "live" && chType != "radio" && chType != "tv" {
+				if !isInfoChannel && chType != "live" && chType != "radio" && chType != "tv" {
 					continue
 				}
 				resolvedCategoryID := liveCategoryMap[ch.BouquetID]
@@ -790,7 +792,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				} else {
 					epgVal = nil
 				}
-				isRadio := chType == "radio" || bouquetTypeByID[ch.BouquetID] == "radio"
+				isRadio := !isInfoChannel && (chType == "radio" || bouquetTypeByID[ch.BouquetID] == "radio")
 				appendLive := func(streamType string) {
 					out = append(out, xtreamLiveStream{
 						Num:          len(out) + 1,
@@ -807,6 +809,10 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 						DirectSource:      "",
 						TVArchiveDuration: 0,
 					})
+				}
+				if isInfoChannel {
+					appendLive("live")
+					continue
 				}
 				// Keep radio channels visible in LIVE while preserving the
 				// dedicated RADIO behavior in XCIPTV.
@@ -2267,6 +2273,9 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 	// Playback routing still resolves through handleRootPlaybackRedirect.
 	if streamType != "vod" && streamType != "movie" && streamType != "series" {
 		url = playlistTokenRootURL(url)
+	}
+	if _, isInfoChannel := infoChannelOwnerFromStreamID(streamID); isInfoChannel {
+		url = strings.TrimSuffix(url, ".m3u8") + ".ts"
 	}
 	url = rewritePlaylistURLWithPublicBase(url, opts.PublicBaseURL)
 	return url, nil
