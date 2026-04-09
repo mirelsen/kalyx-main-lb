@@ -18,6 +18,8 @@ type InfoChannelTemplate = {
   account_type_label: string;
   whatsapp_label: string;
   logo_path: string;
+  logo_position: string;
+  layout_template: string;
   background_color: string;
   primary_text_color: string;
   highlight_text_color: string;
@@ -43,6 +45,8 @@ const emptyTemplate: InfoChannelTemplate = {
   account_type_label: "PREMIUM",
   whatsapp_label: "",
   logo_path: "/app/data/info-channel/logo.png",
+  logo_position: "left",
+  layout_template: "{title}\nStatus: {status}\nExpira la: {expire_at}\nTimp ramas: {remaining}\nConexiuni max: {max_connections}\nTip cont: {account_type}\nWhatsApp: {whatsapp}\n\n{footer}",
   background_color: "0x070b38",
   primary_text_color: "white",
   highlight_text_color: "0x00d34f"
@@ -66,6 +70,27 @@ function normalizeHexColor(input: string, fallback: string): string {
   const plain = raw.replace(/^0x/, "").replace(/^#/, "");
   if (/^[0-9a-f]{6}$/.test(plain)) return `#${plain}`;
   return fallback;
+}
+
+function buildPreviewText(template: InfoChannelTemplate): string {
+  const tokenMap: Record<string, string> = {
+    "{title}": template.title || "INFORMATII ABONAMENT",
+    "{status}": "ACTIVE",
+    "{expire_at}": "13.06.2027 00:00",
+    "{remaining}": "429 zile 4 ore",
+    "{max_connections}": "2",
+    "{account_type}": template.account_type_label || "PREMIUM",
+    "{whatsapp}": template.whatsapp_label || "-",
+    "{footer}": template.footer || ""
+  };
+  let out = template.layout_template || "";
+  if (!out.trim()) {
+    out = "{title}\nStatus: {status}\nExpira la: {expire_at}\nTimp ramas: {remaining}\nConexiuni max: {max_connections}\nTip cont: {account_type}\nWhatsApp: {whatsapp}\n\n{footer}";
+  }
+  for (const [token, value] of Object.entries(tokenMap)) {
+    out = out.replaceAll(token, value);
+  }
+  return out;
 }
 
 export default function InfoChannelTool() {
@@ -237,6 +262,13 @@ export default function InfoChannelTool() {
           <input value={template.logo_path} onChange={(e) => setTemplate((prev) => ({ ...prev, logo_path: e.target.value }))} placeholder="/app/data/info-channel/logo.png" />
           <small className="page-note" style={{ margin: 0 }}>{t("tools.infoChannel.fields.logoPathHint")}</small>
         </label>
+        <label className="field" style={{ minWidth: 220 }}>
+          <span>{t("tools.infoChannel.fields.logoPosition")}</span>
+          <select value={template.logo_position} onChange={(e) => setTemplate((prev) => ({ ...prev, logo_position: e.target.value }))}>
+            <option value="left">{t("tools.infoChannel.fields.logoLeft")}</option>
+            <option value="right">{t("tools.infoChannel.fields.logoRight")}</option>
+          </select>
+        </label>
       </div>
 
       <div className="inline-form">
@@ -257,6 +289,21 @@ export default function InfoChannelTool() {
         <label className="field" style={{ minWidth: 360 }}>
           <span>{t("tools.infoChannel.fields.footerText")}</span>
           <input value={template.footer} onChange={(e) => setTemplate((prev) => ({ ...prev, footer: e.target.value }))} />
+        </label>
+      </div>
+
+      <div className="inline-form">
+        <label className="field" style={{ minWidth: 760 }}>
+          <span>{t("tools.infoChannel.fields.layoutTemplate")}</span>
+          <textarea
+            rows={8}
+            value={template.layout_template}
+            onChange={(e) => setTemplate((prev) => ({ ...prev, layout_template: e.target.value }))}
+            placeholder="{title}\nStatus: {status}\nExpira la: {expire_at}\nTimp ramas: {remaining}\nConexiuni max: {max_connections}\nTip cont: {account_type}\nWhatsApp: {whatsapp}\n\n{footer}"
+          />
+          <small className="page-note" style={{ margin: 0 }}>
+            {t("tools.infoChannel.fields.layoutTemplateHint")}
+          </small>
         </label>
       </div>
 
@@ -297,6 +344,31 @@ export default function InfoChannelTool() {
         <button className="btn btn-danger" type="button" onClick={() => void onDelete()} disabled={busy || typeof selectedOwnerID !== "number"}>
           {t("common.delete")}
         </button>
+      </div>
+
+      <div className="card" style={{ marginTop: 12, background: normalizeHexColor(template.background_color, "#070b38"), color: normalizeHexColor(template.primary_text_color, "#ffffff"), minHeight: 280 }}>
+        <h4 style={{ marginTop: 0 }}>{t("tools.infoChannel.preview.title")}</h4>
+        <div style={{ position: "relative", minHeight: 220 }}>
+          <div
+            style={{
+              position: "absolute",
+              top: 10,
+              [template.logo_position === "right" ? "right" : "left"]: 10,
+              width: 86,
+              height: 48,
+              border: "1px dashed rgba(255,255,255,0.7)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontSize: 11
+            }}
+          >
+            {t("tools.infoChannel.preview.logo")}
+          </div>
+          <pre style={{ margin: 0, paddingTop: 70, whiteSpace: "pre-wrap", fontFamily: "inherit", color: normalizeHexColor(template.primary_text_color, "#ffffff"), fontSize: 16, lineHeight: 1.35 }}>
+            {buildPreviewText(template)}
+          </pre>
+        </div>
       </div>
 
       <div className="table-wrap" style={{ marginTop: 12 }}>

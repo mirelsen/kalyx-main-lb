@@ -62,6 +62,8 @@ type infoChannelTemplate struct {
 	AccountTypeLabel  string `json:"account_type_label"`
 	WhatsAppLabel     string `json:"whatsapp_label"`
 	LogoPath          string `json:"logo_path"`
+	LogoPosition      string `json:"logo_position"`
+	LayoutTemplate    string `json:"layout_template"`
 	BackgroundColor   string `json:"background_color"`
 	PrimaryTextColor  string `json:"primary_text_color"`
 	HighlightTextColor string `json:"highlight_text_color"`
@@ -92,6 +94,11 @@ func normalizeInfoChannelTemplate(in infoChannelTemplate) infoChannelTemplate {
 	}
 	out.WhatsAppLabel = strings.TrimSpace(in.WhatsAppLabel)
 	out.LogoPath = strings.TrimSpace(in.LogoPath)
+	out.LogoPosition = strings.ToLower(strings.TrimSpace(in.LogoPosition))
+	if out.LogoPosition != "right" {
+		out.LogoPosition = "left"
+	}
+	out.LayoutTemplate = strings.TrimSpace(in.LayoutTemplate)
 	out.BackgroundColor = strings.TrimSpace(in.BackgroundColor)
 	if out.BackgroundColor == "" {
 		out.BackgroundColor = "0x070b38"
@@ -247,23 +254,46 @@ func buildInfoChannelText(line storage.Line, tpl infoChannelTemplate) string {
 	if footer == "" {
 		footer = "Pentru a nu pierde accesul la vizionare, contactati distribuitorul dvs."
 	}
-	rows := []string{
+	status := infoChannelStatusLabel(line)
+	expireAt := infoChannelExpireLabel(line)
+	remaining := infoChannelRemainingLabel(line)
+	maxConnections := fmt.Sprintf("%d", max(1, line.MaxConnections))
+	accountType := strings.TrimSpace(tpl.AccountTypeLabel)
+	wa := strings.TrimSpace(tpl.WhatsAppLabel)
+	if accountType == "" {
+		accountType = "-"
+	}
+	if wa == "" {
+		wa = "-"
+	}
+	tokenMap := map[string]string{
+		"{title}":           title,
+		"{status}":          status,
+		"{expire_at}":       expireAt,
+		"{remaining}":       remaining,
+		"{max_connections}": maxConnections,
+		"{account_type}":    accountType,
+		"{whatsapp}":        wa,
+		"{footer}":          footer,
+	}
+	if custom := strings.TrimSpace(tpl.LayoutTemplate); custom != "" {
+		out := custom
+		for token, value := range tokenMap {
+			out = strings.ReplaceAll(out, token, value)
+		}
+		return out
+	}
+	return strings.Join([]string{
 		title,
-		fmt.Sprintf("Status: %s", infoChannelStatusLabel(line)),
-		fmt.Sprintf("Expira la: %s", infoChannelExpireLabel(line)),
-		fmt.Sprintf("Timp ramas: %s", infoChannelRemainingLabel(line)),
-		fmt.Sprintf("Conexiuni max: %d", max(1, line.MaxConnections)),
-	}
-	if accountType := strings.TrimSpace(tpl.AccountTypeLabel); accountType != "" {
-		rows = append(rows, fmt.Sprintf("Tip cont: %s", accountType))
-	}
-	if wa := strings.TrimSpace(tpl.WhatsAppLabel); wa != "" {
-		rows = append(rows, fmt.Sprintf("WhatsApp: %s", wa))
-	}
-	if footer != "" {
-		rows = append(rows, "", footer)
-	}
-	return strings.Join(rows, "\n")
+		fmt.Sprintf("Status: %s", status),
+		fmt.Sprintf("Expira la: %s", expireAt),
+		fmt.Sprintf("Timp ramas: %s", remaining),
+		fmt.Sprintf("Conexiuni max: %s", maxConnections),
+		fmt.Sprintf("Tip cont: %s", accountType),
+		fmt.Sprintf("WhatsApp: %s", wa),
+		"",
+		footer,
+	}, "\n")
 }
 
 func (s *Server) probeInfoChannelFFmpeg(ctx context.Context) (bool, string) {
@@ -384,11 +414,15 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 	}
 	if logoPath := strings.TrimSpace(tpl.LogoPath); logoPath != "" {
 		if _, statErr := os.Stat(logoPath); statErr == nil {
+			overlayExpr := "30:24"
+			if strings.EqualFold(strings.TrimSpace(tpl.LogoPosition), "right") {
+				overlayExpr = "main_w-overlay_w-30:24"
+			}
 			ffArgs = append(
 				ffArgs,
 				"-loop", "1",
 				"-i", logoPath,
-				"-filter_complex", fmt.Sprintf("[0:v]%s,scale=1280:720[txt];[1:v]scale=160:-1[logo];[txt][logo]overlay=30:24[v]", videoFilter),
+				"-filter_complex", fmt.Sprintf("[0:v]%s,scale=1280:720[txt];[1:v]scale=160:-1[logo];[txt][logo]overlay=%s[v]", videoFilter, overlayExpr),
 				"-map", "[v]",
 			)
 		} else {
