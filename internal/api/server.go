@@ -1546,6 +1546,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		}
 		if tpl, ok := s.resolveInfoChannelTemplateForLineStream(r.Context(), line, xtreamStreamID); ok {
 			if err := s.serveInfoChannelPlayback(w, r, line, tpl); err != nil {
+				log.Printf("info channel playback failed line_id=%d stream_id=%s source=xtream_live_path err=%v", line.ID, xtreamStreamID, err)
 				http.Error(w, "info channel unavailable", http.StatusServiceUnavailable)
 			}
 			return
@@ -1668,6 +1669,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		if line, lineErr := s.repo.GetLineByID(r.Context(), lineID); lineErr == nil {
 			if tpl, matched := s.resolveInfoChannelTemplateForLineStream(r.Context(), line, streamID); matched {
 				if err := s.serveInfoChannelPlayback(w, r, line, tpl); err != nil {
+					log.Printf("info channel playback failed line_id=%d stream_id=%s source=jwt_live_path err=%v", line.ID, streamID, err)
 					http.Error(w, "info channel unavailable", http.StatusServiceUnavailable)
 				}
 				return
