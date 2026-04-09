@@ -988,7 +988,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               <option value="main">{t("gatewaySecurity.target.main")}</option>
               <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={uaAllow} onChange={(e) => setUAAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.uaAllow")} />
+            <textarea className="gateway-security-list-editor" rows={6} value={uaAllow} onChange={(e) => setUAAllow(e.target.value)} placeholder={t("gatewaySecurity.placeholders.uaAllow")} />
           </label>
           <label className="field">
             <span>{t("gatewaySecurity.fields.denyUa")}</span>
@@ -997,7 +997,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               <option value="main">{t("gatewaySecurity.target.main")}</option>
               <option value="lb">{t("gatewaySecurity.target.lb")}</option>
             </select>
-            <textarea rows={6} value={uaDeny} onChange={(e) => setUADeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.uaDeny")} />
+            <textarea className="gateway-security-list-editor" rows={6} value={uaDeny} onChange={(e) => setUADeny(e.target.value)} placeholder={t("gatewaySecurity.placeholders.uaDeny")} />
           </label>
         </div>
       </section>
