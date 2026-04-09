@@ -381,12 +381,14 @@ func (s *Server) handleAdminToolsInfoChannelBootstrap(w http.ResponseWriter, r *
 		return
 	}
 	state, _ := s.loadInfoChannelState(r.Context())
+	adminRole := "ADMIN"
 	resellerRole := "RESELLER"
 	subRole := "SUBRESELLER"
+	admins, _ := s.repo.ListUsers(r.Context(), &adminRole, nil, 3000)
 	resellers, _ := s.repo.ListUsers(r.Context(), &resellerRole, nil, 3000)
 	subresellers, _ := s.repo.ListUsers(r.Context(), &subRole, nil, 3000)
-	owners := make([]map[string]any, 0, len(resellers)+len(subresellers))
-	for _, item := range append(resellers, subresellers...) {
+	owners := make([]map[string]any, 0, len(admins)+len(resellers)+len(subresellers))
+	for _, item := range append(append(admins, resellers...), subresellers...) {
 		owners = append(owners, map[string]any{
 			"id":       item.ID,
 			"username": item.Username,
