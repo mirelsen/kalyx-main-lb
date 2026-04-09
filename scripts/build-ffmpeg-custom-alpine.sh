@@ -63,7 +63,7 @@ docker run --rm \
       --enable-ffprobe \
       --enable-openssl \
       --enable-network \
-      --enable-indev=lavfi \
+      --enable-demuxer=lavfi \
       --disable-everything \
       --enable-protocol=file \
       --enable-protocol=http \
@@ -86,6 +86,8 @@ docker run --rm \
       --enable-filter=drawtext \
       --enable-filter=format \
       --enable-filter=scale \
+      --enable-filter=color \
+      --enable-filter=anullsrc \
       --enable-libfreetype \
       --enable-libfontconfig \
       --enable-libfribidi \
