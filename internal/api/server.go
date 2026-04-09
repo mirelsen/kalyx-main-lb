@@ -16453,9 +16453,10 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 		}
 	}
 
-	resolveFromNode := func(node storage.LBNode) (string, bool) {
-		if cascadeNodeByID[node.ID] {
-			// Do not route end-users directly to cascade delivery nodes.
+	resolveFromNode := func(node storage.LBNode, allowCascade bool) (string, bool) {
+		if cascadeNodeByID[node.ID] && !allowCascade {
+			// Default behavior: avoid routing end-users directly to cascade nodes.
+			// Exception: country-preferred pass may explicitly allow cascade nodes.
 			return "", false
 		}
 		if !strings.EqualFold(strings.TrimSpace(node.Status), "ONLINE") {
@@ -16543,7 +16544,7 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 				if !ok {
 					continue
 				}
-				if out, ok := resolveFromNode(node); ok {
+				if out, ok := resolveFromNode(node, true); ok {
 					return out, nil
 				}
 			}
@@ -16559,7 +16560,7 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 			if !ok {
 				continue
 			}
-			if out, ok := resolveFromNode(node); ok {
+			if out, ok := resolveFromNode(node, false); ok {
 				return out, nil
 			}
 		}
@@ -16579,7 +16580,7 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 				if !ok {
 					continue
 				}
-				if out, ok := resolveFromNode(node); ok {
+				if out, ok := resolveFromNode(node, true); ok {
 					return out, nil
 				}
 			}
@@ -16595,7 +16596,7 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 			if !ok {
 				continue
 			}
-			if out, ok := resolveFromNode(node); ok {
+			if out, ok := resolveFromNode(node, false); ok {
 				return out, nil
 			}
 		}
@@ -16604,14 +16605,14 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 	// Legacy fallback affinity only after stream-aware resolution paths.
 	if fallbackKey := strings.ToLower(strings.TrimSpace(fallbackLBID)); fallbackKey != "" {
 		if node, ok := nodeByName[fallbackKey]; ok {
-			if out, okResolve := resolveFromNode(node); okResolve {
+			if out, okResolve := resolveFromNode(node, false); okResolve {
 				return out, nil
 			}
 		}
 	}
 
 	for _, node := range nodes {
-		if out, ok := resolveFromNode(node); ok {
+		if out, ok := resolveFromNode(node, false); ok {
 			return out, nil
 		}
 	}
