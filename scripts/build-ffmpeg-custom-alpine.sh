@@ -75,6 +75,7 @@ docker run --rm \
       --enable-protocol=crypto \
       --enable-protocol=pipe \
       --enable-demuxer=hls \
+      --enable-demuxer=image2 \
       --enable-demuxer=mpegts \
       --enable-demuxer=mov \
       --enable-demuxer=matroska \
@@ -102,6 +103,7 @@ docker run --rm \
       --enable-bsf=hevc_mp4toannexb \
       --enable-bsf=aac_adtstoasc \
       --enable-decoder=aac \
+      --enable-decoder=ppm \
       --enable-decoder=h264 \
       --enable-decoder=hevc \
       --enable-decoder=mp3 \
