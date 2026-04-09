@@ -35,6 +35,7 @@ type LBItem = {
   last_error?: string;
   public_domain: string;
   enable_ssl: boolean;
+  lb_country_routes?: string;
   last_heartbeat_at?: string;
   status: string;
 };
@@ -62,6 +63,7 @@ export default function ServerSettingsPage() {
   const [bandwidthMbps, setBandwidthMbps] = useState(1000);
   const [uiPort, setUIPort] = useState("8443");
   const [uiWhitelist, setUIWhitelist] = useState("");
+  const [lbCountryRoutes, setLBCountryRoutes] = useState("");
 
   const [lbInfo, setLBInfo] = useState<LBItem | null>(null);
 
@@ -90,6 +92,7 @@ export default function ServerSettingsPage() {
           setBandwidthMbps(resp.bandwidth_mbps && resp.bandwidth_mbps > 0 ? resp.bandwidth_mbps : 1000);
           setUIPort(resp.ui_port ?? "8443");
           setUIWhitelist(resp.ui_whitelist ?? "");
+          setLBCountryRoutes("");
           setLBInfo(null);
           setLBNodeName("");
           return;
@@ -110,6 +113,7 @@ export default function ServerSettingsPage() {
         setFFmpegDebugLogs(Boolean(found?.ffmpeg_debug_logs));
         setSlotsTotal(found?.slots_total && found.slots_total > 0 ? found.slots_total : 500);
         setBandwidthMbps(found?.bandwidth_mbps && found.bandwidth_mbps > 0 ? found.bandwidth_mbps : 1000);
+        setLBCountryRoutes(found?.lb_country_routes ?? "");
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : t("serverSettings.errors.load"));
@@ -141,6 +145,7 @@ export default function ServerSettingsPage() {
         stream_http_enabled: streamHTTPEnabled,
         stream_https_enabled: streamHTTPSEnabled,
         ffmpeg_debug_logs: isMain ? undefined : ffmpegDebugLogs,
+        lb_country_routes: isMain ? "" : lbCountryRoutes,
         slots_total: slotsTotal,
         bandwidth_mbps: bandwidthMbps,
         ui_port: isMain ? uiPort : "",
@@ -173,6 +178,7 @@ export default function ServerSettingsPage() {
           stream_http_enabled: streamHTTPEnabled,
           stream_https_enabled: streamHTTPSEnabled,
           ffmpeg_debug_logs: isMain ? undefined : ffmpegDebugLogs,
+          lb_country_routes: isMain ? "" : lbCountryRoutes,
           slots_total: slotsTotal,
           bandwidth_mbps: bandwidthMbps,
           ui_port: isMain ? uiPort : "",
@@ -237,98 +243,75 @@ export default function ServerSettingsPage() {
           </p>
         ) : null}
 
-        <div className="inline-form">
-          {!isMain ? (
-            <label className="field">
-              <span>{t("serverSettings.lbName")}</span>
-              <span className="actions">
-                <input value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} placeholder={t("serverSettings.lbNamePlaceholder")} />
-                <button className="btn btn-secondary" type="button" onClick={() => void onSaveLBName()} disabled={busyRename}>
-                  {t("serverSettings.saveName")}
-                </button>
-              </span>
-            </label>
-          ) : null}
-
-          <label className="field">
-            <span>{t("serverSettings.dns")}</span>
-            <input value={publicDomain} onChange={(e) => setPublicDomain(e.target.value)} placeholder={t("serverSettings.dnsPlaceholder")} />
-          </label>
-
-          <label className="field">
-            <span>{t("serverSettings.streamingHttpPort")}</span>
-            <input value={streamHTTPPort} onChange={(e) => setStreamHTTPPort(e.target.value)} placeholder="80" style={{ width: 140 }} />
-          </label>
-          <label className="field">
-            <span>{t("serverSettings.httpStreamEnabled")}</span>
-            <span className="checkbox-row">
-              <input type="checkbox" checked={streamHTTPEnabled} onChange={(e) => setStreamHTTPEnabled(e.target.checked)} />
-              {t("serverSettings.enabled")}
-            </span>
-          </label>
-
-          <label className="field">
-            <span>{t("serverSettings.streamingHttpsPort")}</span>
-            <input value={streamHTTPSPort} onChange={(e) => setStreamHTTPSPort(e.target.value)} placeholder="443" style={{ width: 140 }} />
-          </label>
-          <label className="field">
-            <span>{t("serverSettings.httpsStreamEnabled")}</span>
-            <span className="checkbox-row">
-              <input type="checkbox" checked={streamHTTPSEnabled} onChange={(e) => setStreamHTTPSEnabled(e.target.checked)} />
-              {t("serverSettings.enabled")}
-            </span>
-          </label>
-
-          {!isMain ? (
-            <label className="field">
-              <span>{t("serverSettings.verboseFfmpegLogs")}</span>
-              <span className="checkbox-row">
-                <input type="checkbox" checked={ffmpegDebugLogs} onChange={(e) => setFFmpegDebugLogs(e.target.checked)} />
-                {t("serverSettings.enableDebugLogs")}
-              </span>
-            </label>
-          ) : null}
-
-          {isMain ? (
-            <>
+        <div className="server-settings-sections">
+          <div className="server-settings-section">
+            <h3>{t("serverSettings.sections.identity")}</h3>
+            <div className="inline-form">
+              {!isMain ? (
+                <label className="field">
+                  <span>{t("serverSettings.lbName")}</span>
+                  <span className="actions">
+                    <input value={lbNodeName} onChange={(e) => setLBNodeName(e.target.value)} placeholder={t("serverSettings.lbNamePlaceholder")} />
+                    <button className="btn btn-secondary" type="button" onClick={() => void onSaveLBName()} disabled={busyRename}>
+                      {t("serverSettings.saveName")}
+                    </button>
+                  </span>
+                </label>
+              ) : null}
               <label className="field">
-                <span>{t("serverSettings.totalSlots")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  value={slotsTotal}
-                  onChange={(e) => setSlotsTotal(Math.max(1, Number(e.target.value) || 1))}
-                  style={{ width: 140 }}
-                />
+                <span>{t("serverSettings.dns")}</span>
+                <input value={publicDomain} onChange={(e) => setPublicDomain(e.target.value)} placeholder={t("serverSettings.dnsPlaceholder")} />
               </label>
-
               <label className="field">
-                <span>{t("serverSettings.bandwidthMbps")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  value={bandwidthMbps}
-                  onChange={(e) => setBandwidthMbps(Math.max(1, Number(e.target.value) || 1))}
-                  style={{ width: 140 }}
-                />
+                <span>{t("serverSettings.ssl")}</span>
+                <span className="checkbox-row">
+                  <input type="checkbox" checked={enableSSL} onChange={(e) => setEnableSSL(e.target.checked)} />
+                  {t("serverSettings.enabled")}
+                </span>
               </label>
+            </div>
+          </div>
 
+          <div className="server-settings-section">
+            <h3>{t("serverSettings.sections.streaming")}</h3>
+            <div className="inline-form">
               <label className="field">
-                <span>{t("serverSettings.uiAdminPort")}</span>
-                <input value={uiPort} onChange={(e) => setUIPort(e.target.value)} placeholder="8443" style={{ width: 120 }} />
+                <span>{t("serverSettings.streamingHttpPort")}</span>
+                <input value={streamHTTPPort} onChange={(e) => setStreamHTTPPort(e.target.value)} placeholder="80" style={{ width: 140 }} />
               </label>
+              <label className="field">
+                <span>{t("serverSettings.httpStreamEnabled")}</span>
+                <span className="checkbox-row">
+                  <input type="checkbox" checked={streamHTTPEnabled} onChange={(e) => setStreamHTTPEnabled(e.target.checked)} />
+                  {t("serverSettings.enabled")}
+                </span>
+              </label>
+              <label className="field">
+                <span>{t("serverSettings.streamingHttpsPort")}</span>
+                <input value={streamHTTPSPort} onChange={(e) => setStreamHTTPSPort(e.target.value)} placeholder="443" style={{ width: 140 }} />
+              </label>
+              <label className="field">
+                <span>{t("serverSettings.httpsStreamEnabled")}</span>
+                <span className="checkbox-row">
+                  <input type="checkbox" checked={streamHTTPSEnabled} onChange={(e) => setStreamHTTPSEnabled(e.target.checked)} />
+                  {t("serverSettings.enabled")}
+                </span>
+              </label>
+              {!isMain ? (
+                <label className="field">
+                  <span>{t("serverSettings.verboseFfmpegLogs")}</span>
+                  <span className="checkbox-row">
+                    <input type="checkbox" checked={ffmpegDebugLogs} onChange={(e) => setFFmpegDebugLogs(e.target.checked)} />
+                    {t("serverSettings.enableDebugLogs")}
+                  </span>
+                </label>
+              ) : null}
+            </div>
+          </div>
 
-              <label className="field" style={{ minWidth: 320 }}>
-                <span>{t("serverSettings.uiWhitelist")}</span>
-                <input
-                  value={uiWhitelist}
-                  onChange={(e) => setUIWhitelist(e.target.value)}
-                  placeholder={t("serverSettings.uiWhitelistPlaceholder")}
-                />
-              </label>
-            </>
-          ) : (
-            <>
+          <div className="server-settings-section">
+            <h3>{t("serverSettings.sections.capacity")}</h3>
+            <div className="inline-form">
               <label className="field">
                 <span>{t("serverSettings.totalSlots")}</span>
                 <input
@@ -349,20 +332,44 @@ export default function ServerSettingsPage() {
                   style={{ width: 140 }}
                 />
               </label>
-            </>
-          )}
+              {isMain ? (
+                <>
+                  <label className="field">
+                    <span>{t("serverSettings.uiAdminPort")}</span>
+                    <input value={uiPort} onChange={(e) => setUIPort(e.target.value)} placeholder="8443" style={{ width: 120 }} />
+                  </label>
+                  <label className="field" style={{ minWidth: 320 }}>
+                    <span>{t("serverSettings.uiWhitelist")}</span>
+                    <input
+                      value={uiWhitelist}
+                      onChange={(e) => setUIWhitelist(e.target.value)}
+                      placeholder={t("serverSettings.uiWhitelistPlaceholder")}
+                    />
+                  </label>
+                </>
+              ) : null}
+            </div>
+          </div>
 
-          <label className="field">
-            <span>{t("serverSettings.ssl")}</span>
-            <span className="checkbox-row">
-              <input type="checkbox" checked={enableSSL} onChange={(e) => setEnableSSL(e.target.checked)} />
-              {t("serverSettings.enabled")}
-            </span>
-          </label>
+          {!isMain ? (
+            <div className="server-settings-section">
+              <h3>{t("serverSettings.sections.routing")}</h3>
+              <label className="field server-settings-country-field">
+                <span>{t("serverSettings.lbCountryRoutes")}</span>
+                <textarea
+                  value={lbCountryRoutes}
+                  onChange={(e) => setLBCountryRoutes(e.target.value)}
+                  placeholder={t("serverSettings.lbCountryRoutesPlaceholder")}
+                  rows={4}
+                />
+                <small className="muted-row">{t("serverSettings.lbCountryRoutesHint")}</small>
+              </label>
+            </div>
+          ) : null}
 
-          <label className="field">
-            <span>{t("serverSettings.apply")}</span>
-            <span className="actions">
+          <div className="server-settings-section">
+            <h3>{t("serverSettings.apply")}</h3>
+            <div className="inline-form">
               <button className="btn btn-primary" type="button" onClick={() => void onApply()} disabled={busyApply}>
                 {isMain ? t("serverSettings.applyMainContainer") : t("serverSettings.applyViaSsh")}
               </button>
@@ -371,8 +378,8 @@ export default function ServerSettingsPage() {
                   {t("serverSettings.generateManualCommand")}
                 </button>
               ) : null}
-            </span>
-          </label>
+            </div>
+          </div>
         </div>
 
       </section>

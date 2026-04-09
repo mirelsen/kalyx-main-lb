@@ -537,6 +537,40 @@ select {
   flex-wrap: wrap;
 }
 
+.server-settings-sections {
+  display: grid;
+  gap: 14px;
+}
+
+.server-settings-section {
+  border: 1px solid #1f2d48;
+  border-radius: 10px;
+  padding: 12px;
+  background: #0c1423;
+}
+
+.server-settings-section h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  color: #b9ccf3;
+}
+
+.server-settings-country-field {
+  display: grid;
+  gap: 6px;
+  min-width: min(560px, 100%);
+}
+
+.server-settings-country-field textarea {
+  width: 100%;
+  min-height: 92px;
+  border: 1px solid #273a5f;
+  border-radius: 8px;
+  background: #0f1b31;
+  color: #dce9ff;
+  padding: 10px;
+}
+
 .row-between {
   display: flex;
   align-items: center;

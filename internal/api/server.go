@@ -1540,7 +1540,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		target := strings.TrimSpace(s.resolveLiveRedirectTargetFallback(r.Context(), line.ID, xtreamStreamID, targets))
+		target := strings.TrimSpace(s.resolveLiveRedirectTargetFallback(r.Context(), line.ID, xtreamStreamID, targets, geo.Country))
 		if target == "" {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
@@ -1651,7 +1651,8 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	}
 	lbClaim, _ := claims["lb_id"].(string)
 	lbBaseClaim, _ := claims["lb_base_url"].(string)
-	target, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim))
+	geo := s.lookupGeoIPInfo(ip)
+	target, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim), geo.Country)
 	target = strings.TrimSpace(target)
 	if resolveErr != nil || target == "" {
 		// Backward fallback for older tokens when resolver cannot provide a target.
@@ -1675,7 +1676,6 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	redirectURL := target + "/live/" + tokenForTarget + "/" + streamID + ".m3u8"
-	geo := s.lookupGeoIPInfo(ip)
 	tokenExt := strings.ToLower(strings.TrimSpace(extractJWTLivePathExtension(r.URL.Path)))
 	if tokenExt == "" || tokenExt == "ts" {
 		redirectTS := target + "/live/" + tokenForTarget + "/" + streamID + ".ts"
@@ -10318,6 +10318,7 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 		FFmpegDebugLogs    bool   `json:"ffmpeg_debug_logs"`
 		SlotsTotal         int    `json:"slots_total"`
 		BandwidthMbps      int    `json:"bandwidth_mbps"`
+		LBCountryRoutes    string `json:"lb_country_routes"`
 		HeartbeatOnline    bool   `json:"heartbeat_online"`
 		OfflineReason      string `json:"offline_reason,omitempty"`
 		LastError          string `json:"last_error,omitempty"`
@@ -10350,6 +10351,7 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 			FFmpegDebugLogs:    firstNonNilBool(md.FFmpegDebugLogs, globalDebugLogs),
 			SlotsTotal:         firstPositive(md.SlotsTotal, n.CapacityScore),
 			BandwidthMbps:      firstPositive(md.BandwidthMbps, s.cfg.LBBandwidthMbps),
+			LBCountryRoutes:    strings.Join(md.RouteCountries, "\n"),
 			HeartbeatOnline:    heartbeatOnline,
 			OfflineReason:      offlineReason,
 			LastError:          md.LastError,
@@ -10426,6 +10428,7 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 		StreamHTTPEnabled  *bool  `json:"stream_http_enabled"`
 		StreamHTTPSEnabled *bool  `json:"stream_https_enabled"`
 		FFmpegDebugLogs    *bool  `json:"ffmpeg_debug_logs"`
+		LBCountryRoutes    string `json:"lb_country_routes"`
 		SlotsTotal         int    `json:"slots_total"`
 		BandwidthMbps      int    `json:"bandwidth_mbps"`
 		UIPort             string `json:"ui_port"`
@@ -10483,6 +10486,7 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		StreamHTTPEnabled  *bool  `json:"stream_http_enabled"`
 		StreamHTTPSEnabled *bool  `json:"stream_https_enabled"`
 		FFmpegDebugLogs    *bool  `json:"ffmpeg_debug_logs"`
+		LBCountryRoutes    string `json:"lb_country_routes"`
 		SlotsTotal         int    `json:"slots_total"`
 		BandwidthMbps      int    `json:"bandwidth_mbps"`
 		UIPort             string `json:"ui_port"`
@@ -10560,6 +10564,13 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	}
 	if req.FFmpegDebugLogs != nil {
 		metadataPatch["ffmpeg_debug_logs"] = *req.FFmpegDebugLogs
+	}
+	if routes := normalizeGatewayCountryList(strings.FieldsFunc(strings.TrimSpace(req.LBCountryRoutes), func(r rune) bool {
+		return r == '\n' || r == '\r' || r == ',' || r == ';' || r == ' ' || r == '\t'
+	})); len(routes) > 0 {
+		metadataPatch["route_countries"] = strings.Join(routes, ",")
+	} else if strings.TrimSpace(req.LBCountryRoutes) == "" {
+		metadataPatch["route_countries"] = ""
 	}
 	if strings.TrimSpace(req.PublicDomain) != "" {
 		metadataPatch["public_domain"] = strings.TrimSpace(req.PublicDomain)
@@ -15664,7 +15675,7 @@ func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Li
 	lbBaseURL := strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(target))
 	// Prefer stream-aware routing for Xtream direct redirects, so we pick the LB
 	// where this stream is assigned/running instead of generic weighted selection.
-	if resolved, err := s.resolveLiveRedirectTargetCached(ctx, streamID, lbID); err == nil && strings.TrimSpace(resolved) != "" {
+	if resolved, err := s.resolveLiveRedirectTargetCached(ctx, streamID, lbID, line.FirstCountry); err == nil && strings.TrimSpace(resolved) != "" {
 		lbBaseURL = strings.TrimSpace(resolved)
 		// Keep lb_id optional in this path to avoid strict mismatch when target is
 		// resolved dynamically by stream assignment/runtime.
@@ -16089,12 +16100,12 @@ func (s *Server) getActiveDeliveryTargetsCached(ctx context.Context) ([]storage.
 	return targets, nil
 }
 
-func liveRedirectCacheKey(streamIDRaw, fallbackLBID string) string {
-	return strings.TrimSpace(streamIDRaw) + "|" + strings.ToLower(strings.TrimSpace(fallbackLBID))
+func liveRedirectCacheKey(streamIDRaw, fallbackLBID string, preferredCountry string) string {
+	return strings.TrimSpace(streamIDRaw) + "|" + strings.ToLower(strings.TrimSpace(fallbackLBID)) + "|" + strings.ToUpper(strings.TrimSpace(preferredCountry))
 }
 
-func (s *Server) resolveLiveRedirectTargetCached(ctx context.Context, streamIDRaw string, fallbackLBID string) (string, error) {
-	key := liveRedirectCacheKey(streamIDRaw, fallbackLBID)
+func (s *Server) resolveLiveRedirectTargetCached(ctx context.Context, streamIDRaw string, fallbackLBID string, preferredCountry string) (string, error) {
+	key := liveRedirectCacheKey(streamIDRaw, fallbackLBID, preferredCountry)
 	now := time.Now().UTC()
 
 	s.liveRedirectMu.RLock()
@@ -16107,7 +16118,7 @@ func (s *Server) resolveLiveRedirectTargetCached(ctx context.Context, streamIDRa
 	}
 	s.liveRedirectMu.RUnlock()
 
-	target, err := s.resolveLiveRedirectTarget(ctx, streamIDRaw, fallbackLBID)
+	target, err := s.resolveLiveRedirectTarget(ctx, streamIDRaw, fallbackLBID, preferredCountry)
 	if err != nil || strings.TrimSpace(target) == "" {
 		return target, err
 	}
@@ -16124,7 +16135,7 @@ func (s *Server) resolveLiveRedirectTargetCached(ctx context.Context, streamIDRa
 	return target, nil
 }
 
-func (s *Server) resolveLiveRedirectTargetFallback(ctx context.Context, lineID int64, streamID string, targets []storage.DeliveryTarget) string {
+func (s *Server) resolveLiveRedirectTargetFallback(ctx context.Context, lineID int64, streamID string, targets []storage.DeliveryTarget, preferredCountry string) string {
 	streamID = strings.TrimSpace(streamID)
 	if streamID == "" || len(targets) == 0 {
 		return ""
@@ -16132,7 +16143,7 @@ func (s *Server) resolveLiveRedirectTargetFallback(ctx context.Context, lineID i
 	selected := selectStickyWeightedTarget(lineID, streamID, targets)
 	fallbackLBID := strings.TrimSpace(selected.LBID)
 	fallbackBase := strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(selected))
-	if resolved, err := s.resolveLiveRedirectTargetCached(ctx, streamID, fallbackLBID); err == nil && strings.TrimSpace(resolved) != "" {
+	if resolved, err := s.resolveLiveRedirectTargetCached(ctx, streamID, fallbackLBID, preferredCountry); err == nil && strings.TrimSpace(resolved) != "" {
 		return strings.TrimSpace(resolved)
 	}
 	if fallbackBase != "" {
@@ -16394,7 +16405,7 @@ func int64Claim(claims map[string]any, key string) (int64, bool) {
 	}
 }
 
-func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw string, fallbackLBID string) (string, error) {
+func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw string, fallbackLBID string, preferredCountry string) (string, error) {
 	nodes, nodesErr := s.repo.ListLBNodes(ctx)
 	if nodesErr != nil {
 		return "", fmt.Errorf("no active lb target")
@@ -16407,6 +16418,19 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 		nameKey := strings.ToLower(strings.TrimSpace(node.Name))
 		if nameKey != "" {
 			nodeByName[nameKey] = node
+		}
+	}
+	preferredCountry = strings.ToUpper(strings.TrimSpace(preferredCountry))
+	preferredNodeByID := map[int64]bool{}
+	if preferredCountry != "" {
+		for _, node := range nodes {
+			md := parseServerMetadata(node.Metadata)
+			for _, code := range md.RouteCountries {
+				if code == preferredCountry {
+					preferredNodeByID[node.ID] = true
+					break
+				}
+			}
 		}
 	}
 
@@ -16507,6 +16531,23 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 	}
 
 	if runtimeRows, rtErr := s.repo.ListStreamRuntime(ctx, streamID); rtErr == nil {
+		if len(preferredNodeByID) > 0 {
+			for _, row := range runtimeRows {
+				if !row.IsRunning || row.NodeID <= 0 || !preferredNodeByID[row.NodeID] {
+					continue
+				}
+				if cascadeNodeByID[row.NodeID] {
+					continue
+				}
+				node, ok := nodeByID[row.NodeID]
+				if !ok {
+					continue
+				}
+				if out, ok := resolveFromNode(node); ok {
+					return out, nil
+				}
+			}
+		}
 		for _, row := range runtimeRows {
 			if !row.IsRunning || row.NodeID <= 0 {
 				continue
@@ -16526,6 +16567,23 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 
 	// Fallback for on-demand or fresh streams: use assigned stream nodes.
 	if nodesErr == nil {
+		if len(preferredNodeByID) > 0 {
+			for _, sn := range streamNodes {
+				if !sn.IsEnabled || sn.NodeID <= 0 || !preferredNodeByID[sn.NodeID] {
+					continue
+				}
+				if cascadeNodeByID[sn.NodeID] {
+					continue
+				}
+				node, ok := nodeByID[sn.NodeID]
+				if !ok {
+					continue
+				}
+				if out, ok := resolveFromNode(node); ok {
+					return out, nil
+				}
+			}
+		}
 		for _, sn := range streamNodes {
 			if !sn.IsEnabled || sn.NodeID <= 0 {
 				continue
@@ -16714,6 +16772,7 @@ type serverMetadata struct {
 	FFmpegDebugLogs    *bool
 	PublicDomain       string
 	EnableSSL          bool
+	RouteCountries     []string
 	WatchdogApplyNonce int64
 	LastError          string
 }
@@ -16807,6 +16866,22 @@ func parseServerMetadata(raw string) serverMetadata {
 	}
 	if b, ok := boolFromAny(v["enable_ssl"]); ok {
 		out.EnableSSL = b
+	}
+	if rawRoutes, ok := v["route_countries"]; ok {
+		switch t := rawRoutes.(type) {
+		case string:
+			out.RouteCountries = normalizeGatewayCountryList(strings.FieldsFunc(t, func(r rune) bool {
+				return r == '\n' || r == '\r' || r == ',' || r == ';' || r == ' ' || r == '\t'
+			}))
+		case []any:
+			values := make([]string, 0, len(t))
+			for _, item := range t {
+				if s, ok := stringFromAny(item); ok {
+					values = append(values, s)
+				}
+			}
+			out.RouteCountries = normalizeGatewayCountryList(values)
+		}
 	}
 	if n, ok := numberFromAny(v["watchdog_apply_nonce"]); ok {
 		out.WatchdogApplyNonce = int64(n)
