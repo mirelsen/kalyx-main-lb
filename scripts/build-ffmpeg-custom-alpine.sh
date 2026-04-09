@@ -63,6 +63,7 @@ docker run --rm \
       --enable-ffprobe \
       --enable-openssl \
       --enable-network \
+      --enable-demuxer=lavfi \
       --enable-avdevice \
       --enable-indev=lavfi \
       --disable-everything \
