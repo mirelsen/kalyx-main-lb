@@ -19,7 +19,14 @@ type InfoChannelTemplate = {
   whatsapp_label: string;
   logo_path: string;
   logo_position: string;
+  logo_width: number;
+  logo_x: number;
+  logo_y: number;
   layout_template: string;
+  text_font_size: number;
+  text_x: number;
+  text_y: number;
+  text_line_spacing: number;
   background_color: string;
   primary_text_color: string;
   highlight_text_color: string;
@@ -46,7 +53,14 @@ const emptyTemplate: InfoChannelTemplate = {
   whatsapp_label: "",
   logo_path: "/app/data/info-channel/logo.png",
   logo_position: "left",
+  logo_width: 160,
+  logo_x: 30,
+  logo_y: 24,
   layout_template: "{title}\nStatus: {status}\nExpira la: {expire_at}\nTimp ramas: {remaining}\nConexiuni max: {max_connections}\nTip cont: {account_type}\nWhatsApp: {whatsapp}\n\n{footer}",
+  text_font_size: 30,
+  text_x: 70,
+  text_y: 70,
+  text_line_spacing: 10,
   background_color: "0x070b38",
   primary_text_color: "white",
   highlight_text_color: "0x00d34f"
@@ -282,6 +296,21 @@ export default function InfoChannelTool() {
       </div>
 
       <div className="inline-form">
+        <label className="field" style={{ minWidth: 220 }}>
+          <span>{t("tools.infoChannel.fields.logoWidth")}: {template.logo_width}px</span>
+          <input type="range" min={40} max={480} step={2} value={template.logo_width} onChange={(e) => setTemplate((prev) => ({ ...prev, logo_width: Number(e.target.value) || 160 }))} />
+        </label>
+        <label className="field" style={{ minWidth: 220 }}>
+          <span>{t("tools.infoChannel.fields.logoX")}: {template.logo_x}px</span>
+          <input type="range" min={0} max={600} step={1} value={template.logo_x} onChange={(e) => setTemplate((prev) => ({ ...prev, logo_x: Number(e.target.value) || 0 }))} />
+        </label>
+        <label className="field" style={{ minWidth: 220 }}>
+          <span>{t("tools.infoChannel.fields.logoY")}: {template.logo_y}px</span>
+          <input type="range" min={0} max={360} step={1} value={template.logo_y} onChange={(e) => setTemplate((prev) => ({ ...prev, logo_y: Number(e.target.value) || 0 }))} />
+        </label>
+      </div>
+
+      <div className="inline-form">
         <label className="field" style={{ minWidth: 360 }}>
           <span>{t("tools.infoChannel.fields.titleText")}</span>
           <input value={template.title} onChange={(e) => setTemplate((prev) => ({ ...prev, title: e.target.value }))} />
@@ -304,6 +333,25 @@ export default function InfoChannelTool() {
           <small className="page-note" style={{ margin: 0 }}>
             {t("tools.infoChannel.fields.layoutTemplateHint")}
           </small>
+        </label>
+      </div>
+
+      <div className="inline-form">
+        <label className="field" style={{ minWidth: 220 }}>
+          <span>{t("tools.infoChannel.fields.textFontSize")}: {template.text_font_size}px</span>
+          <input type="range" min={14} max={72} step={1} value={template.text_font_size} onChange={(e) => setTemplate((prev) => ({ ...prev, text_font_size: Number(e.target.value) || 30 }))} />
+        </label>
+        <label className="field" style={{ minWidth: 220 }}>
+          <span>{t("tools.infoChannel.fields.textX")}: {template.text_x}px</span>
+          <input type="range" min={0} max={1100} step={1} value={template.text_x} onChange={(e) => setTemplate((prev) => ({ ...prev, text_x: Number(e.target.value) || 0 }))} />
+        </label>
+        <label className="field" style={{ minWidth: 220 }}>
+          <span>{t("tools.infoChannel.fields.textY")}: {template.text_y}px</span>
+          <input type="range" min={0} max={650} step={1} value={template.text_y} onChange={(e) => setTemplate((prev) => ({ ...prev, text_y: Number(e.target.value) || 0 }))} />
+        </label>
+        <label className="field" style={{ minWidth: 220 }}>
+          <span>{t("tools.infoChannel.fields.textLineSpacing")}: {template.text_line_spacing}px</span>
+          <input type="range" min={0} max={60} step={1} value={template.text_line_spacing} onChange={(e) => setTemplate((prev) => ({ ...prev, text_line_spacing: Number(e.target.value) || 0 }))} />
         </label>
       </div>
 
@@ -348,14 +396,14 @@ export default function InfoChannelTool() {
 
       <div className="card" style={{ marginTop: 12, background: normalizeHexColor(template.background_color, "#070b38"), color: normalizeHexColor(template.primary_text_color, "#ffffff"), minHeight: 280 }}>
         <h4 style={{ marginTop: 0 }}>{t("tools.infoChannel.preview.title")}</h4>
-        <div style={{ position: "relative", minHeight: 220 }}>
+        <div style={{ position: "relative", minHeight: 260 }}>
           <div
             style={{
               position: "absolute",
-              top: 10,
-              [template.logo_position === "right" ? "right" : "left"]: 10,
-              width: 86,
-              height: 48,
+              top: template.logo_y,
+              [template.logo_position === "right" ? "right" : "left"]: template.logo_x,
+              width: template.logo_width,
+              height: Math.max(36, Math.round(template.logo_width * 0.3)),
               border: "1px dashed rgba(255,255,255,0.7)",
               display: "flex",
               alignItems: "center",
@@ -365,7 +413,7 @@ export default function InfoChannelTool() {
           >
             {t("tools.infoChannel.preview.logo")}
           </div>
-          <pre style={{ margin: 0, paddingTop: 70, whiteSpace: "pre-wrap", fontFamily: "inherit", color: normalizeHexColor(template.primary_text_color, "#ffffff"), fontSize: 16, lineHeight: 1.35 }}>
+          <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "inherit", color: normalizeHexColor(template.primary_text_color, "#ffffff"), fontSize: Math.max(12, Math.round(template.text_font_size * 0.55)), lineHeight: Math.max(1.1, (template.text_font_size + template.text_line_spacing) / Math.max(1, template.text_font_size)), position: "absolute", left: template.text_x, top: template.text_y, right: 16 }}>
             {buildPreviewText(template)}
           </pre>
         </div>

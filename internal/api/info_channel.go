@@ -63,7 +63,14 @@ type infoChannelTemplate struct {
 	WhatsAppLabel     string `json:"whatsapp_label"`
 	LogoPath          string `json:"logo_path"`
 	LogoPosition      string `json:"logo_position"`
+	LogoWidth         int    `json:"logo_width"`
+	LogoX             int    `json:"logo_x"`
+	LogoY             int    `json:"logo_y"`
 	LayoutTemplate    string `json:"layout_template"`
+	TextFontSize      int    `json:"text_font_size"`
+	TextX             int    `json:"text_x"`
+	TextY             int    `json:"text_y"`
+	TextLineSpacing   int    `json:"text_line_spacing"`
 	BackgroundColor   string `json:"background_color"`
 	PrimaryTextColor  string `json:"primary_text_color"`
 	HighlightTextColor string `json:"highlight_text_color"`
@@ -98,7 +105,29 @@ func normalizeInfoChannelTemplate(in infoChannelTemplate) infoChannelTemplate {
 	if out.LogoPosition != "right" {
 		out.LogoPosition = "left"
 	}
+	if out.LogoWidth <= 0 {
+		out.LogoWidth = 160
+	}
+	out.LogoWidth = min(480, max(40, out.LogoWidth))
+	out.LogoX = min(600, max(0, out.LogoX))
+	out.LogoY = min(360, max(0, out.LogoY))
 	out.LayoutTemplate = strings.TrimSpace(in.LayoutTemplate)
+	if out.TextFontSize <= 0 {
+		out.TextFontSize = 30
+	}
+	out.TextFontSize = min(72, max(14, out.TextFontSize))
+	if out.TextX <= 0 {
+		out.TextX = 70
+	}
+	out.TextX = min(1100, max(0, out.TextX))
+	if out.TextY <= 0 {
+		out.TextY = 70
+	}
+	out.TextY = min(650, max(0, out.TextY))
+	if out.TextLineSpacing <= 0 {
+		out.TextLineSpacing = 10
+	}
+	out.TextLineSpacing = min(60, max(0, out.TextLineSpacing))
 	out.BackgroundColor = strings.TrimSpace(in.BackgroundColor)
 	if out.BackgroundColor == "" {
 		out.BackgroundColor = "0x070b38"
@@ -391,13 +420,25 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}()
-	videoFilter := fmt.Sprintf("drawtext=textfile='%s':reload=1:fontcolor=%s:fontsize=30:x=70:y=70:line_spacing=10", strings.ReplaceAll(textPath, "'", "'\\''"), tpl.PrimaryTextColor)
+	videoFilter := fmt.Sprintf(
+		"drawtext=textfile='%s':reload=1:fontcolor=%s:fontsize=%d:x=%d:y=%d:line_spacing=%d",
+		strings.ReplaceAll(textPath, "'", "'\\''"),
+		tpl.PrimaryTextColor,
+		tpl.TextFontSize,
+		tpl.TextX,
+		tpl.TextY,
+		tpl.TextLineSpacing,
+	)
 	if _, statErr := os.Stat(infoChannelFontFile); statErr == nil {
 		videoFilter = fmt.Sprintf(
-			"drawtext=fontfile='%s':textfile='%s':reload=1:fontcolor=%s:fontsize=30:x=70:y=70:line_spacing=10",
+			"drawtext=fontfile='%s':textfile='%s':reload=1:fontcolor=%s:fontsize=%d:x=%d:y=%d:line_spacing=%d",
 			strings.ReplaceAll(infoChannelFontFile, "'", "'\\''"),
 			strings.ReplaceAll(textPath, "'", "'\\''"),
 			tpl.PrimaryTextColor,
+			tpl.TextFontSize,
+			tpl.TextX,
+			tpl.TextY,
+			tpl.TextLineSpacing,
 		)
 	}
 	ffmpegBin, resolveErr := infoChannelResolveFFmpegBinary(ctx, true)
@@ -414,15 +455,15 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 	}
 	if logoPath := strings.TrimSpace(tpl.LogoPath); logoPath != "" {
 		if _, statErr := os.Stat(logoPath); statErr == nil {
-			overlayExpr := "30:24"
+			overlayExpr := fmt.Sprintf("%d:%d", tpl.LogoX, tpl.LogoY)
 			if strings.EqualFold(strings.TrimSpace(tpl.LogoPosition), "right") {
-				overlayExpr = "main_w-overlay_w-30:24"
+				overlayExpr = fmt.Sprintf("main_w-overlay_w-%d:%d", tpl.LogoX, tpl.LogoY)
 			}
 			ffArgs = append(
 				ffArgs,
 				"-loop", "1",
 				"-i", logoPath,
-				"-filter_complex", fmt.Sprintf("[0:v]%s,scale=1280:720[txt];[1:v]scale=160:-1[logo];[txt][logo]overlay=%s[v]", videoFilter, overlayExpr),
+				"-filter_complex", fmt.Sprintf("[0:v]%s,scale=1280:720[txt];[1:v]scale=%d:-1[logo];[txt][logo]overlay=%s[v]", videoFilter, tpl.LogoWidth, overlayExpr),
 				"-map", "[v]",
 			)
 		} else {
