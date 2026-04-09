@@ -102,7 +102,7 @@ function buildPreviewText(template: InfoChannelTemplate): string {
     out = "{title}\nStatus: {status}\nExpira la: {expire_at}\nTimp ramas: {remaining}\nConexiuni max: {max_connections}\nTip cont: {account_type}\nWhatsApp: {whatsapp}\n\n{footer}";
   }
   for (const [token, value] of Object.entries(tokenMap)) {
-    out = out.replaceAll(token, value);
+    out = out.split(token).join(value);
   }
   return out;
 }
