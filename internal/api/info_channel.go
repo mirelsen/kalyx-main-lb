@@ -71,6 +71,13 @@ type infoChannelTemplate struct {
 	TextX             int    `json:"text_x"`
 	TextY             int    `json:"text_y"`
 	TextLineSpacing   int    `json:"text_line_spacing"`
+	TitleTextColor    string `json:"title_text_color"`
+	StatusTextColor   string `json:"status_text_color"`
+	ExpireTextColor   string `json:"expire_text_color"`
+	RemainingTextColor string `json:"remaining_text_color"`
+	MaxConnectionsTextColor string `json:"max_connections_text_color"`
+	WhatsAppTextColor string `json:"whatsapp_text_color"`
+	FooterTextColor   string `json:"footer_text_color"`
 	BackgroundColor   string `json:"background_color"`
 	PrimaryTextColor  string `json:"primary_text_color"`
 	HighlightTextColor string `json:"highlight_text_color"`
@@ -128,6 +135,34 @@ func normalizeInfoChannelTemplate(in infoChannelTemplate) infoChannelTemplate {
 		out.TextLineSpacing = 10
 	}
 	out.TextLineSpacing = min(60, max(0, out.TextLineSpacing))
+	out.TitleTextColor = strings.TrimSpace(out.TitleTextColor)
+	if out.TitleTextColor == "" {
+		out.TitleTextColor = out.PrimaryTextColor
+	}
+	out.StatusTextColor = strings.TrimSpace(out.StatusTextColor)
+	if out.StatusTextColor == "" {
+		out.StatusTextColor = out.PrimaryTextColor
+	}
+	out.ExpireTextColor = strings.TrimSpace(out.ExpireTextColor)
+	if out.ExpireTextColor == "" {
+		out.ExpireTextColor = out.PrimaryTextColor
+	}
+	out.RemainingTextColor = strings.TrimSpace(out.RemainingTextColor)
+	if out.RemainingTextColor == "" {
+		out.RemainingTextColor = out.PrimaryTextColor
+	}
+	out.MaxConnectionsTextColor = strings.TrimSpace(out.MaxConnectionsTextColor)
+	if out.MaxConnectionsTextColor == "" {
+		out.MaxConnectionsTextColor = out.PrimaryTextColor
+	}
+	out.WhatsAppTextColor = strings.TrimSpace(out.WhatsAppTextColor)
+	if out.WhatsAppTextColor == "" {
+		out.WhatsAppTextColor = out.PrimaryTextColor
+	}
+	out.FooterTextColor = strings.TrimSpace(out.FooterTextColor)
+	if out.FooterTextColor == "" {
+		out.FooterTextColor = out.PrimaryTextColor
+	}
 	out.BackgroundColor = strings.TrimSpace(in.BackgroundColor)
 	if out.BackgroundColor == "" {
 		out.BackgroundColor = "0x070b38"
@@ -139,6 +174,27 @@ func normalizeInfoChannelTemplate(in infoChannelTemplate) infoChannelTemplate {
 	out.HighlightTextColor = strings.TrimSpace(in.HighlightTextColor)
 	if out.HighlightTextColor == "" {
 		out.HighlightTextColor = "0x00d34f"
+	}
+	if strings.TrimSpace(out.TitleTextColor) == "" {
+		out.TitleTextColor = out.PrimaryTextColor
+	}
+	if strings.TrimSpace(out.StatusTextColor) == "" {
+		out.StatusTextColor = out.PrimaryTextColor
+	}
+	if strings.TrimSpace(out.ExpireTextColor) == "" {
+		out.ExpireTextColor = out.PrimaryTextColor
+	}
+	if strings.TrimSpace(out.RemainingTextColor) == "" {
+		out.RemainingTextColor = out.PrimaryTextColor
+	}
+	if strings.TrimSpace(out.MaxConnectionsTextColor) == "" {
+		out.MaxConnectionsTextColor = out.PrimaryTextColor
+	}
+	if strings.TrimSpace(out.WhatsAppTextColor) == "" {
+		out.WhatsAppTextColor = out.PrimaryTextColor
+	}
+	if strings.TrimSpace(out.FooterTextColor) == "" {
+		out.FooterTextColor = out.PrimaryTextColor
 	}
 	return out
 }
@@ -274,7 +330,12 @@ func infoChannelStatusLabel(line storage.Line) string {
 	return status
 }
 
-func buildInfoChannelText(line storage.Line, tpl infoChannelTemplate) string {
+type infoChannelRenderedLine struct {
+	Text  string
+	Color string
+}
+
+func buildInfoChannelRenderedLines(line storage.Line, tpl infoChannelTemplate) []infoChannelRenderedLine {
 	title := strings.TrimSpace(tpl.Title)
 	if title == "" {
 		title = "INFORMATII ABONAMENT"
@@ -287,11 +348,7 @@ func buildInfoChannelText(line storage.Line, tpl infoChannelTemplate) string {
 	expireAt := infoChannelExpireLabel(line)
 	remaining := infoChannelRemainingLabel(line)
 	maxConnections := fmt.Sprintf("%d", max(1, line.MaxConnections))
-	accountType := strings.TrimSpace(tpl.AccountTypeLabel)
 	wa := strings.TrimSpace(tpl.WhatsAppLabel)
-	if accountType == "" {
-		accountType = "-"
-	}
 	if wa == "" {
 		wa = "-"
 	}
@@ -301,28 +358,51 @@ func buildInfoChannelText(line storage.Line, tpl infoChannelTemplate) string {
 		"{expire_at}":       expireAt,
 		"{remaining}":       remaining,
 		"{max_connections}": maxConnections,
-		"{account_type}":    accountType,
 		"{whatsapp}":        wa,
 		"{footer}":          footer,
 	}
-	if custom := strings.TrimSpace(tpl.LayoutTemplate); custom != "" {
-		out := custom
-		for token, value := range tokenMap {
-			out = strings.ReplaceAll(out, token, value)
-		}
-		return out
+	colorByToken := map[string]string{
+		"{title}":           tpl.TitleTextColor,
+		"{status}":          tpl.StatusTextColor,
+		"{expire_at}":       tpl.ExpireTextColor,
+		"{remaining}":       tpl.RemainingTextColor,
+		"{max_connections}": tpl.MaxConnectionsTextColor,
+		"{whatsapp}":        tpl.WhatsAppTextColor,
+		"{footer}":          tpl.FooterTextColor,
 	}
-	return strings.Join([]string{
-		title,
-		fmt.Sprintf("Status: %s", status),
-		fmt.Sprintf("Expira la: %s", expireAt),
-		fmt.Sprintf("Timp ramas: %s", remaining),
-		fmt.Sprintf("Conexiuni max: %s", maxConnections),
-		fmt.Sprintf("Tip cont: %s", accountType),
-		fmt.Sprintf("WhatsApp: %s", wa),
-		"",
-		footer,
-	}, "\n")
+	layout := strings.TrimSpace(tpl.LayoutTemplate)
+	if layout == "" {
+		layout = strings.Join([]string{
+			"{title}",
+			"Status: {status}",
+			"Expira la: {expire_at}",
+			"Timp ramas: {remaining}",
+			"Conexiuni max: {max_connections}",
+			"WhatsApp: {whatsapp}",
+			"",
+			"{footer}",
+		}, "\n")
+	}
+	rawLines := strings.Split(layout, "\n")
+	out := make([]infoChannelRenderedLine, 0, len(rawLines))
+	for _, rawLine := range rawLines {
+		color := tpl.PrimaryTextColor
+		for token, tokenColor := range colorByToken {
+			if strings.Contains(rawLine, token) {
+				color = tokenColor
+				break
+			}
+		}
+		resolved := rawLine
+		for token, value := range tokenMap {
+			resolved = strings.ReplaceAll(resolved, token, value)
+		}
+		out = append(out, infoChannelRenderedLine{
+			Text:  resolved,
+			Color: color,
+		})
+	}
+	return out
 }
 
 func (s *Server) probeInfoChannelFFmpeg(ctx context.Context) (bool, string) {
@@ -378,29 +458,43 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusOK)
 		return nil
 	}
-	tempFile, err := os.CreateTemp("/tmp", infoChannelTextTempPrefix+"*.txt")
-	if err != nil {
-		return err
-	}
-	textPath := tempFile.Name()
-	_ = tempFile.Close()
 	bgFile, err := os.CreateTemp("/tmp", infoChannelBGTempPrefix+"*.ppm")
 	if err != nil {
 		return err
 	}
 	bgPath := bgFile.Name()
 	_ = bgFile.Close()
+	renderedLines := buildInfoChannelRenderedLines(line, tpl)
+	if len(renderedLines) <= 0 {
+		renderedLines = []infoChannelRenderedLine{{Text: strings.TrimSpace(tpl.Title), Color: tpl.PrimaryTextColor}}
+	}
+	linePaths := make([]string, len(renderedLines))
+	for i := range renderedLines {
+		lineFile, createErr := os.CreateTemp("/tmp", infoChannelTextTempPrefix+"*.txt")
+		if createErr != nil {
+			return createErr
+		}
+		linePaths[i] = lineFile.Name()
+		_ = lineFile.Close()
+	}
 	defer func() {
-		_ = os.Remove(textPath)
 		_ = os.Remove(bgPath)
+		for _, p := range linePaths {
+			_ = os.Remove(p)
+		}
 	}()
 	if err := writeSolidPPM(bgPath, 1280, 720, tpl.BackgroundColor); err != nil {
 		return err
 	}
-	writeText := func(content string) {
-		_ = os.WriteFile(textPath, []byte(content), 0o644)
+	writeLines := func(lines []infoChannelRenderedLine) {
+		for i, item := range lines {
+			if i >= len(linePaths) {
+				break
+			}
+			_ = os.WriteFile(linePaths[i], []byte(item.Text), 0o644)
+		}
 	}
-	writeText(buildInfoChannelText(line, tpl))
+	writeLines(renderedLines)
 	ctx := r.Context()
 	done := make(chan struct{})
 	go func() {
@@ -416,30 +510,13 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 				if err != nil {
 					continue
 				}
-				writeText(buildInfoChannelText(latest, tpl))
+				writeLines(buildInfoChannelRenderedLines(latest, tpl))
 			}
 		}
 	}()
-	videoFilter := fmt.Sprintf(
-		"drawtext=textfile='%s':reload=1:fontcolor=%s:fontsize=%d:x=%d:y=%d:line_spacing=%d",
-		strings.ReplaceAll(textPath, "'", "'\\''"),
-		tpl.PrimaryTextColor,
-		tpl.TextFontSize,
-		tpl.TextX,
-		tpl.TextY,
-		tpl.TextLineSpacing,
-	)
+	hasFontFile := false
 	if _, statErr := os.Stat(infoChannelFontFile); statErr == nil {
-		videoFilter = fmt.Sprintf(
-			"drawtext=fontfile='%s':textfile='%s':reload=1:fontcolor=%s:fontsize=%d:x=%d:y=%d:line_spacing=%d",
-			strings.ReplaceAll(infoChannelFontFile, "'", "'\\''"),
-			strings.ReplaceAll(textPath, "'", "'\\''"),
-			tpl.PrimaryTextColor,
-			tpl.TextFontSize,
-			tpl.TextX,
-			tpl.TextY,
-			tpl.TextLineSpacing,
-		)
+		hasFontFile = true
 	}
 	ffmpegBin, resolveErr := infoChannelResolveFFmpegBinary(ctx, true)
 	if resolveErr != nil {
@@ -453,25 +530,53 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 		"-framerate", "10",
 		"-i", bgPath,
 	}
+	filterParts := []string{"[0:v]scale=1280:720[v0]"}
+	currentLabel := "v0"
+	for i, row := range renderedLines {
+		if strings.TrimSpace(row.Text) == "" {
+			continue
+		}
+		nextLabel := fmt.Sprintf("v%d", i+1)
+		lineY := tpl.TextY + (i * (tpl.TextFontSize + tpl.TextLineSpacing))
+		drawExpr := fmt.Sprintf(
+			"drawtext=textfile='%s':reload=1:fontcolor=%s:fontsize=%d:x=%d:y=%d",
+			strings.ReplaceAll(linePaths[i], "'", "'\\''"),
+			row.Color,
+			tpl.TextFontSize,
+			tpl.TextX,
+			lineY,
+		)
+		if hasFontFile {
+			drawExpr = fmt.Sprintf(
+				"drawtext=fontfile='%s':textfile='%s':reload=1:fontcolor=%s:fontsize=%d:x=%d:y=%d",
+				strings.ReplaceAll(infoChannelFontFile, "'", "'\\''"),
+				strings.ReplaceAll(linePaths[i], "'", "'\\''"),
+				row.Color,
+				tpl.TextFontSize,
+				tpl.TextX,
+				lineY,
+			)
+		}
+		filterParts = append(filterParts, fmt.Sprintf("[%s]%s[%s]", currentLabel, drawExpr, nextLabel))
+		currentLabel = nextLabel
+	}
+	outputLabel := currentLabel
 	if logoPath := strings.TrimSpace(tpl.LogoPath); logoPath != "" {
 		if _, statErr := os.Stat(logoPath); statErr == nil {
+			outputLabel = "vout"
 			overlayExpr := fmt.Sprintf("%d:%d", tpl.LogoX, tpl.LogoY)
 			if strings.EqualFold(strings.TrimSpace(tpl.LogoPosition), "right") {
 				overlayExpr = fmt.Sprintf("main_w-overlay_w-%d:%d", tpl.LogoX, tpl.LogoY)
 			}
-			ffArgs = append(
-				ffArgs,
-				"-loop", "1",
-				"-i", logoPath,
-				"-filter_complex", fmt.Sprintf("[0:v]%s,scale=1280:720[txt];[1:v]scale=%d:-1[logo];[txt][logo]overlay=%s[v]", videoFilter, tpl.LogoWidth, overlayExpr),
-				"-map", "[v]",
+			ffArgs = append(ffArgs, "-loop", "1", "-i", logoPath)
+			filterParts = append(
+				filterParts,
+				fmt.Sprintf("[1:v]scale=%d:-1[logo]", tpl.LogoWidth),
+				fmt.Sprintf("[%s][logo]overlay=%s[%s]", currentLabel, overlayExpr, outputLabel),
 			)
-		} else {
-			ffArgs = append(ffArgs, "-vf", videoFilter)
 		}
-	} else {
-		ffArgs = append(ffArgs, "-vf", videoFilter)
 	}
+	ffArgs = append(ffArgs, "-filter_complex", strings.Join(filterParts, ";"), "-map", "["+outputLabel+"]")
 	ffArgs = append(
 		ffArgs,
 		"-c:v", "mpeg2video",

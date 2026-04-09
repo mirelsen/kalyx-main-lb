@@ -27,6 +27,13 @@ type InfoChannelTemplate = {
   text_x: number;
   text_y: number;
   text_line_spacing: number;
+  title_text_color: string;
+  status_text_color: string;
+  expire_text_color: string;
+  remaining_text_color: string;
+  max_connections_text_color: string;
+  whatsapp_text_color: string;
+  footer_text_color: string;
   background_color: string;
   primary_text_color: string;
   highlight_text_color: string;
@@ -49,7 +56,6 @@ type LayoutTokenKey =
   | "expire_at"
   | "remaining"
   | "max_connections"
-  | "account_type"
   | "whatsapp";
 
 const emptyTemplate: InfoChannelTemplate = {
@@ -65,11 +71,18 @@ const emptyTemplate: InfoChannelTemplate = {
   logo_width: 160,
   logo_x: 30,
   logo_y: 24,
-  layout_template: "{title}\nStatus: {status}\nExpira la: {expire_at}\nTimp ramas: {remaining}\nConexiuni max: {max_connections}\nTip cont: {account_type}\nWhatsApp: {whatsapp}\n\n{footer}",
+  layout_template: "{title}\nStatus: {status}\nExpira la: {expire_at}\nTimp ramas: {remaining}\nConexiuni max: {max_connections}\nWhatsApp: {whatsapp}\n\n{footer}",
   text_font_size: 30,
   text_x: 70,
   text_y: 70,
   text_line_spacing: 10,
+  title_text_color: "#ffffff",
+  status_text_color: "#ffffff",
+  expire_text_color: "#ffffff",
+  remaining_text_color: "#ffffff",
+  max_connections_text_color: "#ffffff",
+  whatsapp_text_color: "#ffffff",
+  footer_text_color: "#ffffff",
   background_color: "0x070b38",
   primary_text_color: "white",
   highlight_text_color: "0x00d34f"
@@ -95,25 +108,38 @@ function normalizeHexColor(input: string, fallback: string): string {
   return fallback;
 }
 
-function buildPreviewText(template: InfoChannelTemplate): string {
+function buildPreviewLines(template: InfoChannelTemplate): Array<{ text: string; color: string }> {
   const tokenMap: Record<string, string> = {
     "{title}": template.title || "INFORMATII ABONAMENT",
     "{status}": "ACTIVE",
     "{expire_at}": "13.06.2027 00:00",
     "{remaining}": "429 zile 4 ore",
     "{max_connections}": "2",
-    "{account_type}": template.account_type_label || "PREMIUM",
     "{whatsapp}": template.whatsapp_label || "-",
     "{footer}": template.footer || ""
   };
-  let out = template.layout_template || "";
-  if (!out.trim()) {
-    out = "{title}\nStatus: {status}\nExpira la: {expire_at}\nTimp ramas: {remaining}\nConexiuni max: {max_connections}\nTip cont: {account_type}\nWhatsApp: {whatsapp}\n\n{footer}";
-  }
-  for (const [token, value] of Object.entries(tokenMap)) {
-    out = out.split(token).join(value);
-  }
-  return out;
+  const colorByToken: Record<string, string> = {
+    "{title}": template.title_text_color || template.primary_text_color,
+    "{status}": template.status_text_color || template.primary_text_color,
+    "{expire_at}": template.expire_text_color || template.primary_text_color,
+    "{remaining}": template.remaining_text_color || template.primary_text_color,
+    "{max_connections}": template.max_connections_text_color || template.primary_text_color,
+    "{whatsapp}": template.whatsapp_text_color || template.primary_text_color,
+    "{footer}": template.footer_text_color || template.primary_text_color
+  };
+  const rawTemplate = template.layout_template || buildLayoutTemplateFromRows(defaultLayoutRows, true);
+  const rows = rawTemplate.split(/\r?\n/);
+  return rows.map((row) => {
+    let text = row;
+    let color = template.primary_text_color;
+    for (const [token, value] of Object.entries(tokenMap)) {
+      if (row.includes(token)) {
+        color = colorByToken[token] || color;
+      }
+      text = text.split(token).join(value);
+    }
+    return { text, color };
+  });
 }
 
 const layoutLineByKey: Record<LayoutTokenKey, string> = {
@@ -122,11 +148,10 @@ const layoutLineByKey: Record<LayoutTokenKey, string> = {
   expire_at: "Expira la: {expire_at}",
   remaining: "Timp ramas: {remaining}",
   max_connections: "Conexiuni max: {max_connections}",
-  account_type: "Tip cont: {account_type}",
   whatsapp: "WhatsApp: {whatsapp}"
 };
 
-const defaultLayoutRows: LayoutTokenKey[] = ["title", "status", "expire_at", "remaining", "max_connections", "account_type", "whatsapp"];
+const defaultLayoutRows: LayoutTokenKey[] = ["title", "status", "expire_at", "remaining", "max_connections", "whatsapp"];
 
 function buildLayoutTemplateFromRows(rows: LayoutTokenKey[], includeFooter: boolean): string {
   const lines = rows.map((k) => layoutLineByKey[k]);
@@ -154,7 +179,6 @@ function parseLayoutTemplateRows(templateRaw: string): { rows: LayoutTokenKey[];
     else if (l.includes("{expire_at}")) pushUnique("expire_at");
     else if (l.includes("{remaining}")) pushUnique("remaining");
     else if (l.includes("{max_connections}")) pushUnique("max_connections");
-    else if (l.includes("{account_type}")) pushUnique("account_type");
     else if (l.includes("{whatsapp}")) pushUnique("whatsapp");
   }
   if (rows.length <= 0) {
@@ -345,13 +369,43 @@ export default function InfoChannelTool() {
       </div>
 
       <div className="inline-form">
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.titleRowColor")}</span>
+          <input type="color" value={normalizeHexColor(template.title_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, title_text_color: e.target.value }))} />
+        </label>
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.statusRowColor")}</span>
+          <input type="color" value={normalizeHexColor(template.status_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, status_text_color: e.target.value }))} />
+        </label>
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.expireRowColor")}</span>
+          <input type="color" value={normalizeHexColor(template.expire_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, expire_text_color: e.target.value }))} />
+        </label>
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.remainingRowColor")}</span>
+          <input type="color" value={normalizeHexColor(template.remaining_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, remaining_text_color: e.target.value }))} />
+        </label>
+      </div>
+
+      <div className="inline-form">
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.maxConnectionsRowColor")}</span>
+          <input type="color" value={normalizeHexColor(template.max_connections_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, max_connections_text_color: e.target.value }))} />
+        </label>
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.whatsappRowColor")}</span>
+          <input type="color" value={normalizeHexColor(template.whatsapp_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, whatsapp_text_color: e.target.value }))} />
+        </label>
+        <label className="field">
+          <span>{t("tools.infoChannel.fields.footerRowColor")}</span>
+          <input type="color" value={normalizeHexColor(template.footer_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, footer_text_color: e.target.value }))} />
+        </label>
+      </div>
+
+      <div className="inline-form">
         <label className="field" style={{ minWidth: 280 }}>
           <span>{t("tools.infoChannel.fields.channelName")}</span>
           <input value={template.channel_name} onChange={(e) => setTemplate((prev) => ({ ...prev, channel_name: e.target.value }))} />
-        </label>
-        <label className="field" style={{ minWidth: 280 }}>
-          <span>{t("tools.infoChannel.fields.accountType")}</span>
-          <input value={template.account_type_label} onChange={(e) => setTemplate((prev) => ({ ...prev, account_type_label: e.target.value }))} />
         </label>
         <label className="field" style={{ minWidth: 280 }}>
           <span>{t("tools.infoChannel.fields.whatsapp")}</span>
@@ -418,7 +472,6 @@ export default function InfoChannelTool() {
                 : row === "expire_at" ? t("tools.infoChannel.layoutRows.expireAt")
                 : row === "remaining" ? t("tools.infoChannel.layoutRows.remaining")
                 : row === "max_connections" ? t("tools.infoChannel.layoutRows.maxConnections")
-                : row === "account_type" ? t("tools.infoChannel.layoutRows.accountType")
                 : t("tools.infoChannel.layoutRows.whatsapp");
               return (
                 <div key={`layout-row-${row}-${index}`} style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -529,9 +582,21 @@ export default function InfoChannelTool() {
           >
             {t("tools.infoChannel.preview.logo")}
           </div>
-          <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "inherit", color: normalizeHexColor(template.primary_text_color, "#ffffff"), fontSize: Math.max(12, Math.round(template.text_font_size * 0.55)), lineHeight: Math.max(1.1, (template.text_font_size + template.text_line_spacing) / Math.max(1, template.text_font_size)), position: "absolute", left: template.text_x, top: template.text_y, right: 16 }}>
-            {buildPreviewText(template)}
-          </pre>
+          <div style={{ position: "absolute", left: template.text_x, top: template.text_y, right: 16 }}>
+            {buildPreviewLines(template).map((row, idx) => (
+              <div
+                key={`preview-row-${idx}`}
+                style={{
+                  color: normalizeHexColor(row.color, "#ffffff"),
+                  fontSize: Math.max(12, Math.round(template.text_font_size * 0.55)),
+                  lineHeight: Math.max(1.1, (template.text_font_size + template.text_line_spacing) / Math.max(1, template.text_font_size)),
+                  minHeight: Math.max(12, Math.round((template.text_font_size + template.text_line_spacing) * 0.55))
+                }}
+              >
+                {row.text || "\u00A0"}
+              </div>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -542,7 +607,6 @@ export default function InfoChannelTool() {
               <th>{t("tools.infoChannel.columns.owner")}</th>
               <th>{t("tools.infoChannel.columns.channelName")}</th>
               <th>{t("tools.infoChannel.columns.enabled")}</th>
-              <th>{t("tools.infoChannel.columns.accountType")}</th>
               <th>{t("tools.infoChannel.columns.whatsapp")}</th>
             </tr>
           </thead>
@@ -552,13 +616,12 @@ export default function InfoChannelTool() {
                 <td>{ownerByID.get(row.owner_user_id)?.username || `#${row.owner_user_id}`}</td>
                 <td>{row.channel_name || "-"}</td>
                 <td>{row.enabled ? t("common.yes") : t("common.no")}</td>
-                <td>{row.account_type_label || "-"}</td>
                 <td>{row.whatsapp_label || "-"}</td>
               </tr>
             ))}
             {templates.length <= 0 ? (
               <tr>
-                <td colSpan={5} className="muted-row">{t("tools.infoChannel.empty.noTemplates")}</td>
+                <td colSpan={4} className="muted-row">{t("tools.infoChannel.empty.noTemplates")}</td>
               </tr>
             ) : null}
           </tbody>
