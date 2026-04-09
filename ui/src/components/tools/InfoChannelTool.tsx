@@ -405,18 +405,34 @@ export default function InfoChannelTool() {
         <label className="field">
           <span>{t("tools.infoChannel.fields.titleRowColor")}</span>
           <input type="color" value={normalizeHexColor(template.title_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, title_text_color: e.target.value }))} />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input value={template.title_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, title_text_color: e.target.value }))} placeholder="#ffffff" />
+            <span style={{ width: 18, height: 18, borderRadius: 4, border: "1px solid #35507a", background: normalizeHexColor(template.title_text_color, "#ffffff"), display: "inline-block" }} />
+          </div>
         </label>
         <label className="field">
           <span>{t("tools.infoChannel.fields.statusRowColor")}</span>
           <input type="color" value={normalizeHexColor(template.status_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, status_text_color: e.target.value }))} />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input value={template.status_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, status_text_color: e.target.value }))} placeholder="#ffffff" />
+            <span style={{ width: 18, height: 18, borderRadius: 4, border: "1px solid #35507a", background: normalizeHexColor(template.status_text_color, "#ffffff"), display: "inline-block" }} />
+          </div>
         </label>
         <label className="field">
           <span>{t("tools.infoChannel.fields.expireRowColor")}</span>
           <input type="color" value={normalizeHexColor(template.expire_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, expire_text_color: e.target.value }))} />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input value={template.expire_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, expire_text_color: e.target.value }))} placeholder="#ffffff" />
+            <span style={{ width: 18, height: 18, borderRadius: 4, border: "1px solid #35507a", background: normalizeHexColor(template.expire_text_color, "#ffffff"), display: "inline-block" }} />
+          </div>
         </label>
         <label className="field">
           <span>{t("tools.infoChannel.fields.remainingRowColor")}</span>
           <input type="color" value={normalizeHexColor(template.remaining_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, remaining_text_color: e.target.value }))} />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input value={template.remaining_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, remaining_text_color: e.target.value }))} placeholder="#ffffff" />
+            <span style={{ width: 18, height: 18, borderRadius: 4, border: "1px solid #35507a", background: normalizeHexColor(template.remaining_text_color, "#ffffff"), display: "inline-block" }} />
+          </div>
         </label>
       </div>
 
@@ -424,14 +440,26 @@ export default function InfoChannelTool() {
         <label className="field">
           <span>{t("tools.infoChannel.fields.maxConnectionsRowColor")}</span>
           <input type="color" value={normalizeHexColor(template.max_connections_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, max_connections_text_color: e.target.value }))} />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input value={template.max_connections_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, max_connections_text_color: e.target.value }))} placeholder="#ffffff" />
+            <span style={{ width: 18, height: 18, borderRadius: 4, border: "1px solid #35507a", background: normalizeHexColor(template.max_connections_text_color, "#ffffff"), display: "inline-block" }} />
+          </div>
         </label>
         <label className="field">
           <span>{t("tools.infoChannel.fields.whatsappRowColor")}</span>
           <input type="color" value={normalizeHexColor(template.whatsapp_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, whatsapp_text_color: e.target.value }))} />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input value={template.whatsapp_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, whatsapp_text_color: e.target.value }))} placeholder="#ffffff" />
+            <span style={{ width: 18, height: 18, borderRadius: 4, border: "1px solid #35507a", background: normalizeHexColor(template.whatsapp_text_color, "#ffffff"), display: "inline-block" }} />
+          </div>
         </label>
         <label className="field">
           <span>{t("tools.infoChannel.fields.footerRowColor")}</span>
           <input type="color" value={normalizeHexColor(template.footer_text_color, "#ffffff")} onChange={(e) => setTemplate((prev) => ({ ...prev, footer_text_color: e.target.value }))} />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input value={template.footer_text_color} onChange={(e) => setTemplate((prev) => ({ ...prev, footer_text_color: e.target.value }))} placeholder="#ffffff" />
+            <span style={{ width: 18, height: 18, borderRadius: 4, border: "1px solid #35507a", background: normalizeHexColor(template.footer_text_color, "#ffffff"), display: "inline-block" }} />
+          </div>
         </label>
       </div>
 
