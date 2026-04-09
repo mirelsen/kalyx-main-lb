@@ -22,6 +22,7 @@ const (
 	infoChannelFFmpegBinary   = "/app/bin/ffmpeg"
 	infoChannelProbeTempFile  = "/tmp/kalyx-info-channel-probe.ts"
 	infoChannelTextTempPrefix = "kalyx-info-channel-"
+	infoChannelBGTempPrefix   = "kalyx-info-channel-bg-"
 )
 
 type infoChannelTemplate struct {
@@ -247,18 +248,28 @@ func (s *Server) probeInfoChannelFFmpeg(ctx context.Context) (bool, string) {
 		return false, "ffmpeg binary missing at /app/bin/ffmpeg"
 	}
 	_ = os.Remove(infoChannelProbeTempFile)
+	bgFile, err := os.CreateTemp("/tmp", infoChannelBGTempPrefix+"*.ppm")
+	if err != nil {
+		return false, err.Error()
+	}
+	bgPath := bgFile.Name()
+	_ = bgFile.Close()
+	defer func() {
+		_ = os.Remove(bgPath)
+	}()
+	if err := writeSolidPPM(bgPath, 320, 180, "0x070b38"); err != nil {
+		return false, err.Error()
+	}
 	cmd := exec.CommandContext(
 		ctx,
 		infoChannelFFmpegBinary,
 		"-hide_banner",
 		"-loglevel", "error",
-		"-f", "lavfi",
-		"-i", "color=c=0x070b38:s=320x180:r=5",
-		"-f", "lavfi",
-		"-i", "anullsrc=r=48000:cl=stereo",
+		"-loop", "1",
+		"-framerate", "5",
+		"-i", bgPath,
 		"-t", "0.2",
 		"-c:v", "mpeg2video",
-		"-c:a", "mp2",
 		"-f", "mpegts",
 		"-y", infoChannelProbeTempFile,
 	)
@@ -282,9 +293,19 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 	}
 	textPath := tempFile.Name()
 	_ = tempFile.Close()
+	bgFile, err := os.CreateTemp("/tmp", infoChannelBGTempPrefix+"*.ppm")
+	if err != nil {
+		return err
+	}
+	bgPath := bgFile.Name()
+	_ = bgFile.Close()
 	defer func() {
 		_ = os.Remove(textPath)
+		_ = os.Remove(bgPath)
 	}()
+	if err := writeSolidPPM(bgPath, 1280, 720, tpl.BackgroundColor); err != nil {
+		return err
+	}
 	writeText := func(content string) {
 		_ = os.WriteFile(textPath, []byte(content), 0o644)
 	}
@@ -314,11 +335,9 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 		infoChannelFFmpegBinary,
 		"-hide_banner",
 		"-loglevel", "error",
-		"-re",
-		"-f", "lavfi",
-		"-i", "color=c="+tpl.BackgroundColor+":s=1280x720:r=10",
-		"-f", "lavfi",
-		"-i", "anullsrc=r=48000:cl=stereo",
+		"-stream_loop", "-1",
+		"-framerate", "10",
+		"-i", bgPath,
 		"-vf", videoFilter,
 		"-c:v", "mpeg2video",
 		"-pix_fmt", "yuv420p",
@@ -326,10 +345,6 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 		"-maxrate", "1300k",
 		"-bufsize", "2600k",
 		"-g", "20",
-		"-c:a", "mp2",
-		"-b:a", "96k",
-		"-ar", "48000",
-		"-ac", "2",
 		"-f", "mpegts",
 		"pipe:1",
 	)
@@ -368,6 +383,38 @@ func (s *Server) serveInfoChannelPlayback(w http.ResponseWriter, r *http.Request
 		return fmt.Errorf("info channel ffmpeg exited: %s", msg)
 	}
 	return nil
+}
+
+func parseHexRGB(raw string) (byte, byte, byte, bool) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	s = strings.TrimPrefix(s, "0x")
+	s = strings.TrimPrefix(s, "#")
+	if len(s) != 6 {
+		return 0, 0, 0, false
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	return byte((v >> 16) & 0xff), byte((v >> 8) & 0xff), byte(v & 0xff), true
+}
+
+func writeSolidPPM(path string, width, height int, hexColor string) error {
+	if width <= 0 || height <= 0 {
+		return fmt.Errorf("invalid ppm size")
+	}
+	r, g, b, ok := parseHexRGB(hexColor)
+	if !ok {
+		r, g, b = 0x07, 0x0b, 0x38
+	}
+	var out bytes.Buffer
+	out.WriteString(fmt.Sprintf("P6\n%d %d\n255\n", width, height))
+	pixel := []byte{r, g, b}
+	total := width * height
+	for i := 0; i < total; i++ {
+		out.Write(pixel)
+	}
+	return os.WriteFile(path, out.Bytes(), 0o644)
 }
 
 func (s *Server) handleAdminToolsInfoChannelBootstrap(w http.ResponseWriter, r *http.Request) {
