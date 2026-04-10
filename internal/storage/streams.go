@@ -682,7 +682,24 @@ func (r *Repository) ReplaceStreamRuntime(ctx context.Context, streamID int64, r
 			}
 		}
 		lastSwitchAt := row.LastSwitchAt
-		if lastSwitchAt == nil && row.CurrentSourceID != nil && *row.CurrentSourceID > 0 {
+		currentSourceID := row.CurrentSourceID
+		if currentSourceID != nil && *currentSourceID > 0 {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `
+SELECT EXISTS(
+    SELECT 1
+    FROM stream_sources
+    WHERE id = $1
+      AND stream_id = $2
+)
+`, *currentSourceID, streamID).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				currentSourceID = nil
+			}
+		}
+		if lastSwitchAt == nil && currentSourceID != nil && *currentSourceID > 0 {
 			now := time.Now().UTC()
 			lastSwitchAt = &now
 		}
@@ -692,7 +709,7 @@ INSERT INTO stream_runtime (
     last_start_at, last_stop_at, last_error, last_seen_at, viewer_count, updated_at
 )
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,NOW())
-`, streamID, row.NodeID, row.CurrentSourceID, row.IsRunning || runtimeStatus == "running", runtimeStatus, row.LastOKAt, row.LastOutputAt, row.RestartCount, row.SourceFailCount, lastSwitchAt, lastStart, lastStop, strings.TrimSpace(row.LastError), lastSeen); err != nil {
+`, streamID, row.NodeID, currentSourceID, row.IsRunning || runtimeStatus == "running", runtimeStatus, row.LastOKAt, row.LastOutputAt, row.RestartCount, row.SourceFailCount, lastSwitchAt, lastStart, lastStop, strings.TrimSpace(row.LastError), lastSeen); err != nil {
 			return err
 		}
 	}
@@ -725,8 +742,25 @@ func (r *Repository) UpsertNodeStreamRuntime(ctx context.Context, nodeID int64, 
 		}
 	}
 	isRunning := in.IsRunning || runtimeStatus == "running"
+	currentSourceID := in.CurrentSourceID
+	if currentSourceID != nil && *currentSourceID > 0 {
+		var exists bool
+		if err := r.db.QueryRowContext(ctx, `
+SELECT EXISTS(
+    SELECT 1
+    FROM stream_sources
+    WHERE id = $1
+      AND stream_id = $2
+)
+`, *currentSourceID, streamID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			currentSourceID = nil
+		}
+	}
 	lastSwitchAt := in.LastSwitchAt
-	if lastSwitchAt == nil && in.CurrentSourceID != nil && *in.CurrentSourceID > 0 {
+	if lastSwitchAt == nil && currentSourceID != nil && *currentSourceID > 0 {
 		now := time.Now().UTC()
 		lastSwitchAt = &now
 	}
@@ -757,7 +791,7 @@ ON CONFLICT (stream_id, node_id) DO UPDATE SET
     last_error = EXCLUDED.last_error,
     last_seen_at = EXCLUDED.last_seen_at,
     updated_at = NOW()
-`, streamID, nodeID, in.CurrentSourceID, isRunning, runtimeStatus, in.LastOKAt, in.LastOutputAt, in.RestartCount, in.SourceFailCount, lastSwitchAt, strings.TrimSpace(in.LastError), in.LastSeenAt)
+`, streamID, nodeID, currentSourceID, isRunning, runtimeStatus, in.LastOKAt, in.LastOutputAt, in.RestartCount, in.SourceFailCount, lastSwitchAt, strings.TrimSpace(in.LastError), in.LastSeenAt)
 	return err
 }
 
