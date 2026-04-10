@@ -360,7 +360,7 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to create restore job", http.StatusInternalServerError)
 		return
 	}
-	if err := s.startDetachedRestoreRunner(jobID, name, hostProjectDir); err != nil {
+	if err := s.startDetachedRestoreRunner(jobID, name, projectDir, hostProjectDir); err != nil {
 		job.Status = "failed"
 		job.Error = err.Error()
 		job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -411,9 +411,9 @@ type backupRestoreJobState struct {
 	UpdatedAt string   `json:"updated_at"`
 }
 
-func (s *Server) startDetachedRestoreRunner(jobID, backupName, hostProjectDir string) error {
-	hostJobsDir := filepath.Join(hostProjectDir, "data", "backups", "restore-jobs", jobID)
-	hostScriptPath := filepath.Join(hostJobsDir, "run.sh")
+func (s *Server) startDetachedRestoreRunner(jobID, backupName, projectDir, hostProjectDir string) error {
+	localJobsDir := filepath.Join(projectDir, "data", "backups", "restore-jobs", jobID)
+	localScriptPath := filepath.Join(localJobsDir, "run.sh")
 	runnerName := "kalyx-restore-runner-" + sanitizeBackupNamePart(jobID)
 	script := strings.TrimSpace(fmt.Sprintf(`
 #!/bin/sh
@@ -486,7 +486,7 @@ rm -f "$FAILED_FILE"
 rm -rf "$TMP_RESTORE"
 trap - EXIT
 `, jobID, backupName, backupName, "kalyx-restore-"+jobID))
-	if err := os.WriteFile(hostScriptPath, []byte(script+"\n"), 0o755); err != nil {
+	if err := os.WriteFile(localScriptPath, []byte(script+"\n"), 0o755); err != nil {
 		return err
 	}
 	scriptInRunner := "/workspace/data/backups/restore-jobs/" + jobID + "/run.sh"
