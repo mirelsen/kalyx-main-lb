@@ -329,12 +329,14 @@ TMP_RESTORE=%s
 BASE_DIR=%s
 BACKUP_DIR=%s
 COMPOSE_CMD="docker compose -f docker-compose.yml -p kalyx"
-NON_API_SERVICES="postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui nginx"
+STOP_SERVICES="postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent"
+START_SERVICES="postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui nginx"
+trap '$COMPOSE_CMD up -d $START_SERVICES >/dev/null 2>&1 || true' EXIT
 mkdir -p "$TMP_RESTORE"
 cp -f "$BACKUP_FILE" "$TMP_RESTORE/selected-backup.tar.gz"
 tar -xzf "$TMP_RESTORE/selected-backup.tar.gz" -C "$TMP_RESTORE"
 cd "$BASE_DIR"
-$COMPOSE_CMD stop $NON_API_SERVICES || true
+$COMPOSE_CMD stop $STOP_SERVICES || true
 if [ -f "$TMP_RESTORE/.env" ]; then
 	cp -f "$TMP_RESTORE/.env" "$BASE_DIR/.env"
 fi
@@ -361,7 +363,8 @@ fi
 if [ -f "$TMP_RESTORE/postgres.dump" ]; then
 	cat "$TMP_RESTORE/postgres.dump" | $COMPOSE_CMD exec -T postgres sh -lc 'pg_restore -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" --clean --if-exists'
 fi
-$COMPOSE_CMD up -d $NON_API_SERVICES
+$COMPOSE_CMD up -d $START_SERVICES
+trap - EXIT
 rm -rf "$TMP_RESTORE"
 echo "restore completed (api container kept alive)"
 `, shellSingleQuote(backupPath), shellSingleQuote(name), shellSingleQuote(restoreTmp), shellSingleQuote(projectDir), shellSingleQuote(backupDir)))
