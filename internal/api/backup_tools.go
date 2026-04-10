@@ -346,7 +346,8 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to prepare restore job dir", http.StatusInternalServerError)
 		return
 	}
-	monitorCmd := fmt.Sprintf("tail -f %s", shellSingleQuote(filepath.Join(hostProjectDir, "data", "backups", "restore-jobs", jobID, "restore.log")))
+	runnerName := "kalyx-restore-runner-" + sanitizeBackupNamePart(jobID)
+	monitorCmd := fmt.Sprintf("docker logs -f %s", shellSingleQuote(runnerName))
 	job := backupRestoreJobState{
 		ID:        jobID,
 		Status:    "running",
