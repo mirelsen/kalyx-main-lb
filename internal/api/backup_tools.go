@@ -417,6 +417,7 @@ type backupRestoreJobState struct {
 func (s *Server) startDetachedRestoreRunner(jobID, backupName, jobsBaseDir string) error {
 	localJobsDir := filepath.Join(jobsBaseDir, "restore-jobs", jobID)
 	localScriptPath := filepath.Join(localJobsDir, "run.sh")
+	localLogPath := filepath.Join(localJobsDir, "restore.log")
 	script := strings.TrimSpace(fmt.Sprintf(`
 #!/bin/sh
 set -eu
@@ -488,12 +489,16 @@ rm -f "$FAILED_FILE"
 rm -rf "$TMP_RESTORE"
 trap - EXIT
 `, jobID, backupName, backupName, "kalyx-restore-"+jobID))
-	if err := os.WriteFile(localScriptPath, []byte(script+"\n"), 0o755); err != nil {
+	normalizedScript := strings.ReplaceAll(script, "\r\n", "\n")
+	normalizedScript = strings.ReplaceAll(normalizedScript, "\r", "\n")
+	if err := os.WriteFile(localScriptPath, []byte(normalizedScript+"\n"), 0o755); err != nil {
 		return err
 	}
+	bootstrapLine := fmt.Sprintf("[%s] restore bootstrap: runner launch requested\n", time.Now().UTC().Format(time.RFC3339))
+	_ = os.WriteFile(localLogPath, []byte(bootstrapLine), 0o644)
 	pidPath := filepath.Join(localJobsDir, "runner.pid")
 	launchCmd := fmt.Sprintf(
-		"set -e; chmod +x %s; nohup %s >/dev/null 2>&1 & echo $! > %s",
+		"set -e; chmod +x %s; nohup sh %s >/dev/null 2>&1 & echo $! > %s",
 		shellSingleQuote(localScriptPath),
 		shellSingleQuote(localScriptPath),
 		shellSingleQuote(pidPath),
