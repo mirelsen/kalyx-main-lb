@@ -314,6 +314,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/backup/create", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupCreate)))
 	s.mux.Handle("/api/admin/tools/backup/download", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupDownload)))
 	s.mux.Handle("/api/admin/tools/backup/upload", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupUpload)))
+	s.mux.Handle("/api/admin/tools/backup/restore", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRestore)))
 	s.mux.Handle("/api/admin/tools/epg/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGBootstrap)))
 	s.mux.Handle("/api/admin/tools/epg/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSettings)))
 	s.mux.Handle("/api/admin/tools/epg/sources", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSources)))

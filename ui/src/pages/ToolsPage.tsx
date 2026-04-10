@@ -234,6 +234,12 @@ type BackupCreateResponse = {
   warnings?: string[];
 };
 
+type BackupRestoreResponse = {
+  status: string;
+  file?: string;
+  output?: string;
+};
+
 const manualMMDBEditionOptions: { id: string; filename: string }[] = [
   { id: "GeoLite2-Country", filename: "GeoLite2-Country.mmdb" },
   { id: "GeoLite2-City", filename: "GeoLite2-City.mmdb" },
@@ -381,6 +387,8 @@ export default function ToolsPage() {
   const [backupIncludeLB, setBackupIncludeLB] = useState(true);
   const [backupWarnings, setBackupWarnings] = useState<string[]>([]);
   const [backupUploadName, setBackupUploadName] = useState("");
+  const [backupRestoreFile, setBackupRestoreFile] = useState("");
+  const [backupRestoreOutput, setBackupRestoreOutput] = useState("");
   const epgManualSearchTimersRef = useRef<Record<string, number>>({});
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -531,8 +539,13 @@ export default function ToolsPage() {
 
   const loadBackupBootstrap = async () => {
     const resp = await apiGet<BackupBootstrapResponse>("/api/admin/tools/backup/bootstrap");
-    setBackupItems(Array.isArray(resp.items) ? resp.items : []);
+    const rows = Array.isArray(resp.items) ? resp.items : [];
+    setBackupItems(rows);
     setBackupLBNodes(Array.isArray(resp.lb_nodes) ? resp.lb_nodes : []);
+    setBackupRestoreFile((prev) => {
+      if (prev && rows.some((x) => x.name === prev)) return prev;
+      return rows.length ? rows[0].name : "";
+    });
   };
 
   useEffect(() => {
@@ -1177,6 +1190,30 @@ export default function ToolsPage() {
       await loadBackupBootstrap();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tools.errors.uploadBackup"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onRestoreBackup = async () => {
+    const selected = String(backupRestoreFile || "").trim();
+    if (!selected) {
+      setError(t("tools.errors.selectBackupToRestore"));
+      return;
+    }
+    const ok = await showConfirmDialog(t("tools.confirm.restoreBackup", { value: selected }));
+    if (!ok) return;
+    try {
+      setBusy(true);
+      setError("");
+      setBackupRestoreOutput("");
+      const resp = await apiPost<BackupRestoreResponse>("/api/admin/tools/backup/restore", {
+        file: selected
+      });
+      setBackupRestoreOutput(String(resp.output ?? "restore completed"));
+      await loadBackupBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.restoreBackup"));
     } finally {
       setBusy(false);
     }
@@ -2997,6 +3034,22 @@ export default function ToolsPage() {
             </label>
             {backupUploadName ? <small className="page-note">{t("tools.backup.labels.lastUploaded", { value: backupUploadName })}</small> : null}
           </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 360 }}>
+              <span>{t("tools.backup.fields.restoreFromBackup")}</span>
+              <select value={backupRestoreFile} onChange={(e) => setBackupRestoreFile(e.target.value)} disabled={busy || !backupItems.length}>
+                <option value="">{t("tools.backup.placeholders.selectBackup")}</option>
+                {backupItems.map((item) => (
+                  <option key={`restore-opt-${item.name}`} value={item.name}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="btn btn-danger" onClick={() => void onRestoreBackup()} disabled={busy || !backupRestoreFile}>
+              {busy ? t("tools.backup.actions.restoring") : t("tools.backup.actions.restoreNow")}
+            </button>
+          </div>
 
           <div className="inline-actions" style={{ marginTop: 10 }}>
             <span className="page-note">
@@ -3007,21 +3060,28 @@ export default function ToolsPage() {
           <div className="card" style={{ marginTop: 12 }}>
             <h4 style={{ marginTop: 0 }}>{t("tools.backup.sections.howto")}</h4>
             <pre style={{ margin: 0, whiteSpace: "pre-wrap" }}>
-{`1) Upload backup .tar.gz aici (sau copiază-l în /app/data/backups)
-2) Oprește stack-ul:
-   cd /app && docker compose down
-3) Extrage backup-ul:
-   tar -xzf /app/data/backups/<backup-file>.tar.gz -C /app
-4) Pornește doar postgres:
-   cd /app && docker compose up -d postgres
-5) Restaurează DB din dump:
-   cat /app/postgres.dump | docker compose exec -T postgres sh -lc 'pg_restore -U "\${POSTGRES_USER:-kalyx}" -d "\${POSTGRES_DB:-kalyx}" --clean --if-exists'
-6) Pornește tot:
-   cd /app && docker compose up -d
+{`Flux automat:
+1) Upload backup .tar.gz (sau fișier deja existent în listă)
+2) Selectezi backup-ul din dropdown
+3) Apeși "Restore now" și confirmi
+4) MAIN face automat: down -> restore .env/data/db -> up
 
-Notă LB: dacă backup-ul conține lb_snapshots/, poți folosi fișierele doar ca referință sau pentru restore manual pe fiecare LB.`}
+Fallback manual (dacă ai nevoie):
+cd /app && docker compose down
+tar -xzf /app/data/backups/<backup-file>.tar.gz -C /app
+cd /app && docker compose up -d postgres
+cat /app/postgres.dump | docker compose exec -T postgres sh -lc 'pg_restore -U "\${POSTGRES_USER:-kalyx}" -d "\${POSTGRES_DB:-kalyx}" --clean --if-exists'
+cd /app && docker compose up -d
+
+Notă LB: dacă backup-ul conține lb_snapshots/, le folosești ca referință/restore manual pe fiecare LB.`}
             </pre>
           </div>
+          {backupRestoreOutput ? (
+            <div className="card" style={{ marginTop: 12 }}>
+              <h4 style={{ marginTop: 0 }}>{t("tools.backup.sections.restoreOutput")}</h4>
+              <textarea className="log-view" value={backupRestoreOutput} readOnly />
+            </div>
+          ) : null}
 
           {backupWarnings.length ? (
             <div className="card" style={{ marginTop: 12 }}>

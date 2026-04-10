@@ -283,6 +283,88 @@ func (s *Server) handleAdminToolsBackupUpload(w http.ResponseWriter, r *http.Req
 	})
 }
 
+func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		File string `json:"file"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	name := filepath.Base(strings.TrimSpace(req.File))
+	if name == "" || strings.Contains(name, "..") || !strings.HasSuffix(strings.ToLower(name), ".tar.gz") {
+		http.Error(w, "invalid backup file", http.StatusBadRequest)
+		return
+	}
+	backupPath := filepath.Join(toolsBackupDir, name)
+	info, err := os.Stat(backupPath)
+	if err != nil || info.IsDir() {
+		http.Error(w, "backup not found", http.StatusNotFound)
+		return
+	}
+	restoreTmp := filepath.Join(os.TempDir(), "kalyx-restore-"+time.Now().UTC().Format("20060102-150405"))
+	script := strings.TrimSpace(fmt.Sprintf(`
+set -e
+BACKUP_FILE=%s
+RESTORE_NAME=%s
+TMP_RESTORE=%s
+mkdir -p "$TMP_RESTORE"
+cp -f "$BACKUP_FILE" "$TMP_RESTORE/selected-backup.tar.gz"
+tar -xzf "$TMP_RESTORE/selected-backup.tar.gz" -C "$TMP_RESTORE"
+cd /app
+docker compose down || true
+if [ -f "$TMP_RESTORE/.env" ]; then
+	cp -f "$TMP_RESTORE/.env" /app/.env
+fi
+if [ -d "$TMP_RESTORE/data" ]; then
+	rm -rf /app/data
+	mkdir -p /app/data
+	cp -a "$TMP_RESTORE/data/." /app/data/
+fi
+mkdir -p /app/data/backups
+cp -f "$TMP_RESTORE/selected-backup.tar.gz" "/app/data/backups/$RESTORE_NAME"
+docker compose up -d postgres
+READY=0
+for i in $(seq 1 45); do
+	if docker compose exec -T postgres sh -lc 'pg_isready -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" >/dev/null 2>&1'; then
+		READY=1
+		break
+	fi
+	sleep 2
+done
+if [ "$READY" != "1" ]; then
+	echo "postgres not ready in time"
+	exit 1
+fi
+if [ -f "$TMP_RESTORE/postgres.dump" ]; then
+	cat "$TMP_RESTORE/postgres.dump" | docker compose exec -T postgres sh -lc 'pg_restore -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" --clean --if-exists'
+fi
+docker compose up -d
+rm -rf "$TMP_RESTORE"
+echo "restore completed"
+`, shellSingleQuote(backupPath), shellSingleQuote(name), shellSingleQuote(restoreTmp)))
+
+	out, runErr := s.runMainLocalApply(r.Context(), script, 12*time.Minute)
+	if runErr != nil {
+		http.Error(w, "restore failed: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"file":   name,
+		"output": strings.TrimSpace(out),
+	})
+}
+
 func (s *Server) dumpMainPostgresBackup(ctx context.Context, dstPath string) error {
 	outFile, err := os.Create(dstPath)
 	if err != nil {
