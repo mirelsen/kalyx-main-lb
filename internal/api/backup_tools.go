@@ -346,7 +346,7 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to prepare restore job dir", http.StatusInternalServerError)
 		return
 	}
-	monitorCmd := fmt.Sprintf("cd %s && tail -f data/backups/restore-jobs/%s/restore.log", hostProjectDir, jobID)
+	monitorCmd := fmt.Sprintf("cd /root/kalyx 2>/dev/null || cd /app; tail -f data/backups/restore-jobs/%s/restore.log", jobID)
 	job := backupRestoreJobState{
 		ID:        jobID,
 		Status:    "running",
@@ -490,7 +490,7 @@ trap - EXIT
 		return err
 	}
 	scriptInRunner := "/workspace/data/backups/restore-jobs/" + jobID + "/run.sh"
-	launchInner := fmt.Sprintf("chmod +x %s && %s", shellSingleQuote(scriptInRunner), shellSingleQuote(scriptInRunner))
+	launchInner := fmt.Sprintf("chmod +x %s && exec %s", scriptInRunner, scriptInRunner)
 	launchCmd := fmt.Sprintf(
 		"set -e; docker rm -f %s >/dev/null 2>&1 || true; docker run -d --rm --name %s -v /var/run/docker.sock:/var/run/docker.sock -v %s:/workspace -w /workspace docker:27-cli sh -lc %s",
 		shellSingleQuote(runnerName),
@@ -986,11 +986,9 @@ func resolveBackupProjectDir() string {
 func resolveBackupHostProjectDir(projectDir string) (string, error) {
 	cmd := exec.Command("bash", "-lc", "docker inspect --format '{{range .Mounts}}{{if eq .Destination \"/app\"}}{{.Source}}{{end}}{{end}}' kalyx-api 2>/dev/null || true")
 	out, err := cmd.CombinedOutput()
-	if err == nil {
-		hostDir := strings.TrimSpace(string(out))
-		if hostDir != "" && isDirectory(hostDir) && isRegularFile(filepath.Join(hostDir, "docker-compose.yml")) {
-			return hostDir, nil
-		}
+	hostDir := strings.TrimSpace(string(out))
+	if hostDir != "" {
+		return hostDir, nil
 	}
 	if isDirectory(projectDir) && isRegularFile(filepath.Join(projectDir, "docker-compose.yml")) {
 		return projectDir, nil
