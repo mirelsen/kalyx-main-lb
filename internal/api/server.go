@@ -11830,15 +11830,16 @@ func (s *Server) cleanupMainDockerLogs(ctx context.Context) (int64, error) {
 }
 
 func (s *Server) cleanupLBDockerLogs(ctx context.Context, lbID int64) (int64, error) {
-	remoteCmd := "bash -lc 'cd /root/kalyx && " +
+	remoteBody := "cd /root/kalyx && " +
 		"count=0; " +
 		"for svc in kalyx-lb-agent nginx redis ffmpeg-placeholder; do " +
 		"for cid in $(docker compose -f docker-compose.lb.yml ps -q \"$svc\" 2>/dev/null); do " +
-		"lp=$(docker inspect --format='{{.LogPath}}' \"$cid\" 2>/dev/null || true); " +
+		"lp=$(docker inspect --format={{.LogPath}} \"$cid\" 2>/dev/null || true); " +
 		"[ -n \"$lp\" ] || continue; " +
 		"dir=$(dirname \"$lp\"); base=$(basename \"$lp\"); " +
-		"docker run --rm -v \"$dir:/logdir\" alpine:3.20 sh -lc ': > \"/logdir/$base\"' >/dev/null 2>&1 && count=$((count+1)) || true; " +
-		"done; done; echo \"$count\"'"
+		"docker run --rm -v \"$dir:/logdir\" alpine:3.20 sh -lc \": > /logdir/$base\" >/dev/null 2>&1 && count=$((count+1)) || true; " +
+		"done; done; echo \"$count\""
+	remoteCmd := "bash -lc " + shellSingleQuote(remoteBody)
 	out, err := s.runLBSSH(ctx, lbID, remoteCmd, 45*time.Second)
 	if err != nil {
 		return 0, err
@@ -11903,20 +11904,21 @@ func (s *Server) saveMainDiskCleanupLastRunAt(ctx context.Context, at time.Time)
 }
 
 func buildDiskCleanupCommand(baseDir string) string {
-	return "bash -lc 'set -e; " +
+	remoteBody := "set -e; " +
 		"cd " + baseDir + " 2>/dev/null || cd /app 2>/dev/null || cd /root/kalyx 2>/dev/null || true; " +
-		"before=$(df -Pk / 2>/dev/null | awk \"NR==2{print $3}\"); " +
+		"before=$(df -Pk / 2>/dev/null | awk \"NR==2{print \\$3}\"); " +
 		"docker builder prune -af >/dev/null 2>&1 || true; " +
 		"docker buildx prune -af --all >/dev/null 2>&1 || true; " +
 		"docker image prune -af >/dev/null 2>&1 || true; " +
 		"docker container prune -f >/dev/null 2>&1 || true; " +
 		"docker network prune -f >/dev/null 2>&1 || true; " +
 		"journalctl --vacuum-time=7d >/dev/null 2>&1 || true; " +
-		"after=$(df -Pk / 2>/dev/null | awk \"NR==2{print $3}\"); " +
+		"after=$(df -Pk / 2>/dev/null | awk \"NR==2{print \\$3}\"); " +
 		"freed=0; " +
 		"if [ -n \"$before\" ] && [ -n \"$after\" ]; then freed=$((before-after)); fi; " +
 		"if [ \"$freed\" -lt 0 ]; then freed=0; fi; " +
-		"echo \"$freed\"'"
+		"echo \"$freed\""
+	return "bash -lc " + shellSingleQuote(remoteBody)
 }
 
 func (s *Server) runMainDiskCleanup(ctx context.Context) (int64, int64, error) {
