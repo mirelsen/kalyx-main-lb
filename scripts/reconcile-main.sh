@@ -719,7 +719,7 @@ ${country_guard}
     location = /get_xtream.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location = /xmltv.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /p/ { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
-    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /live/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ { rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /movie/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
@@ -772,7 +772,7 @@ ${country_guard}
     location = /get_xtream.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location = /xmltv.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /p/ { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
-    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /live/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ { rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /movie/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
@@ -895,7 +895,7 @@ ${country_guard}
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header X-Client-Port \$remote_port;
     }
-    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ {
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -1024,7 +1024,7 @@ ${country_guard}
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
-    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ {
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -1253,7 +1253,7 @@ ${country_guard}
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
-    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.m3u8$ {
+    location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;

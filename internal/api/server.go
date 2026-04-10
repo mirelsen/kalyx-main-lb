@@ -7190,7 +7190,7 @@ func isGatewayStreamPath(path string) bool {
 		pathLower == "/get.php" ||
 		pathLower == "/get_xtream.php" ||
 		pathLower == "/xmltv.php" ||
-		(strings.HasPrefix(pathLower, "/") && strings.HasSuffix(pathLower, ".m3u8")) {
+		(strings.HasPrefix(pathLower, "/") && (strings.HasSuffix(pathLower, ".m3u8") || strings.HasSuffix(pathLower, ".ts"))) {
 		return true
 	}
 	return false
@@ -7272,7 +7272,7 @@ func (s *Server) handleInternalSecurityAuthz(w http.ResponseWriter, r *http.Requ
 		pathLower == "/get.php" ||
 		pathLower == "/get_xtream.php" ||
 		pathLower == "/xmltv.php" ||
-		(strings.HasPrefix(pathLower, "/") && strings.HasSuffix(pathLower, ".m3u8"))
+		(strings.HasPrefix(pathLower, "/") && (strings.HasSuffix(pathLower, ".m3u8") || strings.HasSuffix(pathLower, ".ts")))
 	if !requiresGatewayCheck {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
 		return
