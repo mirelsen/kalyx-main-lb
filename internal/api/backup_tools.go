@@ -551,6 +551,13 @@ func (s *Server) enrichBackupRestoreJobState(projectDir, jobDir string, state *b
 	failedAtRaw, _ := os.ReadFile(filepath.Join(jobDir, "failed.flag"))
 	doneAt := strings.TrimSpace(string(doneAtRaw))
 	failedAt := strings.TrimSpace(string(failedAtRaw))
+	if doneAt == "" {
+		if restoredAt := extractRestoreCompletedAt(state.Logs); restoredAt != "" {
+			doneAt = restoredAt
+			_ = os.WriteFile(filepath.Join(jobDir, "done.flag"), []byte(doneAt), 0o644)
+			_ = os.Remove(filepath.Join(jobDir, "failed.flag"))
+		}
+	}
 	pidPath := filepath.Join(jobDir, "runner.pid")
 	pidRaw, _ := os.ReadFile(pidPath)
 	pid := strings.TrimSpace(string(pidRaw))
@@ -572,6 +579,25 @@ func (s *Server) enrichBackupRestoreJobState(projectDir, jobDir string, state *b
 	state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	_ = s.saveBackupRestoreJobState(jobDir, *state)
 	_ = projectDir
+}
+
+func extractRestoreCompletedAt(lines []string) string {
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		idx := strings.Index(lower, "restored at:")
+		if idx < 0 {
+			continue
+		}
+		value := strings.TrimSpace(line[idx+len("restored at:"):])
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func isBackgroundPIDRunning(pid string) bool {
