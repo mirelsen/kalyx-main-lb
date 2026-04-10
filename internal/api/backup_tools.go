@@ -323,11 +323,6 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "backup not found", http.StatusNotFound)
 		return
 	}
-	hostProjectDir, err := resolveBackupHostProjectDir(projectDir)
-	if err != nil {
-		http.Error(w, "failed to resolve host project dir: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
 	jobID := strings.TrimSpace(req.JobID)
 	if jobID == "" {
 		jobID = fmt.Sprintf("backup-restore-%d", time.Now().UTC().UnixNano())
@@ -361,7 +356,7 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to create restore job", http.StatusInternalServerError)
 		return
 	}
-	if err := s.startDetachedRestoreRunner(jobID, name, jobsBaseDir, hostProjectDir); err != nil {
+	if err := s.startDetachedRestoreRunner(jobID, name, jobsBaseDir); err != nil {
 		job.Status = "failed"
 		job.Error = err.Error()
 		job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -419,10 +414,9 @@ type backupRestoreJobState struct {
 	UpdatedAt string   `json:"updated_at"`
 }
 
-func (s *Server) startDetachedRestoreRunner(jobID, backupName, jobsBaseDir, hostProjectDir string) error {
+func (s *Server) startDetachedRestoreRunner(jobID, backupName, jobsBaseDir string) error {
 	localJobsDir := filepath.Join(jobsBaseDir, "restore-jobs", jobID)
 	localScriptPath := filepath.Join(localJobsDir, "run.sh")
-	runnerName := "kalyx-restore-runner-" + sanitizeBackupNamePart(jobID)
 	script := strings.TrimSpace(fmt.Sprintf(`
 #!/bin/sh
 set -eu
@@ -497,14 +491,12 @@ trap - EXIT
 	if err := os.WriteFile(localScriptPath, []byte(script+"\n"), 0o755); err != nil {
 		return err
 	}
-	scriptInRunner := "/workspace/data/backups/restore-jobs/" + jobID + "/run.sh"
-	launchInner := fmt.Sprintf("chmod +x %s && exec %s", scriptInRunner, scriptInRunner)
+	pidPath := filepath.Join(localJobsDir, "runner.pid")
 	launchCmd := fmt.Sprintf(
-		"set -e; docker rm -f %s >/dev/null 2>&1 || true; docker run -d --name %s -v /var/run/docker.sock:/var/run/docker.sock -v %s:/workspace -w /workspace docker:27-cli sh -lc %s",
-		shellSingleQuote(runnerName),
-		shellSingleQuote(runnerName),
-		shellSingleQuote(hostProjectDir),
-		shellSingleQuote(launchInner),
+		"set -e; chmod +x %s; nohup %s >/dev/null 2>&1 & echo $! > %s",
+		shellSingleQuote(localScriptPath),
+		shellSingleQuote(localScriptPath),
+		shellSingleQuote(pidPath),
 	)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -545,7 +537,9 @@ func (s *Server) enrichBackupRestoreJobState(projectDir, jobDir string, state *b
 	failedAtRaw, _ := os.ReadFile(filepath.Join(jobDir, "failed.flag"))
 	doneAt := strings.TrimSpace(string(doneAtRaw))
 	failedAt := strings.TrimSpace(string(failedAtRaw))
-	runnerName := "kalyx-restore-runner-" + sanitizeBackupNamePart(state.ID)
+	pidPath := filepath.Join(jobDir, "runner.pid")
+	pidRaw, _ := os.ReadFile(pidPath)
+	pid := strings.TrimSpace(string(pidRaw))
 	if doneAt != "" {
 		state.Status = "completed"
 		state.Error = ""
@@ -555,7 +549,7 @@ func (s *Server) enrichBackupRestoreJobState(projectDir, jobDir string, state *b
 		if state.Error == "" {
 			state.Error = "restore failed"
 		}
-	} else if !isRestoreRunnerRunning(runnerName) {
+	} else if pid == "" || !isBackgroundPIDRunning(pid) {
 		state.Status = "failed"
 		if state.Error == "" {
 			state.Error = "restore runner stopped unexpectedly"
@@ -566,11 +560,11 @@ func (s *Server) enrichBackupRestoreJobState(projectDir, jobDir string, state *b
 	_ = projectDir
 }
 
-func isRestoreRunnerRunning(containerName string) bool {
-	if strings.TrimSpace(containerName) == "" {
+func isBackgroundPIDRunning(pid string) bool {
+	if strings.TrimSpace(pid) == "" {
 		return false
 	}
-	cmd := exec.Command("bash", "-lc", fmt.Sprintf("docker inspect -f '{{.State.Running}}' %s 2>/dev/null || true", shellSingleQuote(containerName)))
+	cmd := exec.Command("bash", "-lc", fmt.Sprintf("ps -p %s >/dev/null 2>&1 && echo true || echo false", shellSingleQuote(pid)))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return false
