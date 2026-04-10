@@ -438,7 +438,11 @@ func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots
 		return toolsBackupFileItem{}, warnings, err
 	}
 
-	args := []string{"--ignore-failed-read", "--exclude=data/backups", "-czf", archivePath, "-C", projectDir}
+	args := make([]string, 0, 12)
+	if tarSupportsIgnoreFailedRead(ctx) {
+		args = append(args, "--ignore-failed-read")
+	}
+	args = append(args, "--exclude=data/backups", "-czf", archivePath, "-C", projectDir)
 	payload := make([]string, 0, 2)
 	if isRegularFile(filepath.Join(projectDir, ".env")) {
 		payload = append(payload, ".env")
@@ -726,6 +730,15 @@ func isDirectory(path string) bool {
 		return false
 	}
 	return info.IsDir()
+}
+
+func tarSupportsIgnoreFailedRead(ctx context.Context) bool {
+	cmd := exec.CommandContext(ctx, "tar", "--help")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(string(out)), "ignore-failed-read")
 }
 
 func sanitizeBackupNamePart(in string) string {
