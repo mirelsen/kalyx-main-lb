@@ -421,7 +421,7 @@ if [ -x "$BASE_DIR/scripts/reconcile.sh" ]; then
 	(
 		cd "$BASE_DIR"
 		chmod +x scripts/*.sh || true
-		KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true
+		KALYX_RECONCILE_QUICK=1 KALYX_RECONCILE_RENDER_ONLY=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true
 	)
 fi
 $COMPOSE_CMD up -d --no-deps nginx
@@ -439,7 +439,7 @@ echo "restore completed (api container kept alive)"
 	if runErr != nil {
 		s.appendBackupRestoreJobLog(jobID, "restore failed; attempting service recovery")
 		recoverCmd := fmt.Sprintf(
-			"set -e; cd %s; docker compose -f docker-compose.yml -p kalyx up -d --no-deps postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui; chmod +x scripts/*.sh >/dev/null 2>&1 || true; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true; docker compose -f docker-compose.yml -p kalyx up -d --no-deps nginx",
+			"set -e; cd %s; docker compose -f docker-compose.yml -p kalyx up -d --no-deps postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui; chmod +x scripts/*.sh >/dev/null 2>&1 || true; KALYX_RECONCILE_QUICK=1 KALYX_RECONCILE_RENDER_ONLY=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true; docker compose -f docker-compose.yml -p kalyx up -d --no-deps nginx",
 			shellSingleQuote(projectDir),
 		)
 		recoverCtx, recoverCancel := context.WithTimeout(context.Background(), 3*time.Minute)

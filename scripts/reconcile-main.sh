@@ -33,6 +33,12 @@ is_quick_reconcile() {
   [[ "${v}" == "1" || "${v}" == "true" || "${v}" == "yes" || "${v}" == "y" ]]
 }
 
+is_render_only_reconcile() {
+  local v
+  v="$(to_lower "${KALYX_RECONCILE_RENDER_ONLY:-}")"
+  [[ "${v}" == "1" || "${v}" == "true" || "${v}" == "yes" || "${v}" == "y" ]]
+}
+
 require_env_file() {
   if [[ ! -f "${ENV_FILE}" ]]; then
     echo "Missing ${ENV_FILE}" >&2
@@ -1411,6 +1417,10 @@ main() {
         render_lb_conf_http "${d}" "0"
       done
     fi
+    if is_render_only_reconcile; then
+      echo "LB reconcile render-only complete"
+      return 0
+    fi
     if is_quick_reconcile; then
       if docker ps -a --format '{{.Names}}' | grep -qx 'kalyx-lb-nginx'; then
         if [[ "$(docker inspect -f '{{.State.Running}}' kalyx-lb-nginx 2>/dev/null || echo false)" == "true" ]]; then
@@ -1484,6 +1494,11 @@ main() {
       fi
       append_main_stream_http_server "${extra_domain}"
     done
+  fi
+
+  if is_render_only_reconcile; then
+    echo "MAIN reconcile render-only complete"
+    return 0
   fi
 
   if is_quick_reconcile; then
