@@ -375,6 +375,16 @@ echo "restore completed (api container kept alive)"
 	defer cancel()
 	out, runErr := s.runMainLocalApply(restoreCtx, script, 20*time.Minute)
 	if runErr != nil {
+		recoverCmd := fmt.Sprintf(
+			"cd %s && docker compose -f docker-compose.yml -p kalyx up -d postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui nginx",
+			shellSingleQuote(projectDir),
+		)
+		recoverCtx, recoverCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		_, recoverErr := s.runMainLocalApply(recoverCtx, recoverCmd, 3*time.Minute)
+		recoverCancel()
+		if recoverErr != nil {
+			log.Printf("restore recovery warning: failed to bring services up after restore error: %v", recoverErr)
+		}
 		http.Error(w, "restore failed: "+runErr.Error(), http.StatusBadGateway)
 		return
 	}
