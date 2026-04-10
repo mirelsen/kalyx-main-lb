@@ -470,7 +470,12 @@ func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots
 		if msg == "" {
 			msg = err.Error()
 		}
-		return toolsBackupFileItem{}, warnings, fmt.Errorf("%s", msg)
+		if info, statErr := os.Stat(archivePath); statErr == nil && info.Size() > 0 {
+			warnings = append(warnings, "tar warning: "+msg)
+			log.Printf("backup create warning: tar_exit_nonzero archive_exists path=%s size=%d msg=%s", archivePath, info.Size(), msg)
+		} else {
+			return toolsBackupFileItem{}, warnings, fmt.Errorf("%s", msg)
+		}
 	}
 
 	info, err := os.Stat(archivePath)
