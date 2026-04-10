@@ -328,11 +328,12 @@ RESTORE_NAME=%s
 TMP_RESTORE=%s
 BASE_DIR=%s
 BACKUP_DIR=%s
+COMPOSE_CMD="docker compose -f docker-compose.yml -p kalyx"
 mkdir -p "$TMP_RESTORE"
 cp -f "$BACKUP_FILE" "$TMP_RESTORE/selected-backup.tar.gz"
 tar -xzf "$TMP_RESTORE/selected-backup.tar.gz" -C "$TMP_RESTORE"
 cd "$BASE_DIR"
-docker compose down || true
+$COMPOSE_CMD down || true
 if [ -f "$TMP_RESTORE/.env" ]; then
 	cp -f "$TMP_RESTORE/.env" "$BASE_DIR/.env"
 fi
@@ -343,10 +344,10 @@ if [ -d "$TMP_RESTORE/data" ]; then
 fi
 mkdir -p "$BACKUP_DIR"
 cp -f "$TMP_RESTORE/selected-backup.tar.gz" "$BACKUP_DIR/$RESTORE_NAME"
-docker compose up -d postgres
+$COMPOSE_CMD up -d postgres
 READY=0
 for i in $(seq 1 45); do
-	if docker compose exec -T postgres sh -lc 'pg_isready -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" >/dev/null 2>&1'; then
+	if $COMPOSE_CMD exec -T postgres sh -lc 'pg_isready -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" >/dev/null 2>&1'; then
 		READY=1
 		break
 	fi
@@ -357,9 +358,9 @@ if [ "$READY" != "1" ]; then
 	exit 1
 fi
 if [ -f "$TMP_RESTORE/postgres.dump" ]; then
-	cat "$TMP_RESTORE/postgres.dump" | docker compose exec -T postgres sh -lc 'pg_restore -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" --clean --if-exists'
+	cat "$TMP_RESTORE/postgres.dump" | $COMPOSE_CMD exec -T postgres sh -lc 'pg_restore -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" --clean --if-exists'
 fi
-docker compose up -d
+$COMPOSE_CMD up -d
 rm -rf "$TMP_RESTORE"
 echo "restore completed"
 `, shellSingleQuote(backupPath), shellSingleQuote(name), shellSingleQuote(restoreTmp), shellSingleQuote(projectDir), shellSingleQuote(backupDir)))
