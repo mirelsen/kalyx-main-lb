@@ -91,6 +91,8 @@ type Server struct {
 	epgRunning        map[int64]bool
 	diskCleanupMu     sync.Mutex
 	backupMu          sync.Mutex
+	backupJobsMu      sync.Mutex
+	backupRestoreJobs map[string]*ProvisionJob
 }
 
 type gatewayPolicyCache struct {
@@ -153,6 +155,7 @@ const (
 	mainBackupIntervalSecretKey      = "main_backup_interval_hours"
 	mainBackupLastRunSecretKey       = "main_backup_last_run_at"
 	mainBackupIncludeLBSecretKey     = "main_backup_include_lb_snapshots"
+	mainBackupLastRestoreSecretKey   = "main_backup_last_restore_at"
 )
 
 type RequestUser struct {
@@ -186,6 +189,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		sessionCountsAt:   map[int64]time.Time{},
 		lbSlotSnapshots:   map[string]map[string]slotSyncSnapshotEntry{},
 		epgRunning:        map[int64]bool{},
+		backupRestoreJobs: map[string]*ProvisionJob{},
 	}
 	sessionToken := strings.TrimSpace(cfg.SessionManagerToken)
 	if sessionToken == "" {
@@ -322,6 +326,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/backup/delete", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupDelete)))
 	s.mux.Handle("/api/admin/tools/backup/schedule", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupSchedule)))
 	s.mux.Handle("/api/admin/tools/backup/restore", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRestore)))
+	s.mux.Handle("/api/admin/tools/backup/restore/status", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRestoreStatus)))
 	s.mux.Handle("/api/admin/tools/epg/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGBootstrap)))
 	s.mux.Handle("/api/admin/tools/epg/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSettings)))
 	s.mux.Handle("/api/admin/tools/epg/sources", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSources)))

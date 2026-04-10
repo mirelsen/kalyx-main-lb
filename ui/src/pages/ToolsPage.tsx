@@ -226,6 +226,7 @@ type BackupFileItem = {
 type BackupBootstrapResponse = {
   items: BackupFileItem[];
   lb_nodes: Array<{ id: number; name: string; status: string }>;
+  last_restore_at?: string;
   backup_schedule?: {
     interval_hours: number;
     last_run_at?: string;
@@ -239,10 +240,18 @@ type BackupCreateResponse = {
   warnings?: string[];
 };
 
+type BackupRestoreJob = {
+  id: string;
+  status: string;
+  logs?: string[];
+  error?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
 type BackupRestoreResponse = {
   status: string;
-  file?: string;
-  output?: string;
+  job?: BackupRestoreJob;
 };
 
 type BackupScheduleResponse = {
@@ -399,7 +408,10 @@ export default function ToolsPage() {
   const [backupWarnings, setBackupWarnings] = useState<string[]>([]);
   const [backupUploadName, setBackupUploadName] = useState("");
   const [backupRestoreFile, setBackupRestoreFile] = useState("");
-  const [backupRestoreOutput, setBackupRestoreOutput] = useState("");
+  const [backupRestoreJobID, setBackupRestoreJobID] = useState("");
+  const [backupRestoreStatus, setBackupRestoreStatus] = useState<"idle" | "running" | "completed" | "failed">("idle");
+  const [backupRestoreLogs, setBackupRestoreLogs] = useState<string[]>([]);
+  const [backupLastRestoreAt, setBackupLastRestoreAt] = useState("");
   const [backupAutoIntervalHours, setBackupAutoIntervalHours] = useState(0);
   const [backupAutoLastRunAt, setBackupAutoLastRunAt] = useState("");
   const [backupAutoIncludeLB, setBackupAutoIncludeLB] = useState(true);
@@ -563,6 +575,7 @@ export default function ToolsPage() {
     setBackupAutoIntervalHours(intervalHours);
     setBackupAutoLastRunAt(String(schedule?.last_run_at ?? ""));
     setBackupAutoIncludeLB(Boolean(schedule?.include_lb_snapshots ?? true));
+    setBackupLastRestoreAt(String(resp.last_restore_at ?? ""));
     if (intervalHours > 0) {
       if (intervalHours % 24 === 0) {
         setBackupAutoUnit("days");
@@ -907,6 +920,17 @@ export default function ToolsPage() {
     if (!Number.isFinite(value) || value <= 0) return "-";
     return `${(value / (1024 * 1024)).toFixed(2)} MB`;
   };
+
+  const backupRestoreInProgress = backupRestoreStatus === "running";
+  const backupRestoreLogText = backupRestoreLogs.length ? backupRestoreLogs.join("\n") : t("tools.backup.labels.noRestoreLogs");
+  const backupRestoreStatusLabel =
+    backupRestoreStatus === "running"
+      ? t("tools.backup.labels.restoreStatusRunning")
+      : backupRestoreStatus === "completed"
+      ? t("tools.backup.labels.restoreStatusCompleted")
+      : backupRestoreStatus === "failed"
+      ? t("tools.backup.labels.restoreStatusFailed")
+      : t("tools.backup.labels.restoreStatusIdle");
 
   const activeFFmpegProfile = useMemo(() => {
     if (!ffmpegState?.profiles?.length) return null;
@@ -1273,6 +1297,38 @@ export default function ToolsPage() {
     await onSaveBackupSchedule(intervalHours);
   };
 
+  const loadBackupRestoreJob = async (jobID: string) => {
+    const id = String(jobID || "").trim();
+    if (!id) return;
+    const resp = await apiGet<{ job?: BackupRestoreJob }>(`/api/admin/tools/backup/restore/status?job_id=${encodeURIComponent(id)}`);
+    const job = resp.job;
+    if (!job) return;
+    const status = String(job.status || "").toLowerCase();
+    if (status === "running") setBackupRestoreStatus("running");
+    else if (status === "completed") setBackupRestoreStatus("completed");
+    else if (status === "failed") setBackupRestoreStatus("failed");
+    const logs = Array.isArray(job.logs) ? job.logs.map(String) : [];
+    if (job.error) logs.push(`error: ${String(job.error)}`);
+    setBackupRestoreLogs(logs);
+    if (status === "completed") {
+      const restoredLine = [...logs].reverse().find((line) => line.toLowerCase().includes("restored at:"));
+      if (restoredLine) {
+        const idx = restoredLine.toLowerCase().indexOf("restored at:");
+        const value = restoredLine.slice(idx + "restored at:".length).trim();
+        if (value) setBackupLastRestoreAt(value);
+      }
+      void loadBackupBootstrap();
+    }
+  };
+
+  useEffect(() => {
+    if (!backupRestoreJobID || backupRestoreStatus !== "running") return;
+    const timer = window.setInterval(() => {
+      void loadBackupRestoreJob(backupRestoreJobID);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [backupRestoreJobID, backupRestoreStatus]);
+
   const onRestoreBackup = async () => {
     const selected = String(backupRestoreFile || "").trim();
     if (!selected) {
@@ -1284,13 +1340,20 @@ export default function ToolsPage() {
     try {
       setBusy(true);
       setError("");
-      setBackupRestoreOutput("");
+      setBackupRestoreStatus("running");
+      setBackupRestoreLogs([]);
       const resp = await apiPost<BackupRestoreResponse>("/api/admin/tools/backup/restore", {
         file: selected
       });
-      setBackupRestoreOutput(String(resp.output ?? "restore completed"));
-      await loadBackupBootstrap();
+      const job = resp.job;
+      const id = String(job?.id || "").trim();
+      if (!id) {
+        throw new Error(t("tools.errors.restoreBackup"));
+      }
+      setBackupRestoreJobID(id);
+      await loadBackupRestoreJob(id);
     } catch (err) {
+      setBackupRestoreStatus("failed");
       setError(err instanceof Error ? err.message : t("tools.errors.restoreBackup"));
     } finally {
       setBusy(false);
@@ -3115,7 +3178,7 @@ export default function ToolsPage() {
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 360 }}>
               <span>{t("tools.backup.fields.restoreFromBackup")}</span>
-              <select value={backupRestoreFile} onChange={(e) => setBackupRestoreFile(e.target.value)} disabled={busy || !backupItems.length}>
+              <select value={backupRestoreFile} onChange={(e) => setBackupRestoreFile(e.target.value)} disabled={busy || backupRestoreInProgress || !backupItems.length}>
                 <option value="">{t("tools.backup.placeholders.selectBackup")}</option>
                 {backupItems.map((item) => (
                   <option key={`restore-opt-${item.name}`} value={item.name}>
@@ -3124,8 +3187,8 @@ export default function ToolsPage() {
                 ))}
               </select>
             </label>
-            <button className="btn btn-danger" onClick={() => void onRestoreBackup()} disabled={busy || !backupRestoreFile}>
-              {busy ? t("tools.backup.actions.restoring") : t("tools.backup.actions.restoreNow")}
+            <button className="btn btn-danger" onClick={() => void onRestoreBackup()} disabled={busy || backupRestoreInProgress || !backupRestoreFile}>
+              {backupRestoreInProgress ? t("tools.backup.actions.restoring") : t("tools.backup.actions.restoreNow")}
             </button>
           </div>
           <div className="card" style={{ marginTop: 12 }}>
@@ -3192,20 +3255,34 @@ export default function ToolsPage() {
             <span className="page-note">
               {t("tools.backup.labels.lbDetected", { count: backupLBNodes.length })}
             </span>
+            {backupLastRestoreAt ? (
+              <span className="page-note">{t("tools.backup.labels.lastRestoreAt", { value: formatDayHourMinute(backupLastRestoreAt) })}</span>
+            ) : null}
           </div>
 
           <div className="card" style={{ marginTop: 12 }}>
-            <h4 style={{ marginTop: 0 }}>{t("tools.backup.sections.howto")}</h4>
-            <pre style={{ margin: 0, whiteSpace: "pre-wrap" }}>
-{t("tools.backup.howtoText")}
-            </pre>
-          </div>
-          {backupRestoreOutput ? (
-            <div className="card" style={{ marginTop: 12 }}>
-              <h4 style={{ marginTop: 0 }}>{t("tools.backup.sections.restoreOutput")}</h4>
-              <textarea className="log-view" value={backupRestoreOutput} readOnly />
+            <div className="page-header" style={{ marginTop: 0, marginBottom: 8 }}>
+              <h4 style={{ margin: 0 }}>{t("tools.backup.sections.restoreLog")}</h4>
+              <button
+                className="btn btn-secondary"
+                type="button"
+                onClick={() => {
+                  setBackupRestoreLogs([]);
+                  if (backupRestoreStatus !== "running") {
+                    setBackupRestoreStatus("idle");
+                  }
+                }}
+                disabled={busy}
+              >
+                {t("common.clear")}
+              </button>
             </div>
-          ) : null}
+            <div className="inline-actions" style={{ marginBottom: 8 }}>
+              <span className="page-note">{t("tools.backup.labels.restoreStatus", { value: backupRestoreStatusLabel })}</span>
+              {backupRestoreJobID ? <span className="page-note">{t("tools.backup.labels.restoreJobId", { value: backupRestoreJobID })}</span> : null}
+            </div>
+            <textarea className="log-view" value={backupRestoreLogText} readOnly />
+          </div>
 
           {backupWarnings.length ? (
             <div className="card" style={{ marginTop: 12 }}>

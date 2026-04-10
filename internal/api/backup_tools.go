@@ -55,6 +55,7 @@ func (s *Server) handleAdminToolsBackupBootstrap(w http.ResponseWriter, r *http.
 		return
 	}
 	schedule, _ := s.loadBackupScheduleState(r.Context())
+	lastRestoreAt, _ := s.repo.GetRuntimeSecret(r.Context(), mainBackupLastRestoreSecretKey)
 	nodes, _ := s.repo.ListLBNodes(r.Context())
 	lbNodes := make([]map[string]any, 0, len(nodes))
 	for _, node := range nodes {
@@ -71,6 +72,7 @@ func (s *Server) handleAdminToolsBackupBootstrap(w http.ResponseWriter, r *http.
 		"items":           items,
 		"lb_nodes":        lbNodes,
 		"backup_schedule": schedule,
+		"last_restore_at": strings.TrimSpace(lastRestoreAt),
 	})
 }
 
@@ -320,6 +322,56 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "backup not found", http.StatusNotFound)
 		return
 	}
+	jobID := fmt.Sprintf("backup-restore-%d", time.Now().UTC().UnixNano())
+	job := &ProvisionJob{
+		ID:        jobID,
+		Status:    "running",
+		Logs:      []string{fmt.Sprintf("[%s] restore queued for %s", time.Now().UTC().Format(time.RFC3339), name)},
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	s.backupJobsMu.Lock()
+	s.backupRestoreJobs[jobID] = job
+	s.backupJobsMu.Unlock()
+	go s.runBackupRestoreJob(jobID, name, backupPath, projectDir, backupDir)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status": "accepted",
+		"job":    job,
+	})
+}
+
+func (s *Server) handleAdminToolsBackupRestoreStatus(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	jobID := strings.TrimSpace(r.URL.Query().Get("job_id"))
+	if jobID == "" {
+		http.Error(w, "missing job_id", http.StatusBadRequest)
+		return
+	}
+	s.backupJobsMu.Lock()
+	job, exists := s.backupRestoreJobs[jobID]
+	var snapshot ProvisionJob
+	if exists && job != nil {
+		snapshot = *job
+		snapshot.Logs = append([]string(nil), job.Logs...)
+	}
+	s.backupJobsMu.Unlock()
+	if !exists || job == nil {
+		http.Error(w, "job not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": snapshot})
+}
+
+func (s *Server) runBackupRestoreJob(jobID, backupName, backupPath, projectDir, backupDir string) {
+	s.appendBackupRestoreJobLog(jobID, "restore started")
 	restoreTmp := filepath.Join(os.TempDir(), "kalyx-restore-"+time.Now().UTC().Format("20060102-150405"))
 	script := strings.TrimSpace(fmt.Sprintf(`
 set -e
@@ -367,32 +419,70 @@ $COMPOSE_CMD up -d $START_SERVICES
 trap - EXIT
 rm -rf "$TMP_RESTORE"
 echo "restore completed (api container kept alive)"
-`, shellSingleQuote(backupPath), shellSingleQuote(name), shellSingleQuote(restoreTmp), shellSingleQuote(projectDir), shellSingleQuote(backupDir)))
+`, shellSingleQuote(backupPath), shellSingleQuote(backupName), shellSingleQuote(restoreTmp), shellSingleQuote(projectDir), shellSingleQuote(backupDir)))
 
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
+
 	restoreCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	defer cancel()
 	out, runErr := s.runMainLocalApply(restoreCtx, script, 20*time.Minute)
+	cancel()
 	if runErr != nil {
+		s.appendBackupRestoreJobLog(jobID, "restore failed; attempting service recovery")
 		recoverCmd := fmt.Sprintf(
 			"cd %s && docker compose -f docker-compose.yml -p kalyx up -d postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui nginx",
 			shellSingleQuote(projectDir),
 		)
 		recoverCtx, recoverCancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		_, recoverErr := s.runMainLocalApply(recoverCtx, recoverCmd, 3*time.Minute)
+		recoverOut, recoverErr := s.runMainLocalApply(recoverCtx, recoverCmd, 3*time.Minute)
 		recoverCancel()
 		if recoverErr != nil {
 			log.Printf("restore recovery warning: failed to bring services up after restore error: %v", recoverErr)
+			s.finishBackupRestoreJob(jobID, "failed", strings.TrimSpace(runErr.Error()), strings.TrimSpace(out+"\n"+recoverOut))
+			return
 		}
-		http.Error(w, "restore failed: "+runErr.Error(), http.StatusBadGateway)
+		s.finishBackupRestoreJob(jobID, "failed", strings.TrimSpace(runErr.Error()), strings.TrimSpace(out+"\n"+recoverOut))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "ok",
-		"file":   name,
-		"output": strings.TrimSpace(out),
-	})
+	now := time.Now().UTC()
+	_ = s.repo.UpsertRuntimeSecret(context.Background(), mainBackupLastRestoreSecretKey, now.Format(time.RFC3339))
+	finalLog := strings.TrimSpace(out + "\nrestored at: " + now.Format(time.RFC3339))
+	s.finishBackupRestoreJob(jobID, "completed", "", finalLog)
+}
+
+func (s *Server) appendBackupRestoreJobLog(jobID, line string) {
+	if strings.TrimSpace(line) == "" {
+		return
+	}
+	entry := fmt.Sprintf("[%s] %s", time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(line))
+	s.backupJobsMu.Lock()
+	defer s.backupJobsMu.Unlock()
+	job, exists := s.backupRestoreJobs[jobID]
+	if !exists || job == nil {
+		return
+	}
+	job.Logs = append(job.Logs, entry)
+	job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+}
+
+func (s *Server) finishBackupRestoreJob(jobID, status, errText, output string) {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	s.backupJobsMu.Lock()
+	defer s.backupJobsMu.Unlock()
+	job, exists := s.backupRestoreJobs[jobID]
+	if !exists || job == nil {
+		return
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		job.Logs = append(job.Logs, fmt.Sprintf("[%s] %s", time.Now().UTC().Format(time.RFC3339), trimmed))
+	}
+	job.Status = status
+	job.Error = strings.TrimSpace(errText)
+	job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 }
 
 func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots bool) (toolsBackupFileItem, []string, error) {
