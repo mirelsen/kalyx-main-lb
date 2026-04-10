@@ -19,8 +19,6 @@ import (
 	"kalyx/internal/storage"
 )
 
-const toolsBackupDir = "/app/data/backups"
-
 type toolsBackupFileItem struct {
 	Name         string `json:"name"`
 	SizeBytes    int64  `json:"size_bytes"`
@@ -38,11 +36,13 @@ func (s *Server) handleAdminToolsBackupBootstrap(w http.ResponseWriter, r *http.
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := os.MkdirAll(toolsBackupDir, 0o755); err != nil {
+	projectDir := resolveBackupProjectDir()
+	backupDir := filepath.Join(projectDir, "data", "backups")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
 		http.Error(w, "failed to prepare backup dir", http.StatusInternalServerError)
 		return
 	}
-	items, err := listToolsBackupFiles()
+	items, err := listToolsBackupFiles(backupDir)
 	if err != nil {
 		http.Error(w, "failed to list backups", http.StatusInternalServerError)
 		return
@@ -75,18 +75,20 @@ func (s *Server) handleAdminToolsBackupCreate(w http.ResponseWriter, r *http.Req
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	projectDir := resolveBackupProjectDir()
+	backupDir := filepath.Join(projectDir, "data", "backups")
 	var req struct {
 		IncludeLBSnapshots bool `json:"include_lb_snapshots"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	if err := os.MkdirAll(toolsBackupDir, 0o755); err != nil {
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
 		http.Error(w, "failed to prepare backup dir", http.StatusInternalServerError)
 		return
 	}
 	stamp := time.Now().UTC().Format("20060102-150405")
 	archiveName := fmt.Sprintf("kalyx-backup-%s.tar.gz", stamp)
-	archivePath := filepath.Join(toolsBackupDir, archiveName)
+	archivePath := filepath.Join(backupDir, archiveName)
 
 	tmpDir, err := os.MkdirTemp("", "kalyx-backup-*")
 	if err != nil {
@@ -96,7 +98,7 @@ func (s *Server) handleAdminToolsBackupCreate(w http.ResponseWriter, r *http.Req
 	defer os.RemoveAll(tmpDir)
 
 	dbDumpPath := filepath.Join(tmpDir, "postgres.dump")
-	if err := s.dumpMainPostgresBackup(r.Context(), dbDumpPath); err != nil {
+	if err := s.dumpMainPostgresBackup(r.Context(), projectDir, dbDumpPath); err != nil {
 		http.Error(w, "failed to dump postgres: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -141,12 +143,24 @@ func (s *Server) handleAdminToolsBackupCreate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	args := []string{
-		"--exclude=data/backups",
-		"-czf", archivePath,
-		"-C", "/app", ".env", "data",
-		"-C", tmpDir, "postgres.dump", "backup_manifest.json",
+	args := []string{"--exclude=data/backups", "-czf", archivePath, "-C", projectDir}
+	payload := make([]string, 0, 2)
+	if isRegularFile(filepath.Join(projectDir, ".env")) {
+		payload = append(payload, ".env")
+	} else {
+		warnings = append(warnings, fmt.Sprintf("missing %s/.env", projectDir))
 	}
+	if isDirectory(filepath.Join(projectDir, "data")) {
+		payload = append(payload, "data")
+	} else {
+		warnings = append(warnings, fmt.Sprintf("missing %s/data", projectDir))
+	}
+	if len(payload) == 0 {
+		http.Error(w, "failed to pack backup: missing both .env and data in "+projectDir, http.StatusBadGateway)
+		return
+	}
+	args = append(args, payload...)
+	args = append(args, "-C", tmpDir, "postgres.dump", "backup_manifest.json")
 	lbDirInfo, lbDirErr := os.Stat(filepath.Join(tmpDir, "lb_snapshots"))
 	if lbDirErr == nil && lbDirInfo.IsDir() {
 		args = append(args, "-C", tmpDir, "lb_snapshots")
@@ -188,6 +202,8 @@ func (s *Server) handleAdminToolsBackupDownload(w http.ResponseWriter, r *http.R
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	projectDir := resolveBackupProjectDir()
+	backupDir := filepath.Join(projectDir, "data", "backups")
 	rawName := strings.TrimSpace(r.URL.Query().Get("file"))
 	name := filepath.Base(rawName)
 	if rawName == "" || rawName != name || strings.Contains(name, "..") {
@@ -198,7 +214,7 @@ func (s *Server) handleAdminToolsBackupDownload(w http.ResponseWriter, r *http.R
 		http.Error(w, "invalid backup extension", http.StatusBadRequest)
 		return
 	}
-	fullPath := filepath.Join(toolsBackupDir, name)
+	fullPath := filepath.Join(backupDir, name)
 	info, err := os.Stat(fullPath)
 	if err != nil || info.IsDir() {
 		http.Error(w, "backup not found", http.StatusNotFound)
@@ -219,7 +235,9 @@ func (s *Server) handleAdminToolsBackupUpload(w http.ResponseWriter, r *http.Req
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := os.MkdirAll(toolsBackupDir, 0o755); err != nil {
+	projectDir := resolveBackupProjectDir()
+	backupDir := filepath.Join(projectDir, "data", "backups")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
 		http.Error(w, "failed to prepare backup dir", http.StatusInternalServerError)
 		return
 	}
@@ -244,11 +262,11 @@ func (s *Server) handleAdminToolsBackupUpload(w http.ResponseWriter, r *http.Req
 		http.Error(w, "backup must be .tar.gz", http.StatusBadRequest)
 		return
 	}
-	dstPath := filepath.Join(toolsBackupDir, base)
+	dstPath := filepath.Join(backupDir, base)
 	if _, statErr := os.Stat(dstPath); statErr == nil {
 		stamp := time.Now().UTC().Format("20060102-150405")
 		base = strings.TrimSuffix(base, ".tar.gz") + "-" + stamp + ".tar.gz"
-		dstPath = filepath.Join(toolsBackupDir, base)
+		dstPath = filepath.Join(backupDir, base)
 	}
 	dst, err := os.Create(dstPath)
 	if err != nil {
@@ -293,6 +311,8 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	projectDir := resolveBackupProjectDir()
+	backupDir := filepath.Join(projectDir, "data", "backups")
 	var req struct {
 		File string `json:"file"`
 	}
@@ -305,7 +325,7 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "invalid backup file", http.StatusBadRequest)
 		return
 	}
-	backupPath := filepath.Join(toolsBackupDir, name)
+	backupPath := filepath.Join(backupDir, name)
 	info, err := os.Stat(backupPath)
 	if err != nil || info.IsDir() {
 		http.Error(w, "backup not found", http.StatusNotFound)
@@ -317,21 +337,23 @@ set -e
 BACKUP_FILE=%s
 RESTORE_NAME=%s
 TMP_RESTORE=%s
+BASE_DIR=%s
+BACKUP_DIR=%s
 mkdir -p "$TMP_RESTORE"
 cp -f "$BACKUP_FILE" "$TMP_RESTORE/selected-backup.tar.gz"
 tar -xzf "$TMP_RESTORE/selected-backup.tar.gz" -C "$TMP_RESTORE"
-cd /app
+cd "$BASE_DIR"
 docker compose down || true
 if [ -f "$TMP_RESTORE/.env" ]; then
-	cp -f "$TMP_RESTORE/.env" /app/.env
+	cp -f "$TMP_RESTORE/.env" "$BASE_DIR/.env"
 fi
 if [ -d "$TMP_RESTORE/data" ]; then
-	rm -rf /app/data
-	mkdir -p /app/data
-	cp -a "$TMP_RESTORE/data/." /app/data/
+	rm -rf "$BASE_DIR/data"
+	mkdir -p "$BASE_DIR/data"
+	cp -a "$TMP_RESTORE/data/." "$BASE_DIR/data/"
 fi
-mkdir -p /app/data/backups
-cp -f "$TMP_RESTORE/selected-backup.tar.gz" "/app/data/backups/$RESTORE_NAME"
+mkdir -p "$BACKUP_DIR"
+cp -f "$TMP_RESTORE/selected-backup.tar.gz" "$BACKUP_DIR/$RESTORE_NAME"
 docker compose up -d postgres
 READY=0
 for i in $(seq 1 45); do
@@ -351,7 +373,7 @@ fi
 docker compose up -d
 rm -rf "$TMP_RESTORE"
 echo "restore completed"
-`, shellSingleQuote(backupPath), shellSingleQuote(name), shellSingleQuote(restoreTmp)))
+`, shellSingleQuote(backupPath), shellSingleQuote(name), shellSingleQuote(restoreTmp), shellSingleQuote(projectDir), shellSingleQuote(backupDir)))
 
 	out, runErr := s.runMainLocalApply(r.Context(), script, 12*time.Minute)
 	if runErr != nil {
@@ -365,7 +387,7 @@ echo "restore completed"
 	})
 }
 
-func (s *Server) dumpMainPostgresBackup(ctx context.Context, dstPath string) error {
+func (s *Server) dumpMainPostgresBackup(ctx context.Context, projectDir string, dstPath string) error {
 	outFile, err := os.Create(dstPath)
 	if err != nil {
 		return err
@@ -379,7 +401,7 @@ func (s *Server) dumpMainPostgresBackup(ctx context.Context, dstPath string) err
 		"exec", "-T", "postgres", "sh", "-lc",
 		`pg_dump -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" -Fc`,
 	)
-	cmd.Dir = "/app"
+	cmd.Dir = projectDir
 	cmd.Stdout = outFile
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -443,8 +465,8 @@ fi
 	return nil
 }
 
-func listToolsBackupFiles() ([]toolsBackupFileItem, error) {
-	entries, err := os.ReadDir(toolsBackupDir)
+func listToolsBackupFiles(backupDir string) ([]toolsBackupFileItem, error) {
+	entries, err := os.ReadDir(backupDir)
 	if err != nil {
 		return nil, err
 	}
@@ -472,6 +494,47 @@ func listToolsBackupFiles() ([]toolsBackupFileItem, error) {
 		return out[i].ModifiedAt > out[j].ModifiedAt
 	})
 	return out, nil
+}
+
+func resolveBackupProjectDir() string {
+	candidates := make([]string, 0, 5)
+	if env := strings.TrimSpace(os.Getenv("KALYX_HOME")); env != "" {
+		candidates = append(candidates, env)
+	}
+	candidates = append(candidates, "/root/kalyx", "/app")
+	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
+		candidates = append(candidates, wd)
+	}
+	for _, dir := range candidates {
+		if !isDirectory(dir) {
+			continue
+		}
+		if isRegularFile(filepath.Join(dir, "docker-compose.yml")) {
+			return dir
+		}
+	}
+	for _, dir := range candidates {
+		if isDirectory(dir) {
+			return dir
+		}
+	}
+	return "."
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return info.Mode().IsRegular()
+}
+
+func isDirectory(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return info.IsDir()
 }
 
 func sanitizeBackupNamePart(in string) string {
