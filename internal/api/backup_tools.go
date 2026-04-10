@@ -344,6 +344,8 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 	}
 	monitorTail := "for p in " +
 		shellSingleQuote(filepath.Join(jobDir, "restore.log")) + " " +
+		shellSingleQuote(filepath.Join("/app", "deploy", "restore-jobs", jobID, "restore.log")) + " " +
+		shellSingleQuote(filepath.Join("/root/kalyx", "deploy", "restore-jobs", jobID, "restore.log")) + " " +
 		shellSingleQuote(filepath.Join("/app", "data", "backups", "restore-jobs", jobID, "restore.log")) + " " +
 		shellSingleQuote(filepath.Join("/root/kalyx", "data", "backups", "restore-jobs", jobID, "restore.log")) +
 		"; do if [ -f \"$p\" ]; then exec tail -f \"$p\"; fi; done; echo 'restore log file not found'; exit 1"
@@ -428,7 +430,7 @@ func (s *Server) startDetachedRestoreRunner(jobID, backupName, jobsBaseDir strin
 #!/bin/sh
 set -eu
 BASE_DIR="/app"
-JOB_DIR="/app/data/backups/restore-jobs/%s"
+JOB_DIR=%s
 BACKUP_FILE="/app/data/backups/%s"
 RESTORE_NAME="%s"
 LOG_FILE="$JOB_DIR/restore.log"
@@ -494,7 +496,7 @@ echo "$RESTORED_AT" > "$DONE_FILE"
 rm -f "$FAILED_FILE"
 rm -rf "$TMP_RESTORE"
 trap - EXIT
-`, jobID, backupName, backupName, "kalyx-restore-"+jobID))
+`, shellSingleQuote(localJobsDir), backupName, backupName, "kalyx-restore-"+jobID))
 	normalizedScript := strings.ReplaceAll(script, "\r\n", "\n")
 	normalizedScript = strings.ReplaceAll(normalizedScript, "\r", "\n")
 	if err := os.WriteFile(localScriptPath, []byte(normalizedScript+"\n"), 0o755); err != nil {
@@ -1019,6 +1021,12 @@ func resolveBackupHostProjectDir(projectDir string) (string, error) {
 }
 
 func resolveRestoreJobsBaseDir(projectDir string) string {
+	if isDirectory("/app/deploy") {
+		return filepath.Join("/app", "deploy")
+	}
+	if isDirectory(filepath.Join(projectDir, "deploy")) {
+		return filepath.Join(projectDir, "deploy")
+	}
 	if isDirectory("/app") {
 		return filepath.Join("/app", "data", "backups")
 	}
@@ -1027,6 +1035,8 @@ func resolveRestoreJobsBaseDir(projectDir string) string {
 
 func findRestoreJobState(projectDir, jobID string) (string, backupRestoreJobState, error) {
 	candidates := []string{
+		filepath.Join("/app", "deploy", "restore-jobs", jobID),
+		filepath.Join("/root/kalyx", "deploy", "restore-jobs", jobID),
 		filepath.Join("/app", "data", "backups", "restore-jobs", jobID),
 		filepath.Join("/root/kalyx", "data", "backups", "restore-jobs", jobID),
 		filepath.Join(projectDir, "data", "backups", "restore-jobs", jobID),
