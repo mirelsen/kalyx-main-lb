@@ -305,7 +305,8 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 	projectDir := resolveBackupProjectDir()
 	backupDir := filepath.Join(projectDir, "data", "backups")
 	var req struct {
-		File string `json:"file"`
+		File  string `json:"file"`
+		JobID string `json:"job_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -327,9 +328,20 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to resolve host project dir: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	jobID := fmt.Sprintf("backup-restore-%d", time.Now().UTC().UnixNano())
+	jobID := strings.TrimSpace(req.JobID)
+	if jobID == "" {
+		jobID = fmt.Sprintf("backup-restore-%d", time.Now().UTC().UnixNano())
+	}
+	if !isSafeRestoreJobID(jobID) {
+		http.Error(w, "invalid job_id", http.StatusBadRequest)
+		return
+	}
 	jobsDir := filepath.Join(projectDir, "data", "backups", "restore-jobs")
 	jobDir := filepath.Join(jobsDir, jobID)
+	if st, stErr := os.Stat(jobDir); stErr == nil && st.IsDir() {
+		http.Error(w, "job_id already exists", http.StatusConflict)
+		return
+	}
 	if err := os.MkdirAll(jobDir, 0o755); err != nil {
 		http.Error(w, "failed to prepare restore job dir", http.StatusInternalServerError)
 		return
@@ -579,6 +591,28 @@ func readTailLines(path string, maxLines int) []string {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out
+}
+
+func isSafeRestoreJobID(v string) bool {
+	id := strings.TrimSpace(v)
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	if strings.Contains(id, "..") || strings.ContainsRune(id, '/') || strings.ContainsRune(id, '\\') {
+		return false
+	}
+	for _, ch := range id {
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+			continue
+		}
+		switch ch {
+		case '-', '_', '.':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots bool) (toolsBackupFileItem, []string, error) {

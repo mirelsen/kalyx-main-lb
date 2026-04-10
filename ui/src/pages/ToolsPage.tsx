@@ -1338,11 +1338,13 @@ export default function ToolsPage() {
       setError(t("tools.errors.selectBackupToRestore"));
       return;
     }
+    const proposedJobID = `backup-restore-${Date.now()}`;
+    const proposedLiveLogCmd = `cd /root/kalyx && tail -f data/backups/restore-jobs/${proposedJobID}/restore.log`;
     const confirmText = [
       t("tools.confirm.restoreBackup", { value: selected }),
       "",
       t("tools.backup.labels.liveLogHint"),
-      t("tools.backup.labels.liveLogCommandTemplate")
+      proposedLiveLogCmd
     ].join("\n");
     const ok = await showConfirmDialog(confirmText);
     if (!ok) return;
@@ -1351,9 +1353,11 @@ export default function ToolsPage() {
       setError("");
       setBackupRestoreStatus("running");
       setBackupRestoreLogs([]);
-      setBackupRestoreCommand("");
+      setBackupRestoreCommand(proposedLiveLogCmd);
+      setBackupRestoreJobID(proposedJobID);
       const resp = await apiPost<BackupRestoreResponse>("/api/admin/tools/backup/restore", {
-        file: selected
+        file: selected,
+        job_id: proposedJobID
       });
       const job = resp.job;
       const id = String(job?.id || "").trim();
