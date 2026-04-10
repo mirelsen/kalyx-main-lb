@@ -1325,7 +1325,7 @@ export default function ToolsPage() {
   };
 
   useEffect(() => {
-    if (!backupRestoreJobID || backupRestoreStatus !== "running") return;
+    if (!backupRestoreJobID || backupRestoreStatus === "idle" || backupRestoreStatus === "completed") return;
     const timer = window.setInterval(() => {
       void loadBackupRestoreJob(backupRestoreJobID);
     }, 2000);
