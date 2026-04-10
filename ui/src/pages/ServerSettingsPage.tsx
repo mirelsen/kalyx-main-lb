@@ -71,6 +71,7 @@ export default function ServerSettingsPage() {
   const [busyApply, setBusyApply] = useState(false);
   const [busyRename, setBusyRename] = useState(false);
   const [busyCleanup, setBusyCleanup] = useState(false);
+  const [busyCleanupSave, setBusyCleanupSave] = useState(false);
   const [execLogs, setExecLogs] = useState<string[]>([]);
 
   const [publicDomain, setPublicDomain] = useState("");
@@ -343,6 +344,30 @@ export default function ServerSettingsPage() {
     }
   };
 
+  const onSaveCleanupSettings = async () => {
+    const nextInterval = Math.max(0, Math.min(720, Number(cleanupIntervalHours) || 0));
+    try {
+      setBusyCleanupSave(true);
+      setError("");
+      appendExecLog(`Save cleanup interval for ${serverID}: ${nextInterval}h`);
+      const resp = await apiPost<{ status: string; server_id: string; cleanup_interval_hours?: number }>(
+        "/api/admin/settings/cleanup",
+        {
+          server_id: serverID,
+          cleanup_interval_hours: nextInterval
+        }
+      );
+      setCleanupIntervalHours(Math.max(0, Number(resp.cleanup_interval_hours ?? nextInterval)));
+      appendExecLog(t("serverSettings.logs.cleanupSettingsSaved", { value: String(Math.max(0, Number(resp.cleanup_interval_hours ?? nextInterval))) }));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t("serverSettings.errors.saveCleanupSettings");
+      setError(message);
+      appendExecLog(`ERROR: ${message}`);
+    } finally {
+      setBusyCleanupSave(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title={title} />
@@ -544,7 +569,10 @@ export default function ServerSettingsPage() {
                 <span>{t("serverSettings.lastCleanupRun")}</span>
                 <input value={cleanupLastRunAt ? formatDateTimeUniversal(cleanupLastRunAt) : t("serverSettings.cleanupDisabled")} readOnly />
               </label>
-              <button className="btn btn-secondary" type="button" onClick={() => void onRunCleanup()} disabled={busyCleanup || busyApply}>
+              <button className="btn btn-primary" type="button" onClick={() => void onSaveCleanupSettings()} disabled={busyCleanupSave || busyCleanup || busyApply}>
+                {busyCleanupSave ? t("common.saving") : t("common.save")}
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => void onRunCleanup()} disabled={busyCleanupSave || busyCleanup || busyApply}>
                 {busyCleanup ? t("serverSettings.cleanupRunning") : t("serverSettings.cleanupNow")}
               </button>
             </div>

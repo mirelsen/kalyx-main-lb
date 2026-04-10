@@ -10697,7 +10697,8 @@ func (s *Server) handleAdminSettingsCleanup(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		ServerID string `json:"server_id"` // main | lb:<id>
+		ServerID           string `json:"server_id"` // main | lb:<id>
+		CleanupIntervalHrs *int   `json:"cleanup_interval_hours,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -10706,6 +10707,37 @@ func (s *Server) handleAdminSettingsCleanup(w http.ResponseWriter, r *http.Reque
 	target := strings.TrimSpace(req.ServerID)
 	if target == "" {
 		target = "main"
+	}
+	if req.CleanupIntervalHrs != nil {
+		interval := clampDiskCleanupIntervalHours(*req.CleanupIntervalHrs)
+		switch {
+		case target == "main":
+			if err := s.saveMainDiskCleanupIntervalHours(r.Context(), interval); err != nil {
+				http.Error(w, "failed to save cleanup interval on main: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+		case strings.HasPrefix(strings.ToLower(target), "lb:"):
+			lbID, err := parseLBServerID(target)
+			if err != nil {
+				http.Error(w, "invalid lb server id", http.StatusBadRequest)
+				return
+			}
+			if err := s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, map[string]any{
+				"disk_cleanup_interval_hours": interval,
+			}); err != nil {
+				http.Error(w, "failed to save cleanup interval on lb: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+		default:
+			http.Error(w, "invalid server id", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":                 "saved",
+			"server_id":              target,
+			"cleanup_interval_hours": interval,
+		})
+		return
 	}
 	now := time.Now().UTC()
 	switch {
