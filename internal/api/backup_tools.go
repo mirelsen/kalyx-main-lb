@@ -383,7 +383,7 @@ BACKUP_DIR=%s
 COMPOSE_CMD="docker compose -f docker-compose.yml -p kalyx"
 STOP_SERVICES="postgres kalyx-worker kalyx-main-agent"
 START_SERVICES="postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui nginx"
-trap '$COMPOSE_CMD up -d $START_SERVICES >/dev/null 2>&1 || true' EXIT
+trap '$COMPOSE_CMD up -d --no-deps $START_SERVICES >/dev/null 2>&1 || true' EXIT
 mkdir -p "$TMP_RESTORE"
 cp -f "$BACKUP_FILE" "$TMP_RESTORE/selected-backup.tar.gz"
 tar -xzf "$TMP_RESTORE/selected-backup.tar.gz" -C "$TMP_RESTORE"
@@ -399,7 +399,7 @@ if [ -d "$TMP_RESTORE/data" ]; then
 fi
 mkdir -p "$BACKUP_DIR"
 cp -f "$TMP_RESTORE/selected-backup.tar.gz" "$BACKUP_DIR/$RESTORE_NAME"
-$COMPOSE_CMD up -d postgres
+$COMPOSE_CMD up -d --no-deps postgres
 READY=0
 for i in $(seq 1 45); do
 	if $COMPOSE_CMD exec -T postgres sh -lc 'pg_isready -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" >/dev/null 2>&1'; then
@@ -415,7 +415,7 @@ fi
 if [ -f "$TMP_RESTORE/postgres.dump" ]; then
 	cat "$TMP_RESTORE/postgres.dump" | $COMPOSE_CMD exec -T postgres sh -lc 'pg_restore -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" --clean --if-exists'
 fi
-$COMPOSE_CMD up -d $START_SERVICES
+$COMPOSE_CMD up -d --no-deps $START_SERVICES
 trap - EXIT
 rm -rf "$TMP_RESTORE"
 echo "restore completed (api container kept alive)"
@@ -430,7 +430,7 @@ echo "restore completed (api container kept alive)"
 	if runErr != nil {
 		s.appendBackupRestoreJobLog(jobID, "restore failed; attempting service recovery")
 		recoverCmd := fmt.Sprintf(
-			"cd %s && docker compose -f docker-compose.yml -p kalyx up -d postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui nginx",
+			"cd %s && docker compose -f docker-compose.yml -p kalyx up -d --no-deps postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui nginx",
 			shellSingleQuote(projectDir),
 		)
 		recoverCtx, recoverCancel := context.WithTimeout(context.Background(), 3*time.Minute)
