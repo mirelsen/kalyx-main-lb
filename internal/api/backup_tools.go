@@ -322,18 +322,40 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "backup not found", http.StatusNotFound)
 		return
 	}
+	hostProjectDir, err := resolveBackupHostProjectDir(projectDir)
+	if err != nil {
+		http.Error(w, "failed to resolve host project dir: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	jobID := fmt.Sprintf("backup-restore-%d", time.Now().UTC().UnixNano())
-	job := &ProvisionJob{
+	jobsDir := filepath.Join(projectDir, "data", "backups", "restore-jobs")
+	jobDir := filepath.Join(jobsDir, jobID)
+	if err := os.MkdirAll(jobDir, 0o755); err != nil {
+		http.Error(w, "failed to prepare restore job dir", http.StatusInternalServerError)
+		return
+	}
+	monitorCmd := fmt.Sprintf("cd %s && tail -f data/backups/restore-jobs/%s/restore.log", hostProjectDir, jobID)
+	job := backupRestoreJobState{
 		ID:        jobID,
 		Status:    "running",
 		Logs:      []string{fmt.Sprintf("[%s] restore queued for %s", time.Now().UTC().Format(time.RFC3339), name)},
+		File:      name,
+		Command:   monitorCmd,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
-	s.backupJobsMu.Lock()
-	s.backupRestoreJobs[jobID] = job
-	s.backupJobsMu.Unlock()
-	go s.runBackupRestoreJob(jobID, name, backupPath, projectDir, backupDir)
+	if err := s.saveBackupRestoreJobState(jobDir, job); err != nil {
+		http.Error(w, "failed to create restore job", http.StatusInternalServerError)
+		return
+	}
+	if err := s.startDetachedRestoreRunner(jobID, name, hostProjectDir); err != nil {
+		job.Status = "failed"
+		job.Error = err.Error()
+		job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		_ = s.saveBackupRestoreJobState(jobDir, job)
+		http.Error(w, "failed to start restore: "+err.Error(), http.StatusBadGateway)
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status": "accepted",
 		"job":    job,
@@ -355,40 +377,67 @@ func (s *Server) handleAdminToolsBackupRestoreStatus(w http.ResponseWriter, r *h
 		http.Error(w, "missing job_id", http.StatusBadRequest)
 		return
 	}
-	s.backupJobsMu.Lock()
-	job, exists := s.backupRestoreJobs[jobID]
-	var snapshot ProvisionJob
-	if exists && job != nil {
-		snapshot = *job
-		snapshot.Logs = append([]string(nil), job.Logs...)
-	}
-	s.backupJobsMu.Unlock()
-	if !exists || job == nil {
+	projectDir := resolveBackupProjectDir()
+	jobDir := filepath.Join(projectDir, "data", "backups", "restore-jobs", jobID)
+	job, err := s.loadBackupRestoreJobState(jobDir)
+	if err != nil {
 		http.Error(w, "job not found", http.StatusNotFound)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"job": snapshot})
+	s.enrichBackupRestoreJobState(projectDir, jobDir, &job)
+	writeJSON(w, http.StatusOK, map[string]any{"job": job})
 }
 
-func (s *Server) runBackupRestoreJob(jobID, backupName, backupPath, projectDir, backupDir string) {
-	s.appendBackupRestoreJobLog(jobID, "restore started")
-	restoreTmp := filepath.Join(os.TempDir(), "kalyx-restore-"+time.Now().UTC().Format("20060102-150405"))
+type backupRestoreJobState struct {
+	ID        string   `json:"id"`
+	Status    string   `json:"status"`
+	File      string   `json:"file,omitempty"`
+	Command   string   `json:"command,omitempty"`
+	Logs      []string `json:"logs,omitempty"`
+	Error     string   `json:"error,omitempty"`
+	CreatedAt string   `json:"created_at"`
+	UpdatedAt string   `json:"updated_at"`
+}
+
+func (s *Server) startDetachedRestoreRunner(jobID, backupName, hostProjectDir string) error {
+	hostJobsDir := filepath.Join(hostProjectDir, "data", "backups", "restore-jobs", jobID)
+	hostScriptPath := filepath.Join(hostJobsDir, "run.sh")
+	runnerName := "kalyx-restore-runner-" + sanitizeBackupNamePart(jobID)
 	script := strings.TrimSpace(fmt.Sprintf(`
-set -e
-BACKUP_FILE=%s
-RESTORE_NAME=%s
-TMP_RESTORE=%s
-BASE_DIR=%s
-BACKUP_DIR=%s
+#!/bin/sh
+set -eu
+BASE_DIR="/workspace"
+JOB_DIR="/workspace/data/backups/restore-jobs/%s"
+BACKUP_FILE="/workspace/data/backups/%s"
+RESTORE_NAME="%s"
+LOG_FILE="$JOB_DIR/restore.log"
+DONE_FILE="$JOB_DIR/done.flag"
+FAILED_FILE="$JOB_DIR/failed.flag"
+stamp() { date -u +"%%Y-%%m-%%dT%%H:%%M:%%SZ"; }
+mkdir -p "$JOB_DIR"
+touch "$LOG_FILE"
+exec >>"$LOG_FILE" 2>&1
 COMPOSE_CMD="docker compose -f docker-compose.yml -p kalyx"
-STOP_SERVICES="postgres kalyx-worker kalyx-main-agent"
-START_SERVICES="postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui"
-trap '$COMPOSE_CMD up -d --no-deps $START_SERVICES >/dev/null 2>&1 || true' EXIT
+STOP_CONTAINERS="kalyx-nginx kalyx-ui kalyx-postgres kalyx-session-manager kalyx-worker kalyx-main-agent"
+START_CONTAINERS="kalyx-postgres kalyx-redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui kalyx-nginx"
+mark_failed() {
+	code="$1"
+	echo "[$(stamp)] restore failed (exit=${code})"
+	for c in $START_CONTAINERS; do
+		docker start "$c" >/dev/null 2>&1 || true
+	done
+	echo "$(stamp)" > "$FAILED_FILE"
+}
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then mark_failed "$rc"; fi' EXIT
+echo "[$(stamp)] restore started for ${RESTORE_NAME}"
+TMP_RESTORE="/tmp/%s"
 mkdir -p "$TMP_RESTORE"
 cp -f "$BACKUP_FILE" "$TMP_RESTORE/selected-backup.tar.gz"
 tar -xzf "$TMP_RESTORE/selected-backup.tar.gz" -C "$TMP_RESTORE"
 cd "$BASE_DIR"
-$COMPOSE_CMD stop $STOP_SERVICES || true
+for c in $STOP_CONTAINERS; do
+	docker stop "$c" >/dev/null 2>&1 || true
+done
 if [ -f "$TMP_RESTORE/.env" ]; then
 	cp -f "$TMP_RESTORE/.env" "$BASE_DIR/.env"
 fi
@@ -397,12 +446,12 @@ if [ -d "$TMP_RESTORE/data" ]; then
 	mkdir -p "$BASE_DIR/data"
 	cp -a "$TMP_RESTORE/data/." "$BASE_DIR/data/"
 fi
-mkdir -p "$BACKUP_DIR"
-cp -f "$TMP_RESTORE/selected-backup.tar.gz" "$BACKUP_DIR/$RESTORE_NAME"
-$COMPOSE_CMD up -d --no-deps postgres
+mkdir -p "$BASE_DIR/data/backups"
+cp -f "$TMP_RESTORE/selected-backup.tar.gz" "$BASE_DIR/data/backups/$RESTORE_NAME"
+docker start "kalyx-postgres" >/dev/null 2>&1 || true
 READY=0
-for i in $(seq 1 45); do
-	if $COMPOSE_CMD exec -T postgres sh -lc 'pg_isready -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" >/dev/null 2>&1'; then
+for i in $(seq 1 60); do
+	if docker exec "kalyx-postgres" sh -lc 'pg_isready -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" >/dev/null 2>&1'; then
 		READY=1
 		break
 	fi
@@ -413,76 +462,123 @@ if [ "$READY" != "1" ]; then
 	exit 1
 fi
 if [ -f "$TMP_RESTORE/postgres.dump" ]; then
-	cat "$TMP_RESTORE/postgres.dump" | $COMPOSE_CMD exec -T postgres sh -lc 'pg_restore -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" --clean --if-exists'
+	cat "$TMP_RESTORE/postgres.dump" | docker exec -i "kalyx-postgres" sh -lc 'pg_restore -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" --clean --if-exists'
 fi
-$COMPOSE_CMD up -d --no-deps $START_SERVICES
-trap - EXIT
+for c in $START_CONTAINERS; do
+	docker start "$c" >/dev/null 2>&1 || true
+done
+RESTORED_AT="$(stamp)"
+echo "[$RESTORED_AT] restored at: $RESTORED_AT"
+echo "$RESTORED_AT" > "$DONE_FILE"
+rm -f "$FAILED_FILE"
 rm -rf "$TMP_RESTORE"
-echo "restore completed (api container kept alive)"
-`, shellSingleQuote(backupPath), shellSingleQuote(backupName), shellSingleQuote(restoreTmp), shellSingleQuote(projectDir), shellSingleQuote(backupDir)))
+trap - EXIT
+`, jobID, backupName, backupName, "kalyx-restore-"+jobID))
+	if err := os.WriteFile(hostScriptPath, []byte(script+"\n"), 0o755); err != nil {
+		return err
+	}
+	scriptInRunner := "/workspace/data/backups/restore-jobs/" + jobID + "/run.sh"
+	launchInner := fmt.Sprintf("chmod +x %s && %s", shellSingleQuote(scriptInRunner), shellSingleQuote(scriptInRunner))
+	launchCmd := fmt.Sprintf(
+		"set -e; docker rm -f %s >/dev/null 2>&1 || true; docker run -d --rm --name %s -v /var/run/docker.sock:/var/run/docker.sock -v %s:/workspace -w /workspace docker:27-cli sh -lc %s",
+		shellSingleQuote(runnerName),
+		shellSingleQuote(runnerName),
+		shellSingleQuote(hostProjectDir),
+		shellSingleQuote(launchInner),
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	if _, err := s.runMainLocalApply(ctx, launchCmd, 45*time.Second); err != nil {
+		return err
+	}
+	return nil
+}
 
-	s.backupMu.Lock()
-	defer s.backupMu.Unlock()
+func (s *Server) saveBackupRestoreJobState(jobDir string, state backupRestoreJobState) error {
+	state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	raw, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(jobDir, "job.json"), raw, 0o644)
+}
 
-	restoreCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	out, runErr := s.runMainLocalApply(restoreCtx, script, 20*time.Minute)
-	cancel()
-	if runErr != nil {
-		s.appendBackupRestoreJobLog(jobID, "restore failed; attempting service recovery")
-		recoverCmd := fmt.Sprintf(
-			"set -e; cd %s; docker compose -f docker-compose.yml -p kalyx up -d --no-deps postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui",
-			shellSingleQuote(projectDir),
-		)
-		recoverCtx, recoverCancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		recoverOut, recoverErr := s.runMainLocalApply(recoverCtx, recoverCmd, 3*time.Minute)
-		recoverCancel()
-		if recoverErr != nil {
-			log.Printf("restore recovery warning: failed to bring services up after restore error: %v", recoverErr)
-			s.finishBackupRestoreJob(jobID, "failed", strings.TrimSpace(runErr.Error()), strings.TrimSpace(out+"\n"+recoverOut))
-			return
+func (s *Server) loadBackupRestoreJobState(jobDir string) (backupRestoreJobState, error) {
+	raw, err := os.ReadFile(filepath.Join(jobDir, "job.json"))
+	if err != nil {
+		return backupRestoreJobState{}, err
+	}
+	var state backupRestoreJobState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return backupRestoreJobState{}, err
+	}
+	return state, nil
+}
+
+func (s *Server) enrichBackupRestoreJobState(projectDir, jobDir string, state *backupRestoreJobState) {
+	if state == nil {
+		return
+	}
+	logPath := filepath.Join(jobDir, "restore.log")
+	state.Logs = readTailLines(logPath, 200)
+	doneAtRaw, _ := os.ReadFile(filepath.Join(jobDir, "done.flag"))
+	failedAtRaw, _ := os.ReadFile(filepath.Join(jobDir, "failed.flag"))
+	doneAt := strings.TrimSpace(string(doneAtRaw))
+	failedAt := strings.TrimSpace(string(failedAtRaw))
+	runnerName := "kalyx-restore-runner-" + sanitizeBackupNamePart(state.ID)
+	if doneAt != "" {
+		state.Status = "completed"
+		state.Error = ""
+		_ = s.repo.UpsertRuntimeSecret(context.Background(), mainBackupLastRestoreSecretKey, doneAt)
+	} else if failedAt != "" {
+		state.Status = "failed"
+		if state.Error == "" {
+			state.Error = "restore failed"
 		}
-		s.finishBackupRestoreJob(jobID, "failed", strings.TrimSpace(runErr.Error()), strings.TrimSpace(out+"\n"+recoverOut))
-		return
+	} else if !isRestoreRunnerRunning(runnerName) {
+		state.Status = "failed"
+		if state.Error == "" {
+			state.Error = "restore runner stopped unexpectedly"
+		}
 	}
-	now := time.Now().UTC()
-	_ = s.repo.UpsertRuntimeSecret(context.Background(), mainBackupLastRestoreSecretKey, now.Format(time.RFC3339))
-	finalLog := strings.TrimSpace(out + "\nrestored at: " + now.Format(time.RFC3339))
-	s.finishBackupRestoreJob(jobID, "completed", "", finalLog)
+	state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	_ = s.saveBackupRestoreJobState(jobDir, *state)
+	_ = projectDir
 }
 
-func (s *Server) appendBackupRestoreJobLog(jobID, line string) {
-	if strings.TrimSpace(line) == "" {
-		return
+func isRestoreRunnerRunning(containerName string) bool {
+	if strings.TrimSpace(containerName) == "" {
+		return false
 	}
-	entry := fmt.Sprintf("[%s] %s", time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(line))
-	s.backupJobsMu.Lock()
-	defer s.backupJobsMu.Unlock()
-	job, exists := s.backupRestoreJobs[jobID]
-	if !exists || job == nil {
-		return
+	cmd := exec.Command("bash", "-lc", fmt.Sprintf("docker inspect -f '{{.State.Running}}' %s 2>/dev/null || true", shellSingleQuote(containerName)))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return false
 	}
-	job.Logs = append(job.Logs, entry)
-	job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	return strings.EqualFold(strings.TrimSpace(string(out)), "true")
 }
 
-func (s *Server) finishBackupRestoreJob(jobID, status, errText, output string) {
-	lines := strings.Split(strings.TrimSpace(output), "\n")
-	s.backupJobsMu.Lock()
-	defer s.backupJobsMu.Unlock()
-	job, exists := s.backupRestoreJobs[jobID]
-	if !exists || job == nil {
-		return
+func readTailLines(path string, maxLines int) []string {
+	if maxLines <= 0 {
+		maxLines = 100
 	}
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	out := make([]string, 0, maxLines)
+	for i := len(lines) - 1; i >= 0 && len(out) < maxLines; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
 			continue
 		}
-		job.Logs = append(job.Logs, fmt.Sprintf("[%s] %s", time.Now().UTC().Format(time.RFC3339), trimmed))
+		out = append(out, line)
 	}
-	job.Status = status
-	job.Error = strings.TrimSpace(errText)
-	job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
 }
 
 func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots bool) (toolsBackupFileItem, []string, error) {
@@ -851,6 +947,24 @@ func resolveBackupProjectDir() string {
 		}
 	}
 	return "."
+}
+
+func resolveBackupHostProjectDir(projectDir string) (string, error) {
+	cmd := exec.Command("bash", "-lc", "docker inspect --format '{{range .Mounts}}{{if eq .Destination \"/app\"}}{{.Source}}{{end}}{{end}}' kalyx-api 2>/dev/null || true")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		hostDir := strings.TrimSpace(string(out))
+		if hostDir != "" && isDirectory(hostDir) && isRegularFile(filepath.Join(hostDir, "docker-compose.yml")) {
+			return hostDir, nil
+		}
+	}
+	if isDirectory(projectDir) && isRegularFile(filepath.Join(projectDir, "docker-compose.yml")) {
+		return projectDir, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("inspect api mount failed: %s", strings.TrimSpace(string(out)))
+	}
+	return "", fmt.Errorf("host project directory not found")
 }
 
 func isRegularFile(path string) bool {

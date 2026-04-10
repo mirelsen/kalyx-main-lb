@@ -243,6 +243,7 @@ type BackupCreateResponse = {
 type BackupRestoreJob = {
   id: string;
   status: string;
+  command?: string;
   logs?: string[];
   error?: string;
   created_at?: string;
@@ -409,6 +410,7 @@ export default function ToolsPage() {
   const [backupUploadName, setBackupUploadName] = useState("");
   const [backupRestoreFile, setBackupRestoreFile] = useState("");
   const [backupRestoreJobID, setBackupRestoreJobID] = useState("");
+  const [backupRestoreCommand, setBackupRestoreCommand] = useState("");
   const [backupRestoreStatus, setBackupRestoreStatus] = useState<"idle" | "running" | "completed" | "failed">("idle");
   const [backupRestoreLogs, setBackupRestoreLogs] = useState<string[]>([]);
   const [backupLastRestoreAt, setBackupLastRestoreAt] = useState("");
@@ -1307,6 +1309,7 @@ export default function ToolsPage() {
     if (status === "running") setBackupRestoreStatus("running");
     else if (status === "completed") setBackupRestoreStatus("completed");
     else if (status === "failed") setBackupRestoreStatus("failed");
+    setBackupRestoreCommand(String(job.command ?? ""));
     const logs = Array.isArray(job.logs) ? job.logs.map(String) : [];
     if (job.error) logs.push(`error: ${String(job.error)}`);
     setBackupRestoreLogs(logs);
@@ -1335,13 +1338,20 @@ export default function ToolsPage() {
       setError(t("tools.errors.selectBackupToRestore"));
       return;
     }
-    const ok = await showConfirmDialog(t("tools.confirm.restoreBackup", { value: selected }));
+    const confirmText = [
+      t("tools.confirm.restoreBackup", { value: selected }),
+      "",
+      t("tools.backup.labels.liveLogHint"),
+      t("tools.backup.labels.liveLogCommandTemplate")
+    ].join("\n");
+    const ok = await showConfirmDialog(confirmText);
     if (!ok) return;
     try {
       setBusy(true);
       setError("");
       setBackupRestoreStatus("running");
       setBackupRestoreLogs([]);
+      setBackupRestoreCommand("");
       const resp = await apiPost<BackupRestoreResponse>("/api/admin/tools/backup/restore", {
         file: selected
       });
@@ -3281,6 +3291,7 @@ export default function ToolsPage() {
               <span className="page-note">{t("tools.backup.labels.restoreStatus", { value: backupRestoreStatusLabel })}</span>
               {backupRestoreJobID ? <span className="page-note">{t("tools.backup.labels.restoreJobId", { value: backupRestoreJobID })}</span> : null}
             </div>
+            {backupRestoreCommand ? <small className="page-note">{t("tools.backup.labels.liveLogCommand", { value: backupRestoreCommand })}</small> : null}
             <textarea className="log-view" value={backupRestoreLogText} readOnly />
           </div>
 
