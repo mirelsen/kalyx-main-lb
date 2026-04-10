@@ -359,14 +359,34 @@ export default function LinesPage() {
         const q = search.trim().toLowerCase();
         const matchesSearch = !q || line.username.toLowerCase().includes(q);
         const ua = agentFilter.trim().toLowerCase();
-        const matchesAgent = !ua || String(line.last_user_agent ?? "").toLowerCase().includes(ua);
+        const lineUA = String(line.last_user_agent ?? "").trim().toLowerCase();
+        const matchesAgent = !ua || lineUA === ua;
         const served = servedByFilter.trim().toLowerCase();
-        const matchesServedBy = !served || String(line.last_served_by ?? "").toLowerCase().includes(served);
+        const lineServedBy = String(line.last_served_by ?? "").trim().toLowerCase();
+        const matchesServedBy = !served || lineServedBy === served;
         const matchesOwner = ownerFilterUserID <= 0 || Number(line.owner_reseller_id || 0) === ownerFilterUserID;
         return matchesStatus && matchesSearch && matchesSession && matchesAgent && matchesServedBy && matchesOwner;
       }),
     [items, search, status, sessionState, agentFilter, servedByFilter, ownerFilterUserID]
   );
+  const userAgentFilterOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const line of items) {
+      const ua = String(line.last_user_agent ?? "").trim();
+      if (!ua) continue;
+      set.add(ua);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [items]);
+  const servedByFilterOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const line of items) {
+      const servedBy = String(line.last_served_by ?? "").trim();
+      if (!servedBy) continue;
+      set.add(servedBy);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [items]);
   const ownerFilterOptions = useMemo(() => {
     const byID = new Map<number, string>();
     for (const line of items) {
@@ -991,8 +1011,22 @@ export default function LinesPage() {
               <option value="ONLINE">ONLINE</option>
               <option value="OFFLINE">OFFLINE</option>
             </select>
-            <input placeholder={t("lines.filters.userAgent")} value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)} />
-            <input placeholder={t("lines.filters.servedBy")} value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)} />
+            <select value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)}>
+              <option value="">{t("lines.filters.allUserAgents")}</option>
+              {userAgentFilterOptions.map((ua) => (
+                <option key={`ua-filter-${ua}`} value={ua}>
+                  {ua}
+                </option>
+              ))}
+            </select>
+            <select value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)}>
+              <option value="">{t("lines.filters.allServedBy")}</option>
+              {servedByFilterOptions.map((servedBy) => (
+                <option key={`served-by-filter-${servedBy}`} value={servedBy}>
+                  {servedBy}
+                </option>
+              ))}
+            </select>
             <select value={ownerFilterUserID} onChange={(e) => setOwnerFilterUserID(Number(e.target.value) || 0)}>
               <option value={0}>{t("lines.filters.allOwners")}</option>
               {ownerFilterOptions.map((opt) => (
@@ -1016,6 +1050,7 @@ export default function LinesPage() {
               <table className="table">
                 <thead>
                   <tr>
+                    <th>{t("lines.table.id")}</th>
                     <th>{t("lines.table.username")}</th>
                     <th>{t("lines.table.type")}</th>
                     <th>{t("lines.table.expires")}</th>
@@ -1035,6 +1070,7 @@ export default function LinesPage() {
                 <tbody>
                   {filtered.map((line) => (
                     <tr key={line.id}>
+                      <td>{line.id}</td>
                       <td>{line.username}</td>
                       <td>
                         <span className={`status ${line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? "status-disabled" : line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
