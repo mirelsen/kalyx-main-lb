@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
-import { apiDelete, apiGet, apiPost, apiPut } from "../lib/api";
+import { apiDelete, apiGet, apiPost, apiPostForm, apiPut } from "../lib/api";
+import { getSession } from "../lib/auth";
 import { formatLogTime } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useI18n } from "../i18n";
@@ -215,6 +216,24 @@ type EPGManualSearchState = {
   error?: string;
 };
 
+type BackupFileItem = {
+  name: string;
+  size_bytes: number;
+  modified_at: string;
+  download_path: string;
+};
+
+type BackupBootstrapResponse = {
+  items: BackupFileItem[];
+  lb_nodes: Array<{ id: number; name: string; status: string }>;
+};
+
+type BackupCreateResponse = {
+  status: string;
+  file?: BackupFileItem;
+  warnings?: string[];
+};
+
 const manualMMDBEditionOptions: { id: string; filename: string }[] = [
   { id: "GeoLite2-Country", filename: "GeoLite2-Country.mmdb" },
   { id: "GeoLite2-City", filename: "GeoLite2-City.mmdb" },
@@ -258,7 +277,7 @@ function scoreEPGManualCandidate(cand: EPGMatchCandidate, query: string): number
 export default function ToolsPage() {
   const { t } = useI18n();
   const defaultPrimaryLBSourceTemplate = "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}";
-  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg" | "info_channel" | "watchdog">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg" | "info_channel" | "watchdog" | "backup">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -357,6 +376,11 @@ export default function ToolsPage() {
     backoff_max_sec: 300
   });
   const [watchdogApplyLogs, setWatchdogApplyLogs] = useState<string[]>([]);
+  const [backupItems, setBackupItems] = useState<BackupFileItem[]>([]);
+  const [backupLBNodes, setBackupLBNodes] = useState<Array<{ id: number; name: string; status: string }>>([]);
+  const [backupIncludeLB, setBackupIncludeLB] = useState(true);
+  const [backupWarnings, setBackupWarnings] = useState<string[]>([]);
+  const [backupUploadName, setBackupUploadName] = useState("");
   const epgManualSearchTimersRef = useRef<Record<string, number>>({});
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -505,6 +529,12 @@ export default function ToolsPage() {
     }
   };
 
+  const loadBackupBootstrap = async () => {
+    const resp = await apiGet<BackupBootstrapResponse>("/api/admin/tools/backup/bootstrap");
+    setBackupItems(Array.isArray(resp.items) ? resp.items : []);
+    setBackupLBNodes(Array.isArray(resp.lb_nodes) ? resp.lb_nodes : []);
+  };
+
   useEffect(() => {
     void (async () => {
       try {
@@ -518,7 +548,8 @@ export default function ToolsPage() {
           loadStreamToolsBootstrap(),
           loadBulkStreams(),
           loadEPGBootstrap(),
-          loadWatchdogSettings()
+          loadWatchdogSettings(),
+          loadBackupBootstrap()
         ]);
       } catch {
         // Keep defaults.
@@ -1071,6 +1102,81 @@ export default function ToolsPage() {
       setFFmpegLogs(String(resp.output ?? ""));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tools.errors.loadLbFfmpegLogs"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCreateBackup = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      setBackupWarnings([]);
+      const resp = await apiPost<BackupCreateResponse>("/api/admin/tools/backup/create", {
+        include_lb_snapshots: backupIncludeLB
+      });
+      await loadBackupBootstrap();
+      const warns = Array.isArray(resp.warnings) ? resp.warnings.filter(Boolean).map(String) : [];
+      setBackupWarnings(warns);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.createBackup"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDownloadBackup = async (item: BackupFileItem) => {
+    const path = String(item.download_path || "").trim();
+    if (!path) return;
+    const session = getSession();
+    if (!session) {
+      setError(t("tools.errors.downloadBackup"));
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await fetch(path, {
+        method: "GET",
+        headers: {
+          Authorization: session.authorization,
+          "X-Role": session.role,
+          "X-Owner-Reseller-ID": String(session.ownerResellerId ?? 0),
+          "X-User-ID": String(session.userId ?? 0)
+        }
+      });
+      if (!resp.ok) {
+        const msg = (await resp.text()).trim();
+        throw new Error(msg || `HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const href = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = item.name || "kalyx-backup.tar.gz";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(href);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.downloadBackup"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onUploadBackup = async (file: File | null) => {
+    if (!file) return;
+    try {
+      setBusy(true);
+      setError("");
+      const fd = new FormData();
+      fd.append("backup", file);
+      await apiPostForm<{ status: string; file?: BackupFileItem }>("/api/admin/tools/backup/upload", fd);
+      setBackupUploadName(file.name);
+      await loadBackupBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.uploadBackup"));
     } finally {
       setBusy(false);
     }
@@ -1797,6 +1903,9 @@ export default function ToolsPage() {
         </button>
         <button className={`btn ${activeTab === "watchdog" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("watchdog")}>
           {t("tools.tabs.watchdog")}
+        </button>
+        <button className={`btn ${activeTab === "backup" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("backup")}>
+          {t("tools.tabs.backup")}
         </button>
       </FilterBar>
 
@@ -2854,6 +2963,111 @@ export default function ToolsPage() {
             </button>
           </div>
           <textarea className="log-view" value={watchdogApplyLogs.join("\n")} readOnly />
+        </section>
+      ) : null}
+      {activeTab === "backup" ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>{t("tools.backup.title")}</h3>
+          <p className="page-note">{t("tools.backup.description")}</p>
+          {error ? <p className="error-text">{error}</p> : null}
+
+          <div className="inline-form">
+            <label className="field" style={{ minWidth: 320 }}>
+              <span className="checkbox-row">
+                <input type="checkbox" checked={backupIncludeLB} onChange={(e) => setBackupIncludeLB(e.target.checked)} />
+                {t("tools.backup.fields.includeLbSnapshots")}
+              </span>
+            </label>
+            <button className="btn btn-primary" onClick={() => void onCreateBackup()} disabled={busy}>
+              {busy ? t("tools.backup.actions.creating") : t("tools.backup.actions.createNow")}
+            </button>
+            <button className="btn btn-secondary" onClick={() => void loadBackupBootstrap()} disabled={busy}>
+              {t("common.refresh")}
+            </button>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 360 }}>
+              <span>{t("tools.backup.fields.uploadBackup")}</span>
+              <input
+                type="file"
+                accept=".tar.gz,application/gzip"
+                onChange={(e) => void onUploadBackup(e.target.files?.[0] ?? null)}
+                disabled={busy}
+              />
+            </label>
+            {backupUploadName ? <small className="page-note">{t("tools.backup.labels.lastUploaded", { value: backupUploadName })}</small> : null}
+          </div>
+
+          <div className="inline-actions" style={{ marginTop: 10 }}>
+            <span className="page-note">
+              {t("tools.backup.labels.lbDetected", { count: backupLBNodes.length })}
+            </span>
+          </div>
+
+          <div className="card" style={{ marginTop: 12 }}>
+            <h4 style={{ marginTop: 0 }}>{t("tools.backup.sections.howto")}</h4>
+            <pre style={{ margin: 0, whiteSpace: "pre-wrap" }}>
+{`1) Upload backup .tar.gz aici (sau copiază-l în /app/data/backups)
+2) Oprește stack-ul:
+   cd /app && docker compose down
+3) Extrage backup-ul:
+   tar -xzf /app/data/backups/<backup-file>.tar.gz -C /app
+4) Pornește doar postgres:
+   cd /app && docker compose up -d postgres
+5) Restaurează DB din dump:
+   cat /app/postgres.dump | docker compose exec -T postgres sh -lc 'pg_restore -U "\${POSTGRES_USER:-kalyx}" -d "\${POSTGRES_DB:-kalyx}" --clean --if-exists'
+6) Pornește tot:
+   cd /app && docker compose up -d
+
+Notă LB: dacă backup-ul conține lb_snapshots/, poți folosi fișierele doar ca referință sau pentru restore manual pe fiecare LB.`}
+            </pre>
+          </div>
+
+          {backupWarnings.length ? (
+            <div className="card" style={{ marginTop: 12 }}>
+              <h4 style={{ marginTop: 0 }}>{t("tools.backup.sections.warnings")}</h4>
+              <ul style={{ marginTop: 8, marginBottom: 0 }}>
+                {backupWarnings.map((warn, idx) => (
+                  <li key={`backup-warn-${idx}`}>{warn}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          <div className="table-wrap" style={{ marginTop: 12 }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>{t("tools.backup.table.file")}</th>
+                  <th>{t("tools.backup.table.size")}</th>
+                  <th>{t("tools.backup.table.createdAt")}</th>
+                  <th>{t("tools.backup.table.actions")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {backupItems.length ? (
+                  backupItems.map((item) => (
+                    <tr key={`backup-item-${item.name}`}>
+                      <td>{item.name}</td>
+                      <td>{formatSizeMB(Number(item.size_bytes || 0))}</td>
+                      <td>{formatDayHourMinute(item.modified_at)}</td>
+                      <td>
+                        <button className="btn btn-secondary" onClick={() => void onDownloadBackup(item)} disabled={busy}>
+                          {t("tools.backup.actions.download")}
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={4} className="muted-row">
+                      {t("tools.backup.empty.noBackups")}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       ) : null}
       {activeTab === "ffmpeg" ? (
