@@ -382,8 +382,7 @@ BASE_DIR=%s
 BACKUP_DIR=%s
 COMPOSE_CMD="docker compose -f docker-compose.yml -p kalyx"
 STOP_SERVICES="postgres kalyx-worker kalyx-main-agent"
-CORE_START_SERVICES="postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui"
-START_SERVICES="$CORE_START_SERVICES nginx"
+START_SERVICES="postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui"
 trap '$COMPOSE_CMD up -d --no-deps $START_SERVICES >/dev/null 2>&1 || true' EXIT
 mkdir -p "$TMP_RESTORE"
 cp -f "$BACKUP_FILE" "$TMP_RESTORE/selected-backup.tar.gz"
@@ -416,15 +415,7 @@ fi
 if [ -f "$TMP_RESTORE/postgres.dump" ]; then
 	cat "$TMP_RESTORE/postgres.dump" | $COMPOSE_CMD exec -T postgres sh -lc 'pg_restore -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" --clean --if-exists'
 fi
-$COMPOSE_CMD up -d --no-deps $CORE_START_SERVICES
-if [ -x "$BASE_DIR/scripts/reconcile.sh" ]; then
-	(
-		cd "$BASE_DIR"
-		chmod +x scripts/*.sh || true
-		KALYX_RECONCILE_QUICK=1 KALYX_RECONCILE_RENDER_ONLY=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true
-	)
-fi
-$COMPOSE_CMD up -d --no-deps nginx
+$COMPOSE_CMD up -d --no-deps $START_SERVICES
 trap - EXIT
 rm -rf "$TMP_RESTORE"
 echo "restore completed (api container kept alive)"
@@ -439,7 +430,7 @@ echo "restore completed (api container kept alive)"
 	if runErr != nil {
 		s.appendBackupRestoreJobLog(jobID, "restore failed; attempting service recovery")
 		recoverCmd := fmt.Sprintf(
-			"set -e; cd %s; docker compose -f docker-compose.yml -p kalyx up -d --no-deps postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui; chmod +x scripts/*.sh >/dev/null 2>&1 || true; KALYX_RECONCILE_QUICK=1 KALYX_RECONCILE_RENDER_ONLY=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true; docker compose -f docker-compose.yml -p kalyx up -d --no-deps nginx",
+			"set -e; cd %s; docker compose -f docker-compose.yml -p kalyx up -d --no-deps postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui",
 			shellSingleQuote(projectDir),
 		)
 		recoverCtx, recoverCancel := context.WithTimeout(context.Background(), 3*time.Minute)
