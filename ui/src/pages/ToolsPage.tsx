@@ -226,6 +226,11 @@ type BackupFileItem = {
 type BackupBootstrapResponse = {
   items: BackupFileItem[];
   lb_nodes: Array<{ id: number; name: string; status: string }>;
+  backup_schedule?: {
+    interval_hours: number;
+    last_run_at?: string;
+    include_lb_snapshots: boolean;
+  };
 };
 
 type BackupCreateResponse = {
@@ -238,6 +243,12 @@ type BackupRestoreResponse = {
   status: string;
   file?: string;
   output?: string;
+};
+
+type BackupScheduleResponse = {
+  interval_hours: number;
+  last_run_at?: string;
+  include_lb_snapshots: boolean;
 };
 
 const manualMMDBEditionOptions: { id: string; filename: string }[] = [
@@ -389,6 +400,11 @@ export default function ToolsPage() {
   const [backupUploadName, setBackupUploadName] = useState("");
   const [backupRestoreFile, setBackupRestoreFile] = useState("");
   const [backupRestoreOutput, setBackupRestoreOutput] = useState("");
+  const [backupAutoIntervalHours, setBackupAutoIntervalHours] = useState(0);
+  const [backupAutoLastRunAt, setBackupAutoLastRunAt] = useState("");
+  const [backupAutoIncludeLB, setBackupAutoIncludeLB] = useState(true);
+  const [backupAutoValue, setBackupAutoValue] = useState(24);
+  const [backupAutoUnit, setBackupAutoUnit] = useState<"hours" | "days">("hours");
   const epgManualSearchTimersRef = useRef<Record<string, number>>({});
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -542,6 +558,20 @@ export default function ToolsPage() {
     const rows = Array.isArray(resp.items) ? resp.items : [];
     setBackupItems(rows);
     setBackupLBNodes(Array.isArray(resp.lb_nodes) ? resp.lb_nodes : []);
+    const schedule = resp.backup_schedule;
+    const intervalHours = Math.max(0, Number(schedule?.interval_hours ?? 0));
+    setBackupAutoIntervalHours(intervalHours);
+    setBackupAutoLastRunAt(String(schedule?.last_run_at ?? ""));
+    setBackupAutoIncludeLB(Boolean(schedule?.include_lb_snapshots ?? true));
+    if (intervalHours > 0) {
+      if (intervalHours % 24 === 0) {
+        setBackupAutoUnit("days");
+        setBackupAutoValue(Math.max(1, intervalHours / 24));
+      } else {
+        setBackupAutoUnit("hours");
+        setBackupAutoValue(Math.max(1, intervalHours));
+      }
+    }
     setBackupRestoreFile((prev) => {
       if (prev && rows.some((x) => x.name === prev)) return prev;
       return rows.length ? rows[0].name : "";
@@ -1193,6 +1223,54 @@ export default function ToolsPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const onDeleteBackup = async (item: BackupFileItem) => {
+    const name = String(item.name || "").trim();
+    if (!name) return;
+    const ok = await showConfirmDialog(t("tools.confirm.deleteBackup", { value: name }));
+    if (!ok) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost<{ status: string }>("/api/admin/tools/backup/delete", { file: name });
+      if (backupRestoreFile === name) {
+        setBackupRestoreFile("");
+      }
+      await loadBackupBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.deleteBackup"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSaveBackupSchedule = async (intervalHours: number) => {
+    const normalized = Math.max(0, Math.floor(intervalHours));
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{ status: string; schedule?: BackupScheduleResponse }>("/api/admin/tools/backup/schedule", {
+        interval_hours: normalized,
+        include_lb_snapshots: backupAutoIncludeLB
+      });
+      const sch = resp.schedule;
+      const nextHours = Math.max(0, Number(sch?.interval_hours ?? normalized));
+      setBackupAutoIntervalHours(nextHours);
+      setBackupAutoLastRunAt(String(sch?.last_run_at ?? backupAutoLastRunAt));
+      setBackupAutoIncludeLB(Boolean(sch?.include_lb_snapshots ?? backupAutoIncludeLB));
+      await loadBackupBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.saveBackupSchedule"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSaveBackupScheduleFromInput = async () => {
+    const value = Math.max(0, Math.floor(Number(backupAutoValue || 0)));
+    const intervalHours = backupAutoUnit === "days" ? value * 24 : value;
+    await onSaveBackupSchedule(intervalHours);
   };
 
   const onRestoreBackup = async () => {
@@ -3050,6 +3128,65 @@ export default function ToolsPage() {
               {busy ? t("tools.backup.actions.restoring") : t("tools.backup.actions.restoreNow")}
             </button>
           </div>
+          <div className="card" style={{ marginTop: 12 }}>
+            <h4 style={{ marginTop: 0 }}>{t("tools.backup.sections.autoSchedule")}</h4>
+            <div className="inline-form">
+              <button className="btn btn-secondary" onClick={() => void onSaveBackupSchedule(4)} disabled={busy}>
+                {t("tools.backup.actions.every4h")}
+              </button>
+              <button className="btn btn-secondary" onClick={() => void onSaveBackupSchedule(12)} disabled={busy}>
+                {t("tools.backup.actions.every12h")}
+              </button>
+              <button className="btn btn-secondary" onClick={() => void onSaveBackupSchedule(24)} disabled={busy}>
+                {t("tools.backup.actions.every24h")}
+              </button>
+              <button className="btn btn-secondary" onClick={() => void onSaveBackupSchedule(0)} disabled={busy}>
+                {t("tools.backup.actions.disableAuto")}
+              </button>
+            </div>
+            <div className="inline-form" style={{ marginTop: 8 }}>
+              <label className="field" style={{ minWidth: 140 }}>
+                <span>{t("tools.backup.fields.customInterval")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={720}
+                  value={backupAutoValue}
+                  onChange={(e) => setBackupAutoValue(Math.max(0, Number(e.target.value || 0)))}
+                  disabled={busy}
+                />
+              </label>
+              <label className="field" style={{ minWidth: 160 }}>
+                <span>{t("tools.backup.fields.customUnit")}</span>
+                <select value={backupAutoUnit} onChange={(e) => setBackupAutoUnit(e.target.value as "hours" | "days")} disabled={busy}>
+                  <option value="hours">{t("tools.backup.units.hours")}</option>
+                  <option value="days">{t("tools.backup.units.days")}</option>
+                </select>
+              </label>
+              <label className="field" style={{ minWidth: 280 }}>
+                <span className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={backupAutoIncludeLB}
+                    onChange={(e) => setBackupAutoIncludeLB(e.target.checked)}
+                    disabled={busy}
+                  />
+                  {t("tools.backup.fields.autoIncludeLbSnapshots")}
+                </span>
+              </label>
+              <button className="btn btn-primary" onClick={() => void onSaveBackupScheduleFromInput()} disabled={busy}>
+                {t("tools.backup.actions.saveSchedule")}
+              </button>
+            </div>
+            <div className="inline-actions" style={{ marginTop: 8 }}>
+              <span className="page-note">
+                {t("tools.backup.labels.currentScheduleHours", { value: backupAutoIntervalHours })}
+              </span>
+              {backupAutoLastRunAt ? (
+                <span className="page-note">{t("tools.backup.labels.lastAutoRunAt", { value: formatDayHourMinute(backupAutoLastRunAt) })}</span>
+              ) : null}
+            </div>
+          </div>
 
           <div className="inline-actions" style={{ marginTop: 10 }}>
             <span className="page-note">
@@ -3101,6 +3238,9 @@ export default function ToolsPage() {
                       <td>
                         <button className="btn btn-secondary" onClick={() => void onDownloadBackup(item)} disabled={busy}>
                           {t("tools.backup.actions.download")}
+                        </button>
+                        <button className="btn btn-danger" onClick={() => void onDeleteBackup(item)} disabled={busy}>
+                          {t("common.delete")}
                         </button>
                       </td>
                     </tr>

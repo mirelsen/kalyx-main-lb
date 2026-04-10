@@ -90,6 +90,7 @@ type Server struct {
 	epgMu             sync.Mutex
 	epgRunning        map[int64]bool
 	diskCleanupMu     sync.Mutex
+	backupMu          sync.Mutex
 }
 
 type gatewayPolicyCache struct {
@@ -149,6 +150,9 @@ const MaxConnectionsNonAdmin = 3
 const (
 	mainDiskCleanupIntervalSecretKey = "main_disk_cleanup_interval_hours"
 	mainDiskCleanupLastRunSecretKey  = "main_disk_cleanup_last_run_at"
+	mainBackupIntervalSecretKey      = "main_backup_interval_hours"
+	mainBackupLastRunSecretKey       = "main_backup_last_run_at"
+	mainBackupIncludeLBSecretKey     = "main_backup_include_lb_snapshots"
 )
 
 type RequestUser struct {
@@ -200,6 +204,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	go s.runEPGImportScheduler()
 	go s.runPlaybackLeaseCleanupScheduler()
 	go s.runDiskCleanupScheduler()
+	go s.runBackupScheduler()
 	s.statusMonitor = monitor.NewEngine(
 		monitor.EngineConfig{
 			PollInterval:   2 * time.Second,
@@ -314,6 +319,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/backup/create", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupCreate)))
 	s.mux.Handle("/api/admin/tools/backup/download", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupDownload)))
 	s.mux.Handle("/api/admin/tools/backup/upload", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupUpload)))
+	s.mux.Handle("/api/admin/tools/backup/delete", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupDelete)))
+	s.mux.Handle("/api/admin/tools/backup/schedule", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupSchedule)))
 	s.mux.Handle("/api/admin/tools/backup/restore", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRestore)))
 	s.mux.Handle("/api/admin/tools/epg/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGBootstrap)))
 	s.mux.Handle("/api/admin/tools/epg/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGSettings)))

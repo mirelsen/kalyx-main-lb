@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,6 +25,12 @@ type toolsBackupFileItem struct {
 	SizeBytes    int64  `json:"size_bytes"`
 	ModifiedAt   string `json:"modified_at"`
 	DownloadPath string `json:"download_path"`
+}
+
+type backupScheduleState struct {
+	IntervalHours      int    `json:"interval_hours"`
+	LastRunAt          string `json:"last_run_at"`
+	IncludeLBSnapshots bool   `json:"include_lb_snapshots"`
 }
 
 func (s *Server) handleAdminToolsBackupBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +54,7 @@ func (s *Server) handleAdminToolsBackupBootstrap(w http.ResponseWriter, r *http.
 		http.Error(w, "failed to list backups", http.StatusInternalServerError)
 		return
 	}
+	schedule, _ := s.loadBackupScheduleState(r.Context())
 	nodes, _ := s.repo.ListLBNodes(r.Context())
 	lbNodes := make([]map[string]any, 0, len(nodes))
 	for _, node := range nodes {
@@ -60,8 +68,9 @@ func (s *Server) handleAdminToolsBackupBootstrap(w http.ResponseWriter, r *http.
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":    items,
-		"lb_nodes": lbNodes,
+		"items":           items,
+		"lb_nodes":        lbNodes,
+		"backup_schedule": schedule,
 	})
 }
 
@@ -75,121 +84,19 @@ func (s *Server) handleAdminToolsBackupCreate(w http.ResponseWriter, r *http.Req
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	projectDir := resolveBackupProjectDir()
-	backupDir := filepath.Join(projectDir, "data", "backups")
 	var req struct {
 		IncludeLBSnapshots bool `json:"include_lb_snapshots"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	if err := os.MkdirAll(backupDir, 0o755); err != nil {
-		http.Error(w, "failed to prepare backup dir", http.StatusInternalServerError)
-		return
-	}
-	stamp := time.Now().UTC().Format("20060102-150405")
-	archiveName := fmt.Sprintf("kalyx-backup-%s.tar.gz", stamp)
-	archivePath := filepath.Join(backupDir, archiveName)
-
-	tmpDir, err := os.MkdirTemp("", "kalyx-backup-*")
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	item, warnings, err := s.createMainBackupArchive(r.Context(), req.IncludeLBSnapshots)
 	if err != nil {
-		http.Error(w, "failed to create temp dir", http.StatusInternalServerError)
+		http.Error(w, "failed to create backup: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	defer os.RemoveAll(tmpDir)
-
-	dbDumpPath := filepath.Join(tmpDir, "postgres.dump")
-	if err := s.dumpMainPostgresBackup(r.Context(), projectDir, dbDumpPath); err != nil {
-		http.Error(w, "failed to dump postgres: "+err.Error(), http.StatusBadGateway)
-		return
-	}
-
-	warnings := make([]string, 0)
-	if req.IncludeLBSnapshots {
-		nodes, err := s.repo.ListLBNodes(r.Context())
-		if err != nil {
-			warnings = append(warnings, "failed to list LB nodes: "+err.Error())
-		} else {
-			lbDir := filepath.Join(tmpDir, "lb_snapshots")
-			if mkErr := os.MkdirAll(lbDir, 0o755); mkErr != nil {
-				warnings = append(warnings, "failed to create lb snapshots dir: "+mkErr.Error())
-			} else {
-				for _, node := range nodes {
-					if node.ID <= 0 {
-						continue
-					}
-					lbName := strings.TrimSpace(node.Name)
-					if lbName == "" {
-						lbName = fmt.Sprintf("lb-%d", node.ID)
-					}
-					safeName := sanitizeBackupNamePart(lbName)
-					dst := filepath.Join(lbDir, fmt.Sprintf("lb-%d-%s.tar.gz", node.ID, safeName))
-					if snapErr := s.captureLBSnapshot(r.Context(), node, dst); snapErr != nil {
-						warnings = append(warnings, fmt.Sprintf("LB %d (%s): %v", node.ID, lbName, snapErr))
-					}
-				}
-			}
-		}
-	}
-
-	manifest := map[string]any{
-		"created_at":            time.Now().UTC().Format(time.RFC3339),
-		"include_lb_snapshots":  req.IncludeLBSnapshots,
-		"lb_snapshot_warnings":  warnings,
-		"main_restore_overview": "restore .env + data + postgres.dump and restart stack",
-	}
-	manifestRaw, _ := json.MarshalIndent(manifest, "", "  ")
-	if err := os.WriteFile(filepath.Join(tmpDir, "backup_manifest.json"), manifestRaw, 0o644); err != nil {
-		http.Error(w, "failed to write backup manifest", http.StatusInternalServerError)
-		return
-	}
-
-	args := []string{"--exclude=data/backups", "-czf", archivePath, "-C", projectDir}
-	payload := make([]string, 0, 2)
-	if isRegularFile(filepath.Join(projectDir, ".env")) {
-		payload = append(payload, ".env")
-	} else {
-		warnings = append(warnings, fmt.Sprintf("missing %s/.env", projectDir))
-	}
-	if isDirectory(filepath.Join(projectDir, "data")) {
-		payload = append(payload, "data")
-	} else {
-		warnings = append(warnings, fmt.Sprintf("missing %s/data", projectDir))
-	}
-	if len(payload) == 0 {
-		http.Error(w, "failed to pack backup: missing both .env and data in "+projectDir, http.StatusBadGateway)
-		return
-	}
-	args = append(args, payload...)
-	args = append(args, "-C", tmpDir, "postgres.dump", "backup_manifest.json")
-	lbDirInfo, lbDirErr := os.Stat(filepath.Join(tmpDir, "lb_snapshots"))
-	if lbDirErr == nil && lbDirInfo.IsDir() {
-		args = append(args, "-C", tmpDir, "lb_snapshots")
-	}
-	cmd := exec.CommandContext(r.Context(), "tar", args...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = err.Error()
-		}
-		http.Error(w, "failed to pack backup: "+msg, http.StatusBadGateway)
-		return
-	}
-
-	info, err := os.Stat(archivePath)
-	if err != nil {
-		http.Error(w, "backup created but stat failed", http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "ok",
-		"file": toolsBackupFileItem{
-			Name:         archiveName,
-			SizeBytes:    info.Size(),
-			ModifiedAt:   info.ModTime().UTC().Format(time.RFC3339),
-			DownloadPath: "/api/admin/tools/backup/download?file=" + url.QueryEscape(archiveName),
-		},
-		"warnings": warnings,
-	})
+	_ = s.saveBackupLastRunAt(r.Context(), time.Now().UTC())
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "file": item, "warnings": warnings})
 }
 
 func (s *Server) handleAdminToolsBackupDownload(w http.ResponseWriter, r *http.Request) {
@@ -301,6 +208,88 @@ func (s *Server) handleAdminToolsBackupUpload(w http.ResponseWriter, r *http.Req
 	})
 }
 
+func (s *Server) handleAdminToolsBackupDelete(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		File string `json:"file"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	name := filepath.Base(strings.TrimSpace(req.File))
+	if name == "" || strings.Contains(name, "..") || !strings.HasSuffix(strings.ToLower(name), ".tar.gz") {
+		http.Error(w, "invalid backup file", http.StatusBadRequest)
+		return
+	}
+	projectDir := resolveBackupProjectDir()
+	backupDir := filepath.Join(projectDir, "data", "backups")
+	fullPath := filepath.Join(backupDir, name)
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	if err := os.Remove(fullPath); err != nil {
+		if os.IsNotExist(err) {
+			http.Error(w, "backup not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to delete backup", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"file":   name,
+	})
+}
+
+func (s *Server) handleAdminToolsBackupSchedule(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		state, err := s.loadBackupScheduleState(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load backup schedule", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, state)
+	case http.MethodPost:
+		var req struct {
+			IntervalHours      int  `json:"interval_hours"`
+			IncludeLBSnapshots bool `json:"include_lb_snapshots"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		state := backupScheduleState{
+			IntervalHours:      clampBackupIntervalHours(req.IntervalHours),
+			IncludeLBSnapshots: req.IncludeLBSnapshots,
+		}
+		if err := s.saveBackupScheduleState(r.Context(), state); err != nil {
+			http.Error(w, "failed to save backup schedule", http.StatusInternalServerError)
+			return
+		}
+		updated, _ := s.loadBackupScheduleState(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "ok",
+			"schedule": updated,
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
 func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -375,6 +364,8 @@ rm -rf "$TMP_RESTORE"
 echo "restore completed"
 `, shellSingleQuote(backupPath), shellSingleQuote(name), shellSingleQuote(restoreTmp), shellSingleQuote(projectDir), shellSingleQuote(backupDir)))
 
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
 	out, runErr := s.runMainLocalApply(r.Context(), script, 12*time.Minute)
 	if runErr != nil {
 		http.Error(w, "restore failed: "+runErr.Error(), http.StatusBadGateway)
@@ -385,6 +376,194 @@ echo "restore completed"
 		"file":   name,
 		"output": strings.TrimSpace(out),
 	})
+}
+
+func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots bool) (toolsBackupFileItem, []string, error) {
+	projectDir := resolveBackupProjectDir()
+	backupDir := filepath.Join(projectDir, "data", "backups")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		return toolsBackupFileItem{}, nil, err
+	}
+	stamp := time.Now().UTC().Format("20060102-150405")
+	archiveName := fmt.Sprintf("kalyx-backup-%s.tar.gz", stamp)
+	archivePath := filepath.Join(backupDir, archiveName)
+
+	tmpDir, err := os.MkdirTemp("", "kalyx-backup-*")
+	if err != nil {
+		return toolsBackupFileItem{}, nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	dbDumpPath := filepath.Join(tmpDir, "postgres.dump")
+	if err := s.dumpMainPostgresBackup(ctx, projectDir, dbDumpPath); err != nil {
+		return toolsBackupFileItem{}, nil, err
+	}
+
+	warnings := make([]string, 0)
+	if includeLBSnapshots {
+		nodes, err := s.repo.ListLBNodes(ctx)
+		if err != nil {
+			warnings = append(warnings, "failed to list LB nodes: "+err.Error())
+		} else {
+			lbDir := filepath.Join(tmpDir, "lb_snapshots")
+			if mkErr := os.MkdirAll(lbDir, 0o755); mkErr != nil {
+				warnings = append(warnings, "failed to create lb snapshots dir: "+mkErr.Error())
+			} else {
+				for _, node := range nodes {
+					if node.ID <= 0 {
+						continue
+					}
+					lbName := strings.TrimSpace(node.Name)
+					if lbName == "" {
+						lbName = fmt.Sprintf("lb-%d", node.ID)
+					}
+					safeName := sanitizeBackupNamePart(lbName)
+					dst := filepath.Join(lbDir, fmt.Sprintf("lb-%d-%s.tar.gz", node.ID, safeName))
+					if snapErr := s.captureLBSnapshot(ctx, node, dst); snapErr != nil {
+						warnings = append(warnings, fmt.Sprintf("LB %d (%s): %v", node.ID, lbName, snapErr))
+					}
+				}
+			}
+		}
+	}
+
+	manifest := map[string]any{
+		"created_at":            time.Now().UTC().Format(time.RFC3339),
+		"include_lb_snapshots":  includeLBSnapshots,
+		"lb_snapshot_warnings":  warnings,
+		"main_restore_overview": "restore .env + data + postgres.dump and restart stack",
+	}
+	manifestRaw, _ := json.MarshalIndent(manifest, "", "  ")
+	if err := os.WriteFile(filepath.Join(tmpDir, "backup_manifest.json"), manifestRaw, 0o644); err != nil {
+		return toolsBackupFileItem{}, warnings, err
+	}
+
+	args := []string{"--exclude=data/backups", "-czf", archivePath, "-C", projectDir}
+	payload := make([]string, 0, 2)
+	if isRegularFile(filepath.Join(projectDir, ".env")) {
+		payload = append(payload, ".env")
+	} else {
+		warnings = append(warnings, fmt.Sprintf("missing %s/.env", projectDir))
+	}
+	if isDirectory(filepath.Join(projectDir, "data")) {
+		payload = append(payload, "data")
+	} else {
+		warnings = append(warnings, fmt.Sprintf("missing %s/data", projectDir))
+	}
+	if len(payload) == 0 {
+		return toolsBackupFileItem{}, warnings, fmt.Errorf("missing both .env and data in %s", projectDir)
+	}
+	args = append(args, payload...)
+	args = append(args, "-C", tmpDir, "postgres.dump", "backup_manifest.json")
+	lbDirInfo, lbDirErr := os.Stat(filepath.Join(tmpDir, "lb_snapshots"))
+	if lbDirErr == nil && lbDirInfo.IsDir() {
+		args = append(args, "-C", tmpDir, "lb_snapshots")
+	}
+	cmd := exec.CommandContext(ctx, "tar", args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return toolsBackupFileItem{}, warnings, fmt.Errorf("%s", msg)
+	}
+
+	info, err := os.Stat(archivePath)
+	if err != nil {
+		return toolsBackupFileItem{}, warnings, err
+	}
+	item := toolsBackupFileItem{
+		Name:         archiveName,
+		SizeBytes:    info.Size(),
+		ModifiedAt:   info.ModTime().UTC().Format(time.RFC3339),
+		DownloadPath: "/api/admin/tools/backup/download?file=" + url.QueryEscape(archiveName),
+	}
+	return item, warnings, nil
+}
+
+func clampBackupIntervalHours(v int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > 24*30 {
+		return 24 * 30
+	}
+	return v
+}
+
+func (s *Server) loadBackupScheduleState(ctx context.Context) (backupScheduleState, error) {
+	state := backupScheduleState{
+		IntervalHours:      0,
+		LastRunAt:          "",
+		IncludeLBSnapshots: true,
+	}
+	rawInterval, err := s.repo.GetRuntimeSecret(ctx, mainBackupIntervalSecretKey)
+	if err != nil {
+		return state, err
+	}
+	rawLastRun, err := s.repo.GetRuntimeSecret(ctx, mainBackupLastRunSecretKey)
+	if err != nil {
+		return state, err
+	}
+	rawIncludeLB, err := s.repo.GetRuntimeSecret(ctx, mainBackupIncludeLBSecretKey)
+	if err != nil {
+		return state, err
+	}
+	if n, convErr := strconv.Atoi(strings.TrimSpace(rawInterval)); convErr == nil {
+		state.IntervalHours = clampBackupIntervalHours(n)
+	}
+	state.LastRunAt = strings.TrimSpace(rawLastRun)
+	if b, convErr := strconv.ParseBool(strings.TrimSpace(rawIncludeLB)); convErr == nil {
+		state.IncludeLBSnapshots = b
+	}
+	return state, nil
+}
+
+func (s *Server) saveBackupScheduleState(ctx context.Context, in backupScheduleState) error {
+	in.IntervalHours = clampBackupIntervalHours(in.IntervalHours)
+	if err := s.repo.UpsertRuntimeSecret(ctx, mainBackupIntervalSecretKey, strconv.Itoa(in.IntervalHours)); err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, mainBackupIncludeLBSecretKey, strconv.FormatBool(in.IncludeLBSnapshots))
+}
+
+func (s *Server) saveBackupLastRunAt(ctx context.Context, at time.Time) error {
+	return s.repo.UpsertRuntimeSecret(ctx, mainBackupLastRunSecretKey, at.UTC().Format(time.RFC3339))
+}
+
+func (s *Server) runBackupScheduler() {
+	s.runBackupSchedulerPass(context.Background())
+	ticker := time.NewTicker(30 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.runBackupSchedulerPass(context.Background())
+	}
+}
+
+func (s *Server) runBackupSchedulerPass(ctx context.Context) {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	now := time.Now().UTC()
+	state, err := s.loadBackupScheduleState(ctx)
+	if err != nil {
+		return
+	}
+	if !cleanupDue(state.LastRunAt, state.IntervalHours, now) {
+		return
+	}
+	passCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	item, warnings, runErr := s.createMainBackupArchive(passCtx, state.IncludeLBSnapshots)
+	if runErr != nil {
+		log.Printf("backup scheduler warning: err=%v", runErr)
+		return
+	}
+	_ = s.saveBackupLastRunAt(ctx, now)
+	if len(warnings) > 0 {
+		log.Printf("backup scheduler created %s with warnings: %s", item.Name, strings.Join(warnings, " | "))
+		return
+	}
+	log.Printf("backup scheduler created %s", item.Name)
 }
 
 func (s *Server) dumpMainPostgresBackup(ctx context.Context, projectDir string, dstPath string) error {
