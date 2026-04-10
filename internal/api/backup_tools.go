@@ -342,12 +342,18 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to prepare restore job dir", http.StatusInternalServerError)
 		return
 	}
-	monitorCmd := fmt.Sprintf("docker exec -it kalyx-api sh -lc %s", shellSingleQuote("tail -f "+filepath.Join(jobsBaseDir, "restore-jobs", jobID, "restore.log")))
+	monitorTail := "for p in " +
+		shellSingleQuote(filepath.Join(jobDir, "restore.log")) + " " +
+		shellSingleQuote(filepath.Join("/app", "data", "backups", "restore-jobs", jobID, "restore.log")) + " " +
+		shellSingleQuote(filepath.Join("/root/kalyx", "data", "backups", "restore-jobs", jobID, "restore.log")) +
+		"; do if [ -f \"$p\" ]; then exec tail -f \"$p\"; fi; done; echo 'restore log file not found'; exit 1"
+	monitorCmd := fmt.Sprintf("docker exec -it kalyx-api sh -lc %s", shellSingleQuote(monitorTail))
 	job := backupRestoreJobState{
 		ID:        jobID,
 		Status:    "running",
 		Logs:      []string{fmt.Sprintf("[%s] restore queued for %s", time.Now().UTC().Format(time.RFC3339), name)},
 		File:      name,
+		JobDir:    jobDir,
 		Command:   monitorCmd,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
@@ -389,15 +395,14 @@ func (s *Server) handleAdminToolsBackupRestoreStatus(w http.ResponseWriter, r *h
 	jobDir := filepath.Join(resolveRestoreJobsBaseDir(projectDir), "restore-jobs", jobID)
 	job, err := s.loadBackupRestoreJobState(jobDir)
 	if err != nil {
-		legacyJobDir := filepath.Join(projectDir, "data", "backups", "restore-jobs", jobID)
-		job, err = s.loadBackupRestoreJobState(legacyJobDir)
-		if err == nil {
-			jobDir = legacyJobDir
-		}
+		jobDir, job, err = findRestoreJobState(projectDir, jobID)
 	}
 	if err != nil {
 		http.Error(w, "job not found", http.StatusNotFound)
 		return
+	}
+	if strings.TrimSpace(job.JobDir) == "" {
+		job.JobDir = jobDir
 	}
 	s.enrichBackupRestoreJobState(projectDir, jobDir, &job)
 	writeJSON(w, http.StatusOK, map[string]any{"job": job})
@@ -407,6 +412,7 @@ type backupRestoreJobState struct {
 	ID        string   `json:"id"`
 	Status    string   `json:"status"`
 	File      string   `json:"file,omitempty"`
+	JobDir    string   `json:"job_dir,omitempty"`
 	Command   string   `json:"command,omitempty"`
 	Logs      []string `json:"logs,omitempty"`
 	Error     string   `json:"error,omitempty"`
@@ -1017,6 +1023,33 @@ func resolveRestoreJobsBaseDir(projectDir string) string {
 		return filepath.Join("/app", "data", "backups")
 	}
 	return filepath.Join(projectDir, "data", "backups")
+}
+
+func findRestoreJobState(projectDir, jobID string) (string, backupRestoreJobState, error) {
+	candidates := []string{
+		filepath.Join("/app", "data", "backups", "restore-jobs", jobID),
+		filepath.Join("/root/kalyx", "data", "backups", "restore-jobs", jobID),
+		filepath.Join(projectDir, "data", "backups", "restore-jobs", jobID),
+	}
+	for _, dir := range candidates {
+		job, err := loadBackupRestoreJobStateFromDir(dir)
+		if err == nil {
+			return dir, job, nil
+		}
+	}
+	return "", backupRestoreJobState{}, os.ErrNotExist
+}
+
+func loadBackupRestoreJobStateFromDir(jobDir string) (backupRestoreJobState, error) {
+	raw, err := os.ReadFile(filepath.Join(jobDir, "job.json"))
+	if err != nil {
+		return backupRestoreJobState{}, err
+	}
+	var state backupRestoreJobState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return backupRestoreJobState{}, err
+	}
+	return state, nil
 }
 
 func isRegularFile(path string) bool {
