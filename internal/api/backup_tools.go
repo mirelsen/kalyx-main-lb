@@ -329,11 +329,12 @@ TMP_RESTORE=%s
 BASE_DIR=%s
 BACKUP_DIR=%s
 COMPOSE_CMD="docker compose -f docker-compose.yml -p kalyx"
+NON_API_SERVICES="postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui nginx"
 mkdir -p "$TMP_RESTORE"
 cp -f "$BACKUP_FILE" "$TMP_RESTORE/selected-backup.tar.gz"
 tar -xzf "$TMP_RESTORE/selected-backup.tar.gz" -C "$TMP_RESTORE"
 cd "$BASE_DIR"
-$COMPOSE_CMD down || true
+$COMPOSE_CMD stop $NON_API_SERVICES || true
 if [ -f "$TMP_RESTORE/.env" ]; then
 	cp -f "$TMP_RESTORE/.env" "$BASE_DIR/.env"
 fi
@@ -360,9 +361,9 @@ fi
 if [ -f "$TMP_RESTORE/postgres.dump" ]; then
 	cat "$TMP_RESTORE/postgres.dump" | $COMPOSE_CMD exec -T postgres sh -lc 'pg_restore -U "${POSTGRES_USER:-kalyx}" -d "${POSTGRES_DB:-kalyx}" --clean --if-exists'
 fi
-$COMPOSE_CMD up -d
+$COMPOSE_CMD up -d $NON_API_SERVICES
 rm -rf "$TMP_RESTORE"
-echo "restore completed"
+echo "restore completed (api container kept alive)"
 `, shellSingleQuote(backupPath), shellSingleQuote(name), shellSingleQuote(restoreTmp), shellSingleQuote(projectDir), shellSingleQuote(backupDir)))
 
 	s.backupMu.Lock()
