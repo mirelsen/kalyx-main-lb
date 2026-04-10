@@ -545,31 +545,56 @@ func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots
 		return toolsBackupFileItem{}, warnings, err
 	}
 
-	args := make([]string, 0, 12)
-	if tarSupportsIgnoreFailedRead(ctx) {
-		args = append(args, "--ignore-failed-read")
-	}
-	args = append(args, "--exclude=data/backups", "-czf", archivePath, "-C", projectDir)
-	payload := make([]string, 0, 2)
-	if isRegularFile(filepath.Join(projectDir, ".env")) {
+	payload := make([]string, 0, 4)
+	envSrc := filepath.Join(projectDir, ".env")
+	if isRegularFile(envSrc) {
+		raw, readErr := os.ReadFile(envSrc)
+		if readErr != nil {
+			return toolsBackupFileItem{}, warnings, readErr
+		}
+		if writeErr := os.WriteFile(filepath.Join(tmpDir, ".env"), raw, 0o644); writeErr != nil {
+			return toolsBackupFileItem{}, warnings, writeErr
+		}
 		payload = append(payload, ".env")
 	} else {
 		warnings = append(warnings, fmt.Sprintf("missing %s/.env", projectDir))
 	}
-	if isDirectory(filepath.Join(projectDir, "data")) {
+
+	dataSrc := filepath.Join(projectDir, "data")
+	if isDirectory(dataSrc) {
+		copyDataCmd := fmt.Sprintf(
+			"set -e; mkdir -p %s; tar -cf - --exclude='data/backups' -C %s data | tar -xf - -C %s",
+			shellSingleQuote(tmpDir),
+			shellSingleQuote(projectDir),
+			shellSingleQuote(tmpDir),
+		)
+		copyCmd := exec.CommandContext(ctx, "bash", "-lc", copyDataCmd)
+		if out, copyErr := copyCmd.CombinedOutput(); copyErr != nil {
+			msg := strings.TrimSpace(string(out))
+			if msg == "" {
+				msg = copyErr.Error()
+			}
+			return toolsBackupFileItem{}, warnings, fmt.Errorf("failed to stage data dir: %s", msg)
+		}
 		payload = append(payload, "data")
 	} else {
 		warnings = append(warnings, fmt.Sprintf("missing %s/data", projectDir))
 	}
+
 	if len(payload) == 0 {
 		return toolsBackupFileItem{}, warnings, fmt.Errorf("missing both .env and data in %s", projectDir)
 	}
-	args = append(args, payload...)
-	args = append(args, "-C", tmpDir, "postgres.dump", "backup_manifest.json")
+	payload = append(payload, "postgres.dump", "backup_manifest.json")
 	lbDirInfo, lbDirErr := os.Stat(filepath.Join(tmpDir, "lb_snapshots"))
 	if lbDirErr == nil && lbDirInfo.IsDir() {
-		args = append(args, "-C", tmpDir, "lb_snapshots")
+		payload = append(payload, "lb_snapshots")
 	}
+	args := make([]string, 0, 12+len(payload))
+	if tarSupportsIgnoreFailedRead(ctx) {
+		args = append(args, "--ignore-failed-read")
+	}
+	args = append(args, "--exclude=data/backups", "-czf", archivePath, "-C", tmpDir)
+	args = append(args, payload...)
 	log.Printf("backup create: project_dir=%s payload=%s include_lb=%v", projectDir, strings.Join(payload, ","), includeLBSnapshots)
 	cmd := exec.CommandContext(ctx, "tar", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
