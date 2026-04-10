@@ -329,7 +329,7 @@ TMP_RESTORE=%s
 BASE_DIR=%s
 BACKUP_DIR=%s
 COMPOSE_CMD="docker compose -f docker-compose.yml -p kalyx"
-STOP_SERVICES="postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent"
+STOP_SERVICES="postgres kalyx-worker kalyx-main-agent"
 START_SERVICES="postgres redis kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui nginx"
 trap '$COMPOSE_CMD up -d $START_SERVICES >/dev/null 2>&1 || true' EXIT
 mkdir -p "$TMP_RESTORE"
@@ -371,7 +371,9 @@ echo "restore completed (api container kept alive)"
 
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
-	out, runErr := s.runMainLocalApply(r.Context(), script, 12*time.Minute)
+	restoreCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	out, runErr := s.runMainLocalApply(restoreCtx, script, 20*time.Minute)
 	if runErr != nil {
 		http.Error(w, "restore failed: "+runErr.Error(), http.StatusBadGateway)
 		return
