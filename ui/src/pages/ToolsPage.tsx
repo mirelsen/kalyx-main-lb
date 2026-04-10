@@ -410,7 +410,6 @@ export default function ToolsPage() {
   const [backupUploadName, setBackupUploadName] = useState("");
   const [backupRestoreFile, setBackupRestoreFile] = useState("");
   const [backupRestoreJobID, setBackupRestoreJobID] = useState("");
-  const [backupRestoreCommand, setBackupRestoreCommand] = useState("");
   const [backupRestoreStatus, setBackupRestoreStatus] = useState<"idle" | "running" | "completed" | "failed">("idle");
   const [backupRestoreWaitModalOpen, setBackupRestoreWaitModalOpen] = useState(false);
   const [backupRestoreLogs, setBackupRestoreLogs] = useState<string[]>([]);
@@ -1313,7 +1312,6 @@ export default function ToolsPage() {
     const job = resp.job;
     if (!job) return;
     const status = String(job.status || "").toLowerCase();
-    setBackupRestoreCommand(String(job.command ?? ""));
     const logs = Array.isArray(job.logs) ? job.logs.map(String) : [];
     const restoredLine = [...logs].reverse().find((line) => line.toLowerCase().includes("restored at:"));
     const hasRestoredMarker = Boolean(restoredLine);
@@ -1363,7 +1361,6 @@ export default function ToolsPage() {
       setError("");
       setBackupRestoreStatus("running");
       setBackupRestoreLogs([]);
-      setBackupRestoreCommand("");
       setBackupRestoreJobID(proposedJobID);
       setBackupRestoreWaitModalOpen(true);
       const resp = await apiPost<BackupRestoreResponse>("/api/admin/tools/backup/restore", {
@@ -3307,7 +3304,6 @@ export default function ToolsPage() {
               <span className="page-note">{t("tools.backup.labels.restoreStatus", { value: backupRestoreStatusLabel })}</span>
               {backupRestoreJobID ? <span className="page-note">{t("tools.backup.labels.restoreJobId", { value: backupRestoreJobID })}</span> : null}
             </div>
-            {backupRestoreCommand ? <small className="page-note">{t("tools.backup.labels.liveLogCommand", { value: backupRestoreCommand })}</small> : null}
             <textarea className="log-view" value={backupRestoreLogText} readOnly />
           </div>
 
@@ -3637,10 +3633,6 @@ export default function ToolsPage() {
             </div>
             <div className="modal-body">
               <p className="page-note" style={{ marginTop: 0 }}>{backupRestoreModalMessage}</p>
-              <div className="secret-box" style={{ whiteSpace: "pre-wrap" }}>
-                {t("tools.backup.labels.restoreStatus", { value: backupRestoreStatusLabel })}
-                {backupRestoreCommand ? `\n${t("tools.backup.labels.liveLogCommand", { value: backupRestoreCommand })}` : ""}
-              </div>
             </div>
             <div className="actions">
               {backupRestoreStatus === "running" ? (
