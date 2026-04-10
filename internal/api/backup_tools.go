@@ -952,7 +952,7 @@ func resolveBackupProjectDir() string {
 	if env := strings.TrimSpace(os.Getenv("KALYX_HOME")); env != "" {
 		candidates = append(candidates, env)
 	}
-	candidates = append(candidates, "/root/kalyx", "/app")
+	candidates = append(candidates, "/app", "/root/kalyx")
 	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
 		candidates = append(candidates, wd)
 	}
