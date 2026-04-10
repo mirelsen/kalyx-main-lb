@@ -493,7 +493,7 @@ trap - EXIT
 	scriptInRunner := "/workspace/data/backups/restore-jobs/" + jobID + "/run.sh"
 	launchInner := fmt.Sprintf("chmod +x %s && exec %s", scriptInRunner, scriptInRunner)
 	launchCmd := fmt.Sprintf(
-		"set -e; docker rm -f %s >/dev/null 2>&1 || true; docker run -d --rm --name %s -v /var/run/docker.sock:/var/run/docker.sock -v %s:/workspace -w /workspace docker:27-cli sh -lc %s",
+		"set -e; docker rm -f %s >/dev/null 2>&1 || true; docker run -d --name %s -v /var/run/docker.sock:/var/run/docker.sock -v %s:/workspace -w /workspace docker:27-cli sh -lc %s",
 		shellSingleQuote(runnerName),
 		shellSingleQuote(runnerName),
 		shellSingleQuote(hostProjectDir),
