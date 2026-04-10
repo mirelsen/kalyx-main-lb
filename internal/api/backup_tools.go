@@ -336,7 +336,8 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "invalid job_id", http.StatusBadRequest)
 		return
 	}
-	jobsDir := filepath.Join(projectDir, "data", "backups", "restore-jobs")
+	jobsBaseDir := resolveRestoreJobsBaseDir(projectDir)
+	jobsDir := filepath.Join(jobsBaseDir, "restore-jobs")
 	jobDir := filepath.Join(jobsDir, jobID)
 	if st, stErr := os.Stat(jobDir); stErr == nil && st.IsDir() {
 		http.Error(w, "job_id already exists", http.StatusConflict)
@@ -346,7 +347,7 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to prepare restore job dir", http.StatusInternalServerError)
 		return
 	}
-	monitorCmd := fmt.Sprintf("docker exec -it kalyx-api sh -lc %s", shellSingleQuote("tail -f /app/data/backups/restore-jobs/"+jobID+"/restore.log"))
+	monitorCmd := fmt.Sprintf("docker exec -it kalyx-api sh -lc %s", shellSingleQuote("tail -f "+filepath.Join(jobsBaseDir, "restore-jobs", jobID, "restore.log")))
 	job := backupRestoreJobState{
 		ID:        jobID,
 		Status:    "running",
@@ -360,7 +361,7 @@ func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to create restore job", http.StatusInternalServerError)
 		return
 	}
-	if err := s.startDetachedRestoreRunner(jobID, name, projectDir, hostProjectDir); err != nil {
+	if err := s.startDetachedRestoreRunner(jobID, name, jobsBaseDir, hostProjectDir); err != nil {
 		job.Status = "failed"
 		job.Error = err.Error()
 		job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -390,8 +391,15 @@ func (s *Server) handleAdminToolsBackupRestoreStatus(w http.ResponseWriter, r *h
 		return
 	}
 	projectDir := resolveBackupProjectDir()
-	jobDir := filepath.Join(projectDir, "data", "backups", "restore-jobs", jobID)
+	jobDir := filepath.Join(resolveRestoreJobsBaseDir(projectDir), "restore-jobs", jobID)
 	job, err := s.loadBackupRestoreJobState(jobDir)
+	if err != nil {
+		legacyJobDir := filepath.Join(projectDir, "data", "backups", "restore-jobs", jobID)
+		job, err = s.loadBackupRestoreJobState(legacyJobDir)
+		if err == nil {
+			jobDir = legacyJobDir
+		}
+	}
 	if err != nil {
 		http.Error(w, "job not found", http.StatusNotFound)
 		return
@@ -411,8 +419,8 @@ type backupRestoreJobState struct {
 	UpdatedAt string   `json:"updated_at"`
 }
 
-func (s *Server) startDetachedRestoreRunner(jobID, backupName, projectDir, hostProjectDir string) error {
-	localJobsDir := filepath.Join(projectDir, "data", "backups", "restore-jobs", jobID)
+func (s *Server) startDetachedRestoreRunner(jobID, backupName, jobsBaseDir, hostProjectDir string) error {
+	localJobsDir := filepath.Join(jobsBaseDir, "restore-jobs", jobID)
 	localScriptPath := filepath.Join(localJobsDir, "run.sh")
 	runnerName := "kalyx-restore-runner-" + sanitizeBackupNamePart(jobID)
 	script := strings.TrimSpace(fmt.Sprintf(`
@@ -1002,6 +1010,13 @@ func resolveBackupHostProjectDir(projectDir string) (string, error) {
 		return "", fmt.Errorf("inspect api mount failed: %s", strings.TrimSpace(string(out)))
 	}
 	return "", fmt.Errorf("host project directory not found")
+}
+
+func resolveRestoreJobsBaseDir(projectDir string) string {
+	if isDirectory("/app") {
+		return filepath.Join("/app", "data", "backups")
+	}
+	return filepath.Join(projectDir, "data", "backups")
 }
 
 func isRegularFile(path string) bool {
