@@ -89,6 +89,7 @@ type Server struct {
 	sessionClient     *sessionmanager.Client
 	epgMu             sync.Mutex
 	epgRunning        map[int64]bool
+	diskCleanupMu     sync.Mutex
 }
 
 type gatewayPolicyCache struct {
@@ -145,6 +146,11 @@ const (
 
 const MaxConnectionsNonAdmin = 3
 
+const (
+	mainDiskCleanupIntervalSecretKey = "main_disk_cleanup_interval_hours"
+	mainDiskCleanupLastRunSecretKey  = "main_disk_cleanup_last_run_at"
+)
+
 type RequestUser struct {
 	ID              int64 `json:"id"`
 	Role            Role  `json:"role"`
@@ -193,6 +199,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	go s.runAuditLogsRetentionScheduler()
 	go s.runEPGImportScheduler()
 	go s.runPlaybackLeaseCleanupScheduler()
+	go s.runDiskCleanupScheduler()
 	s.statusMonitor = monitor.NewEngine(
 		monitor.EngineConfig{
 			PollInterval:   2 * time.Second,
@@ -284,6 +291,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/settings/lb-name", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsLBName)))
 	s.mux.Handle("/api/admin/settings/command", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsCommand)))
 	s.mux.Handle("/api/admin/settings/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsApply)))
+	s.mux.Handle("/api/admin/settings/cleanup", s.authMiddleware(http.HandlerFunc(s.handleAdminSettingsCleanup)))
 	s.mux.Handle("/api/admin/tools/geoip/catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPCatalog)))
 	s.mux.Handle("/api/admin/tools/geoip/download", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPDownload)))
 	s.mux.Handle("/api/admin/tools/geoip/auto-update", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsGeoIPAutoUpdate)))
@@ -7744,9 +7752,9 @@ func (s *Server) handleAdminSecurityGatewayDeployPathRedirect(w http.ResponseWri
 	}
 	cmd := buildGatewayPathRedirectApplyCommand(cfg)
 	result := map[string]any{
-		"target":      target,
-		"enabled":     cfg.Enabled,
-		"path_count":  len(cfg.Paths),
+		"target":       target,
+		"enabled":      cfg.Enabled,
+		"path_count":   len(cfg.Paths),
 		"redirect_url": cfg.RedirectURL,
 	}
 	if target == "main" || target == "both" {
@@ -7788,9 +7796,9 @@ func (s *Server) handleAdminSecurityGatewayDeployPathRedirect(w http.ResponseWri
 		result["lbs"] = lbResults
 	}
 	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "DEPLOY_GATEWAY_PATH_REDIRECT", "security", "gateway", clientIP(r), r.UserAgent(), map[string]any{
-		"target":      target,
-		"enabled":     cfg.Enabled,
-		"path_count":  len(cfg.Paths),
+		"target":       target,
+		"enabled":      cfg.Enabled,
+		"path_count":   len(cfg.Paths),
 		"redirect_url": cfg.RedirectURL,
 	})
 	writeJSON(w, http.StatusOK, result)
@@ -10307,6 +10315,7 @@ func (s *Server) handleAdminSettingsMain(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	current := s.readMainSettingsSnapshot()
+	cleanupIntervalHours, cleanupLastRunAt, _ := s.loadMainDiskCleanupSettings(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"public_domain":        strings.TrimSpace(current.PublicDomain),
 		"enable_ssl":           current.EnableSSL,
@@ -10324,6 +10333,8 @@ func (s *Server) handleAdminSettingsMain(w http.ResponseWriter, r *http.Request)
 			"http":  "80",
 			"https": "443",
 		},
+		"cleanup_interval_hours": cleanupIntervalHours,
+		"cleanup_last_run_at":    strings.TrimSpace(cleanupLastRunAt),
 	})
 }
 
@@ -10361,6 +10372,8 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 		LastError          string `json:"last_error,omitempty"`
 		PublicDomain       string `json:"public_domain"`
 		EnableSSL          bool   `json:"enable_ssl"`
+		CleanupIntervalHrs int    `json:"cleanup_interval_hours"`
+		CleanupLastRunAt   string `json:"cleanup_last_run_at,omitempty"`
 		LastSeen           string `json:"last_heartbeat_at,omitempty"`
 		Status             string `json:"status"`
 		Metadata           any    `json:"metadata,omitempty"`
@@ -10394,6 +10407,8 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 			LastError:          md.LastError,
 			PublicDomain:       md.PublicDomain,
 			EnableSSL:          md.EnableSSL,
+			CleanupIntervalHrs: md.DiskCleanupIntervalHours,
+			CleanupLastRunAt:   strings.TrimSpace(md.DiskCleanupLastRunAt),
 			LastSeen:           n.LastHeartbeatAt,
 			Status:             mapNodeStatus(n.Status),
 		})
@@ -10470,6 +10485,7 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 		BandwidthMbps      int    `json:"bandwidth_mbps"`
 		UIPort             string `json:"ui_port"`
 		UIWhitelist        string `json:"ui_whitelist"`
+		CleanupIntervalHrs int    `json:"cleanup_interval_hours"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -10528,6 +10544,7 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		BandwidthMbps      int    `json:"bandwidth_mbps"`
 		UIPort             string `json:"ui_port"`
 		UIWhitelist        string `json:"ui_whitelist"`
+		CleanupIntervalHrs int    `json:"cleanup_interval_hours"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -10558,6 +10575,9 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			http.Error(w, "failed to apply settings on main: "+err.Error(), http.StatusBadGateway)
 			return
+		}
+		if err := s.saveMainDiskCleanupIntervalHours(r.Context(), req.CleanupIntervalHrs); err != nil {
+			log.Printf("warning: failed to persist main disk cleanup interval err=%v", err)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":           "applied",
@@ -10615,6 +10635,7 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	if req.EnableSSL != nil {
 		metadataPatch["enable_ssl"] = *req.EnableSSL
 	}
+	metadataPatch["disk_cleanup_interval_hours"] = clampDiskCleanupIntervalHours(req.CleanupIntervalHrs)
 	if err := s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, metadataPatch); err != nil {
 		log.Printf("warning: failed to persist lb metadata after apply lb_id=%d err=%v", lbID, err)
 	}
@@ -10630,6 +10651,88 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		"executed_command": remoteCmd,
 		"output":           out,
 	})
+}
+
+func (s *Server) handleAdminSettingsCleanup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ServerID string `json:"server_id"` // main | lb:<id>
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.TrimSpace(req.ServerID)
+	if target == "" {
+		target = "main"
+	}
+	now := time.Now().UTC()
+	switch {
+	case target == "main":
+		freedKB, logsDeleted, runErr := s.runMainDiskCleanup(r.Context())
+		if runErr != nil && freedKB == 0 && logsDeleted == 0 {
+			http.Error(w, "cleanup failed on main: "+runErr.Error(), http.StatusBadGateway)
+			return
+		}
+		if err := s.saveMainDiskCleanupLastRunAt(r.Context(), now); err != nil {
+			log.Printf("warning: failed to persist main cleanup last run err=%v", err)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":          "ok",
+			"server_id":       target,
+			"freed_kb":        max(0, int(freedKB)),
+			"freed_mb":        max(0, int(freedKB/1024)),
+			"docker_logs":     max(0, int(logsDeleted)),
+			"last_cleanup_at": now.Format(time.RFC3339),
+			"warning":         errorString(runErr),
+		})
+		return
+	case strings.HasPrefix(strings.ToLower(target), "lb:"):
+		lbID, err := parseLBServerID(target)
+		if err != nil {
+			http.Error(w, "invalid lb server id", http.StatusBadRequest)
+			return
+		}
+		freedKB, logsDeleted, runErr := s.runLBDiskCleanup(r.Context(), lbID)
+		if runErr != nil && freedKB == 0 && logsDeleted == 0 {
+			_ = s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, map[string]any{
+				"last_error": strings.TrimSpace(runErr.Error()),
+			})
+			http.Error(w, "cleanup failed on lb: "+runErr.Error(), http.StatusBadGateway)
+			return
+		}
+		patch := map[string]any{
+			"disk_cleanup_last_run_at": now.Format(time.RFC3339),
+			"last_error":               "",
+		}
+		if runErr != nil {
+			patch["last_error"] = strings.TrimSpace(runErr.Error())
+		}
+		if err := s.repo.MergeLBNodeMetadataByID(r.Context(), lbID, patch); err != nil {
+			log.Printf("warning: failed to persist lb cleanup metadata lb_id=%d err=%v", lbID, err)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":          "ok",
+			"server_id":       target,
+			"freed_kb":        max(0, int(freedKB)),
+			"freed_mb":        max(0, int(freedKB/1024)),
+			"docker_logs":     max(0, int(logsDeleted)),
+			"last_cleanup_at": now.Format(time.RFC3339),
+			"warning":         errorString(runErr),
+		})
+		return
+	default:
+		http.Error(w, "invalid server id", http.StatusBadRequest)
+		return
+	}
 }
 
 func buildSettingsUpserts(
@@ -11755,6 +11858,170 @@ func parseTrailingInt64(raw string) int64 {
 		}
 	}
 	return 0
+}
+
+func clampDiskCleanupIntervalHours(v int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > 24*30 {
+		return 24 * 30
+	}
+	return v
+}
+
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return strings.TrimSpace(err.Error())
+}
+
+func (s *Server) loadMainDiskCleanupSettings(ctx context.Context) (int, string, error) {
+	intervalRaw, err := s.repo.GetRuntimeSecret(ctx, mainDiskCleanupIntervalSecretKey)
+	if err != nil {
+		return 0, "", err
+	}
+	lastRaw, lastErr := s.repo.GetRuntimeSecret(ctx, mainDiskCleanupLastRunSecretKey)
+	if lastErr != nil {
+		return 0, "", lastErr
+	}
+	interval := 0
+	if v, convErr := strconv.Atoi(strings.TrimSpace(intervalRaw)); convErr == nil {
+		interval = clampDiskCleanupIntervalHours(v)
+	}
+	return interval, strings.TrimSpace(lastRaw), nil
+}
+
+func (s *Server) saveMainDiskCleanupIntervalHours(ctx context.Context, interval int) error {
+	interval = clampDiskCleanupIntervalHours(interval)
+	return s.repo.UpsertRuntimeSecret(ctx, mainDiskCleanupIntervalSecretKey, strconv.Itoa(interval))
+}
+
+func (s *Server) saveMainDiskCleanupLastRunAt(ctx context.Context, at time.Time) error {
+	return s.repo.UpsertRuntimeSecret(ctx, mainDiskCleanupLastRunSecretKey, at.UTC().Format(time.RFC3339))
+}
+
+func buildDiskCleanupCommand(baseDir string) string {
+	return "bash -lc 'set -e; " +
+		"cd " + baseDir + " 2>/dev/null || cd /app 2>/dev/null || cd /root/kalyx 2>/dev/null || true; " +
+		"before=$(df -Pk / 2>/dev/null | awk \"NR==2{print $3}\"); " +
+		"docker builder prune -af >/dev/null 2>&1 || true; " +
+		"docker buildx prune -af --all >/dev/null 2>&1 || true; " +
+		"docker image prune -af >/dev/null 2>&1 || true; " +
+		"docker container prune -f >/dev/null 2>&1 || true; " +
+		"docker network prune -f >/dev/null 2>&1 || true; " +
+		"journalctl --vacuum-time=7d >/dev/null 2>&1 || true; " +
+		"after=$(df -Pk / 2>/dev/null | awk \"NR==2{print $3}\"); " +
+		"freed=0; " +
+		"if [ -n \"$before\" ] && [ -n \"$after\" ]; then freed=$((before-after)); fi; " +
+		"if [ \"$freed\" -lt 0 ]; then freed=0; fi; " +
+		"echo \"$freed\"'"
+}
+
+func (s *Server) runMainDiskCleanup(ctx context.Context) (int64, int64, error) {
+	logsDeleted, logsErr := s.cleanupMainDockerLogs(ctx)
+	out, cmdErr := s.runMainLocalApply(ctx, buildDiskCleanupCommand("/app"), 3*time.Minute)
+	freedKB := parseTrailingInt64(out)
+	if cmdErr != nil && logsErr != nil {
+		return freedKB, logsDeleted, fmt.Errorf("%s; %s", logsErr.Error(), cmdErr.Error())
+	}
+	if cmdErr != nil {
+		return freedKB, logsDeleted, cmdErr
+	}
+	if logsErr != nil {
+		return freedKB, logsDeleted, logsErr
+	}
+	return freedKB, logsDeleted, nil
+}
+
+func (s *Server) runLBDiskCleanup(ctx context.Context, lbID int64) (int64, int64, error) {
+	logsDeleted, logsErr := s.cleanupLBDockerLogs(ctx, lbID)
+	out, cmdErr := s.runLBSSH(ctx, lbID, buildDiskCleanupCommand("/root/kalyx"), 3*time.Minute)
+	freedKB := parseTrailingInt64(out)
+	if cmdErr != nil && logsErr != nil {
+		return freedKB, logsDeleted, fmt.Errorf("%s; %s", logsErr.Error(), cmdErr.Error())
+	}
+	if cmdErr != nil {
+		return freedKB, logsDeleted, cmdErr
+	}
+	if logsErr != nil {
+		return freedKB, logsDeleted, logsErr
+	}
+	return freedKB, logsDeleted, nil
+}
+
+func cleanupDue(lastRunAt string, intervalHours int, now time.Time) bool {
+	if intervalHours <= 0 {
+		return false
+	}
+	lastRunAt = strings.TrimSpace(lastRunAt)
+	if lastRunAt == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, lastRunAt)
+	if err != nil {
+		return true
+	}
+	return now.Sub(t.UTC()) >= time.Duration(intervalHours)*time.Hour
+}
+
+func (s *Server) runDiskCleanupScheduler() {
+	s.runDiskCleanupSchedulerPass(context.Background())
+	ticker := time.NewTicker(30 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.runDiskCleanupSchedulerPass(context.Background())
+	}
+}
+
+func (s *Server) runDiskCleanupSchedulerPass(ctx context.Context) {
+	s.diskCleanupMu.Lock()
+	defer s.diskCleanupMu.Unlock()
+
+	now := time.Now().UTC()
+	mainIntervalHours, mainLastRunAt, mainErr := s.loadMainDiskCleanupSettings(ctx)
+	if mainErr == nil && cleanupDue(mainLastRunAt, mainIntervalHours, now) {
+		passCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		freedKB, logsDeleted, runErr := s.runMainDiskCleanup(passCtx)
+		cancel()
+		if runErr == nil || freedKB > 0 || logsDeleted > 0 {
+			_ = s.saveMainDiskCleanupLastRunAt(ctx, now)
+		}
+		if runErr != nil {
+			log.Printf("disk cleanup scheduler: main warning freed_kb=%d logs=%d err=%v", freedKB, logsDeleted, runErr)
+		} else {
+			log.Printf("disk cleanup scheduler: main cleaned freed_kb=%d logs=%d", freedKB, logsDeleted)
+		}
+	}
+
+	nodes, err := s.repo.ListLBNodes(ctx)
+	if err != nil {
+		return
+	}
+	for _, node := range nodes {
+		if node.ID <= 0 {
+			continue
+		}
+		md := parseServerMetadata(node.Metadata)
+		if !cleanupDue(md.DiskCleanupLastRunAt, md.DiskCleanupIntervalHours, now) {
+			continue
+		}
+		passCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		freedKB, logsDeleted, runErr := s.runLBDiskCleanup(passCtx, node.ID)
+		cancel()
+		patch := map[string]any{
+			"disk_cleanup_last_run_at": now.Format(time.RFC3339),
+		}
+		if runErr != nil {
+			patch["last_error"] = strings.TrimSpace(runErr.Error())
+			log.Printf("disk cleanup scheduler: lb_id=%d warning freed_kb=%d logs=%d err=%v", node.ID, freedKB, logsDeleted, runErr)
+		} else {
+			patch["last_error"] = ""
+			log.Printf("disk cleanup scheduler: lb_id=%d cleaned freed_kb=%d logs=%d", node.ID, freedKB, logsDeleted)
+		}
+		_ = s.repo.MergeLBNodeMetadataByID(ctx, node.ID, patch)
+	}
 }
 
 func (s *Server) killLineSessionsOnLBs(ctx context.Context, lineID int64) (int, error) {
@@ -16844,33 +17111,35 @@ func shellSingleQuote(v string) string {
 }
 
 type serverMetadata struct {
-	CPUCores           int
-	CPUPercent         string
-	RAMUsedMB          int
-	RAMTotalMB         int
-	DiskUsedGB         int
-	DiskTotalGB        int
-	SlotsUsed          int
-	SlotsFree          int
-	SlotsTotal         int
-	OpenConnections    int
-	UsersTotal         int
-	UsersOnline        int
-	UsersOffline       int
-	NetworkInMbps      float64
-	NetworkOutMbps     float64
-	BandwidthMbps      int
-	SSHPort            int
-	StreamHTTPPort     string
-	StreamHTTPSPort    string
-	StreamHTTPEnabled  *bool
-	StreamHTTPSEnabled *bool
-	FFmpegDebugLogs    *bool
-	PublicDomain       string
-	EnableSSL          bool
-	RouteCountries     []string
-	WatchdogApplyNonce int64
-	LastError          string
+	CPUCores                 int
+	CPUPercent               string
+	RAMUsedMB                int
+	RAMTotalMB               int
+	DiskUsedGB               int
+	DiskTotalGB              int
+	SlotsUsed                int
+	SlotsFree                int
+	SlotsTotal               int
+	OpenConnections          int
+	UsersTotal               int
+	UsersOnline              int
+	UsersOffline             int
+	NetworkInMbps            float64
+	NetworkOutMbps           float64
+	BandwidthMbps            int
+	SSHPort                  int
+	StreamHTTPPort           string
+	StreamHTTPSPort          string
+	StreamHTTPEnabled        *bool
+	StreamHTTPSEnabled       *bool
+	FFmpegDebugLogs          *bool
+	PublicDomain             string
+	EnableSSL                bool
+	RouteCountries           []string
+	DiskCleanupIntervalHours int
+	DiskCleanupLastRunAt     string
+	WatchdogApplyNonce       int64
+	LastError                string
 }
 
 func parseServerMetadata(raw string) serverMetadata {
@@ -16978,6 +17247,12 @@ func parseServerMetadata(raw string) serverMetadata {
 			}
 			out.RouteCountries = normalizeGatewayCountryList(values)
 		}
+	}
+	if n, ok := numberFromAny(v["disk_cleanup_interval_hours"]); ok {
+		out.DiskCleanupIntervalHours = clampDiskCleanupIntervalHours(n)
+	}
+	if s, ok := stringFromAny(v["disk_cleanup_last_run_at"]); ok {
+		out.DiskCleanupLastRunAt = strings.TrimSpace(s)
 	}
 	if n, ok := numberFromAny(v["watchdog_apply_nonce"]); ok {
 		out.WatchdogApplyNonce = int64(n)

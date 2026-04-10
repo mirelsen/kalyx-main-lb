@@ -16,6 +16,8 @@ type MainSettings = {
   bandwidth_mbps: number;
   ui_port: string;
   ui_whitelist: string;
+  cleanup_interval_hours?: number;
+  cleanup_last_run_at?: string;
 };
 
 type LBItem = {
@@ -38,6 +40,8 @@ type LBItem = {
   lb_country_routes?: string;
   last_heartbeat_at?: string;
   status: string;
+  cleanup_interval_hours?: number;
+  cleanup_last_run_at?: string;
 };
 
 type GeoCountry = {
@@ -66,6 +70,7 @@ export default function ServerSettingsPage() {
   const [error, setError] = useState("");
   const [busyApply, setBusyApply] = useState(false);
   const [busyRename, setBusyRename] = useState(false);
+  const [busyCleanup, setBusyCleanup] = useState(false);
   const [execLogs, setExecLogs] = useState<string[]>([]);
 
   const [publicDomain, setPublicDomain] = useState("");
@@ -80,6 +85,8 @@ export default function ServerSettingsPage() {
   const [bandwidthMbps, setBandwidthMbps] = useState(1000);
   const [uiPort, setUIPort] = useState("8443");
   const [uiWhitelist, setUIWhitelist] = useState("");
+  const [cleanupIntervalHours, setCleanupIntervalHours] = useState(0);
+  const [cleanupLastRunAt, setCleanupLastRunAt] = useState("");
   const [lbCountryRoutes, setLBCountryRoutes] = useState("");
   const [geoContinents, setGeoContinents] = useState<GeoContinent[]>([]);
   const [routeCountrySearch, setRouteCountrySearch] = useState("");
@@ -116,6 +123,8 @@ export default function ServerSettingsPage() {
           setBandwidthMbps(resp.bandwidth_mbps && resp.bandwidth_mbps > 0 ? resp.bandwidth_mbps : 1000);
           setUIPort(resp.ui_port ?? "8443");
           setUIWhitelist(resp.ui_whitelist ?? "");
+          setCleanupIntervalHours(Math.max(0, Number(resp.cleanup_interval_hours || 0)));
+          setCleanupLastRunAt(resp.cleanup_last_run_at ?? "");
           setLBCountryRoutes("");
           setLBInfo(null);
           setLBNodeName("");
@@ -140,6 +149,8 @@ export default function ServerSettingsPage() {
         setSlotsTotal(found?.slots_total && found.slots_total > 0 ? found.slots_total : 500);
         setBandwidthMbps(found?.bandwidth_mbps && found.bandwidth_mbps > 0 ? found.bandwidth_mbps : 1000);
         setLBCountryRoutes(found?.lb_country_routes ?? "");
+        setCleanupIntervalHours(Math.max(0, Number(found?.cleanup_interval_hours || 0)));
+        setCleanupLastRunAt(found?.cleanup_last_run_at ?? "");
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : t("serverSettings.errors.load"));
@@ -221,7 +232,8 @@ export default function ServerSettingsPage() {
         slots_total: slotsTotal,
         bandwidth_mbps: bandwidthMbps,
         ui_port: isMain ? uiPort : "",
-        ui_whitelist: isMain ? uiWhitelist : ""
+        ui_whitelist: isMain ? uiWhitelist : "",
+        cleanup_interval_hours: Math.max(0, Number(cleanupIntervalHours) || 0)
       });
       appendExecLog(t("serverSettings.logs.generatedCommand"));
       if (resp.command) {
@@ -254,7 +266,8 @@ export default function ServerSettingsPage() {
           slots_total: slotsTotal,
           bandwidth_mbps: bandwidthMbps,
           ui_port: isMain ? uiPort : "",
-          ui_whitelist: isMain ? uiWhitelist : ""
+          ui_whitelist: isMain ? uiWhitelist : "",
+          cleanup_interval_hours: Math.max(0, Number(cleanupIntervalHours) || 0)
         }
       );
       if (resp.message) {
@@ -298,6 +311,35 @@ export default function ServerSettingsPage() {
       appendExecLog(`ERROR: ${message}`);
     } finally {
       setBusyRename(false);
+    }
+  };
+
+  const onRunCleanup = async () => {
+    try {
+      setBusyCleanup(true);
+      setError("");
+      appendExecLog(`Start storage cleanup for ${serverID}`);
+      const resp = await apiPost<{ status: string; server_id: string; freed_kb?: number; freed_mb?: number; docker_logs?: number; last_cleanup_at?: string; warning?: string }>(
+        "/api/admin/settings/cleanup",
+        { server_id: serverID }
+      );
+      const freedMB = Math.max(0, Number(resp.freed_mb || 0));
+      const logs = Math.max(0, Number(resp.docker_logs || 0));
+      appendExecLog(`Cleanup done for ${resp.server_id}: freed ${freedMB} MB, docker logs touched: ${logs}`);
+      if (resp.warning) {
+        appendExecLog(`WARN: ${resp.warning}`);
+      }
+      if (resp.last_cleanup_at) {
+        setCleanupLastRunAt(resp.last_cleanup_at);
+      } else {
+        setCleanupLastRunAt(new Date().toISOString());
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t("serverSettings.errors.cleanup");
+      setError(message);
+      appendExecLog(`ERROR: ${message}`);
+    } finally {
+      setBusyCleanup(false);
     }
   };
 
@@ -483,6 +525,31 @@ export default function ServerSettingsPage() {
               </label>
             </div>
           ) : null}
+
+          <div className="server-settings-section">
+            <h3>{t("serverSettings.sections.maintenance")}</h3>
+            <div className="inline-form">
+              <label className="field">
+                <span>{t("serverSettings.cleanupIntervalHours")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={720}
+                  value={cleanupIntervalHours}
+                  onChange={(e) => setCleanupIntervalHours(Math.max(0, Math.min(720, Number(e.target.value) || 0)))}
+                  style={{ width: 160 }}
+                />
+              </label>
+              <label className="field" style={{ minWidth: 260 }}>
+                <span>{t("serverSettings.lastCleanupRun")}</span>
+                <input value={cleanupLastRunAt ? formatDateTimeUniversal(cleanupLastRunAt) : t("serverSettings.cleanupDisabled")} readOnly />
+              </label>
+              <button className="btn btn-secondary" type="button" onClick={() => void onRunCleanup()} disabled={busyCleanup || busyApply}>
+                {busyCleanup ? t("serverSettings.cleanupRunning") : t("serverSettings.cleanupNow")}
+              </button>
+            </div>
+            <p className="page-note">{t("serverSettings.cleanupIntervalHint")}</p>
+          </div>
 
           <div className="server-settings-section">
             <h3>{t("serverSettings.apply")}</h3>
