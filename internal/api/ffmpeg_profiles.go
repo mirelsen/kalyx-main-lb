@@ -390,8 +390,8 @@ func filterSystemLogOutput(kind, raw string, ffmpegErrorsOnly bool) string {
 		}
 		lower := strings.ToLower(line)
 
-		// Hide heartbeat spam everywhere.
-		if strings.Contains(lower, "lb-agent heartbeat sent") {
+		// Keep heartbeat lines visible for LB Agent logs; hide them for other log kinds.
+		if kind != "lb_agent" && strings.Contains(lower, "lb-agent heartbeat sent") {
 			continue
 		}
 
