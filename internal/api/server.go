@@ -12801,40 +12801,104 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if viewersByStream, viewersErr := s.getActiveViewerCountsByStreamCached(r.Context()); viewersErr == nil {
 			if viewers := viewersByStream[streamID]; viewers > 0 {
-				targetIdx := -1
-				for i := range runtimeRows {
-					if strings.EqualFold(strings.TrimSpace(nodeRoleByID[runtimeRows[i].NodeID]), "primary") {
-						targetIdx = i
-						break
+				appliedByServedBy := false
+				servedByCounts := map[string]int{}
+				lines, linesErr := s.repo.ListLines(r.Context(), nil, 0)
+				if linesErr == nil && len(lines) > 0 {
+					if user.Role != RoleAdmin {
+						allowed := map[int64]bool{user.ID: true}
+						if user.Role == RoleReseller {
+							subIDs, _ := s.repo.ListSubresellerIDsByOwner(r.Context(), user.ID)
+							for _, sid := range subIDs {
+								allowed[sid] = true
+							}
+						}
+						filtered := make([]storage.Line, 0, len(lines))
+						for _, ln := range lines {
+							if allowed[ln.OwnerResellerID] {
+								filtered = append(filtered, ln)
+							}
+						}
+						lines = filtered
 					}
-				}
-				if targetIdx < 0 {
-					for i := range runtimeRows {
-						if strings.EqualFold(strings.TrimSpace(nodeRoleByID[runtimeRows[i].NodeID]), "cascade") {
+					lineIDs := make([]int64, 0, len(lines))
+					for _, ln := range lines {
+						if ln.ID > 0 {
+							lineIDs = append(lineIDs, ln.ID)
+						}
+					}
+					if counts, countsErr := s.fetchSessionCounts(r.Context(), lineIDs); countsErr == nil {
+						for i := range lines {
+							lines[i].ActiveSessions = counts[lines[i].ID]
+						}
+					}
+					for _, ln := range lines {
+						if ln.ActiveSessions <= 0 {
 							continue
 						}
-						targetIdx = i
-						break
+						chID, convErr := strconv.ParseInt(strings.TrimSpace(ln.LastChannel), 10, 64)
+						if convErr != nil || chID != streamID {
+							continue
+						}
+						servedBy := strings.TrimSpace(strings.ToLower(ln.LastServedBy))
+						if servedBy == "" {
+							continue
+						}
+						servedByCounts[servedBy] += ln.ActiveSessions
 					}
 				}
-				if targetIdx < 0 && len(runtimeRows) > 0 {
-					targetIdx = 0
-				}
-				for i := range runtimeRows {
-					// Do not duplicate stream viewers on all LB rows.
-					// Keep cascade rows at zero and pin aggregate viewers to one target row.
-					if i == targetIdx {
-						if viewers > runtimeRows[i].ViewerCount {
-							runtimeRows[i].ViewerCount = viewers
+				if len(servedByCounts) > 0 {
+					assigned := 0
+					for i := range runtimeRows {
+						nodeName := strings.TrimSpace(strings.ToLower(runtimeRows[i].NodeName))
+						count := servedByCounts[nodeName]
+						runtimeRows[i].ViewerCount = count
+						if count > 0 {
+							assigned += count
+							if strings.TrimSpace(runtimeRows[i].RuntimeStatus) == "" || strings.EqualFold(runtimeRows[i].RuntimeStatus, "offline") {
+								runtimeRows[i].RuntimeStatus = "running"
+							}
+							runtimeRows[i].IsRunning = true
 						}
-						if strings.TrimSpace(runtimeRows[i].RuntimeStatus) == "" || strings.EqualFold(runtimeRows[i].RuntimeStatus, "offline") {
-							runtimeRows[i].RuntimeStatus = "running"
-						}
-						runtimeRows[i].IsRunning = true
-						continue
 					}
-					if strings.EqualFold(strings.TrimSpace(nodeRoleByID[runtimeRows[i].NodeID]), "cascade") {
-						runtimeRows[i].ViewerCount = 0
+					appliedByServedBy = assigned > 0
+				}
+				if !appliedByServedBy {
+					targetIdx := -1
+					for i := range runtimeRows {
+						if strings.EqualFold(strings.TrimSpace(nodeRoleByID[runtimeRows[i].NodeID]), "primary") {
+							targetIdx = i
+							break
+						}
+					}
+					if targetIdx < 0 {
+						for i := range runtimeRows {
+							if strings.EqualFold(strings.TrimSpace(nodeRoleByID[runtimeRows[i].NodeID]), "cascade") {
+								continue
+							}
+							targetIdx = i
+							break
+						}
+					}
+					if targetIdx < 0 && len(runtimeRows) > 0 {
+						targetIdx = 0
+					}
+					for i := range runtimeRows {
+						// Do not duplicate stream viewers on all LB rows.
+						// Keep cascade rows at zero and pin aggregate viewers to one target row.
+						if i == targetIdx {
+							if viewers > runtimeRows[i].ViewerCount {
+								runtimeRows[i].ViewerCount = viewers
+							}
+							if strings.TrimSpace(runtimeRows[i].RuntimeStatus) == "" || strings.EqualFold(runtimeRows[i].RuntimeStatus, "offline") {
+								runtimeRows[i].RuntimeStatus = "running"
+							}
+							runtimeRows[i].IsRunning = true
+							continue
+						}
+						if strings.EqualFold(strings.TrimSpace(nodeRoleByID[runtimeRows[i].NodeID]), "cascade") {
+							runtimeRows[i].ViewerCount = 0
+						}
 					}
 				}
 			}
