@@ -2490,8 +2490,12 @@ func (s *Server) handleRootPlaybackRedirect(w http.ResponseWriter, r *http.Reque
 		http.NotFound(w, r)
 		return
 	}
+	ext := strings.ToLower(strings.TrimSpace(extractJWTLivePathExtension(r.URL.Path)))
+	if ext == "" {
+		ext = "m3u8"
+	}
 	clone := r.Clone(r.Context())
-	clone.URL.Path = "/live/" + token + "/" + streamID + ".m3u8"
+	clone.URL.Path = "/live/" + token + "/" + streamID + "." + ext
 	s.handleLiveRedirect(w, clone)
 }
 
