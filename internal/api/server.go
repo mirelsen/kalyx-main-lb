@@ -7070,6 +7070,21 @@ func (s *Server) isValidInternalBearer(r *http.Request) bool {
 
 var gatewayAccessLogLineRe = regexp.MustCompile(`^(\S+)\s+-\s+(\S+)\s+\[([^\]]+)\]\s+"([A-Z]+)\s+([^"]+?)\s+HTTP/[0-9.]+"\s+(\d{3})\s+(\d+)\s+"([^"]*)"\s+"([^"]*)"(?:\s+"([^"]*)")?$`)
 
+var dockerComposePrefixRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]+\s+\|\s+`)
+var dockerTimestampPrefixRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T[0-9:.+-]+Z?\s+`)
+
+func normalizeGatewayLogLine(raw string) string {
+	line := strings.TrimSpace(raw)
+	if line == "" {
+		return ""
+	}
+	// docker compose logs prefixes lines with: "<service>  | ..."
+	line = dockerComposePrefixRe.ReplaceAllString(line, "")
+	// Some setups prepend RFC3339 timestamps on log lines.
+	line = dockerTimestampPrefixRe.ReplaceAllString(line, "")
+	return strings.TrimSpace(line)
+}
+
 type gatewayTrafficRow struct {
 	ID           string `json:"id"`
 	Source       string `json:"source"`      // main | lb
@@ -7205,7 +7220,8 @@ func isGatewayStreamPath(path string) bool {
 }
 
 func parseGatewayAccessLogLine(line, source, sourceName string) (gatewayTrafficRowInternal, bool) {
-	m := gatewayAccessLogLineRe.FindStringSubmatch(strings.TrimSpace(line))
+	line = normalizeGatewayLogLine(line)
+	m := gatewayAccessLogLineRe.FindStringSubmatch(line)
 	if len(m) == 0 {
 		return gatewayTrafficRowInternal{}, false
 	}
