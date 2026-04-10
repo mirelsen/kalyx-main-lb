@@ -933,12 +933,6 @@ export default function ToolsPage() {
       : backupRestoreStatus === "failed"
       ? t("tools.backup.labels.restoreStatusFailed")
       : t("tools.backup.labels.restoreStatusIdle");
-  const backupRestoreModalMessage =
-    backupRestoreStatus === "running"
-      ? t("tools.backup.modal.waiting")
-      : backupRestoreStatus === "failed"
-      ? t("tools.backup.modal.failed")
-      : t("tools.backup.modal.completed");
 
   const activeFFmpegProfile = useMemo(() => {
     if (!ffmpegState?.profiles?.length) return null;
@@ -3632,7 +3626,7 @@ export default function ToolsPage() {
               <h3>{t("tools.backup.modal.title")}</h3>
             </div>
             <div className="modal-body">
-              <p className="page-note" style={{ marginTop: 0 }}>{backupRestoreModalMessage}</p>
+              <p className="page-note" style={{ marginTop: 0 }}>{t("tools.backup.modal.waiting")}</p>
             </div>
             <div className="actions">
               {backupRestoreStatus === "running" ? (
