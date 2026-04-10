@@ -948,6 +948,11 @@ func listToolsBackupFiles(backupDir string) ([]toolsBackupFileItem, error) {
 }
 
 func resolveBackupProjectDir() string {
+	// Inside kalyx-api, /app is the bind-mounted host project path.
+	// Prefer it over env hints to keep backup/restore artifacts visible on host.
+	if isDirectory("/app") && isRegularFile(filepath.Join("/app", "docker-compose.yml")) {
+		return "/app"
+	}
 	candidates := make([]string, 0, 5)
 	if env := strings.TrimSpace(os.Getenv("KALYX_HOME")); env != "" {
 		candidates = append(candidates, env)
