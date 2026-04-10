@@ -438,7 +438,7 @@ func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots
 		return toolsBackupFileItem{}, warnings, err
 	}
 
-	args := []string{"--exclude=data/backups", "-czf", archivePath, "-C", projectDir}
+	args := []string{"--ignore-failed-read", "--exclude=data/backups", "-czf", archivePath, "-C", projectDir}
 	payload := make([]string, 0, 2)
 	if isRegularFile(filepath.Join(projectDir, ".env")) {
 		payload = append(payload, ".env")
@@ -459,6 +459,7 @@ func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots
 	if lbDirErr == nil && lbDirInfo.IsDir() {
 		args = append(args, "-C", tmpDir, "lb_snapshots")
 	}
+	log.Printf("backup create: project_dir=%s payload=%s include_lb=%v", projectDir, strings.Join(payload, ","), includeLBSnapshots)
 	cmd := exec.CommandContext(ctx, "tar", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
@@ -683,6 +684,17 @@ func resolveBackupProjectDir() string {
 	candidates = append(candidates, "/root/kalyx", "/app")
 	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
 		candidates = append(candidates, wd)
+	}
+	for _, dir := range candidates {
+		if !isDirectory(dir) {
+			continue
+		}
+		if !isRegularFile(filepath.Join(dir, "docker-compose.yml")) {
+			continue
+		}
+		if isRegularFile(filepath.Join(dir, ".env")) || isDirectory(filepath.Join(dir, "data")) {
+			return dir
+		}
 	}
 	for _, dir := range candidates {
 		if !isDirectory(dir) {
