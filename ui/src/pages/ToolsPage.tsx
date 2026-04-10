@@ -3060,20 +3060,7 @@ export default function ToolsPage() {
           <div className="card" style={{ marginTop: 12 }}>
             <h4 style={{ marginTop: 0 }}>{t("tools.backup.sections.howto")}</h4>
             <pre style={{ margin: 0, whiteSpace: "pre-wrap" }}>
-{`Flux automat:
-1) Upload backup .tar.gz (sau fișier deja existent în listă)
-2) Selectezi backup-ul din dropdown
-3) Apeși "Restore now" și confirmi
-4) MAIN face automat: down -> restore .env/data/db -> up
-
-Fallback manual (dacă ai nevoie):
-cd /app && docker compose down
-tar -xzf /app/data/backups/<backup-file>.tar.gz -C /app
-cd /app && docker compose up -d postgres
-cat /app/postgres.dump | docker compose exec -T postgres sh -lc 'pg_restore -U "\${POSTGRES_USER:-kalyx}" -d "\${POSTGRES_DB:-kalyx}" --clean --if-exists'
-cd /app && docker compose up -d
-
-Notă LB: dacă backup-ul conține lb_snapshots/, le folosești ca referință/restore manual pe fiecare LB.`}
+{t("tools.backup.howtoText")}
             </pre>
           </div>
           {backupRestoreOutput ? (
