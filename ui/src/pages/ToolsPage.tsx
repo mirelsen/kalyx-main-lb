@@ -1306,15 +1306,17 @@ export default function ToolsPage() {
     const job = resp.job;
     if (!job) return;
     const status = String(job.status || "").toLowerCase();
-    if (status === "running") setBackupRestoreStatus("running");
-    else if (status === "completed") setBackupRestoreStatus("completed");
-    else if (status === "failed") setBackupRestoreStatus("failed");
     setBackupRestoreCommand(String(job.command ?? ""));
     const logs = Array.isArray(job.logs) ? job.logs.map(String) : [];
-    if (job.error) logs.push(`error: ${String(job.error)}`);
+    const restoredLine = [...logs].reverse().find((line) => line.toLowerCase().includes("restored at:"));
+    const hasRestoredMarker = Boolean(restoredLine);
+    if (job.error && !hasRestoredMarker) logs.push(`error: ${String(job.error)}`);
+    if (hasRestoredMarker) setBackupRestoreStatus("completed");
+    else if (status === "running") setBackupRestoreStatus("running");
+    else if (status === "completed") setBackupRestoreStatus("completed");
+    else if (status === "failed") setBackupRestoreStatus("failed");
     setBackupRestoreLogs(logs);
-    if (status === "completed") {
-      const restoredLine = [...logs].reverse().find((line) => line.toLowerCase().includes("restored at:"));
+    if (status === "completed" || hasRestoredMarker) {
       if (restoredLine) {
         const idx = restoredLine.toLowerCase().indexOf("restored at:");
         const value = restoredLine.slice(idx + "restored at:".length).trim();
