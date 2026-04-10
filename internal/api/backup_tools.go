@@ -421,9 +421,9 @@ func (s *Server) startDetachedRestoreRunner(jobID, backupName, jobsBaseDir strin
 	script := strings.TrimSpace(fmt.Sprintf(`
 #!/bin/sh
 set -eu
-BASE_DIR="/workspace"
-JOB_DIR="/workspace/data/backups/restore-jobs/%s"
-BACKUP_FILE="/workspace/data/backups/%s"
+BASE_DIR="/app"
+JOB_DIR="/app/data/backups/restore-jobs/%s"
+BACKUP_FILE="/app/data/backups/%s"
 RESTORE_NAME="%s"
 LOG_FILE="$JOB_DIR/restore.log"
 DONE_FILE="$JOB_DIR/done.flag"
@@ -498,9 +498,10 @@ trap - EXIT
 	_ = os.WriteFile(localLogPath, []byte(bootstrapLine), 0o644)
 	pidPath := filepath.Join(localJobsDir, "runner.pid")
 	launchCmd := fmt.Sprintf(
-		"set -e; chmod +x %s; nohup sh %s >/dev/null 2>&1 & echo $! > %s",
+		"set -e; chmod +x %s; nohup sh %s >> %s 2>&1 & echo $! > %s",
 		shellSingleQuote(localScriptPath),
 		shellSingleQuote(localScriptPath),
+		shellSingleQuote(localLogPath),
 		shellSingleQuote(pidPath),
 	)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
