@@ -412,6 +412,7 @@ export default function ToolsPage() {
   const [backupRestoreJobID, setBackupRestoreJobID] = useState("");
   const [backupRestoreCommand, setBackupRestoreCommand] = useState("");
   const [backupRestoreStatus, setBackupRestoreStatus] = useState<"idle" | "running" | "completed" | "failed">("idle");
+  const [backupRestoreWaitModalOpen, setBackupRestoreWaitModalOpen] = useState(false);
   const [backupRestoreLogs, setBackupRestoreLogs] = useState<string[]>([]);
   const [backupLastRestoreAt, setBackupLastRestoreAt] = useState("");
   const [backupAutoIntervalHours, setBackupAutoIntervalHours] = useState(0);
@@ -933,6 +934,12 @@ export default function ToolsPage() {
       : backupRestoreStatus === "failed"
       ? t("tools.backup.labels.restoreStatusFailed")
       : t("tools.backup.labels.restoreStatusIdle");
+  const backupRestoreModalMessage =
+    backupRestoreStatus === "running"
+      ? t("tools.backup.modal.waiting")
+      : backupRestoreStatus === "failed"
+      ? t("tools.backup.modal.failed")
+      : t("tools.backup.modal.completed");
 
   const activeFFmpegProfile = useMemo(() => {
     if (!ffmpegState?.profiles?.length) return null;
@@ -1334,6 +1341,13 @@ export default function ToolsPage() {
     return () => window.clearInterval(timer);
   }, [backupRestoreJobID, backupRestoreStatus]);
 
+  useEffect(() => {
+    if (!backupRestoreWaitModalOpen) return;
+    if (backupRestoreStatus === "completed") {
+      setBackupRestoreWaitModalOpen(false);
+    }
+  }, [backupRestoreStatus, backupRestoreWaitModalOpen]);
+
   const onRestoreBackup = async () => {
     const selected = String(backupRestoreFile || "").trim();
     if (!selected) {
@@ -1341,13 +1355,7 @@ export default function ToolsPage() {
       return;
     }
     const proposedJobID = `backup-restore-${Date.now()}`;
-    const proposedLiveLogCmd = `cd /root/kalyx && tail -f data/backups/restore-jobs/${proposedJobID}/restore.log`;
-    const confirmText = [
-      t("tools.confirm.restoreBackup", { value: selected }),
-      "",
-      t("tools.backup.labels.liveLogHint"),
-      proposedLiveLogCmd
-    ].join("\n");
+    const confirmText = t("tools.confirm.restoreBackup", { value: selected });
     const ok = await showConfirmDialog(confirmText);
     if (!ok) return;
     try {
@@ -1355,8 +1363,9 @@ export default function ToolsPage() {
       setError("");
       setBackupRestoreStatus("running");
       setBackupRestoreLogs([]);
-      setBackupRestoreCommand(proposedLiveLogCmd);
+      setBackupRestoreCommand("");
       setBackupRestoreJobID(proposedJobID);
+      setBackupRestoreWaitModalOpen(true);
       const resp = await apiPost<BackupRestoreResponse>("/api/admin/tools/backup/restore", {
         file: selected,
         job_id: proposedJobID
@@ -1370,6 +1379,7 @@ export default function ToolsPage() {
       await loadBackupRestoreJob(id);
     } catch (err) {
       setBackupRestoreStatus("failed");
+      setBackupRestoreWaitModalOpen(true);
       setError(err instanceof Error ? err.message : t("tools.errors.restoreBackup"));
     } finally {
       setBusy(false);
@@ -3613,6 +3623,38 @@ export default function ToolsPage() {
             </div>
           ) : null}
         </section>
+      ) : null}
+      {backupRestoreWaitModalOpen ? (
+        <div
+          className="modal-overlay"
+          onClick={() => {
+            if (backupRestoreStatus !== "running") setBackupRestoreWaitModalOpen(false);
+          }}
+        >
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{t("tools.backup.modal.title")}</h3>
+            </div>
+            <div className="modal-body">
+              <p className="page-note" style={{ marginTop: 0 }}>{backupRestoreModalMessage}</p>
+              <div className="secret-box" style={{ whiteSpace: "pre-wrap" }}>
+                {t("tools.backup.labels.restoreStatus", { value: backupRestoreStatusLabel })}
+                {backupRestoreCommand ? `\n${t("tools.backup.labels.liveLogCommand", { value: backupRestoreCommand })}` : ""}
+              </div>
+            </div>
+            <div className="actions">
+              {backupRestoreStatus === "running" ? (
+                <button className="btn btn-secondary" type="button" disabled>
+                  {t("tools.backup.modal.waitButton")}
+                </button>
+              ) : (
+                <button className="btn btn-primary" type="button" onClick={() => setBackupRestoreWaitModalOpen(false)}>
+                  {t("common.close")}
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
       ) : null}
       {dialogElement}
     </>
