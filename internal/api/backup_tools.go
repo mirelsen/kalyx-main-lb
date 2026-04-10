@@ -33,6 +33,24 @@ type backupScheduleState struct {
 	IncludeLBSnapshots bool   `json:"include_lb_snapshots"`
 }
 
+type mainBackupContentOptions struct {
+	IncludePostgresDump bool `json:"include_postgres_dump"`
+	IncludeEnvFile      bool `json:"include_env_file"`
+	IncludeDataDir      bool `json:"include_data_dir"`
+	IncludeMainCerts    bool `json:"include_main_certificates"`
+	IncludeLBSnapshots  bool `json:"include_lb_snapshots"`
+}
+
+func defaultMainBackupContentOptions() mainBackupContentOptions {
+	return mainBackupContentOptions{
+		IncludePostgresDump: true,
+		IncludeEnvFile:      true,
+		IncludeDataDir:      true,
+		IncludeMainCerts:    false,
+		IncludeLBSnapshots:  true,
+	}
+}
+
 func (s *Server) handleAdminToolsBackupBootstrap(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -86,13 +104,14 @@ func (s *Server) handleAdminToolsBackupCreate(w http.ResponseWriter, r *http.Req
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var req struct {
-		IncludeLBSnapshots bool `json:"include_lb_snapshots"`
+	req := defaultMainBackupContentOptions()
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
-	item, warnings, err := s.createMainBackupArchive(r.Context(), req.IncludeLBSnapshots)
+	item, warnings, err := s.createMainBackupArchive(r.Context(), req)
 	if err != nil {
 		http.Error(w, "failed to create backup: "+err.Error(), http.StatusBadGateway)
 		return
@@ -469,6 +488,16 @@ if [ -d "$TMP_RESTORE/data" ]; then
 	mkdir -p "$BASE_DIR/data"
 	cp -a "$TMP_RESTORE/data/." "$BASE_DIR/data/"
 fi
+if [ -d "$TMP_RESTORE/deploy/letsencrypt" ]; then
+	rm -rf "$BASE_DIR/deploy/letsencrypt"
+	mkdir -p "$BASE_DIR/deploy/letsencrypt"
+	cp -a "$TMP_RESTORE/deploy/letsencrypt/." "$BASE_DIR/deploy/letsencrypt/"
+fi
+if [ -d "$TMP_RESTORE/deploy/acme" ]; then
+	rm -rf "$BASE_DIR/deploy/acme"
+	mkdir -p "$BASE_DIR/deploy/acme"
+	cp -a "$TMP_RESTORE/deploy/acme/." "$BASE_DIR/deploy/acme/"
+fi
 mkdir -p "$BASE_DIR/data/backups"
 cp -f "$TMP_RESTORE/selected-backup.tar.gz" "$BASE_DIR/data/backups/$RESTORE_NAME"
 docker start "kalyx-postgres" >/dev/null 2>&1 || true
@@ -657,7 +686,7 @@ func isSafeRestoreJobID(v string) bool {
 	return true
 }
 
-func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots bool) (toolsBackupFileItem, []string, error) {
+func (s *Server) createMainBackupArchive(ctx context.Context, options mainBackupContentOptions) (toolsBackupFileItem, []string, error) {
 	projectDir := resolveBackupProjectDir()
 	backupDir := filepath.Join(projectDir, "data", "backups")
 	if err := os.MkdirAll(backupDir, 0o755); err != nil {
@@ -673,13 +702,14 @@ func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots
 	}
 	defer os.RemoveAll(tmpDir)
 
-	dbDumpPath := filepath.Join(tmpDir, "postgres.dump")
-	if err := s.dumpMainPostgresBackup(ctx, projectDir, dbDumpPath); err != nil {
-		return toolsBackupFileItem{}, nil, err
-	}
-
 	warnings := make([]string, 0)
-	if includeLBSnapshots {
+	if options.IncludePostgresDump {
+		dbDumpPath := filepath.Join(tmpDir, "postgres.dump")
+		if err := s.dumpMainPostgresBackup(ctx, projectDir, dbDumpPath); err != nil {
+			return toolsBackupFileItem{}, nil, err
+		}
+	}
+	if options.IncludeLBSnapshots {
 		nodes, err := s.repo.ListLBNodes(ctx)
 		if err != nil {
 			warnings = append(warnings, "failed to list LB nodes: "+err.Error())
@@ -708,58 +738,97 @@ func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots
 
 	manifest := map[string]any{
 		"created_at":            time.Now().UTC().Format(time.RFC3339),
-		"include_lb_snapshots":  includeLBSnapshots,
+		"backup_options":        options,
 		"lb_snapshot_warnings":  warnings,
-		"main_restore_overview": "restore .env + data + postgres.dump and restart stack",
+		"main_restore_overview": "restore selected items from backup archive and restart stack",
 	}
 	manifestRaw, _ := json.MarshalIndent(manifest, "", "  ")
 	if err := os.WriteFile(filepath.Join(tmpDir, "backup_manifest.json"), manifestRaw, 0o644); err != nil {
 		return toolsBackupFileItem{}, warnings, err
 	}
 
-	payload := make([]string, 0, 4)
-	envSrc := filepath.Join(projectDir, ".env")
-	if isRegularFile(envSrc) {
-		raw, readErr := os.ReadFile(envSrc)
-		if readErr != nil {
-			return toolsBackupFileItem{}, warnings, readErr
-		}
-		if writeErr := os.WriteFile(filepath.Join(tmpDir, ".env"), raw, 0o644); writeErr != nil {
-			return toolsBackupFileItem{}, warnings, writeErr
-		}
-		payload = append(payload, ".env")
-	} else {
-		warnings = append(warnings, fmt.Sprintf("missing %s/.env", projectDir))
-	}
-
-	dataSrc := filepath.Join(projectDir, "data")
-	if isDirectory(dataSrc) {
-		copyDataCmd := fmt.Sprintf(
-			"set -e; mkdir -p %s; tar -cf - --exclude='data/backups' -C %s data | tar -xf - -C %s",
-			shellSingleQuote(tmpDir),
-			shellSingleQuote(projectDir),
-			shellSingleQuote(tmpDir),
-		)
-		copyCmd := exec.CommandContext(ctx, "bash", "-lc", copyDataCmd)
-		if out, copyErr := copyCmd.CombinedOutput(); copyErr != nil {
-			msg := strings.TrimSpace(string(out))
-			if msg == "" {
-				msg = copyErr.Error()
+	payload := make([]string, 0, 8)
+	if options.IncludeEnvFile {
+		envSrc := filepath.Join(projectDir, ".env")
+		if isRegularFile(envSrc) {
+			raw, readErr := os.ReadFile(envSrc)
+			if readErr != nil {
+				return toolsBackupFileItem{}, warnings, readErr
 			}
-			return toolsBackupFileItem{}, warnings, fmt.Errorf("failed to stage data dir: %s", msg)
+			if writeErr := os.WriteFile(filepath.Join(tmpDir, ".env"), raw, 0o644); writeErr != nil {
+				return toolsBackupFileItem{}, warnings, writeErr
+			}
+			payload = append(payload, ".env")
+		} else {
+			warnings = append(warnings, fmt.Sprintf("missing %s/.env", projectDir))
 		}
-		payload = append(payload, "data")
-	} else {
-		warnings = append(warnings, fmt.Sprintf("missing %s/data", projectDir))
 	}
 
-	if len(payload) == 0 {
-		return toolsBackupFileItem{}, warnings, fmt.Errorf("missing both .env and data in %s", projectDir)
+	if options.IncludeDataDir {
+		dataSrc := filepath.Join(projectDir, "data")
+		if isDirectory(dataSrc) {
+			copyDataCmd := fmt.Sprintf(
+				"set -e; mkdir -p %s; tar -cf - --exclude='data/backups' -C %s data | tar -xf - -C %s",
+				shellSingleQuote(tmpDir),
+				shellSingleQuote(projectDir),
+				shellSingleQuote(tmpDir),
+			)
+			copyCmd := exec.CommandContext(ctx, "bash", "-lc", copyDataCmd)
+			if out, copyErr := copyCmd.CombinedOutput(); copyErr != nil {
+				msg := strings.TrimSpace(string(out))
+				if msg == "" {
+					msg = copyErr.Error()
+				}
+				return toolsBackupFileItem{}, warnings, fmt.Errorf("failed to stage data dir: %s", msg)
+			}
+			payload = append(payload, "data")
+		} else {
+			warnings = append(warnings, fmt.Sprintf("missing %s/data", projectDir))
+		}
 	}
-	payload = append(payload, "postgres.dump", "backup_manifest.json")
+
+	if options.IncludeMainCerts {
+		certPaths := []string{"deploy/letsencrypt", "deploy/acme"}
+		copiedAnyCerts := false
+		for _, rel := range certPaths {
+			srcPath := filepath.Join(projectDir, filepath.FromSlash(rel))
+			if !isDirectory(srcPath) {
+				continue
+			}
+			copyCertCmd := fmt.Sprintf(
+				"set -e; mkdir -p %s; tar -cf - -C %s %s | tar -xf - -C %s",
+				shellSingleQuote(tmpDir),
+				shellSingleQuote(projectDir),
+				shellSingleQuote(rel),
+				shellSingleQuote(tmpDir),
+			)
+			cmd := exec.CommandContext(ctx, "bash", "-lc", copyCertCmd)
+			if out, copyErr := cmd.CombinedOutput(); copyErr != nil {
+				msg := strings.TrimSpace(string(out))
+				if msg == "" {
+					msg = copyErr.Error()
+				}
+				return toolsBackupFileItem{}, warnings, fmt.Errorf("failed to stage %s: %s", rel, msg)
+			}
+			copiedAnyCerts = true
+		}
+		if copiedAnyCerts {
+			payload = append(payload, "deploy")
+		} else {
+			warnings = append(warnings, "missing deploy/letsencrypt and deploy/acme")
+		}
+	}
+
+	if options.IncludePostgresDump {
+		payload = append(payload, "postgres.dump")
+	}
+	payload = append(payload, "backup_manifest.json")
 	lbDirInfo, lbDirErr := os.Stat(filepath.Join(tmpDir, "lb_snapshots"))
 	if lbDirErr == nil && lbDirInfo.IsDir() {
 		payload = append(payload, "lb_snapshots")
+	}
+	if len(payload) == 1 && payload[0] == "backup_manifest.json" {
+		return toolsBackupFileItem{}, warnings, fmt.Errorf("no backup content selected")
 	}
 	args := make([]string, 0, 12+len(payload))
 	if tarSupportsIgnoreFailedRead(ctx) {
@@ -767,7 +836,16 @@ func (s *Server) createMainBackupArchive(ctx context.Context, includeLBSnapshots
 	}
 	args = append(args, "--exclude=data/backups", "-czf", archivePath, "-C", tmpDir)
 	args = append(args, payload...)
-	log.Printf("backup create: project_dir=%s payload=%s include_lb=%v", projectDir, strings.Join(payload, ","), includeLBSnapshots)
+	log.Printf(
+		"backup create: project_dir=%s payload=%s options=db:%v env:%v data:%v certs:%v include_lb:%v",
+		projectDir,
+		strings.Join(payload, ","),
+		options.IncludePostgresDump,
+		options.IncludeEnvFile,
+		options.IncludeDataDir,
+		options.IncludeMainCerts,
+		options.IncludeLBSnapshots,
+	)
 	cmd := exec.CommandContext(ctx, "tar", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
@@ -867,7 +945,9 @@ func (s *Server) runBackupSchedulerPass(ctx context.Context) {
 	}
 	passCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	item, warnings, runErr := s.createMainBackupArchive(passCtx, state.IncludeLBSnapshots)
+	autoOptions := defaultMainBackupContentOptions()
+	autoOptions.IncludeLBSnapshots = state.IncludeLBSnapshots
+	item, warnings, runErr := s.createMainBackupArchive(passCtx, autoOptions)
 	if runErr != nil {
 		log.Printf("backup scheduler warning: err=%v", runErr)
 		return

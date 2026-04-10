@@ -405,6 +405,10 @@ export default function ToolsPage() {
   const [watchdogApplyLogs, setWatchdogApplyLogs] = useState<string[]>([]);
   const [backupItems, setBackupItems] = useState<BackupFileItem[]>([]);
   const [backupLBNodes, setBackupLBNodes] = useState<Array<{ id: number; name: string; status: string }>>([]);
+  const [backupIncludeDB, setBackupIncludeDB] = useState(true);
+  const [backupIncludeEnv, setBackupIncludeEnv] = useState(true);
+  const [backupIncludeData, setBackupIncludeData] = useState(true);
+  const [backupIncludeMainCerts, setBackupIncludeMainCerts] = useState(false);
   const [backupIncludeLB, setBackupIncludeLB] = useState(true);
   const [backupWarnings, setBackupWarnings] = useState<string[]>([]);
   const [backupUploadName, setBackupUploadName] = useState("");
@@ -1177,11 +1181,19 @@ export default function ToolsPage() {
   };
 
   const onCreateBackup = async () => {
+    if (!backupIncludeDB && !backupIncludeEnv && !backupIncludeData && !backupIncludeMainCerts && !backupIncludeLB) {
+      setError(t("tools.errors.selectBackupContent"));
+      return;
+    }
     try {
       setBusy(true);
       setError("");
       setBackupWarnings([]);
       const resp = await apiPost<BackupCreateResponse>("/api/admin/tools/backup/create", {
+        include_postgres_dump: backupIncludeDB,
+        include_env_file: backupIncludeEnv,
+        include_data_dir: backupIncludeData,
+        include_main_certificates: backupIncludeMainCerts,
         include_lb_snapshots: backupIncludeLB
       });
       await loadBackupBootstrap();
@@ -3169,10 +3181,36 @@ export default function ToolsPage() {
           <div className="inline-form">
             <label className="field" style={{ minWidth: 320 }}>
               <span className="checkbox-row">
+                <input type="checkbox" checked={backupIncludeDB} onChange={(e) => setBackupIncludeDB(e.target.checked)} />
+                {t("tools.backup.fields.includeDatabase")}
+              </span>
+            </label>
+            <label className="field" style={{ minWidth: 320 }}>
+              <span className="checkbox-row">
+                <input type="checkbox" checked={backupIncludeEnv} onChange={(e) => setBackupIncludeEnv(e.target.checked)} />
+                {t("tools.backup.fields.includeEnvFile")}
+              </span>
+            </label>
+            <label className="field" style={{ minWidth: 320 }}>
+              <span className="checkbox-row">
+                <input type="checkbox" checked={backupIncludeData} onChange={(e) => setBackupIncludeData(e.target.checked)} />
+                {t("tools.backup.fields.includeDataDir")}
+              </span>
+            </label>
+            <label className="field" style={{ minWidth: 320 }}>
+              <span className="checkbox-row">
+                <input type="checkbox" checked={backupIncludeMainCerts} onChange={(e) => setBackupIncludeMainCerts(e.target.checked)} />
+                {t("tools.backup.fields.includeMainCertificates")}
+              </span>
+            </label>
+            <label className="field" style={{ minWidth: 320 }}>
+              <span className="checkbox-row">
                 <input type="checkbox" checked={backupIncludeLB} onChange={(e) => setBackupIncludeLB(e.target.checked)} />
                 {t("tools.backup.fields.includeLbSnapshots")}
               </span>
             </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
             <button className="btn btn-primary" onClick={() => void onCreateBackup()} disabled={busy}>
               {busy ? t("tools.backup.actions.creating") : t("tools.backup.actions.createNow")}
             </button>
