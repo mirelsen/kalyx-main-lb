@@ -1612,7 +1612,9 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		}
 		redirectURL := target + "/live/" + leasedToken + "/" + xtreamStreamID + ".m3u8"
 		ext := strings.ToLower(strings.TrimSpace(extractXtreamLivePathExtension(r.URL.Path)))
-		if ext == "" || ext == "ts" {
+		if ext == "stream" || ext == "radio" || ext == "m3u8" {
+			// Keep HLS redirect as default for named markers.
+		} else if ext == "" || ext == "ts" {
 			redirectTS := target + "/live/" + leasedToken + "/" + xtreamStreamID + ".ts"
 			s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 				"line_id":      line.ID,
@@ -1741,7 +1743,9 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	}
 	redirectURL := target + "/live/" + tokenForTarget + "/" + streamID + ".m3u8"
 	tokenExt := strings.ToLower(strings.TrimSpace(extractJWTLivePathExtension(r.URL.Path)))
-	if tokenExt == "" || tokenExt == "ts" {
+	if tokenExt == "stream" || tokenExt == "radio" || tokenExt == "m3u8" {
+		// Keep HLS redirect as default for named markers.
+	} else if tokenExt == "" || tokenExt == "ts" {
 		redirectTS := target + "/live/" + tokenForTarget + "/" + streamID + ".ts"
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
 			"line_id":        lineID,
@@ -1960,9 +1964,14 @@ func streamSingleHLSSegment(ctx context.Context, client *http.Client, w http.Res
 }
 
 func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
-	if token, streamID, mediaExt := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "movie"); token != "" && streamID != "" {
+	if token, streamID, mediaHint := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "movie"); token != "" && streamID != "" {
 		clone := r.Clone(r.Context())
-		ext := normalizeDirectMediaExt(mediaExt)
+		ext := normalizeDirectMediaExt(mediaHint)
+		if ext == "" {
+			if sid, err := strconv.ParseInt(strings.TrimSpace(streamID), 10, 64); err == nil && sid > 0 {
+				ext = s.resolveStreamDirectMediaExt(r.Context(), sid, "movie")
+			}
+		}
 		if ext == "" {
 			ext = ".mp4"
 		}
@@ -1974,6 +1983,21 @@ func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSeriesRedirect(w http.ResponseWriter, r *http.Request) {
+	if token, streamID, mediaHint := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "series"); token != "" && streamID != "" {
+		clone := r.Clone(r.Context())
+		ext := normalizeDirectMediaExt(mediaHint)
+		if ext == "" {
+			if sid, err := strconv.ParseInt(strings.TrimSpace(streamID), 10, 64); err == nil && sid > 0 {
+				ext = s.resolveStreamDirectMediaExt(r.Context(), sid, "series")
+			}
+		}
+		if ext == "" {
+			ext = ".mp4"
+		}
+		clone.URL.Path = "/live/" + token + "/" + streamID + ext
+		s.handleLiveRedirect(w, clone)
+		return
+	}
 	s.handleXtreamMediaRedirectByPath(w, r, "series", "playback:xtream-series-path")
 }
 
@@ -1999,15 +2023,11 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if prefix == "movie" {
-		useDirectAsset := true
-		if sid, convErr := strconv.ParseInt(strings.TrimSpace(streamID), 10, 64); convErr == nil && sid > 0 {
-			if full, streamErr := s.repo.GetStreamByID(r.Context(), sid); streamErr == nil {
-				useDirectAsset = vodMetaDirectPlaybackEnabled(full.Notes)
+	if sid, convErr := strconv.ParseInt(strings.TrimSpace(streamID), 10, 64); convErr == nil && sid > 0 {
+		if prefix == "movie" || prefix == "series" {
+			if directURL, directErr := s.buildTokenizedDirectMediaURL(r.Context(), line, sid, prefix, targets, r.UserAgent(), ""); directErr == nil && strings.TrimSpace(directURL) != "" {
+				playURL = directURL
 			}
-		}
-		if useDirectAsset {
-			playURL = strings.TrimSuffix(playURL, ".m3u8") + ".mp4"
 		}
 	}
 	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
@@ -2111,22 +2131,44 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 		idStr := strconv.FormatInt(streamID, 10)
 		normType := normalizeContentType(streamType)
 		if normType == "vod" || normType == "movie" || normType == "series" {
+			if opts.URLMode == playlistURLModeXtreamTS &&
+				strings.TrimSpace(opts.PublicBaseURL) != "" &&
+				strings.TrimSpace(opts.XtreamUsername) != "" &&
+				strings.TrimSpace(opts.XtreamPassword) != "" {
+				base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
+				username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
+				password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
+				if normType == "series" {
+					return fmt.Sprintf("%s/series/%s/%s/%s/series", base, username, password, idStr), nil
+				}
+				return fmt.Sprintf("%s/movie/%s/%s/%s/film", base, username, password, idStr), nil
+			}
 			return s.buildTokenizedDirectMediaURL(ctx, line, streamID, normType, targets, opts.UserAgent, opts.PublicBaseURL)
 		}
-		if strings.TrimSpace(opts.PublicBaseURL) != "" &&
+		if opts.URLMode == playlistURLModeXtreamTS &&
+			strings.TrimSpace(opts.PublicBaseURL) != "" &&
 			strings.TrimSpace(opts.XtreamUsername) != "" &&
 			strings.TrimSpace(opts.XtreamPassword) != "" {
 			base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
 			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
 			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
-			switch normType {
-			case "vod", "movie":
-				return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, idStr), nil
-			case "series":
-				return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, idStr), nil
+			marker := "stream"
+			if normType == "radio" {
+				marker = "radio"
 			}
+			return fmt.Sprintf("%s/live/%s/%s/%s/%s", base, username, password, idStr, marker), nil
 		}
-		return s.buildPlaybackURL(ctx, line, idStr, targets, opts.UserAgent)
+		url, err := s.buildPlaybackURL(ctx, line, idStr, targets, opts.UserAgent)
+		if err != nil {
+			return "", err
+		}
+		marker := "stream"
+		if normType == "radio" {
+			marker = "radio"
+		}
+		url = playlistJWTLiveNamedURL(url, marker)
+		url = rewritePlaylistURLWithPublicBase(url, opts.PublicBaseURL)
+		return url, nil
 	}
 	for _, stream := range streams {
 		streamID := strconv.FormatInt(stream.ID, 10)
@@ -2231,7 +2273,15 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 				}
 			}
 		}
-		url, err := s.buildPlaylistPlaybackURL(ctx, line, stream, targets, opts)
+		var (
+			url string
+			err error
+		)
+		if isRadio {
+			url, err = buildURLByType("radio", stream.ID)
+		} else {
+			url, err = s.buildPlaylistPlaybackURL(ctx, line, stream, targets, opts)
+		}
 		if err != nil {
 			continue
 		}
@@ -2279,40 +2329,42 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 	streamID := strconv.FormatInt(stream.ID, 10)
 	streamType := normalizeContentType(stream.Type)
 	if streamType == "vod" || streamType == "movie" || streamType == "series" {
+		if opts.URLMode == playlistURLModeXtreamTS &&
+			strings.TrimSpace(opts.PublicBaseURL) != "" &&
+			strings.TrimSpace(opts.XtreamUsername) != "" &&
+			strings.TrimSpace(opts.XtreamPassword) != "" {
+			base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
+			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
+			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
+			if streamType == "series" {
+				return fmt.Sprintf("%s/series/%s/%s/%s/series", base, username, password, streamID), nil
+			}
+			return fmt.Sprintf("%s/movie/%s/%s/%s/film", base, username, password, streamID), nil
+		}
 		return s.buildTokenizedDirectMediaURL(ctx, line, stream.ID, streamType, targets, opts.UserAgent, opts.PublicBaseURL)
 	}
-	if strings.TrimSpace(opts.PublicBaseURL) != "" &&
+	if opts.URLMode == playlistURLModeXtreamTS &&
+		strings.TrimSpace(opts.PublicBaseURL) != "" &&
 		strings.TrimSpace(opts.XtreamUsername) != "" &&
 		strings.TrimSpace(opts.XtreamPassword) != "" {
 		base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
-		switch streamType {
-		case "vod", "movie":
-			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
-			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
-			return fmt.Sprintf("%s/movie/%s/%s/%s.mp4", base, username, password, streamID), nil
-		case "series":
-			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
-			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
-			return fmt.Sprintf("%s/series/%s/%s/%s.mp4", base, username, password, streamID), nil
+		username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
+		password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
+		marker := "stream"
+		if streamType == "radio" {
+			marker = "radio"
 		}
-		if opts.URLMode == playlistURLModeXtreamTS {
-			playURL, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
-			if err != nil {
-				return "", err
-			}
-			return playlistJWTLiveRootURL(playURL), nil
-		}
+		return fmt.Sprintf("%s/live/%s/%s/%s/%s", base, username, password, streamID, marker), nil
 	}
 	url, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
 	if err != nil {
 		return "", err
 	}
-	// Kalyx-layer playlist compatibility: expose token-first live URLs
-	// (<host>/<jwt>/<stream>.m3u8) instead of /live/<jwt>/<stream>.m3u8.
-	// Playback routing still resolves through handleRootPlaybackRedirect.
-	if streamType != "vod" && streamType != "movie" && streamType != "series" {
-		url = playlistTokenRootURL(url)
+	marker := "stream"
+	if streamType == "radio" {
+		marker = "radio"
 	}
+	url = playlistJWTLiveNamedURL(url, marker)
 	if _, isInfoChannel := infoChannelOwnerFromStreamID(streamID); isInfoChannel {
 		url = strings.TrimSuffix(url, ".m3u8") + ".ts"
 	}
@@ -2362,6 +2414,39 @@ func playlistTokenRootURL(raw string) string {
 		return raw
 	}
 	u.Path = "/" + token + "/" + streamPart
+	return u.String()
+}
+
+func playlistJWTLiveNamedURL(raw string, marker string) string {
+	u, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil {
+		return raw
+	}
+	path := strings.TrimSpace(u.Path)
+	if !strings.HasPrefix(path, "/live/") {
+		return raw
+	}
+	rest := strings.TrimPrefix(path, "/live/")
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 {
+		return raw
+	}
+	token := strings.TrimSpace(parts[0])
+	streamPart := strings.TrimSpace(parts[1])
+	if token == "" || streamPart == "" {
+		return raw
+	}
+	if dot := strings.LastIndex(streamPart, "."); dot > 0 {
+		streamPart = strings.TrimSpace(streamPart[:dot])
+	}
+	if streamPart == "" {
+		return raw
+	}
+	kind := strings.ToLower(strings.TrimSpace(marker))
+	if kind == "" {
+		kind = "stream"
+	}
+	u.Path = "/live/" + token + "/" + streamPart + "/" + kind
 	return u.String()
 }
 
@@ -2423,6 +2508,44 @@ func playlistJWTLiveTSURL(raw string) string {
 
 func playlistJWTLiveAssetURL(raw string, assetExt string) string {
 	return playlistJWTPrefixedAssetURL(raw, "live", assetExt)
+}
+
+func playlistJWTPrefixedNamedURL(raw string, pathPrefix string, marker string) string {
+	u, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil {
+		return raw
+	}
+	path := strings.TrimSpace(u.Path)
+	prefix := strings.Trim(strings.TrimSpace(pathPrefix), "/")
+	if prefix == "" {
+		prefix = "movie"
+	}
+	prefixPath := "/" + prefix + "/"
+	if !strings.HasPrefix(path, prefixPath) {
+		return raw
+	}
+	rest := strings.TrimPrefix(path, prefixPath)
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 {
+		return raw
+	}
+	token := strings.TrimSpace(parts[0])
+	streamPart := strings.TrimSpace(parts[1])
+	if token == "" || streamPart == "" {
+		return raw
+	}
+	if dot := strings.LastIndex(streamPart, "."); dot > 0 {
+		streamPart = strings.TrimSpace(streamPart[:dot])
+	}
+	if streamPart == "" {
+		return raw
+	}
+	kind := strings.ToLower(strings.TrimSpace(marker))
+	if kind == "" {
+		kind = "film"
+	}
+	u.Path = prefixPath + token + "/" + streamPart + "/" + kind
+	return u.String()
 }
 
 func playlistJWTPrefixedAssetURL(raw string, pathPrefix string, assetExt string) string {
@@ -2510,12 +2633,18 @@ func (s *Server) resolveStreamDirectMediaExt(ctx context.Context, streamID int64
 }
 
 func (s *Server) buildTokenizedDirectMediaURL(ctx context.Context, line storage.Line, streamID int64, streamType string, targets []storage.DeliveryTarget, userAgent string, publicBaseURL string) (string, error) {
-	playURL, err := s.buildPlaybackURLWithTargetPathAndTTL(ctx, line, strconv.FormatInt(streamID, 10), targets, false, userAgent, "movie", s.vodPlaybackJWTTTL())
+	normType := normalizeContentType(streamType)
+	pathPrefix := "movie"
+	marker := "film"
+	if normType == "series" {
+		pathPrefix = "series"
+		marker = "series"
+	}
+	playURL, err := s.buildPlaybackURLWithTargetPathAndTTL(ctx, line, strconv.FormatInt(streamID, 10), targets, false, userAgent, pathPrefix, s.vodPlaybackJWTTTL())
 	if err != nil {
 		return "", err
 	}
-	ext := s.resolveStreamDirectMediaExt(ctx, streamID, streamType)
-	out := playlistJWTPrefixedAssetURL(playURL, "movie", ext)
+	out := playlistJWTPrefixedNamedURL(playURL, pathPrefix, marker)
 	return rewritePlaylistURLWithPublicBase(out, publicBaseURL), nil
 }
 
@@ -16612,18 +16741,23 @@ func extractJWTAndStreamIDFromPrefixedMediaPath(path string, prefix string) (str
 	if prefix == "" {
 		return "", "", ""
 	}
-	// Expected: {prefix}/{jwt}/{stream_id}.{ext}
+	// Expected:
+	// - {prefix}/{jwt}/{stream_id}.{ext}
+	// - {prefix}/{jwt}/{stream_id}/{marker}
 	if len(parts) >= 3 && strings.ToLower(strings.TrimSpace(parts[0])) == prefix {
 		token := strings.TrimSpace(parts[1])
 		streamPart := strings.TrimSpace(parts[2])
 		streamID := streamPart
-		ext := ""
+		assetHint := ""
 		if dot := strings.LastIndex(streamPart, "."); dot > 0 && dot < len(streamPart)-1 {
-			ext = streamPart[dot:]
+			assetHint = streamPart[dot+1:]
 			streamID = strings.TrimSpace(streamPart[:dot])
 		}
+		if assetHint == "" && len(parts) >= 4 {
+			assetHint = strings.ToLower(strings.TrimSpace(parts[3]))
+		}
 		if strings.Count(token, ".") == 2 && streamID != "" {
-			return token, streamID, ext
+			return token, streamID, assetHint
 		}
 	}
 	return "", "", ""
@@ -16634,6 +16768,12 @@ func extractJWTLivePathExtension(path string) string {
 	trimmed = strings.TrimPrefix(trimmed, "/")
 	parts := strings.Split(trimmed, "/")
 	if len(parts) >= 3 && strings.TrimSpace(parts[0]) == "live" {
+		if len(parts) >= 4 {
+			marker := strings.ToLower(strings.TrimSpace(parts[3]))
+			if marker != "" {
+				return marker
+			}
+		}
 		streamPart := strings.TrimSpace(parts[2])
 		if dot := strings.LastIndex(streamPart, "."); dot > 0 && dot < len(streamPart)-1 {
 			return strings.ToLower(strings.TrimSpace(streamPart[dot+1:]))
@@ -16641,6 +16781,12 @@ func extractJWTLivePathExtension(path string) string {
 		return ""
 	}
 	if len(parts) >= 2 && strings.Contains(parts[0], ".") {
+		if len(parts) >= 3 {
+			marker := strings.ToLower(strings.TrimSpace(parts[2]))
+			if marker != "" {
+				return marker
+			}
+		}
 		streamPart := strings.TrimSpace(parts[1])
 		if dot := strings.LastIndex(streamPart, "."); dot > 0 && dot < len(streamPart)-1 {
 			return strings.ToLower(strings.TrimSpace(streamPart[dot+1:]))
@@ -16698,7 +16844,9 @@ func extractXtreamCredentialsAndStreamIDFromPath(path string, prefix string) (st
 	trimmed := strings.TrimSpace(path)
 	trimmed = strings.TrimPrefix(trimmed, "/")
 	parts := strings.Split(trimmed, "/")
-	// Expected: {prefix}/{username}/{password}/{stream_id}.{ext}
+	// Expected:
+	// - {prefix}/{username}/{password}/{stream_id}.{ext}
+	// - {prefix}/{username}/{password}/{stream_id}/{marker}
 	if len(parts) >= 4 && parts[0] == prefix {
 		username := strings.TrimSpace(parts[1])
 		password := strings.TrimSpace(parts[2])
@@ -16835,6 +16983,12 @@ func extractXtreamLivePathExtension(path string) string {
 	parts := strings.Split(trimmed, "/")
 	if len(parts) < 4 || strings.TrimSpace(parts[0]) != "live" {
 		return ""
+	}
+	if len(parts) >= 5 {
+		marker := strings.TrimSpace(strings.ToLower(parts[4]))
+		if marker != "" {
+			return marker
+		}
 	}
 	lastPart := strings.TrimSpace(parts[3])
 	dot := strings.LastIndex(lastPart, ".")
