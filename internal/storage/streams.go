@@ -940,6 +940,7 @@ ORDER BY s.id ASC
 type LBStreamRuntimeCounts struct {
 	Total   int `json:"total"`
 	Online  int `json:"online"`
+	OnDemand int `json:"on_demand"`
 	Offline int `json:"offline"`
 }
 
@@ -949,27 +950,41 @@ func (r *Repository) GetLBStreamRuntimeCounts(ctx context.Context, nodeID int64)
 	}
 	var out LBStreamRuntimeCounts
 	err := r.db.QueryRowContext(ctx, `
-WITH per_stream AS (
+WITH runtime_state AS (
+	SELECT
+		sr.stream_id,
+		bool_or(sr.is_running OR LOWER(COALESCE(sr.runtime_status, '')) = 'running') AS running,
+		CASE
+			WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'running') THEN 'running'
+			WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'restarting') THEN 'restarting'
+			WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'switching_source') THEN 'switching_source'
+			ELSE 'offline'
+		END AS runtime_status
+	FROM stream_runtime_status sr
+	GROUP BY sr.stream_id
+),
+per_stream AS (
 	SELECT
 		sn.stream_id,
 		CASE
-			WHEN COALESCE(sr.is_running, FALSE) = TRUE OR LOWER(COALESCE(sr.runtime_status, '')) = 'running' THEN 'online'
+			WHEN COALESCE(rt.running, FALSE) = TRUE OR LOWER(COALESCE(rt.runtime_status, '')) = 'running' THEN 'online'
 			WHEN COALESCE(ss.on_demand, FALSE) = TRUE THEN 'on_demand'
 			ELSE 'offline'
 		END AS runtime_state
 	FROM stream_nodes sn
 	JOIN streams s ON s.id = sn.stream_id
 	LEFT JOIN stream_settings ss ON ss.stream_id = s.id
-	LEFT JOIN stream_runtime_status sr ON sr.stream_id = sn.stream_id AND sr.node_id = sn.node_id
+	LEFT JOIN runtime_state rt ON rt.stream_id = sn.stream_id
 	WHERE sn.node_id = $1
 	  AND sn.is_enabled = TRUE
 	  AND LOWER(COALESCE(s.status, '')) = 'active'
 )
 SELECT
 	COUNT(*)::int AS total_assigned,
-	COUNT(*) FILTER (WHERE runtime_state IN ('online', 'on_demand'))::int AS online_effective
+	COUNT(*) FILTER (WHERE runtime_state IN ('online', 'on_demand'))::int AS online_effective,
+	COUNT(*) FILTER (WHERE runtime_state = 'on_demand')::int AS on_demand_only
 FROM per_stream
-`, nodeID).Scan(&out.Total, &out.Online)
+`, nodeID).Scan(&out.Total, &out.Online, &out.OnDemand)
 	if err != nil {
 		return LBStreamRuntimeCounts{}, err
 	}
@@ -978,6 +993,9 @@ FROM per_stream
 	}
 	if out.Online < 0 {
 		out.Online = 0
+	}
+	if out.OnDemand < 0 {
+		out.OnDemand = 0
 	}
 	out.Offline = out.Total - out.Online
 	if out.Offline < 0 {

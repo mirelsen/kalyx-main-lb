@@ -3690,21 +3690,6 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		if streamErr != nil {
 			streamCounts = storage.LBStreamRuntimeCounts{}
 		}
-		if streamCounts.Total <= 0 {
-			if desiredIDs, desiredErr := s.repo.ListAutoStartStreamIDsByLBName(r.Context(), n.Name); desiredErr == nil {
-				streamCounts.Total = len(desiredIDs)
-				if streamCounts.Offline < 0 {
-					streamCounts.Offline = 0
-				}
-				if streamCounts.Online > streamCounts.Total {
-					streamCounts.Online = streamCounts.Total
-				}
-				streamCounts.Offline = streamCounts.Total - streamCounts.Online
-				if streamCounts.Offline < 0 {
-					streamCounts.Offline = 0
-				}
-			}
-		}
 		pingTarget := firstNonEmpty(strings.TrimSpace(n.PublicIP), strings.TrimSpace(dns), strings.TrimSpace(n.Name))
 		pingMS := probePingMs(pingTarget)
 		items = append(items, AdminServerItem{
