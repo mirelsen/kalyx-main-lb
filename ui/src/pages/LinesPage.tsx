@@ -159,6 +159,7 @@ export default function LinesPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
   const role = getRole();
+  const canSelectStreamDNS = role === "ADMIN";
   const session = getSession();
   const currentUserID = Number(session?.userId ?? 0);
   const [activeTab, setActiveTab] = useState<"lines" | "resellers" | "subresellers" | "credits">("lines");
@@ -494,7 +495,7 @@ export default function LinesPage() {
       bouquet_ids: newBouquetIDs,
       playlist_lock_mode: newPlaylistLockMode
     };
-    if (newStreamDNSEntryID > 0) {
+    if (canSelectStreamDNS && newStreamDNSEntryID > 0) {
       payload.stream_dns_entry_id = newStreamDNSEntryID;
     }
     if (selectedPackage.code === "demo_24h") {
@@ -985,17 +986,19 @@ export default function LinesPage() {
                     <option value="isp">{t("lines.lockMode.isp")}</option>
                   </select>
                 </label>
-                <label className="field">
-                  <span>{t("lines.create.streamDns")}</span>
-                  <select value={newStreamDNSEntryID} onChange={(e) => setNewStreamDNSEntryID(Number(e.target.value) || 0)}>
-                    <option value={0}>{t("lines.defaultMainSystem")}</option>
-                    {streamDNSOptions.map((item) => (
-                      <option key={`line-stream-dns-${item.id}`} value={item.id}>
-                        {item.hostname}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                {canSelectStreamDNS ? (
+                  <label className="field">
+                    <span>{t("lines.create.streamDns")}</span>
+                    <select value={newStreamDNSEntryID} onChange={(e) => setNewStreamDNSEntryID(Number(e.target.value) || 0)}>
+                      <option value={0}>{t("lines.defaultMainSystem")}</option>
+                      {streamDNSOptions.map((item) => (
+                        <option key={`line-stream-dns-${item.id}`} value={item.id}>
+                          {item.hostname}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
                 <button className="btn btn-primary" type="submit" disabled={busy}>{t("lines.actions.create")}</button>
               </form>
             </section>
@@ -1218,7 +1221,9 @@ export default function LinesPage() {
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3U(line); }} disabled={busy}>{t("lines.menu.downloadM3u")}</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>{t("lines.menu.regeneratePlaylist")}</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>{t("lines.menu.notes")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); openStreamDNSEditor(line); }} disabled={busy}>{t("lines.menu.setStreamDns")}</button>
+                            {canSelectStreamDNS ? (
+                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); openStreamDNSEditor(line); }} disabled={busy}>{t("lines.menu.setStreamDns")}</button>
+                            ) : null}
                             {line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? (
                               <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onEnable(line.id); }} disabled={busy}>{t("lines.menu.enableUser")}</button>
                             ) : (

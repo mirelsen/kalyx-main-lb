@@ -891,7 +891,14 @@ export default function ResellersPage() {
 
           <div className="table-wrap" style={{ marginTop: 12 }}>
             <table className="table">
-              <thead><tr><th>#</th><th>Package</th><th>Credits</th><th>Override</th></tr></thead>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Package</th>
+                  <th>Credits</th>
+                  {canManagePackageCredits ? <th>Override</th> : null}
+                </tr>
+              </thead>
               <tbody>
                 {orderedPackages.map((pkg, idx) => (
                   <tr key={pkg.package_code}>
@@ -905,17 +912,15 @@ export default function ResellersPage() {
                         return Number.isFinite(parsed) && parsed > 0 ? parsed.toFixed(2) : pkg.default_credits.toFixed(2);
                       })()
                     }</td>
-                    <td>
-                      {canManagePackageCredits ? (
+                    {canManagePackageCredits ? (
+                      <td>
                         <input
                           value={overrideDraft[pkg.package_code] ?? ""}
                           onChange={(e) => setOverrideDraft((old) => ({ ...old, [pkg.package_code]: e.target.value }))}
                           placeholder={t("resellers.placeholders.leaveBlankDefault")}
                         />
-                      ) : (
-                        <input value={overrideDraft[pkg.package_code] ?? ""} placeholder={t("resellers.placeholders.leaveBlankDefault")} readOnly />
-                      )}
-                    </td>
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
               </tbody>
