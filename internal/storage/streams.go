@@ -937,6 +937,60 @@ ORDER BY s.id ASC
 	return out, rows.Err()
 }
 
+type LBStreamRuntimeCounts struct {
+	Total   int `json:"total"`
+	Online  int `json:"online"`
+	Offline int `json:"offline"`
+}
+
+func (r *Repository) GetLBStreamRuntimeCounts(ctx context.Context, nodeID int64) (LBStreamRuntimeCounts, error) {
+	if nodeID <= 0 {
+		return LBStreamRuntimeCounts{}, fmt.Errorf("invalid node id")
+	}
+	var out LBStreamRuntimeCounts
+	err := r.db.QueryRowContext(ctx, `
+SELECT
+	COUNT(*) FILTER (
+		WHERE NOT COALESCE(ss.on_demand, FALSE)
+	)::int AS total_non_demand,
+	COUNT(*) FILTER (
+		WHERE NOT COALESCE(ss.on_demand, FALSE)
+		  AND (
+		    COALESCE(sr.is_running, FALSE) = TRUE
+		    OR LOWER(COALESCE(sr.runtime_status, '')) = 'running'
+		  )
+	)::int AS online_non_demand
+FROM stream_nodes sn
+JOIN streams s ON s.id = sn.stream_id
+LEFT JOIN stream_settings ss ON ss.stream_id = s.id
+LEFT JOIN stream_runtime_status sr ON sr.stream_id = sn.stream_id AND sr.node_id = sn.node_id
+WHERE sn.node_id = $1
+  AND sn.is_enabled = TRUE
+  AND LOWER(COALESCE(s.status, '')) = 'active'
+  AND EXISTS (
+      SELECT 1
+      FROM stream_sources src
+      WHERE src.stream_id = s.id
+        AND src.is_active = TRUE
+        AND TRIM(src.source_url) <> ''
+  )
+`, nodeID).Scan(&out.Total, &out.Online)
+	if err != nil {
+		return LBStreamRuntimeCounts{}, err
+	}
+	if out.Total < 0 {
+		out.Total = 0
+	}
+	if out.Online < 0 {
+		out.Online = 0
+	}
+	out.Offline = out.Total - out.Online
+	if out.Offline < 0 {
+		out.Offline = 0
+	}
+	return out, nil
+}
+
 type int64Array []int64
 
 func (a int64Array) Value() (driver.Value, error) {

@@ -449,18 +449,8 @@ export default function ServerSettingsPage() {
           </div>
 
           <div className="server-settings-section">
-            <h3>{t("serverSettings.sections.capacity")}</h3>
+            <h3>{t("serverSettings.sections.network")}</h3>
             <div className="inline-form">
-              <label className="field">
-                <span>{t("serverSettings.totalSlots")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  value={slotsTotal}
-                  onChange={(e) => setSlotsTotal(Math.max(1, Number(e.target.value) || 1))}
-                  style={{ width: 140 }}
-                />
-              </label>
               <label className="field">
                 <span>{t("serverSettings.bandwidthMbps")}</span>
                 <input

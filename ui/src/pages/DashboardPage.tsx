@@ -49,6 +49,11 @@ type ServerItem = {
   users_total?: number;
   users_online?: number;
   users_offline?: number;
+  users_all_total?: number;
+  streams_total?: number;
+  streams_online?: number;
+  streams_offline?: number;
+  ping_ms?: number;
   stream_http_port?: string;
   stream_https_port?: string;
   stream_http_enabled?: boolean;
@@ -482,12 +487,6 @@ export default function DashboardPage() {
                     tone="disk"
                   />
                   <UsageRing
-                    percent={node.slots_total && node.slots_total > 0 ? ((node.slots_used ?? 0) / node.slots_total) * 100 : null}
-                    totalLabel={node.slots_total && node.slots_total > 0 ? `${node.slots_total} slots` : "-"}
-                    detailLabel={node.slots_total && node.slots_total > 0 ? `${node.slots_used ?? 0} used` : undefined}
-                    tone="slots"
-                  />
-                  <UsageRing
                     percent={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? ((parseMbps(node.network_in_mbps) ?? 0) / node.bandwidth_mbps) * 100 : parseMbps(node.network_in_mbps)}
                     totalLabel={`${node.network_in_mbps ?? "0"} in`}
                     detailLabel={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? `cap ${node.bandwidth_mbps}` : undefined}
@@ -507,18 +506,25 @@ export default function DashboardPage() {
                   />
                 </div>
                 <div className="lb-card-meta">
-                  Slots: {node.slots_total && node.slots_total > 0 ? `${node.slots_used ?? 0} used / ${node.slots_free ?? 0} free / ${node.slots_total}` : "-"}
+                  {node.id === "main"
+                    ? `Connections: ${node.open_connections ?? 0} | Users: ${node.users_online ?? 0} online / ${node.users_all_total ?? node.users_total ?? 0} total`
+                    : `Connections: ${node.open_connections ?? 0} | Users: ${node.users_online ?? 0} online`}
                 </div>
-                <div className="lb-card-meta">
-                  Connections: {node.open_connections ?? 0} | Users: {node.users_online ?? 0} on / {node.users_offline ?? 0} off / {node.users_total ?? 0}
-                </div>
-                <div className="lb-card-meta">
+                {node.role === "LB" ? (
+                  <div className="lb-card-meta">
+                    {`Streams: ${node.streams_online ?? 0} online / ${node.streams_offline ?? 0} offline / ${node.streams_total ?? 0} total`}
+                  </div>
+                ) : null}
+                <div className="lb-card-meta lb-card-meta-strong">
                   <span
                     className={`heartbeat-icon ${node.heartbeat_online !== false ? "online" : "offline"}`}
                     title={node.heartbeat_online !== false ? t("dashboard.lb.onlineHeartbeat") : node.offline_reason || node.last_error || t("dashboard.lb.offlineHeartbeat")}
                   />
                   <span style={{ marginLeft: 8 }}>
                     {node.heartbeat_online !== false ? t("dashboard.lb.online") : t("dashboard.lb.offline")} {node.id === "main" ? "(local)" : ""}
+                  </span>
+                  <span style={{ marginLeft: 10 }}>
+                    {`| Ping: ${node.ping_ms && node.ping_ms > 0 ? `${node.ping_ms} ms` : "-"}`}
                   </span>
                 </div>
               </article>

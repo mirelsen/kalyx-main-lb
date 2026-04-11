@@ -3487,6 +3487,11 @@ type AdminServerItem struct {
 	UsersTotal         int    `json:"users_total"`
 	UsersOnline        int    `json:"users_online"`
 	UsersOffline       int    `json:"users_offline"`
+	UsersAllTotal      int    `json:"users_all_total"`
+	StreamsTotal       int    `json:"streams_total"`
+	StreamsOnline      int    `json:"streams_online"`
+	StreamsOffline     int    `json:"streams_offline"`
+	PingMs             int    `json:"ping_ms"`
 	WatchdogApplyNonce int64  `json:"watchdog_apply_nonce,omitempty"`
 	LastHeartbeatAt    string `json:"last_heartbeat_at,omitempty"`
 }
@@ -3517,10 +3522,41 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read line capacity", http.StatusInternalServerError)
 		return
 	}
-	lineCounts, err := s.repo.GetLineStatusCounts(r.Context())
+	allLines, err := s.repo.ListLines(r.Context(), nil, 0)
 	if err != nil {
-		http.Error(w, "failed to read line status counts", http.StatusInternalServerError)
+		http.Error(w, "failed to read lines", http.StatusInternalServerError)
 		return
+	}
+	lineIDs := make([]int64, 0, len(allLines))
+	for _, line := range allLines {
+		if line.ID > 0 {
+			lineIDs = append(lineIDs, line.ID)
+		}
+	}
+	sessionCounts := map[int64]int{}
+	if counts, countsErr := s.fetchSessionCounts(r.Context(), lineIDs); countsErr == nil {
+		sessionCounts = counts
+	}
+	mainOpenConnections := 0
+	mainUsersOnline := 0
+	for _, line := range allLines {
+		active := sessionCounts[line.ID]
+		if active < 0 {
+			active = 0
+		}
+		mainOpenConnections += active
+		if active > 0 {
+			mainUsersOnline++
+		}
+	}
+	mainUsersTotal := len(allLines)
+	mainUsersOffline := mainUsersTotal - mainUsersOnline
+	if mainUsersOffline < 0 {
+		mainUsersOffline = 0
+	}
+	usersAllTotal, usersAllErr := s.repo.CountUsers(r.Context())
+	if usersAllErr != nil || usersAllTotal < 0 {
+		usersAllTotal = mainUsersTotal
 	}
 
 	dnsByNode := map[int64][]string{}
@@ -3569,6 +3605,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	if mainSlotsFree < 0 {
 		mainSlotsFree = 0
 	}
+	mainPingMS := probePingMs("127.0.0.1")
 
 	items := []AdminServerItem{
 		{
@@ -3599,10 +3636,12 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			NetworkInMbps:      fmt.Sprintf("%.1f", mainNetworkIn),
 			NetworkOutMbps:     fmt.Sprintf("%.1f", mainNetworkOut),
 			BandwidthMbps:      mainSettings.BandwidthMbps,
-			OpenConnections:    mainSlotsUsed,
-			UsersTotal:         lineCounts.Total,
-			UsersOnline:        lineCounts.Online,
-			UsersOffline:       lineCounts.Offline,
+			OpenConnections:    mainOpenConnections,
+			UsersTotal:         mainUsersTotal,
+			UsersOnline:        mainUsersOnline,
+			UsersOffline:       mainUsersOffline,
+			UsersAllTotal:      usersAllTotal,
+			PingMs:             mainPingMS,
 			WatchdogApplyNonce: 0,
 			LastHeartbeatAt:    "local",
 		},
@@ -3637,12 +3676,22 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		if heartbeatOnline {
 			effectiveStatus = "ONLINE"
 		}
-		usersTotal := slotsTotal
-		usersOnline := slotsUsed
+		usersTotal := firstPositive(md.UsersTotal, slotsTotal)
+		usersOnline := firstPositive(md.UsersOnline, 0)
+		if usersOnline <= 0 && slotsUsed > 0 {
+			usersOnline = slotsUsed
+		}
+		openConnections := firstPositive(md.OpenConnections, slotsUsed)
 		usersOffline := usersTotal - usersOnline
 		if usersOffline < 0 {
 			usersOffline = 0
 		}
+		streamCounts, streamErr := s.repo.GetLBStreamRuntimeCounts(r.Context(), n.ID)
+		if streamErr != nil {
+			streamCounts = storage.LBStreamRuntimeCounts{}
+		}
+		pingTarget := firstNonEmpty(strings.TrimSpace(n.PublicIP), strings.TrimSpace(dns), strings.TrimSpace(n.Name))
+		pingMS := probePingMs(pingTarget)
 		items = append(items, AdminServerItem{
 			ID:                 fmt.Sprintf("lb:%d", n.ID),
 			Name:               n.Name,
@@ -3671,10 +3720,14 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			NetworkInMbps:      fmt.Sprintf("%.1f", md.NetworkInMbps),
 			NetworkOutMbps:     fmt.Sprintf("%.1f", md.NetworkOutMbps),
 			BandwidthMbps:      firstPositive(md.BandwidthMbps, s.cfg.LBBandwidthMbps),
-			OpenConnections:    firstPositive(md.OpenConnections, slotsUsed),
+			OpenConnections:    openConnections,
 			UsersTotal:         usersTotal,
 			UsersOnline:        usersOnline,
 			UsersOffline:       usersOffline,
+			StreamsTotal:       streamCounts.Total,
+			StreamsOnline:      streamCounts.Online,
+			StreamsOffline:     streamCounts.Offline,
+			PingMs:             pingMS,
 			WatchdogApplyNonce: md.WatchdogApplyNonce,
 			LastHeartbeatAt:    n.LastHeartbeatAt,
 		})
@@ -18030,6 +18083,30 @@ func resolveHostIPv4(host string) string {
 		}
 	}
 	return ips[0].String()
+}
+
+var pingTimeRegex = regexp.MustCompile(`time[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms`)
+
+func probePingMs(host string) int {
+	target := strings.TrimSpace(host)
+	if target == "" || target == "-" {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ping", "-n", "-c", "1", "-W", "1", target).CombinedOutput()
+	if err != nil {
+		return 0
+	}
+	match := pingTimeRegex.FindStringSubmatch(string(out))
+	if len(match) != 2 {
+		return 0
+	}
+	v, convErr := strconv.ParseFloat(strings.TrimSpace(match[1]), 64)
+	if convErr != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
+	}
+	return int(math.Round(v))
 }
 
 func shouldReplaceInternalHeartbeatURL(raw string) bool {

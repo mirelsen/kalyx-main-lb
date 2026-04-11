@@ -33,6 +33,7 @@ type Node = {
   users_total?: number;
   users_online?: number;
   users_offline?: number;
+  ping_ms?: number;
   stream_http_port: string;
   stream_https_port: string;
   stream_http_enabled?: boolean;
@@ -350,6 +351,7 @@ export default function NodesPage() {
                 <th>{t("nodes.columns.slots")}</th>
                 <th>{t("nodes.columns.connections")}</th>
                 <th>{t("nodes.columns.users")}</th>
+                <th>{t("nodes.columns.ping")}</th>
                 <th>{t("nodes.columns.streamPorts")}</th>
                 <th>{t("nodes.columns.lastHeartbeat")}</th>
                 <th>{t("nodes.columns.manage")}</th>
@@ -434,6 +436,7 @@ export default function NodesPage() {
                       ? `${node.users_online ?? 0} on / ${node.users_offline ?? 0} off / ${node.users_total}`
                       : "-"}
                   </td>
+                  <td>{node.ping_ms && node.ping_ms > 0 ? `${node.ping_ms} ms` : "-"}</td>
                   <td>
                     <div className="stream-ports-stack">
                       <span>HTTP: {node.stream_http_enabled === false ? "off" : node.stream_http_port || "-"}</span>

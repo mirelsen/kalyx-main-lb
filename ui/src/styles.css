@@ -281,6 +281,11 @@ a {
   font-size: 13px;
 }
 
+.lb-card-meta-strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+
 .lb-card-empty {
   min-height: 96px;
 }
