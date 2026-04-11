@@ -4,6 +4,7 @@ import PageHeader from "../components/PageHeader";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { formatDateTimeUniversal, formatLogTime } from "../lib/datetime";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type MainSettings = {
   public_domain: string;
@@ -63,6 +64,7 @@ const parseCountryCodes = (raw: string) =>
 
 export default function ServerSettingsPage() {
   const { t } = useI18n();
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const params = useParams();
   const serverID = decodeURIComponent(params.id ?? "main");
   const isMain = serverID === "main";
@@ -401,7 +403,11 @@ export default function ServerSettingsPage() {
   };
 
   const onRunOrphanCleanupApply = async () => {
-    if (!window.confirm(t("serverSettings.confirm.orphanCleanupApply"))) {
+    const confirmed = await showConfirmDialog(
+      t("serverSettings.confirm.orphanCleanupApply"),
+      t("serverSettings.orphanCleanupApply")
+    );
+    if (!confirmed) {
       appendExecLog("Orphan cleanup apply canceled by user.");
       return;
     }
@@ -671,6 +677,7 @@ export default function ServerSettingsPage() {
         </div>
         <textarea className="log-view" readOnly value={execLogs.join("\n")} />
       </section>
+      {dialogElement}
     </>
   );
 }
