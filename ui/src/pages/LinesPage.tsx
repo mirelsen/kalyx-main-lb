@@ -145,6 +145,7 @@ export default function LinesPage() {
   const role = getRole();
   const canSelectStreamDNS = role === "ADMIN";
   const canViewServedBy = role === "ADMIN";
+  const canViewOwnerFilter = role !== "SUBRESELLER";
   const session = getSession();
   const currentUserID = Number(session?.userId ?? 0);
   const [activeTab, setActiveTab] = useState<"lines" | "resellers" | "subresellers" | "credits">("lines");
@@ -1072,14 +1073,16 @@ export default function LinesPage() {
                 ))}
               </select>
             ) : null}
-            <select value={ownerFilterUserID} onChange={(e) => setOwnerFilterUserID(Number(e.target.value) || 0)}>
-              <option value={0}>{t("lines.filters.allOwners")}</option>
-              {ownerFilterOptions.map((opt) => (
-                <option key={`owner-filter-${opt.id}`} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            {canViewOwnerFilter ? (
+              <select value={ownerFilterUserID} onChange={(e) => setOwnerFilterUserID(Number(e.target.value) || 0)}>
+                <option value={0}>{t("lines.filters.allOwners")}</option>
+                {ownerFilterOptions.map((opt) => (
+                  <option key={`owner-filter-${opt.id}`} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <label className="field" style={{ marginLeft: "auto" }}>
               <span>{t("lines.filters.show")}</span>
               <select value={rowsPerPage} onChange={(e) => setRowsPerPage(e.target.value as "50" | "100" | "250" | "all")}>
