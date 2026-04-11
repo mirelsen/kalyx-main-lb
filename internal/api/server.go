@@ -14040,19 +14040,21 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "subreseller can create only own lines", http.StatusForbidden)
 			return
 		}
-		if !req.Demo {
-			pkgCode := strings.TrimSpace(req.PackageCode)
-			if pkgCode != "" {
-				pkgSpec, pkgErr := s.repo.GetLinePackageCatalogByCode(r.Context(), pkgCode)
-				if pkgErr != nil || !pkgSpec.Active || !pkgSpec.AllowCreate {
-					http.Error(w, "invalid package_code", http.StatusBadRequest)
-					return
-				}
-				req.MaxConnections = pkgSpec.MaxConnections
-				if pkgSpec.DurationHours > 0 {
-					expiresAt := time.Now().UTC().Add(time.Duration(pkgSpec.DurationHours) * time.Hour)
-					req.ExpiresAt = &expiresAt
-				}
+		pkgCode := strings.TrimSpace(req.PackageCode)
+		if pkgCode != "" {
+			pkgSpec, pkgErr := s.repo.GetLinePackageCatalogByCode(r.Context(), pkgCode)
+			if pkgErr != nil || !pkgSpec.Active || !pkgSpec.AllowCreate {
+				http.Error(w, "invalid package_code", http.StatusBadRequest)
+				return
+			}
+			req.MaxConnections = pkgSpec.MaxConnections
+			if pkgSpec.DurationHours > 0 {
+				expiresAt := time.Now().UTC().Add(time.Duration(pkgSpec.DurationHours) * time.Hour)
+				req.ExpiresAt = &expiresAt
+			}
+			if strings.EqualFold(pkgCode, "demo_24h") {
+				req.Demo = true
+				req.Test24h = true
 			}
 		}
 		role, roleErr := s.repo.GetUserRole(r.Context(), ownerID)
@@ -14061,14 +14063,14 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		normalizedOwnerRole := strings.ToUpper(strings.TrimSpace(role))
-		if normalizedOwnerRole == string(RoleReseller) || normalizedOwnerRole == string(RoleSubreseller) {
+		if (normalizedOwnerRole == string(RoleReseller) || normalizedOwnerRole == string(RoleSubreseller)) && !req.Demo {
 			balance, balErr := s.repo.GetUserCredits(r.Context(), ownerID)
 			if balErr != nil {
 				http.Error(w, "failed to read credits balance", http.StatusInternalServerError)
 				return
 			}
 			if balance <= 0 {
-				http.Error(w, "insufficient credits: balance is 0 (demo also requires credits)", http.StatusBadRequest)
+				http.Error(w, "insufficient credits: balance is 0", http.StatusBadRequest)
 				return
 			}
 		}

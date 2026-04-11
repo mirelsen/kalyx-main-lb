@@ -67,6 +67,17 @@ type PackageCredit = {
   allow_create?: boolean;
   allow_extend?: boolean;
 };
+type PackageCatalogItem = {
+  package_code: string;
+  package_name: string;
+  duration_hours?: number;
+  max_connections?: number;
+  connection_increment?: number;
+  default_credits: number;
+  allow_create?: boolean;
+  allow_extend?: boolean;
+  active?: boolean;
+};
 
 type CreditLedgerItem = {
   id: number;
@@ -632,7 +643,30 @@ export default function LinesPage() {
     return newOwnerResellerID > 0 ? newOwnerResellerID : currentUserID;
   };
   const ensureOwnerPackagePrices = async (ownerUserID: number, force = false) => {
-    if (ownerUserID <= 0) return;
+    if (ownerUserID <= 0) {
+      if (role !== "ADMIN") return;
+      if (!force && packageRowsByOwner[0]) return;
+      try {
+        const resp = await apiGet<{ items: PackageCatalogItem[] }>("/api/admin/packages/catalog");
+        const rows = (resp.items ?? [])
+          .filter((item) => item.active !== false)
+          .map((item) => ({
+            package_code: String(item.package_code || "").trim(),
+            package_name: String(item.package_name || "").trim(),
+            default_credits: Number(item.default_credits ?? 1),
+            duration_hours: Math.max(0, Number(item.duration_hours ?? 0) || 0),
+            max_connections: Math.max(1, Number(item.max_connections ?? 1) || 1),
+            connection_increment: Math.max(0, Number(item.connection_increment ?? 0) || 0),
+            allow_create: item.allow_create !== false,
+            allow_extend: item.allow_extend !== false
+          }))
+          .filter((item) => item.package_code !== "");
+        setPackageRowsByOwner((old) => ({ ...old, 0: rows }));
+        return;
+      } catch {
+        return;
+      }
+    }
     if (!force && packagePricesByOwner[ownerUserID]) return;
     try {
       const resp = await apiGet<{ packages: PackageCredit[] }>(`/api/admin/users/${ownerUserID}/settings`);
