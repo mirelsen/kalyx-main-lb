@@ -1965,7 +1965,7 @@ func streamSingleHLSSegment(ctx context.Context, client *http.Client, w http.Res
 
 func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
 	if token, streamID, _ := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "movie"); token != "" && streamID != "" {
-		if s.redirectJWTMediaTokenPath(w, r, token, streamID, "movie", "film") {
+		if s.redirectJWTMediaTokenPath(w, r, token, streamID, "movie") {
 			return
 		}
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
@@ -1976,7 +1976,7 @@ func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSeriesRedirect(w http.ResponseWriter, r *http.Request) {
 	if token, streamID, _ := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "series"); token != "" && streamID != "" {
-		if s.redirectJWTMediaTokenPath(w, r, token, streamID, "series", "series") {
+		if s.redirectJWTMediaTokenPath(w, r, token, streamID, "series") {
 			return
 		}
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
@@ -1985,12 +1985,11 @@ func (s *Server) handleSeriesRedirect(w http.ResponseWriter, r *http.Request) {
 	s.handleXtreamMediaRedirectByPath(w, r, "series", "playback:xtream-series-path")
 }
 
-func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Request, token string, streamID string, pathPrefix string, marker string) bool {
+func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Request, token string, streamID string, pathPrefix string) bool {
 	token = strings.TrimSpace(token)
 	streamID = strings.TrimSpace(streamID)
 	pathPrefix = strings.Trim(strings.ToLower(strings.TrimSpace(pathPrefix)), "/")
-	marker = strings.Trim(strings.ToLower(strings.TrimSpace(marker)), "/")
-	if token == "" || streamID == "" || pathPrefix == "" || marker == "" {
+	if token == "" || streamID == "" || pathPrefix == "" {
 		return false
 	}
 	claims, err := security.ValidatePlaybackJWT(token, s.cfg.JWTSignKey)
@@ -2035,7 +2034,7 @@ func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Reques
 	} else if leaseErr != nil {
 		return false
 	}
-	redirectURL := strings.TrimRight(target, "/") + "/" + pathPrefix + "/" + tokenForTarget + "/" + streamID + "/" + marker
+	redirectURL := strings.TrimRight(target, "/") + "/" + pathPrefix + "/" + tokenForTarget + "/" + streamID
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, redirectURL, http.StatusFound)
 	return true
@@ -2179,9 +2178,9 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 				username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
 				password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
 				if normType == "series" {
-					return fmt.Sprintf("%s/series/%s/%s/%s/series", base, username, password, idStr), nil
+					return fmt.Sprintf("%s/series/%s/%s/%s", base, username, password, idStr), nil
 				}
-				return fmt.Sprintf("%s/movie/%s/%s/%s/film", base, username, password, idStr), nil
+				return fmt.Sprintf("%s/movie/%s/%s/%s", base, username, password, idStr), nil
 			}
 			return s.buildTokenizedDirectMediaURL(ctx, line, streamID, normType, targets, opts.UserAgent, opts.PublicBaseURL)
 		}
@@ -2192,21 +2191,13 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 			base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
 			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
 			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
-			marker := "stream"
-			if normType == "radio" {
-				marker = "radio"
-			}
-			return fmt.Sprintf("%s/live/%s/%s/%s/%s", base, username, password, idStr, marker), nil
+			return fmt.Sprintf("%s/live/%s/%s/%s", base, username, password, idStr), nil
 		}
 		url, err := s.buildPlaybackURL(ctx, line, idStr, targets, opts.UserAgent)
 		if err != nil {
 			return "", err
 		}
-		marker := "stream"
-		if normType == "radio" {
-			marker = "radio"
-		}
-		url = playlistJWTLiveNamedURL(url, marker)
+		url = playlistJWTLiveRootURL(url)
 		url = rewritePlaylistURLWithPublicBase(url, opts.PublicBaseURL)
 		return url, nil
 	}
@@ -2376,9 +2367,9 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
 			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
 			if streamType == "series" {
-				return fmt.Sprintf("%s/series/%s/%s/%s/series", base, username, password, streamID), nil
+				return fmt.Sprintf("%s/series/%s/%s/%s", base, username, password, streamID), nil
 			}
-			return fmt.Sprintf("%s/movie/%s/%s/%s/film", base, username, password, streamID), nil
+			return fmt.Sprintf("%s/movie/%s/%s/%s", base, username, password, streamID), nil
 		}
 		return s.buildTokenizedDirectMediaURL(ctx, line, stream.ID, streamType, targets, opts.UserAgent, opts.PublicBaseURL)
 	}
@@ -2389,21 +2380,13 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 		base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
 		username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
 		password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
-		marker := "stream"
-		if streamType == "radio" {
-			marker = "radio"
-		}
-		return fmt.Sprintf("%s/live/%s/%s/%s/%s", base, username, password, streamID, marker), nil
+		return fmt.Sprintf("%s/live/%s/%s/%s", base, username, password, streamID), nil
 	}
 	url, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
 	if err != nil {
 		return "", err
 	}
-	marker := "stream"
-	if streamType == "radio" {
-		marker = "radio"
-	}
-	url = playlistJWTLiveNamedURL(url, marker)
+	url = playlistJWTLiveRootURL(url)
 	if _, isInfoChannel := infoChannelOwnerFromStreamID(streamID); isInfoChannel {
 		url = strings.TrimSuffix(url, ".m3u8") + ".ts"
 	}
@@ -2549,7 +2532,7 @@ func playlistJWTLiveAssetURL(raw string, assetExt string) string {
 	return playlistJWTPrefixedAssetURL(raw, "live", assetExt)
 }
 
-func playlistJWTPrefixedNamedURL(raw string, pathPrefix string, marker string) string {
+func playlistJWTPrefixedRootURL(raw string, pathPrefix string) string {
 	u, err := neturl.Parse(strings.TrimSpace(raw))
 	if err != nil || u == nil {
 		return raw
@@ -2579,11 +2562,7 @@ func playlistJWTPrefixedNamedURL(raw string, pathPrefix string, marker string) s
 	if streamPart == "" {
 		return raw
 	}
-	kind := strings.ToLower(strings.TrimSpace(marker))
-	if kind == "" {
-		kind = "film"
-	}
-	u.Path = prefixPath + token + "/" + streamPart + "/" + kind
+	u.Path = prefixPath + token + "/" + streamPart
 	return u.String()
 }
 
@@ -2674,16 +2653,14 @@ func (s *Server) resolveStreamDirectMediaExt(ctx context.Context, streamID int64
 func (s *Server) buildTokenizedDirectMediaURL(ctx context.Context, line storage.Line, streamID int64, streamType string, targets []storage.DeliveryTarget, userAgent string, publicBaseURL string) (string, error) {
 	normType := normalizeContentType(streamType)
 	pathPrefix := "movie"
-	marker := "film"
 	if normType == "series" {
 		pathPrefix = "series"
-		marker = "series"
 	}
 	playURL, err := s.buildPlaybackURLWithTargetPathAndTTL(ctx, line, strconv.FormatInt(streamID, 10), targets, false, userAgent, pathPrefix, s.vodPlaybackJWTTTL())
 	if err != nil {
 		return "", err
 	}
-	out := playlistJWTPrefixedNamedURL(playURL, pathPrefix, marker)
+	out := playlistJWTPrefixedRootURL(playURL, pathPrefix)
 	return rewritePlaylistURLWithPublicBase(out, publicBaseURL), nil
 }
 
