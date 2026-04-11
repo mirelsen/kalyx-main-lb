@@ -21,6 +21,8 @@ type Line = {
   active_sessions?: number;
 };
 type IPPoolEntry = { state: string };
+type DNSEntry = { state?: string };
+type ManagedUser = { id: number; status?: string };
 type Bouquet = {
   id: number;
   name: string;
@@ -115,6 +117,12 @@ function parseMbps(raw?: string): number | null {
   return clampPercent(parsed);
 }
 
+function parseNumberOrZero(raw?: string | number): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return parsed;
+}
+
 function pickMetaString(...values: unknown[]): string {
   for (const value of values) {
     const candidate = String(value ?? "").trim();
@@ -147,6 +155,35 @@ function parseStreamNotesMeta(raw?: string): { description: string; genres: stri
     return { description, genres, rating };
   } catch {
     return fallback;
+  }
+}
+
+function extractSeriesEpisodesCount(raw?: string): number {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return 0;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    let meta: Record<string, unknown> = parsed;
+    const nested = parsed?.metadata;
+    if (typeof nested === "string" && nested.trim()) {
+      try {
+        meta = { ...meta, ...(JSON.parse(nested) as Record<string, unknown>) };
+      } catch {
+        // ignore broken nested metadata
+      }
+    } else if (nested && typeof nested === "object") {
+      meta = { ...meta, ...(nested as Record<string, unknown>) };
+    }
+    const seasons = Array.isArray(meta.seasons) ? meta.seasons : [];
+    let episodes = 0;
+    for (const season of seasons) {
+      if (!season || typeof season !== "object") continue;
+      const rows = Array.isArray((season as { episodes?: unknown }).episodes) ? (season as { episodes: unknown[] }).episodes : [];
+      episodes += rows.length;
+    }
+    return episodes;
+  } catch {
+    return 0;
   }
 }
 
@@ -200,9 +237,13 @@ export default function DashboardPage() {
   const [lines, setLines] = useState<Line[]>([]);
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
   const [pool, setPool] = useState<IPPoolEntry[]>([]);
+  const [dnsEntries, setDNSEntries] = useState<DNSEntry[]>([]);
   const [servers, setServers] = useState<ServerItem[]>([]);
   const [streams, setStreams] = useState<StreamItem[]>([]);
+  const [resellerCount, setResellerCount] = useState(0);
+  const [resellerActiveCount, setResellerActiveCount] = useState(0);
   const [subresellerCount, setSubresellerCount] = useState(0);
+  const [subresellerActiveCount, setSubresellerActiveCount] = useState(0);
   const [error, setError] = useState("");
   const [overviewTab, setOverviewTab] = useState<OverviewTab>("expiring");
   const [expirationSort, setExpirationSort] = useState<SortDirection>("asc");
@@ -224,26 +265,42 @@ export default function DashboardPage() {
         setBouquets(bouquetsResp.items ?? []);
 
         if (role === "ADMIN") {
-          const [poolResp, serversResp] = await Promise.all([
+          const [poolResp, serversResp, dnsResp, resellerResp, subResp] = await Promise.all([
             apiGet<{ items: IPPoolEntry[] }>("/api/admin/ip-pool"),
-            apiGet<{ items: ServerItem[] }>("/api/admin/servers")
+            apiGet<{ items: ServerItem[] }>("/api/admin/servers"),
+            apiGet<{ items: DNSEntry[] }>("/api/admin/dns-pool"),
+            apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=RESELLER"),
+            apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=SUBRESELLER")
           ]);
           if (!mounted) return;
           setPool(poolResp.items ?? []);
           setServers(serversResp.items ?? []);
-          setSubresellerCount(0);
+          setDNSEntries(dnsResp.items ?? []);
+          const resellerItems = Array.isArray(resellerResp.items) ? resellerResp.items : [];
+          const subresellerItems = Array.isArray(subResp.items) ? subResp.items : [];
+          setResellerCount(resellerItems.length);
+          setResellerActiveCount(resellerItems.filter((item) => String(item.status || "").toUpperCase() === "ACTIVE").length);
+          setSubresellerCount(subresellerItems.length);
+          setSubresellerActiveCount(subresellerItems.filter((item) => String(item.status || "").toUpperCase() === "ACTIVE").length);
         } else if (role === "RESELLER" || role === "SUBRESELLER") {
           try {
             if (role === "RESELLER") {
-              const subResp = await apiGet<{ items: Array<{ id: number }> }>("/api/admin/users?role=SUBRESELLER");
+              const subResp = await apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=SUBRESELLER");
               if (!mounted) return;
-              setSubresellerCount(Array.isArray(subResp.items) ? subResp.items.length : 0);
+              const items = Array.isArray(subResp.items) ? subResp.items : [];
+              setSubresellerCount(items.length);
+              setSubresellerActiveCount(items.filter((item) => String(item.status || "").toUpperCase() === "ACTIVE").length);
             } else {
               setSubresellerCount(0);
+              setSubresellerActiveCount(0);
             }
+            setResellerCount(0);
+            setResellerActiveCount(0);
+            setDNSEntries([]);
           } catch {
             if (!mounted) return;
             setSubresellerCount(0);
+            setSubresellerActiveCount(0);
           }
         }
       } catch (err) {
@@ -268,16 +325,35 @@ export default function DashboardPage() {
   }, [canViewRestreamingTab, overviewTab]);
 
   const metricCards = useMemo<MetricCard[]>(() => {
-    const activeLines = lines.filter((line) => line.status === "ACTIVE").length;
+    const demoLines = lines.filter((line) => String(line.status || "").toUpperCase() === "DEMO").length;
     const lineOnlineFallback = lines.filter((line) => Number(line.active_sessions ?? 0) > 0).length;
     const lineConnectionsFallback = lines.reduce((sum, line) => sum + Math.max(0, Number(line.active_sessions ?? 0)), 0);
     const mainServer = servers.find((server) => server.id === "main");
     const onlineLines = Math.max(0, Number(mainServer?.users_online ?? lineOnlineFallback));
     const openConnections = Math.max(0, Number(mainServer?.open_connections ?? lineConnectionsFallback));
+    const totalBandwidthIn = servers.reduce((sum, server) => sum + parseNumberOrZero(server.network_in_mbps), 0);
+    const totalBandwidthOut = servers.reduce((sum, server) => sum + parseNumberOrZero(server.network_out_mbps), 0);
+    const bouquetTypeByID = new Map<number, string>();
+    for (const bouquet of bouquets) {
+      const id = Number(bouquet.id || 0);
+      if (id <= 0) continue;
+      bouquetTypeByID.set(id, String(bouquet.content_type || "").toLowerCase());
+    }
     let onlineStreams = 0;
     let onDemandStreams = 0;
     let offlineStreams = 0;
+    let moviesTotal = 0;
+    let seriesTotal = 0;
+    let radioTotal = 0;
+    let episodesTotal = 0;
     for (const item of streams) {
+      const contentType = bouquetTypeByID.get(Number(item.bouquet_id || 0));
+      if (contentType === "vod") moviesTotal += 1;
+      if (contentType === "series") {
+        seriesTotal += 1;
+        episodesTotal += extractSeriesEpisodesCount(item.notes);
+      }
+      if (contentType === "radio") radioTotal += 1;
       const state = getStreamRuntimeState(item);
       if (state === "offline") {
         offlineStreams += 1;
@@ -289,6 +365,7 @@ export default function DashboardPage() {
     const onlineServers = servers.filter((server) => server.status === "ONLINE" || server.status === "ACTIVE").length;
     const offlineServers = Math.max(servers.length - onlineServers, 0);
     const activePool = pool.filter((entry) => entry.state === "ACTIVE").length;
+    const activeDNS = dnsEntries.filter((entry) => String(entry.state || "").toUpperCase() === "ACTIVE").length;
     if (role === "RESELLER" || role === "SUBRESELLER") {
       return [
         { label: t("dashboard.kpi.openConnections"), value: String(openConnections), to: "/lines?session=ONLINE" },
@@ -296,11 +373,18 @@ export default function DashboardPage() {
         { label: t("dashboard.kpi.onlineStreams"), value: String(onlineStreams), hint: `${t("streams.kpi.onDemand")}: ${onDemandStreams}`, to: "/streams?state=online" },
         { label: t("streams.kpi.onDemand"), value: String(onDemandStreams), to: "/streams?state=on_demand" },
         { label: t("dashboard.kpi.offlineStreams"), value: String(offlineStreams), to: "/streams?state=offline" },
-        { label: t("dashboard.kpi.lines"), value: String(lines.length), hint: t("dashboard.hint.active", { count: activeLines }), to: "/lines" },
-        { label: t("dashboard.kpi.movies"), value: "0", to: "/vod" },
-        { label: t("dashboard.kpi.series"), value: "0", to: "/series" },
-        { label: t("dashboard.kpi.radioStations"), value: "0", to: "/catalog/radio" },
-        { label: role === "RESELLER" ? t("dashboard.kpi.subresellers") : t("dashboard.kpi.myAccount"), value: role === "RESELLER" ? String(subresellerCount) : "-", to: role === "RESELLER" ? "/resellers" : "/lines" }
+        { label: t("dashboard.kpi.lines"), value: String(lines.length), hint: t("dashboard.hint.demo", { count: demoLines }), to: "/lines" },
+        { label: t("dashboard.kpi.channels"), value: String(streams.length), to: "/streams" },
+        { label: t("dashboard.kpi.movies"), value: String(moviesTotal), to: "/vod" },
+        { label: t("dashboard.kpi.series"), value: String(seriesTotal), to: "/series" },
+        { label: t("dashboard.kpi.episodes"), value: String(episodesTotal), to: "/series" },
+        { label: t("dashboard.kpi.radioStations"), value: String(radioTotal), to: "/catalog/radio" },
+        {
+          label: role === "RESELLER" ? t("dashboard.kpi.subresellers") : t("dashboard.kpi.myAccount"),
+          value: role === "RESELLER" ? String(subresellerCount) : "-",
+          hint: role === "RESELLER" ? t("dashboard.hint.active", { count: subresellerActiveCount }) : undefined,
+          to: role === "RESELLER" ? "/resellers" : "/lines"
+        }
       ];
     }
     return [
@@ -309,19 +393,25 @@ export default function DashboardPage() {
       { label: t("dashboard.kpi.onlineStreams"), value: String(onlineStreams), hint: `${t("streams.kpi.onDemand")}: ${onDemandStreams}`, to: "/streams?state=online" },
       { label: t("streams.kpi.onDemand"), value: String(onDemandStreams), to: "/streams?state=on_demand" },
       { label: t("dashboard.kpi.offlineStreams"), value: String(offlineStreams), to: "/streams?state=offline" },
-      { label: t("dashboard.kpi.bandwidthInput"), value: "0 Mbps", to: "/streams" },
-      { label: t("dashboard.kpi.bandwidthOutput"), value: "0 Mbps", to: "/streams" },
-      { label: t("dashboard.kpi.lines"), value: String(lines.length), hint: t("dashboard.hint.active", { count: activeLines }), to: "/lines" },
-      { label: t("dashboard.kpi.channels"), value: String(streams.length), to: "/catalog/channels" },
-      { label: t("dashboard.kpi.movies"), value: "0", to: "/catalog/movies" },
-      { label: t("dashboard.kpi.series"), value: "0", to: "/series" },
-      { label: t("dashboard.kpi.radioStations"), value: "0", to: "/catalog/radio" },
+      { label: t("dashboard.kpi.bandwidthInput"), value: `${Math.round(totalBandwidthIn * 100) / 100} Mbps`, to: "/infrastructure/servers" },
+      { label: t("dashboard.kpi.bandwidthOutput"), value: `${Math.round(totalBandwidthOut * 100) / 100} Mbps`, to: "/infrastructure/servers" },
+      { label: t("dashboard.kpi.lines"), value: String(lines.length), hint: t("dashboard.hint.demo", { count: demoLines }), to: "/lines" },
+      { label: t("dashboard.kpi.channels"), value: String(streams.length), to: "/streams" },
+      { label: t("dashboard.kpi.movies"), value: String(moviesTotal), to: "/vod" },
+      { label: t("dashboard.kpi.series"), value: String(seriesTotal), to: "/series" },
+      { label: t("dashboard.kpi.episodes"), value: String(episodesTotal), to: "/series" },
+      { label: t("dashboard.kpi.radioStations"), value: String(radioTotal), to: "/catalog/radio" },
       { label: t("dashboard.kpi.servers"), value: String(servers.length), hint: t("dashboard.hint.serverHealth", { online: onlineServers, offline: offlineServers }), to: "/infrastructure/servers" },
-      { label: t("dashboard.kpi.resellers"), value: "0", to: "/catalog/resellers" },
+      {
+        label: t("dashboard.kpi.resellers"),
+        value: String(resellerCount),
+        hint: t("dashboard.hint.resellerSub", { active: resellerActiveCount, sub: subresellerCount, subActive: subresellerActiveCount }),
+        to: "/resellers"
+      },
       { label: t("dashboard.kpi.restreamUrls"), value: "0", to: "/catalog/restreams" },
-      { label: t("dashboard.kpi.ipPoolActive"), value: String(activePool), to: "/infrastructure/ip-pool" }
+      { label: t("dashboard.kpi.ipPoolActive"), value: String(activePool), hint: t("dashboard.hint.dnsActive", { count: activeDNS }), to: "/infrastructure/ip-pool" }
     ];
-  }, [lines, streams, servers, pool, role, subresellerCount, t]);
+  }, [lines, streams, servers, pool, dnsEntries, bouquets, role, resellerCount, resellerActiveCount, subresellerCount, subresellerActiveCount, t]);
 
   const latestMovies = useMemo<DashboardMediaItem[]>(() => {
     const vodBouquetIDs = new Set(
