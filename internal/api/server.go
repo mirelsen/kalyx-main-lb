@@ -3484,6 +3484,7 @@ type AdminServerItem struct {
 	NetworkOutMbps     string `json:"network_out_mbps"`
 	BandwidthMbps      int    `json:"bandwidth_mbps"`
 	OpenConnections    int    `json:"open_connections"`
+	OpenConnectionsMax int    `json:"open_connections_max"`
 	UsersTotal         int    `json:"users_total"`
 	UsersOnline        int    `json:"users_online"`
 	UsersOffline       int    `json:"users_offline"`
@@ -3554,9 +3555,13 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	if mainUsersOffline < 0 {
 		mainUsersOffline = 0
 	}
-	usersAllTotal, usersAllErr := s.repo.CountPanelUsers(r.Context())
-	if usersAllErr != nil || usersAllTotal < 0 {
-		usersAllTotal = mainUsersTotal
+	mainConnectionsMax := 0
+	for _, line := range allLines {
+		maxConn := int(line.MaxConnections)
+		if maxConn < 0 {
+			maxConn = 0
+		}
+		mainConnectionsMax += maxConn
 	}
 
 	dnsByNode := map[int64][]string{}
@@ -3637,10 +3642,11 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			NetworkOutMbps:     fmt.Sprintf("%.1f", mainNetworkOut),
 			BandwidthMbps:      mainSettings.BandwidthMbps,
 			OpenConnections:    mainOpenConnections,
+			OpenConnectionsMax: mainConnectionsMax,
 			UsersTotal:         mainUsersTotal,
 			UsersOnline:        mainUsersOnline,
 			UsersOffline:       mainUsersOffline,
-			UsersAllTotal:      usersAllTotal,
+			UsersAllTotal:      mainUsersTotal,
 			PingMs:             mainPingMS,
 			WatchdogApplyNonce: 0,
 			LastHeartbeatAt:    "local",

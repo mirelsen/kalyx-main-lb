@@ -46,6 +46,7 @@ type ServerItem = {
   network_out_mbps?: string;
   bandwidth_mbps?: number;
   open_connections?: number;
+  open_connections_max?: number;
   users_total?: number;
   users_online?: number;
   users_offline?: number;
@@ -509,11 +510,12 @@ export default function DashboardPage() {
                   <div className="lb-card-meta lb-card-meta-connections">
                     <span className="lb-card-meta-connections-label">Connections:</span>
                     <strong>{node.open_connections ?? 0}</strong>
+                    {node.open_connections_max && node.open_connections_max > 0 ? <span>{` / ${node.open_connections_max}`}</span> : null}
                     <span className="lb-card-meta-connections-sep">|</span>
                     <span className="lb-card-meta-connections-label">Users:</span>
                     <strong className="lb-card-users-online">{node.users_online ?? 0}</strong>
                     <span>online</span>
-                    {node.id === "main" ? <span>{` / ${node.users_all_total ?? node.users_total ?? 0} total`}</span> : null}
+                    {node.id === "main" ? <span>{` / ${node.users_total ?? 0} total`}</span> : null}
                   </div>
                   {node.role === "LB" ? (
                     <div className="lb-card-meta">
