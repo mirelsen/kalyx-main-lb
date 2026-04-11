@@ -452,6 +452,7 @@ export default function ToolsPage() {
   const [backupRemotePathBrowseCurrent, setBackupRemotePathBrowseCurrent] = useState("/");
   const [backupRemotePathBrowseParent, setBackupRemotePathBrowseParent] = useState("/");
   const [backupRemotePathBrowseItems, setBackupRemotePathBrowseItems] = useState<Array<{ name: string; path: string; is_dir: boolean }>>([]);
+  const [backupRemoteNewFolderName, setBackupRemoteNewFolderName] = useState("");
   const epgManualSearchTimersRef = useRef<Record<string, number>>({});
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -1274,17 +1275,23 @@ export default function ToolsPage() {
     try {
       setBusy(true);
       setError("");
-      await apiPost("/api/admin/tools/backup/remote/connect", {
+      const resp = await apiPost<{ status: string; home_path?: string; logs?: string[]; config?: BackupRemoteConfig }>("/api/admin/tools/backup/remote/connect", {
         host: backupRemoteHost.trim(),
         ssh_port: Math.max(1, Number(backupRemoteSSHPort || 22)),
         user: backupRemoteUser.trim() || "root",
         password: backupRemotePassword,
         remote_path: backupRemotePath.trim()
       });
+      const connectLogs = Array.isArray(resp.logs) ? resp.logs.map((line) => `[remote-connect] ${String(line)}`) : [];
+      if (connectLogs.length > 0) {
+        setBackupRestoreLogs((prev) => [...prev, ...connectLogs]);
+      }
+      const preferredPath = String(resp.home_path || resp.config?.remote_path || backupRemotePath || "/").trim() || "/";
+      setBackupRemotePath(preferredPath);
       setBackupRemotePassword("");
       await loadBackupBootstrap();
       setBackupRemotePathModalOpen(true);
-      await onBrowseBackupRemotePath(backupRemotePath.trim() || "/");
+      await onBrowseBackupRemotePath(preferredPath);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tools.errors.connectBackupRemote"));
     } finally {
@@ -1314,6 +1321,29 @@ export default function ToolsPage() {
     setBackupRemotePath(path);
     setBackupRemotePathModalOpen(false);
     await onSaveBackupRemoteConfig();
+  };
+
+  const onCreateBackupRemoteFolder = async () => {
+    const folderName = backupRemoteNewFolderName.trim();
+    if (!folderName) return;
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{ status: string; path?: string }>("/api/admin/tools/backup/remote/mkdir", {
+        path: backupRemotePathBrowseCurrent || "/",
+        name: folderName
+      });
+      const createdPath = String(resp.path || "");
+      if (createdPath) {
+        setBackupRestoreLogs((prev) => [...prev, `[remote-connect] created folder: ${createdPath}`]);
+      }
+      setBackupRemoteNewFolderName("");
+      await onBrowseBackupRemotePath(backupRemotePathBrowseCurrent || "/");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.createBackupRemoteFolder"));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const onDownloadBackup = async (item: BackupFileItem) => {
@@ -3861,6 +3891,25 @@ export default function ToolsPage() {
                 </button>
                 <code>{backupRemotePathBrowseCurrent}</code>
               </div>
+              <div className="inline-form" style={{ marginTop: 8 }}>
+                <label className="field" style={{ minWidth: 280 }}>
+                  <span>{t("tools.backup.fields.remoteNewFolder")}</span>
+                  <input
+                    value={backupRemoteNewFolderName}
+                    onChange={(e) => setBackupRemoteNewFolderName(e.target.value)}
+                    placeholder={t("tools.backup.placeholders.remoteNewFolder")}
+                    disabled={busy}
+                  />
+                </label>
+                <button
+                  className="btn btn-secondary"
+                  type="button"
+                  onClick={() => void onCreateBackupRemoteFolder()}
+                  disabled={busy || !backupRemoteNewFolderName.trim()}
+                >
+                  {t("tools.backup.actions.createRemoteFolder")}
+                </button>
+              </div>
               <div className="table-wrap" style={{ marginTop: 8, maxHeight: 320, overflow: "auto" }}>
                 <table className="table">
                   <thead>
@@ -3884,7 +3933,7 @@ export default function ToolsPage() {
                     ))}
                     {backupRemotePathBrowseItems.filter((entry) => entry.is_dir).length <= 0 ? (
                       <tr>
-                        <td colSpan={3}>{t("common.noData")}</td>
+                        <td colSpan={3}>{t("tools.backup.empty.noRemoteFolders")}</td>
                       </tr>
                     ) : null}
                   </tbody>

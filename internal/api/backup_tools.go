@@ -455,7 +455,8 @@ func (s *Server) handleAdminToolsBackupRemoteConnect(w http.ResponseWriter, r *h
 		http.Error(w, "password is required for first connect", http.StatusBadRequest)
 		return
 	}
-	if err := s.bootstrapRemoteBackupKeyAuth(r.Context(), host, sshPort, sshUser, req.Password); err != nil {
+	connectLogs, homePath, err := s.bootstrapRemoteBackupKeyAuth(r.Context(), host, sshPort, sshUser, req.Password)
+	if err != nil {
 		http.Error(w, "remote connect failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -463,8 +464,11 @@ func (s *Server) handleAdminToolsBackupRemoteConnect(w http.ResponseWriter, r *h
 	cfg.Host = host
 	cfg.SSHPort = sshPort
 	cfg.User = sshUser
-	if strings.TrimSpace(req.RemotePath) != "" {
-		cfg.RemotePath = strings.TrimSpace(req.RemotePath)
+	requestedPath := strings.TrimSpace(req.RemotePath)
+	if requestedPath != "" {
+		cfg.RemotePath = requestedPath
+	} else if strings.TrimSpace(homePath) != "" {
+		cfg.RemotePath = strings.TrimSpace(homePath)
 	}
 	cfg.LastConnectAt = time.Now().UTC().Format(time.RFC3339)
 	cfg.LastConnectStatus = "ok"
@@ -473,8 +477,10 @@ func (s *Server) handleAdminToolsBackupRemoteConnect(w http.ResponseWriter, r *h
 	cfg = normalizeBackupRemoteConfig(cfg)
 	_ = s.saveBackupRemoteConfig(r.Context(), cfg)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "ok",
-		"config": cfg,
+		"status":    "ok",
+		"config":    cfg,
+		"home_path": strings.TrimSpace(homePath),
+		"logs":      connectLogs,
 	})
 }
 
@@ -523,6 +529,57 @@ func (s *Server) handleAdminToolsBackupRemoteBrowse(w http.ResponseWriter, r *ht
 		"path":   path,
 		"parent": remotePathParent(path),
 		"items":  listing,
+	})
+}
+
+func (s *Server) handleAdminToolsBackupRemoteMkdir(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	basePath := strings.TrimSpace(req.Path)
+	if basePath == "" {
+		basePath = "/"
+	}
+	if !strings.HasPrefix(basePath, "/") {
+		basePath = "/" + basePath
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "..") {
+		http.Error(w, "invalid folder name", http.StatusBadRequest)
+		return
+	}
+	cfg, err := s.loadBackupRemoteConfig(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load remote config", http.StatusInternalServerError)
+		return
+	}
+	if strings.TrimSpace(cfg.Host) == "" {
+		http.Error(w, "remote host is not configured", http.StatusBadRequest)
+		return
+	}
+	newDir := remotePathJoin(basePath, name)
+	cmd := "bash -lc " + shellSingleQuote("mkdir -p "+shellSingleQuote(newDir))
+	if _, err := s.runRemoteBackupSSH(r.Context(), cfg, cmd, 20*time.Second); err != nil {
+		http.Error(w, "failed to create folder: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"path":   newDir,
 	})
 }
 
@@ -1223,15 +1280,35 @@ func (s *Server) ensureProvisionSSHKeyExists() error {
 	return nil
 }
 
-func (s *Server) bootstrapRemoteBackupKeyAuth(ctx context.Context, host string, sshPort int, sshUser, password string) error {
-	if err := s.ensureProvisionSSHKeyExists(); err != nil {
-		return err
+func (s *Server) bootstrapRemoteBackupKeyAuth(ctx context.Context, host string, sshPort int, sshUser, password string) ([]string, string, error) {
+	logs := make([]string, 0, 10)
+	appendLog := func(line string) {
+		v := strings.TrimSpace(line)
+		if v != "" {
+			logs = append(logs, v)
+		}
 	}
+	appendError := func(prefix string, out []byte, err error) ([]string, string, error) {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" && err != nil {
+			msg = err.Error()
+		}
+		if msg == "" {
+			msg = "unknown error"
+		}
+		appendLog(prefix + " failed: " + msg)
+		return logs, "", fmt.Errorf("%s", msg)
+	}
+	if err := s.ensureProvisionSSHKeyExists(); err != nil {
+		return logs, "", err
+	}
+	appendLog("Local provisioning SSH key is ready.")
 	sshTarget := strings.TrimSpace(sshUser) + "@" + strings.TrimSpace(host)
 	port := strconv.Itoa(sshPort)
 	pubPath := s.provisionSSHKey + ".pub"
 	cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
+	appendLog("Connecting with password to prepare ~/.ssh on remote host.")
 	cmd1 := exec.CommandContext(
 		cctx,
 		"sshpass", "-p", password, "ssh",
@@ -1240,16 +1317,20 @@ func (s *Server) bootstrapRemoteBackupKeyAuth(ctx context.Context, host string, 
 		"mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys",
 	)
 	if out, err := cmd1.CombinedOutput(); err != nil {
-		return fmt.Errorf("password ssh init failed: %s", strings.TrimSpace(string(out)))
+		return appendError("password ssh init", out, err)
 	}
+	appendLog("Remote ~/.ssh initialized.")
+	appendLog("Uploading MAIN public key to remote host.")
 	cmd2 := exec.CommandContext(
 		cctx,
 		"sshpass", "-p", password, "scp",
 		"-P", port, "-o", "StrictHostKeyChecking=no", pubPath, sshTarget+":/tmp/kalyx_main.pub",
 	)
 	if out, err := cmd2.CombinedOutput(); err != nil {
-		return fmt.Errorf("upload pub key failed: %s", strings.TrimSpace(string(out)))
+		return appendError("upload pub key", out, err)
 	}
+	appendLog("Public key uploaded.")
+	appendLog("Activating key auth in remote authorized_keys.")
 	cmd3 := exec.CommandContext(
 		cctx,
 		"sshpass", "-p", password, "ssh",
@@ -1258,8 +1339,10 @@ func (s *Server) bootstrapRemoteBackupKeyAuth(ctx context.Context, host string, 
 		"cat /tmp/kalyx_main.pub >> ~/.ssh/authorized_keys && sort -u ~/.ssh/authorized_keys -o ~/.ssh/authorized_keys && rm -f /tmp/kalyx_main.pub",
 	)
 	if out, err := cmd3.CombinedOutput(); err != nil {
-		return fmt.Errorf("activate key auth failed: %s", strings.TrimSpace(string(out)))
+		return appendError("activate key auth", out, err)
 	}
+	appendLog("Key auth activated.")
+	appendLog("Validating key-based SSH access.")
 	cmd4 := exec.CommandContext(
 		cctx,
 		"ssh", "-i", s.provisionSSHKey,
@@ -1269,9 +1352,26 @@ func (s *Server) bootstrapRemoteBackupKeyAuth(ctx context.Context, host string, 
 		"echo key-auth-ok",
 	)
 	if out, err := cmd4.CombinedOutput(); err != nil {
-		return fmt.Errorf("validate key auth failed: %s", strings.TrimSpace(string(out)))
+		return appendError("validate key auth", out, err)
 	}
-	return nil
+	appendLog("Key auth validation successful.")
+	homeCmd := exec.CommandContext(
+		cctx,
+		"ssh", "-i", s.provisionSSHKey,
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "BatchMode=yes",
+		"-p", port, sshTarget,
+		"printf %s \"$HOME\"",
+	)
+	homeOut, homeErr := homeCmd.CombinedOutput()
+	homePath := strings.TrimSpace(string(homeOut))
+	if homeErr != nil || homePath == "" {
+		appendLog("Could not detect remote HOME; fallback will be used.")
+		homePath = ""
+	} else {
+		appendLog("Remote HOME detected: " + homePath)
+	}
+	return logs, homePath, nil
 }
 
 func (s *Server) runRemoteBackupSSH(ctx context.Context, cfg backupRemoteConfig, remoteCmd string, timeout time.Duration) (string, error) {
