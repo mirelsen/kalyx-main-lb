@@ -77,6 +77,7 @@ type PackageCatalogItem = {
   allow_create?: boolean;
   allow_extend?: boolean;
   active?: boolean;
+  sort_order?: number;
 };
 
 type CreditLedgerItem = {
@@ -189,6 +190,7 @@ export default function LinesPage() {
   const [extendPackageCode, setExtendPackageCode] = useState<CreatePackageCode>("full_1m");
   const [packagePricesByOwner, setPackagePricesByOwner] = useState<Record<number, Record<string, number>>>({});
   const [packageRowsByOwner, setPackageRowsByOwner] = useState<Record<number, PackageCredit[]>>({});
+  const [adminPackageCatalog, setAdminPackageCatalog] = useState<PackageCredit[]>([]);
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const [notesDialog, setNotesDialog] = useState<NotesDialog | null>(null);
   const [streamDNSDialog, setStreamDNSDialog] = useState<StreamDNSDialog | null>(null);
@@ -288,12 +290,37 @@ export default function LinesPage() {
     const resp = await apiGet<{ price: number }>(path);
     setLinePrice(Number(resp.price ?? 1));
   };
+  const loadAdminPackageCatalog = async () => {
+    if (role !== "ADMIN") return;
+    try {
+      const resp = await apiGet<{ items: PackageCatalogItem[] }>("/api/admin/packages/catalog");
+      const rows = (resp.items ?? [])
+        .filter((item) => item.active !== false)
+        .map((item) => ({
+          package_code: String(item.package_code || "").trim(),
+          package_name: String(item.package_name || "").trim(),
+          default_credits: Number(item.default_credits ?? 0),
+          duration_hours: Math.max(0, Number(item.duration_hours ?? 0) || 0),
+          max_connections: Math.max(1, Number(item.max_connections ?? 1) || 1),
+          connection_increment: Math.max(0, Number(item.connection_increment ?? 0) || 0),
+          allow_create: item.allow_create !== false,
+          allow_extend: item.allow_extend !== false,
+          sort_order: Math.max(1, Number(item.sort_order ?? 1000) || 1000)
+        }))
+        .filter((item) => item.package_code !== "");
+      setAdminPackageCatalog(rows);
+      setPackageRowsByOwner((old) => ({ ...old, 0: rows }));
+    } catch {
+      // keep current cache
+    }
+  };
 
   useEffect(() => {
     void loadLines();
     if (role === "ADMIN") {
       void loadManagedUsers("RESELLER");
       void loadManagedUsers("SUBRESELLER");
+      void loadAdminPackageCatalog();
     } else if (role === "RESELLER") {
       void loadManagedUsers("SUBRESELLER");
     }
@@ -646,6 +673,10 @@ export default function LinesPage() {
     if (ownerUserID <= 0) {
       if (role !== "ADMIN") return;
       if (!force && packageRowsByOwner[0]) return;
+      if (adminPackageCatalog.length > 0) {
+        setPackageRowsByOwner((old) => ({ ...old, 0: adminPackageCatalog }));
+        return;
+      }
       try {
         const resp = await apiGet<{ items: PackageCatalogItem[] }>("/api/admin/packages/catalog");
         const rows = (resp.items ?? [])
@@ -658,10 +689,12 @@ export default function LinesPage() {
             max_connections: Math.max(1, Number(item.max_connections ?? 1) || 1),
             connection_increment: Math.max(0, Number(item.connection_increment ?? 0) || 0),
             allow_create: item.allow_create !== false,
-            allow_extend: item.allow_extend !== false
+            allow_extend: item.allow_extend !== false,
+            sort_order: Math.max(1, Number(item.sort_order ?? 1000) || 1000)
           }))
           .filter((item) => item.package_code !== "");
         setPackageRowsByOwner((old) => ({ ...old, 0: rows }));
+        setAdminPackageCatalog(rows);
         return;
       } catch {
         return;
@@ -689,14 +722,9 @@ export default function LinesPage() {
     return value.toFixed(2);
   };
   function getOwnerPackageOptions(ownerUserID: number, forCreate: boolean): OwnerPackageOption[] {
-    const rows = packageRowsByOwner[ownerUserID] ?? [];
-    if (rows.length <= 0 && role === "ADMIN" && ownerUserID <= 0) {
-      const fallback: OwnerPackageOption[] = [
-        { code: "demo_24h", label: "DEMO 24h", durationHours: 24, maxConnections: 1, connectionIncrement: 0, allowCreate: true, allowExtend: false },
-        { code: "full_1m", label: "full 1 luna", durationHours: 720, maxConnections: 1, connectionIncrement: 0, allowCreate: true, allowExtend: true }
-      ];
-      return fallback.filter((item) => (forCreate ? item.allowCreate : item.allowExtend));
-    }
+    const rows = ownerUserID <= 0 && role === "ADMIN"
+      ? (packageRowsByOwner[0] ?? adminPackageCatalog)
+      : (packageRowsByOwner[ownerUserID] ?? []);
     const options = rows
       .map((row) => ({
         code: String(row.package_code || "").trim(),
@@ -708,6 +736,7 @@ export default function LinesPage() {
         allowExtend: row.allow_extend !== false
       }))
       .filter((item) => item.code !== "");
+    if (role === "ADMIN") return options;
     const filtered = options.filter((item) => (forCreate ? item.allowCreate : item.allowExtend));
     return filtered;
   }
