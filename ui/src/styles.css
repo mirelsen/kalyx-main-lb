@@ -237,7 +237,9 @@ a {
 }
 
 .server-overview-card {
-  min-height: 210px;
+  min-height: 188px;
+  display: flex;
+  flex-direction: column;
 }
 
 .server-overview-metrics {
@@ -276,14 +278,40 @@ a {
 }
 
 .lb-card-meta {
-  margin-top: 8px;
+  margin-top: 6px;
   color: #9bb0d4;
-  font-size: 13px;
+  font-size: 12px;
 }
 
-.lb-card-meta-strong {
+.server-overview-footer {
+  margin-top: auto;
+}
+
+.lb-card-meta-connections {
   font-size: 15px;
-  font-weight: 600;
+  line-height: 1.35;
+  color: #d9e6ff;
+}
+
+.lb-card-meta-connections-label {
+  color: #a8bddf;
+  margin-right: 4px;
+}
+
+.lb-card-meta-connections-sep {
+  color: #6f86ac;
+  margin: 0 8px;
+}
+
+.lb-card-users-online {
+  color: #48d88f;
+  margin-right: 4px;
+}
+
+.lb-card-meta-statusline {
+  font-size: 11px;
+  color: #8fa8cf;
+  margin-top: 4px;
 }
 
 .lb-card-empty {

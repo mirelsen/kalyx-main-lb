@@ -957,7 +957,7 @@ SELECT
 		WHERE NOT COALESCE(ss.on_demand, FALSE)
 		  AND (
 		    COALESCE(sr.is_running, FALSE) = TRUE
-		    OR LOWER(COALESCE(sr.runtime_status, '')) = 'running'
+		    OR LOWER(COALESCE(sr.runtime_status, '')) IN ('running', 'restarting', 'switching_source', 'starting')
 		  )
 	)::int AS online_non_demand
 FROM stream_nodes sn
@@ -967,13 +967,6 @@ LEFT JOIN stream_runtime_status sr ON sr.stream_id = sn.stream_id AND sr.node_id
 WHERE sn.node_id = $1
   AND sn.is_enabled = TRUE
   AND LOWER(COALESCE(s.status, '')) = 'active'
-  AND EXISTS (
-      SELECT 1
-      FROM stream_sources src
-      WHERE src.stream_id = s.id
-        AND src.is_active = TRUE
-        AND TRIM(src.source_url) <> ''
-  )
 `, nodeID).Scan(&out.Total, &out.Online)
 	if err != nil {
 		return LBStreamRuntimeCounts{}, err

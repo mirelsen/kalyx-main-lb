@@ -505,17 +505,23 @@ export default function DashboardPage() {
                     tone="connections"
                   />
                 </div>
-                <div className="lb-card-meta">
-                  {node.id === "main"
-                    ? `Connections: ${node.open_connections ?? 0} | Users: ${node.users_online ?? 0} online / ${node.users_all_total ?? node.users_total ?? 0} total`
-                    : `Connections: ${node.open_connections ?? 0} | Users: ${node.users_online ?? 0} online`}
-                </div>
-                {node.role === "LB" ? (
-                  <div className="lb-card-meta">
-                    {`Streams: ${node.streams_online ?? 0} online / ${node.streams_offline ?? 0} offline / ${node.streams_total ?? 0} total`}
+                <div className="server-overview-footer">
+                  <div className="lb-card-meta lb-card-meta-connections">
+                    <span className="lb-card-meta-connections-label">Connections:</span>
+                    <strong>{node.open_connections ?? 0}</strong>
+                    <span className="lb-card-meta-connections-sep">|</span>
+                    <span className="lb-card-meta-connections-label">Users:</span>
+                    <strong className="lb-card-users-online">{node.users_online ?? 0}</strong>
+                    <span>online</span>
+                    {node.id === "main" ? <span>{` / ${node.users_all_total ?? node.users_total ?? 0} total`}</span> : null}
                   </div>
-                ) : null}
-                <div className="lb-card-meta lb-card-meta-strong">
+                  {node.role === "LB" ? (
+                    <div className="lb-card-meta">
+                      {`Streams: ${node.streams_online ?? 0} online / ${node.streams_offline ?? 0} offline / ${node.streams_total ?? 0} total`}
+                    </div>
+                  ) : null}
+                </div>
+                <div className="lb-card-meta lb-card-meta-statusline">
                   <span
                     className={`heartbeat-icon ${node.heartbeat_online !== false ? "online" : "offline"}`}
                     title={node.heartbeat_online !== false ? t("dashboard.lb.onlineHeartbeat") : node.offline_reason || node.last_error || t("dashboard.lb.offlineHeartbeat")}
