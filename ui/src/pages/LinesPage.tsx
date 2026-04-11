@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
@@ -142,6 +142,7 @@ function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
 export default function LinesPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
+  const location = useLocation();
   const role = getRole();
   const canSelectStreamDNS = role === "ADMIN";
   const canViewServedBy = role === "ADMIN";
@@ -292,6 +293,16 @@ export default function LinesPage() {
     if (activeTab !== "lines") return;
     void loadLines();
   }, [rowsPerPage, activeTab]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const sessionParam = String(params.get("session") || "").trim().toUpperCase();
+    if (sessionParam === "ONLINE" || sessionParam === "OFFLINE") {
+      setSessionState(sessionParam);
+      return;
+    }
+    setSessionState("");
+  }, [location.search]);
 
   useEffect(() => {
     if (activeTab !== "lines") return;

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
@@ -129,6 +129,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
   const role = getRole();
   const isResellerViewOnly = role === "RESELLER" || role === "SUBRESELLER";
   const navigate = useNavigate();
+  const location = useLocation();
   const { showConfirmDialog, showInfoDialog, dialogElement } = usePanelDialogs();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -358,6 +359,16 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       setStreamType(lockedStreamType);
     }
   }, [lockedStreamType]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const stateParam = String(params.get("state") || "").trim().toLowerCase();
+    if (stateParam === "online" || stateParam === "on_demand" || stateParam === "offline") {
+      setRuntimeFilter(stateParam);
+      return;
+    }
+    setRuntimeFilter("all");
+  }, [location.search]);
 
   useEffect(() => {
     if (isDirectBypassMode && activeTab === "nodes") {

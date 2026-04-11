@@ -75,6 +75,7 @@ type StreamItem = {
   logo_url?: string;
   notes?: string;
   runtime_status?: string;
+  on_demand?: boolean;
 };
 type DashboardMediaItem = {
   id: number;
@@ -84,6 +85,13 @@ type DashboardMediaItem = {
   genres: string;
   rating: string;
 };
+
+function getStreamRuntimeState(row: Pick<StreamItem, "runtime_status" | "on_demand">): "online" | "on_demand" | "offline" {
+  const running = String(row.runtime_status || "").toLowerCase() === "running";
+  if (running) return "online";
+  if (Boolean(row.on_demand)) return "on_demand";
+  return "offline";
+}
 
 function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -261,31 +269,45 @@ export default function DashboardPage() {
 
   const metricCards = useMemo<MetricCard[]>(() => {
     const activeLines = lines.filter((line) => line.status === "ACTIVE").length;
-    const onlineLines = lines.filter((line) => Number(line.active_sessions ?? 0) > 0).length;
-    const openConnections = lines.reduce((sum, line) => sum + Math.max(0, Number(line.active_sessions ?? 0)), 0);
-    const onlineStreams = streams.filter((item) => String(item.runtime_status || "").toLowerCase() === "running").length;
-    const offlineStreams = Math.max(streams.length - onlineStreams, 0);
+    const lineOnlineFallback = lines.filter((line) => Number(line.active_sessions ?? 0) > 0).length;
+    const lineConnectionsFallback = lines.reduce((sum, line) => sum + Math.max(0, Number(line.active_sessions ?? 0)), 0);
+    const mainServer = servers.find((server) => server.id === "main");
+    const onlineLines = Math.max(0, Number(mainServer?.users_online ?? lineOnlineFallback));
+    const openConnections = Math.max(0, Number(mainServer?.open_connections ?? lineConnectionsFallback));
+    let onlineStreams = 0;
+    let onDemandStreams = 0;
+    let offlineStreams = 0;
+    for (const item of streams) {
+      const state = getStreamRuntimeState(item);
+      if (state === "offline") {
+        offlineStreams += 1;
+        continue;
+      }
+      if (state === "on_demand") onDemandStreams += 1;
+      onlineStreams += 1;
+    }
     const onlineServers = servers.filter((server) => server.status === "ONLINE" || server.status === "ACTIVE").length;
     const offlineServers = Math.max(servers.length - onlineServers, 0);
     const activePool = pool.filter((entry) => entry.state === "ACTIVE").length;
     if (role === "RESELLER" || role === "SUBRESELLER") {
       return [
-        { label: t("dashboard.kpi.openConnections"), value: String(openConnections), to: "/connections?view=open" },
-        { label: t("dashboard.kpi.onlineUsers"), value: String(onlineLines), to: "/connections?view=users" },
-        { label: t("dashboard.kpi.onlineStreams"), value: String(onlineStreams), to: "/streams?state=online" },
+        { label: t("dashboard.kpi.openConnections"), value: String(openConnections), to: "/lines?session=ONLINE" },
+        { label: t("dashboard.kpi.onlineUsers"), value: String(onlineLines), to: "/lines?session=ONLINE" },
+        { label: t("dashboard.kpi.onlineStreams"), value: String(onlineStreams), hint: `${t("streams.kpi.onDemand")}: ${onDemandStreams}`, to: "/streams?state=online" },
+        { label: t("streams.kpi.onDemand"), value: String(onDemandStreams), to: "/streams?state=on_demand" },
         { label: t("dashboard.kpi.offlineStreams"), value: String(offlineStreams), to: "/streams?state=offline" },
         { label: t("dashboard.kpi.lines"), value: String(lines.length), hint: t("dashboard.hint.active", { count: activeLines }), to: "/lines" },
         { label: t("dashboard.kpi.movies"), value: "0", to: "/vod" },
         { label: t("dashboard.kpi.series"), value: "0", to: "/series" },
-        { label: t("dashboard.kpi.episodes"), value: "0", to: "/series" },
         { label: t("dashboard.kpi.radioStations"), value: "0", to: "/catalog/radio" },
         { label: role === "RESELLER" ? t("dashboard.kpi.subresellers") : t("dashboard.kpi.myAccount"), value: role === "RESELLER" ? String(subresellerCount) : "-", to: role === "RESELLER" ? "/resellers" : "/lines" }
       ];
     }
     return [
-      { label: t("dashboard.kpi.openConnections"), value: String(openConnections), to: "/connections?view=open" },
-      { label: t("dashboard.kpi.onlineUsers"), value: String(onlineLines), to: "/connections?view=users" },
-      { label: t("dashboard.kpi.onlineStreams"), value: String(onlineStreams), to: "/streams?state=online" },
+      { label: t("dashboard.kpi.openConnections"), value: String(openConnections), to: "/lines?session=ONLINE" },
+      { label: t("dashboard.kpi.onlineUsers"), value: String(onlineLines), to: "/lines?session=ONLINE" },
+      { label: t("dashboard.kpi.onlineStreams"), value: String(onlineStreams), hint: `${t("streams.kpi.onDemand")}: ${onDemandStreams}`, to: "/streams?state=online" },
+      { label: t("streams.kpi.onDemand"), value: String(onDemandStreams), to: "/streams?state=on_demand" },
       { label: t("dashboard.kpi.offlineStreams"), value: String(offlineStreams), to: "/streams?state=offline" },
       { label: t("dashboard.kpi.bandwidthInput"), value: "0 Mbps", to: "/streams" },
       { label: t("dashboard.kpi.bandwidthOutput"), value: "0 Mbps", to: "/streams" },
@@ -293,7 +315,6 @@ export default function DashboardPage() {
       { label: t("dashboard.kpi.channels"), value: String(streams.length), to: "/catalog/channels" },
       { label: t("dashboard.kpi.movies"), value: "0", to: "/catalog/movies" },
       { label: t("dashboard.kpi.series"), value: "0", to: "/series" },
-      { label: t("dashboard.kpi.episodes"), value: "0", to: "/catalog/episodes" },
       { label: t("dashboard.kpi.radioStations"), value: "0", to: "/catalog/radio" },
       { label: t("dashboard.kpi.servers"), value: String(servers.length), hint: t("dashboard.hint.serverHealth", { online: onlineServers, offline: offlineServers }), to: "/infrastructure/servers" },
       { label: t("dashboard.kpi.resellers"), value: "0", to: "/catalog/resellers" },
