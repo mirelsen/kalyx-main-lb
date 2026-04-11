@@ -88,6 +88,16 @@ type DashboardMediaItem = {
   rating: string;
 };
 
+function splitBandwidthValue(raw: string): { numberPart: string; unitPart: string | null } {
+  const value = String(raw || "").trim();
+  if (!value.toLowerCase().endsWith("mbps")) {
+    return { numberPart: value, unitPart: null };
+  }
+  const withoutUnit = value.slice(0, -4).trim();
+  if (!withoutUnit) return { numberPart: value, unitPart: null };
+  return { numberPart: withoutUnit, unitPart: "Mbps" };
+}
+
 function getStreamRuntimeState(row: Pick<StreamItem, "runtime_status" | "on_demand">): "online" | "on_demand" | "offline" {
   const running = String(row.runtime_status || "").toLowerCase() === "running";
   if (running) return "online";
@@ -661,7 +671,9 @@ export default function DashboardPage() {
       ) : null}
 
       <div className="kpi-grid">
-        {metricCards.map((card) => (
+        {metricCards.map((card) => {
+          const bandwidth = splitBandwidthValue(card.value);
+          return (
           <article
             className="card kpi-card kpi-card-link"
             key={card.label}
@@ -676,10 +688,14 @@ export default function DashboardPage() {
             title={`${t("dashboard.lb.openSettings")}: ${card.label}`}
           >
             <div className="kpi-label">{card.label}</div>
-            <div className="kpi-value">{card.value}</div>
+            <div className="kpi-value">
+              {bandwidth.numberPart}
+              {bandwidth.unitPart ? <span style={{ display: "block" }}>{bandwidth.unitPart}</span> : null}
+            </div>
             {card.hint ? <div className="kpi-hint">{card.hint}</div> : null}
           </article>
-        ))}
+          );
+        })}
       </div>
 
       <section className="card users-overview">
