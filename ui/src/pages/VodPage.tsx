@@ -284,7 +284,7 @@ const emptyEditor: VodEditorState = {
   selected_servers: [],
   process_movie: true,
   bouquet_id: "",
-  tmdb_language: "ro-RO",
+  tmdb_language: "en-US",
   source_scope: "main"
 };
 
@@ -325,7 +325,7 @@ function buildVodMetadata(editor: VodEditorState): string {
     target_container: editor.target_container || "mp4",
     selected_servers: editor.selected_servers || [],
     process_movie: editor.process_movie,
-    tmdb_language: editor.tmdb_language || "ro-RO",
+    tmdb_language: editor.tmdb_language || "en-US",
     source_scope: editor.source_scope || "main"
   };
   return JSON.stringify(payload);
@@ -511,7 +511,7 @@ export default function VodPage() {
   const [fileBrowserEntries, setFileBrowserEntries] = useState<VodFileBrowserEntry[]>([]);
   const [importScope, setImportScope] = useState("main");
   const [importRootPath, setImportRootPath] = useState("/media");
-  const [importLanguage, setImportLanguage] = useState("ro-RO");
+  const [importLanguage, setImportLanguage] = useState("en-US");
   const [importBusy, setImportBusy] = useState(false);
   const [importRows, setImportRows] = useState<VodImportPreviewItem[]>([]);
   const [importSearch, setImportSearch] = useState("");
@@ -856,7 +856,7 @@ export default function VodPage() {
         selected_servers: selectedServers,
         process_movie: Boolean(meta.process_movie ?? true),
         bouquet_id: Number(details.stream.bouquet_id || 0) || "",
-        tmdb_language: String(meta.tmdb_language || "ro-RO"),
+        tmdb_language: String(meta.tmdb_language || "en-US"),
         source_scope: String(meta.source_scope || selectedServers[0] || "main")
       });
       setTMDBItems([]);
@@ -904,7 +904,7 @@ export default function VodPage() {
       const resp = await apiPost<{ items: VodImportPreviewItem[] }>("/api/admin/vod/import-multiple/scan", {
         scope: String(importScope || "main"),
         root_path: String(importRootPath || "").trim(),
-        language: String(importLanguage || "ro-RO"),
+        language: String(importLanguage || "en-US"),
         max_files: 1500
       });
       setImportRows(Array.isArray(resp.items) ? resp.items : []);

@@ -282,7 +282,7 @@ const emptyEditor: SeriesEditorState = {
   selected_servers: [],
   process_movie: true,
   bouquet_id: "",
-  tmdb_language: "ro-RO",
+  tmdb_language: "en-US",
   source_scope: "main",
   seasons: []
 };
@@ -319,7 +319,7 @@ function buildSeriesMetadata(editor: SeriesEditorState): string {
     target_container: editor.target_container || "mp4",
     selected_servers: editor.selected_servers || [],
     process_movie: editor.process_movie,
-    tmdb_language: editor.tmdb_language || "ro-RO",
+    tmdb_language: editor.tmdb_language || "en-US",
     source_scope: editor.source_scope || "main",
     notes_text: editor.notes || "",
     seasons: editor.seasons || []
@@ -496,7 +496,7 @@ export default function SeriesPage() {
   const [episodePickTarget, setEpisodePickTarget] = useState<{ seasonID: string; episodeID: string } | null>(null);
   const [importScope, setImportScope] = useState("main");
   const [importRootPath, setImportRootPath] = useState("/home");
-  const [importLanguage, setImportLanguage] = useState("ro-RO");
+  const [importLanguage, setImportLanguage] = useState("en-US");
   const [importBusy, setImportBusy] = useState(false);
   const [importRows, setImportRows] = useState<SeriesImportPreviewItem[]>([]);
   const [importSearch, setImportSearch] = useState("");
@@ -767,7 +767,7 @@ export default function SeriesPage() {
         selected_servers: selectedServers,
         process_movie: Boolean(meta.process_movie ?? true),
         bouquet_id: Number(details.stream.bouquet_id || 0) || "",
-        tmdb_language: String(meta.tmdb_language || "ro-RO"),
+        tmdb_language: String(meta.tmdb_language || "en-US"),
         source_scope: String(meta.source_scope || selectedServers[0] || "main"),
         seasons: Array.isArray(meta.seasons) ? meta.seasons : []
       });
