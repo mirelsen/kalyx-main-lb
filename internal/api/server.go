@@ -13722,6 +13722,10 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if user.Role != RoleAdmin && req.StreamDNSEntryID != nil {
+			http.Error(w, "only admin can set stream_dns_entry_id", http.StatusForbidden)
+			return
+		}
 
 		streamDNSEntryID, streamDNSErr := s.normalizeLineStreamDNSEntryID(r.Context(), req.StreamDNSEntryID, req.StreamDNSEntryID != nil)
 		if streamDNSErr != nil {
@@ -14249,6 +14253,10 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.ExpiresAt != nil && !isAllowedExpiry(*req.ExpiresAt) {
 			http.Error(w, "expires_at must be in the future", http.StatusBadRequest)
+			return
+		}
+		if req.SetStreamDNSEntryID && user.Role != RoleAdmin {
+			http.Error(w, "only admin can set stream_dns_entry_id", http.StatusForbidden)
 			return
 		}
 		if req.Status != nil {
