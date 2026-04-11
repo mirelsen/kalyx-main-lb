@@ -960,7 +960,7 @@ WITH runtime_state AS (
 			WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'switching_source') THEN 'switching_source'
 			ELSE 'offline'
 		END AS runtime_status
-	FROM stream_runtime_status sr
+	FROM stream_runtime sr
 	GROUP BY sr.stream_id
 ),
 per_stream AS (
