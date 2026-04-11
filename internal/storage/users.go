@@ -24,14 +24,14 @@ type AuthUser struct {
 }
 
 type UserAccount struct {
-	ID              int64  `json:"id"`
-	Username        string `json:"username"`
-	Role            string `json:"role"`
-	OwnerResellerID int64  `json:"owner_reseller_id"`
-	OwnerUserID     int64  `json:"owner_user_id"`
-	OwnerUsername   string `json:"owner_username_cache"`
-	Status          string `json:"status"`
-	Credits         float64    `json:"credits"`
+	ID                      int64      `json:"id"`
+	Username                string     `json:"username"`
+	Role                    string     `json:"role"`
+	OwnerResellerID         int64      `json:"owner_reseller_id"`
+	OwnerUserID             int64      `json:"owner_user_id"`
+	OwnerUsername           string     `json:"owner_username_cache"`
+	Status                  string     `json:"status"`
+	Credits                 float64    `json:"credits"`
 	CreditExpirationEnabled bool       `json:"credit_expiration_enabled"`
 	CreditExpireAt          *time.Time `json:"credit_expire_at,omitempty"`
 }
@@ -467,4 +467,242 @@ ORDER BY id
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+type OrphanClientRelinkCandidate struct {
+	UserID   int64  `json:"user_id"`
+	LineID   int64  `json:"line_id"`
+	Username string `json:"username"`
+}
+
+type OrphanClientCleanupReport struct {
+	OrphansBefore            int                           `json:"orphans_before"`
+	RelinkCandidates         int                           `json:"relink_candidates"`
+	Relinked                 int                           `json:"relinked"`
+	DeleteCandidates         int                           `json:"delete_candidates"`
+	Deleted                  int                           `json:"deleted"`
+	OrphansAfter             int                           `json:"orphans_after"`
+	AmbiguousOrphanUsernames int                           `json:"ambiguous_orphan_usernames"`
+	AmbiguousLineUsernames   int                           `json:"ambiguous_line_usernames"`
+	RelinkedItems            []OrphanClientRelinkCandidate `json:"relinked_items"`
+	DeletedUserIDs           []int64                       `json:"deleted_user_ids"`
+}
+
+type sqlRunner interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func (r *Repository) PreviewOrphanClientCleanup(ctx context.Context) (OrphanClientCleanupReport, error) {
+	return r.orphanClientCleanup(ctx, false)
+}
+
+func (r *Repository) ApplyOrphanClientCleanup(ctx context.Context) (OrphanClientCleanupReport, error) {
+	return r.orphanClientCleanup(ctx, true)
+}
+
+func (r *Repository) orphanClientCleanup(ctx context.Context, apply bool) (OrphanClientCleanupReport, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{})
+	if err != nil {
+		return OrphanClientCleanupReport{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var report OrphanClientCleanupReport
+	if report.OrphansBefore, err = countOrphanActiveClients(ctx, tx); err != nil {
+		return OrphanClientCleanupReport{}, err
+	}
+	candidates, ambiguousOrphans, ambiguousLines, err := listOrphanClientRelinkCandidates(ctx, tx)
+	if err != nil {
+		return OrphanClientCleanupReport{}, err
+	}
+	report.AmbiguousOrphanUsernames = ambiguousOrphans
+	report.AmbiguousLineUsernames = ambiguousLines
+	report.RelinkCandidates = len(candidates)
+
+	if apply {
+		relinked := make([]OrphanClientRelinkCandidate, 0, len(candidates))
+		for _, c := range candidates {
+			res, execErr := tx.ExecContext(ctx, `
+UPDATE lines
+SET client_user_id = $2,
+    updated_at = NOW()
+WHERE id = $1
+  AND client_user_id IS NULL
+`, c.LineID, c.UserID)
+			if execErr != nil {
+				return OrphanClientCleanupReport{}, execErr
+			}
+			affected, _ := res.RowsAffected()
+			if affected > 0 {
+				relinked = append(relinked, c)
+			}
+		}
+		report.RelinkedItems = relinked
+		report.Relinked = len(relinked)
+
+		orphansAfterRelink, listErr := listOrphanActiveClientIDs(ctx, tx)
+		if listErr != nil {
+			return OrphanClientCleanupReport{}, listErr
+		}
+		report.DeleteCandidates = len(orphansAfterRelink)
+		report.DeletedUserIDs = make([]int64, 0, len(orphansAfterRelink))
+		for _, orphanID := range orphansAfterRelink {
+			res, execErr := tx.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, orphanID)
+			if execErr != nil {
+				return OrphanClientCleanupReport{}, execErr
+			}
+			affected, _ := res.RowsAffected()
+			if affected > 0 {
+				report.Deleted++
+				report.DeletedUserIDs = append(report.DeletedUserIDs, orphanID)
+			}
+		}
+		if report.OrphansAfter, err = countOrphanActiveClients(ctx, tx); err != nil {
+			return OrphanClientCleanupReport{}, err
+		}
+	} else {
+		report.RelinkedItems = candidates
+		report.Relinked = len(candidates)
+		predictedDelete := report.OrphansBefore - report.Relinked
+		if predictedDelete < 0 {
+			predictedDelete = 0
+		}
+		report.DeleteCandidates = predictedDelete
+		report.Deleted = 0
+		report.DeletedUserIDs = []int64{}
+		report.OrphansAfter = 0
+	}
+
+	if err := tx.Commit(); err != nil {
+		return OrphanClientCleanupReport{}, err
+	}
+	return report, nil
+}
+
+func countOrphanActiveClients(ctx context.Context, q sqlRunner) (int, error) {
+	var count int
+	err := q.QueryRowContext(ctx, `
+SELECT COUNT(*)::int
+FROM users u
+LEFT JOIN lines l ON l.client_user_id = u.id
+WHERE u.role = 'CLIENT'
+  AND u.status = 'ACTIVE'
+  AND l.id IS NULL
+`).Scan(&count)
+	if err != nil {
+		return 0, err
+	}
+	if count < 0 {
+		count = 0
+	}
+	return count, nil
+}
+
+func listOrphanActiveClientIDs(ctx context.Context, q sqlRunner) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, `
+SELECT u.id
+FROM users u
+LEFT JOIN lines l ON l.client_user_id = u.id
+WHERE u.role = 'CLIENT'
+  AND u.status = 'ACTIVE'
+  AND l.id IS NULL
+ORDER BY u.id
+`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func listOrphanClientRelinkCandidates(ctx context.Context, q sqlRunner) ([]OrphanClientRelinkCandidate, int, int, error) {
+	var ambiguousOrphans int
+	if err := q.QueryRowContext(ctx, `
+WITH orphan_users AS (
+    SELECT u.username
+    FROM users u
+    LEFT JOIN lines l ON l.client_user_id = u.id
+    WHERE u.role = 'CLIENT'
+      AND u.status = 'ACTIVE'
+      AND l.id IS NULL
+)
+SELECT COUNT(*)::int
+FROM (
+    SELECT username
+    FROM orphan_users
+    GROUP BY username
+    HAVING COUNT(*) > 1
+) dup
+`).Scan(&ambiguousOrphans); err != nil {
+		return nil, 0, 0, err
+	}
+
+	var ambiguousLines int
+	if err := q.QueryRowContext(ctx, `
+SELECT COUNT(*)::int
+FROM (
+    SELECT username
+    FROM lines
+    WHERE client_user_id IS NULL
+    GROUP BY username
+    HAVING COUNT(*) > 1
+) dup
+`).Scan(&ambiguousLines); err != nil {
+		return nil, 0, 0, err
+	}
+
+	rows, err := q.QueryContext(ctx, `
+WITH orphan_users AS (
+    SELECT u.id, u.username
+    FROM users u
+    LEFT JOIN lines l ON l.client_user_id = u.id
+    WHERE u.role = 'CLIENT'
+      AND u.status = 'ACTIVE'
+      AND l.id IS NULL
+),
+unique_orphans AS (
+    SELECT MIN(id) AS user_id, username
+    FROM orphan_users
+    GROUP BY username
+    HAVING COUNT(*) = 1
+),
+unique_lines AS (
+    SELECT MIN(id) AS line_id, username
+    FROM lines
+    WHERE client_user_id IS NULL
+    GROUP BY username
+    HAVING COUNT(*) = 1
+)
+SELECT o.user_id, l.line_id, o.username
+FROM unique_orphans o
+JOIN unique_lines l ON l.username = o.username
+ORDER BY o.user_id
+`)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]OrphanClientRelinkCandidate, 0)
+	for rows.Next() {
+		var item OrphanClientRelinkCandidate
+		if err := rows.Scan(&item.UserID, &item.LineID, &item.Username); err != nil {
+			return nil, 0, 0, err
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, 0, err
+	}
+	return out, ambiguousOrphans, ambiguousLines, nil
 }

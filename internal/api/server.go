@@ -9370,16 +9370,16 @@ func (s *Server) handleAdminPackagesCatalog(w http.ResponseWriter, r *http.Reque
 			writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		case http.MethodPost:
 			var req struct {
-				PackageCode         string   `json:"package_code"`
-				PackageName         string   `json:"package_name"`
-				DurationHours       int      `json:"duration_hours"`
-				MaxConnections      int      `json:"max_connections"`
-				ConnectionIncrement int      `json:"connection_increment"`
-				DefaultCredits      float64  `json:"default_credits"`
-				AllowCreate         *bool    `json:"allow_create"`
-				AllowExtend         *bool    `json:"allow_extend"`
-				SortOrder           *int     `json:"sort_order"`
-				Active              *bool    `json:"active"`
+				PackageCode         string  `json:"package_code"`
+				PackageName         string  `json:"package_name"`
+				DurationHours       int     `json:"duration_hours"`
+				MaxConnections      int     `json:"max_connections"`
+				ConnectionIncrement int     `json:"connection_increment"`
+				DefaultCredits      float64 `json:"default_credits"`
+				AllowCreate         *bool   `json:"allow_create"`
+				AllowExtend         *bool   `json:"allow_extend"`
+				SortOrder           *int    `json:"sort_order"`
+				Active              *bool   `json:"active"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				http.Error(w, "invalid json", http.StatusBadRequest)
@@ -10936,8 +10936,9 @@ func (s *Server) handleAdminSettingsCleanup(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		ServerID           string `json:"server_id"` // main | lb:<id>
-		CleanupIntervalHrs *int   `json:"cleanup_interval_hours,omitempty"`
+		ServerID            string `json:"server_id"` // main | lb:<id>
+		CleanupIntervalHrs  *int   `json:"cleanup_interval_hours,omitempty"`
+		OrphanClientsAction string `json:"orphan_clients_action,omitempty"` // dry_run | apply
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -10946,6 +10947,90 @@ func (s *Server) handleAdminSettingsCleanup(w http.ResponseWriter, r *http.Reque
 	target := strings.TrimSpace(req.ServerID)
 	if target == "" {
 		target = "main"
+	}
+	orphanAction := strings.ToLower(strings.TrimSpace(req.OrphanClientsAction))
+	if orphanAction != "" {
+		if target != "main" {
+			http.Error(w, "orphan clients cleanup is available only on main", http.StatusBadRequest)
+			return
+		}
+		startedAt := time.Now().UTC()
+		var (
+			report storage.OrphanClientCleanupReport
+			err    error
+		)
+		switch orphanAction {
+		case "dry_run":
+			report, err = s.repo.PreviewOrphanClientCleanup(r.Context())
+		case "apply":
+			report, err = s.repo.ApplyOrphanClientCleanup(r.Context())
+		default:
+			http.Error(w, "invalid orphan_clients_action", http.StatusBadRequest)
+			return
+		}
+		if err != nil {
+			http.Error(w, "failed orphan client cleanup: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		eventName := "ORPHAN_CLIENT_CLEANUP_DRY_RUN"
+		if orphanAction == "apply" {
+			eventName = "ORPHAN_CLIENT_CLEANUP_APPLY"
+		}
+		auditMeta := map[string]any{
+			"action":                     orphanAction,
+			"orphans_before":             report.OrphansBefore,
+			"relink_candidates":          report.RelinkCandidates,
+			"relinked":                   report.Relinked,
+			"delete_candidates":          report.DeleteCandidates,
+			"deleted":                    report.Deleted,
+			"orphans_after":              report.OrphansAfter,
+			"ambiguous_orphan_usernames": report.AmbiguousOrphanUsernames,
+			"ambiguous_unassigned_lines": report.AmbiguousLineUsernames,
+			"duration_ms":                time.Since(startedAt).Milliseconds(),
+		}
+		if len(report.RelinkedItems) > 0 {
+			sampleCap := len(report.RelinkedItems)
+			if sampleCap > 25 {
+				sampleCap = 25
+			}
+			sample := make([]map[string]any, 0, sampleCap)
+			for i, item := range report.RelinkedItems {
+				if i >= 25 {
+					break
+				}
+				sample = append(sample, map[string]any{
+					"user_id":  item.UserID,
+					"line_id":  item.LineID,
+					"username": item.Username,
+				})
+			}
+			auditMeta["relinked_sample"] = sample
+		}
+		if len(report.DeletedUserIDs) > 0 {
+			idCap := len(report.DeletedUserIDs)
+			if idCap > 50 {
+				idCap = 50
+			}
+			ids := make([]int64, 0, idCap)
+			for i, id := range report.DeletedUserIDs {
+				if i >= 50 {
+					break
+				}
+				ids = append(ids, id)
+			}
+			auditMeta["deleted_ids_sample"] = ids
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, eventName, "system", "orphan_clients", clientIP(r), r.UserAgent(), auditMeta)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":     "ok",
+			"server_id":  target,
+			"action":     orphanAction,
+			"report":     report,
+			"logs":       buildOrphanClientCleanupLogs(report, orphanAction == "apply"),
+			"ran_at":     startedAt.Format(time.RFC3339),
+			"elapsed_ms": time.Since(startedAt).Milliseconds(),
+		})
+		return
 	}
 	if req.CleanupIntervalHrs != nil {
 		interval := clampDiskCleanupIntervalHours(*req.CleanupIntervalHrs)
@@ -11037,6 +11122,58 @@ func (s *Server) handleAdminSettingsCleanup(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "invalid server id", http.StatusBadRequest)
 		return
 	}
+}
+
+func buildOrphanClientCleanupLogs(report storage.OrphanClientCleanupReport, applied bool) []string {
+	logs := []string{
+		fmt.Sprintf("Orphans before: %d", report.OrphansBefore),
+		fmt.Sprintf("Relink candidates (strict 1-to-1): %d", report.RelinkCandidates),
+		fmt.Sprintf("Ambiguous orphan usernames skipped: %d", report.AmbiguousOrphanUsernames),
+		fmt.Sprintf("Ambiguous unassigned line usernames skipped: %d", report.AmbiguousLineUsernames),
+	}
+	if applied {
+		logs = append(logs,
+			fmt.Sprintf("Relinked pairs: %d", report.Relinked),
+			fmt.Sprintf("Delete candidates after relink: %d", report.DeleteCandidates),
+			fmt.Sprintf("Deleted orphan CLIENT users: %d", report.Deleted),
+			fmt.Sprintf("Orphans after cleanup: %d", report.OrphansAfter),
+		)
+	} else {
+		logs = append(logs,
+			fmt.Sprintf("Would relink pairs: %d", report.Relinked),
+			fmt.Sprintf("Would delete orphan CLIENT users: %d", report.DeleteCandidates),
+			"Dry-run only: no DB changes applied.",
+		)
+	}
+	if len(report.RelinkedItems) > 0 {
+		limit := len(report.RelinkedItems)
+		if limit > 20 {
+			limit = 20
+		}
+		logs = append(logs, fmt.Sprintf("Relink sample (%d):", limit))
+		for i := 0; i < limit; i++ {
+			item := report.RelinkedItems[i]
+			logs = append(logs, fmt.Sprintf("- user_id=%d username=%s -> line_id=%d", item.UserID, item.Username, item.LineID))
+		}
+		if len(report.RelinkedItems) > limit {
+			logs = append(logs, fmt.Sprintf("... and %d more relink entries", len(report.RelinkedItems)-limit))
+		}
+	}
+	if applied && len(report.DeletedUserIDs) > 0 {
+		limit := len(report.DeletedUserIDs)
+		if limit > 25 {
+			limit = 25
+		}
+		ids := make([]string, 0, limit)
+		for i := 0; i < limit; i++ {
+			ids = append(ids, strconv.FormatInt(report.DeletedUserIDs[i], 10))
+		}
+		logs = append(logs, "Deleted user IDs sample: "+strings.Join(ids, ", "))
+		if len(report.DeletedUserIDs) > limit {
+			logs = append(logs, fmt.Sprintf("... and %d more deleted IDs", len(report.DeletedUserIDs)-limit))
+		}
+	}
+	return logs
 }
 
 func buildSettingsUpserts(

@@ -72,6 +72,8 @@ export default function ServerSettingsPage() {
   const [busyRename, setBusyRename] = useState(false);
   const [busyCleanup, setBusyCleanup] = useState(false);
   const [busyCleanupSave, setBusyCleanupSave] = useState(false);
+  const [busyOrphanDryRun, setBusyOrphanDryRun] = useState(false);
+  const [busyOrphanApply, setBusyOrphanApply] = useState(false);
   const [execLogs, setExecLogs] = useState<string[]>([]);
 
   const [publicDomain, setPublicDomain] = useState("");
@@ -97,6 +99,16 @@ export default function ServerSettingsPage() {
   const appendExecLog = (line: string) => {
     const stamp = formatLogTime();
     setExecLogs((prev) => [...prev, `[${stamp}] ${line}`]);
+  };
+
+  const appendResponseLogs = (logs?: string[]) => {
+    if (!Array.isArray(logs)) return;
+    for (const line of logs) {
+      if (typeof line !== "string") continue;
+      const text = line.trim();
+      if (!text) continue;
+      appendExecLog(text);
+    }
   };
 
   useEffect(() => {
@@ -368,6 +380,50 @@ export default function ServerSettingsPage() {
     }
   };
 
+  const onRunOrphanCleanupDryRun = async () => {
+    try {
+      setBusyOrphanDryRun(true);
+      setError("");
+      appendExecLog("Start orphan CLIENT cleanup dry-run on MAIN");
+      const resp = await apiPost<{ status: string; action: string; logs?: string[] }>("/api/admin/settings/cleanup", {
+        server_id: "main",
+        orphan_clients_action: "dry_run"
+      });
+      appendExecLog(`Orphan cleanup ${resp.action} finished.`);
+      appendResponseLogs(resp.logs);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t("serverSettings.errors.orphanCleanupDryRun");
+      setError(message);
+      appendExecLog(`ERROR: ${message}`);
+    } finally {
+      setBusyOrphanDryRun(false);
+    }
+  };
+
+  const onRunOrphanCleanupApply = async () => {
+    if (!window.confirm(t("serverSettings.confirm.orphanCleanupApply"))) {
+      appendExecLog("Orphan cleanup apply canceled by user.");
+      return;
+    }
+    try {
+      setBusyOrphanApply(true);
+      setError("");
+      appendExecLog("Start orphan CLIENT cleanup apply on MAIN");
+      const resp = await apiPost<{ status: string; action: string; logs?: string[] }>("/api/admin/settings/cleanup", {
+        server_id: "main",
+        orphan_clients_action: "apply"
+      });
+      appendExecLog(`Orphan cleanup ${resp.action} finished.`);
+      appendResponseLogs(resp.logs);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t("serverSettings.errors.orphanCleanupApply");
+      setError(message);
+      appendExecLog(`ERROR: ${message}`);
+    } finally {
+      setBusyOrphanApply(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title={title} />
@@ -565,8 +621,29 @@ export default function ServerSettingsPage() {
               <button className="btn btn-secondary" type="button" onClick={() => void onRunCleanup()} disabled={busyCleanupSave || busyCleanup || busyApply}>
                 {busyCleanup ? t("serverSettings.cleanupRunning") : t("serverSettings.cleanupNow")}
               </button>
+              {isMain ? (
+                <>
+                  <button
+                    className="btn btn-secondary"
+                    type="button"
+                    onClick={() => void onRunOrphanCleanupDryRun()}
+                    disabled={busyCleanupSave || busyCleanup || busyApply || busyOrphanDryRun || busyOrphanApply}
+                  >
+                    {busyOrphanDryRun ? t("serverSettings.orphanCleanupDryRunRunning") : t("serverSettings.orphanCleanupDryRun")}
+                  </button>
+                  <button
+                    className="btn btn-secondary"
+                    type="button"
+                    onClick={() => void onRunOrphanCleanupApply()}
+                    disabled={busyCleanupSave || busyCleanup || busyApply || busyOrphanDryRun || busyOrphanApply}
+                  >
+                    {busyOrphanApply ? t("serverSettings.orphanCleanupApplyRunning") : t("serverSettings.orphanCleanupApply")}
+                  </button>
+                </>
+              ) : null}
             </div>
             <p className="page-note">{t("serverSettings.cleanupIntervalHint")}</p>
+            {isMain ? <p className="page-note">{t("serverSettings.orphanCleanupHint")}</p> : null}
           </div>
 
           <div className="server-settings-section">
