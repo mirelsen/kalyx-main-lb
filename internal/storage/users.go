@@ -127,6 +127,21 @@ func (r *Repository) CountUsers(ctx context.Context) (int, error) {
 	return total, nil
 }
 
+func (r *Repository) CountPanelUsers(ctx context.Context) (int, error) {
+	var total int
+	if err := r.db.QueryRowContext(ctx, `
+SELECT COUNT(*)::int
+FROM users
+WHERE role IN ('CLIENT', 'RESELLER', 'SUBRESELLER')
+`).Scan(&total); err != nil {
+		return 0, err
+	}
+	if total < 0 {
+		total = 0
+	}
+	return total, nil
+}
+
 func (r *Repository) CreateClientUser(ctx context.Context, ownerUserID int64, username, password string) (int64, error) {
 	if ownerUserID <= 0 {
 		return 0, errors.New("invalid owner user id")

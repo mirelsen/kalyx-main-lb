@@ -3554,7 +3554,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	if mainUsersOffline < 0 {
 		mainUsersOffline = 0
 	}
-	usersAllTotal, usersAllErr := s.repo.CountUsers(r.Context())
+	usersAllTotal, usersAllErr := s.repo.CountPanelUsers(r.Context())
 	if usersAllErr != nil || usersAllTotal < 0 {
 		usersAllTotal = mainUsersTotal
 	}
