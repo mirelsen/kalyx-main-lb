@@ -690,6 +690,13 @@ export default function LinesPage() {
   };
   function getOwnerPackageOptions(ownerUserID: number, forCreate: boolean): OwnerPackageOption[] {
     const rows = packageRowsByOwner[ownerUserID] ?? [];
+    if (rows.length <= 0 && role === "ADMIN" && ownerUserID <= 0) {
+      const fallback: OwnerPackageOption[] = [
+        { code: "demo_24h", label: "DEMO 24h", durationHours: 24, maxConnections: 1, connectionIncrement: 0, allowCreate: true, allowExtend: false },
+        { code: "full_1m", label: "full 1 luna", durationHours: 720, maxConnections: 1, connectionIncrement: 0, allowCreate: true, allowExtend: true }
+      ];
+      return fallback.filter((item) => (forCreate ? item.allowCreate : item.allowExtend));
+    }
     const options = rows
       .map((row) => ({
         code: String(row.package_code || "").trim(),

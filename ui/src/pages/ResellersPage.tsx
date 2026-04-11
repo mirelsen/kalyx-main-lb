@@ -111,7 +111,7 @@ export default function ResellersPage() {
   const [newCatalogPackageCode, setNewCatalogPackageCode] = useState("");
   const [newCatalogPackageName, setNewCatalogPackageName] = useState("");
   const [newCatalogDurationHours, setNewCatalogDurationHours] = useState(24);
-  const [newCatalogDefaultCredits, setNewCatalogDefaultCredits] = useState(1);
+  const [newCatalogDefaultCredits, setNewCatalogDefaultCredits] = useState(0);
   const [newCatalogMaxConnections, setNewCatalogMaxConnections] = useState(1);
   const [newCatalogConnectionIncrement, setNewCatalogConnectionIncrement] = useState(0);
   const [newCatalogAllowCreate, setNewCatalogAllowCreate] = useState(true);
@@ -655,7 +655,7 @@ export default function ResellersPage() {
         duration_hours: Math.max(0, Number(draft.duration_hours ?? 0)),
         max_connections: Math.max(1, Number(draft.max_connections ?? 1)),
         connection_increment: Math.max(0, Number(draft.connection_increment ?? 0)),
-        default_credits: Math.max(0.01, Number(draft.default_credits ?? 1)),
+        default_credits: Math.max(0, Number(draft.default_credits ?? 0)),
         allow_create: Boolean(draft.allow_create),
         allow_extend: Boolean(draft.allow_extend),
         sort_order: Math.max(1, Number(draft.sort_order ?? 1000)),
@@ -697,14 +697,14 @@ export default function ResellersPage() {
         duration_hours: Math.max(0, Number(newCatalogDurationHours || 0)),
         max_connections: Math.max(1, Number(newCatalogMaxConnections || 1)),
         connection_increment: Math.max(0, Number(newCatalogConnectionIncrement || 0)),
-        default_credits: Math.max(0.01, Number(newCatalogDefaultCredits || 1)),
+        default_credits: Math.max(0, Number(newCatalogDefaultCredits || 0)),
         allow_create: newCatalogAllowCreate,
         allow_extend: newCatalogAllowExtend
       });
       setNewCatalogPackageCode("");
       setNewCatalogPackageName("");
       setNewCatalogDurationHours(24);
-      setNewCatalogDefaultCredits(1);
+      setNewCatalogDefaultCredits(0);
       setNewCatalogMaxConnections(1);
       setNewCatalogConnectionIncrement(0);
       setNewCatalogAllowCreate(true);
@@ -990,7 +990,7 @@ export default function ResellersPage() {
             <label className="field"><span>Code</span><input value={newCatalogPackageCode} onChange={(e) => setNewCatalogPackageCode(e.target.value)} placeholder="ex: full_2h" /></label>
             <label className="field"><span>Name</span><input value={newCatalogPackageName} onChange={(e) => setNewCatalogPackageName(e.target.value)} placeholder="ex: full 2 ore" /></label>
             <label className="field"><span>Duration (hours)</span><input className="input-number-compact" type="number" min={0} value={newCatalogDurationHours} onChange={(e) => setNewCatalogDurationHours(Math.max(0, Number(e.target.value || 0)))} /></label>
-            <label className="field"><span>Default Credits</span><input className="input-number-compact" type="number" min={0.01} step={0.01} value={newCatalogDefaultCredits} onChange={(e) => setNewCatalogDefaultCredits(Math.max(0.01, Number(e.target.value || 0.01)))} /></label>
+            <label className="field"><span>Default Credits</span><input className="input-number-compact" type="number" min={0} step={0.01} value={newCatalogDefaultCredits} onChange={(e) => setNewCatalogDefaultCredits(Math.max(0, Number(e.target.value || 0)))} /></label>
             <label className="field"><span>Max Connections</span><input className="input-number-compact" type="number" min={1} value={newCatalogMaxConnections} onChange={(e) => setNewCatalogMaxConnections(Math.max(1, Number(e.target.value || 1)))} /></label>
             <label className="field"><span>Connection Increment</span><input className="input-number-compact" type="number" min={0} value={newCatalogConnectionIncrement} onChange={(e) => setNewCatalogConnectionIncrement(Math.max(0, Number(e.target.value || 0)))} /></label>
             <label className="field">
@@ -1019,7 +1019,7 @@ export default function ResellersPage() {
                       <td>{pkg.package_code}</td>
                       <td><input value={String(draft.package_name ?? pkg.package_name ?? "")} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), package_name: e.target.value } }))} /></td>
                       <td><input className="input-number-compact" type="number" min={0} value={Number(draft.duration_hours ?? pkg.duration_hours ?? 0)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), duration_hours: Math.max(0, Number(e.target.value || 0)) } }))} /></td>
-                      <td><input className="input-number-compact" type="number" min={0.01} step={0.01} value={Number(draft.default_credits ?? pkg.default_credits ?? 1)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), default_credits: Math.max(0.01, Number(e.target.value || 0.01)) } }))} /></td>
+                      <td><input className="input-number-compact" type="number" min={0} step={0.01} value={Number(draft.default_credits ?? pkg.default_credits ?? 0)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), default_credits: Math.max(0, Number(e.target.value || 0)) } }))} /></td>
                       <td><input className="input-number-compact" type="number" min={1} value={Number(draft.max_connections ?? pkg.max_connections ?? 1)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), max_connections: Math.max(1, Number(e.target.value || 1)) } }))} /></td>
                       <td><input className="input-number-compact" type="number" min={0} value={Number(draft.connection_increment ?? pkg.connection_increment ?? 0)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), connection_increment: Math.max(0, Number(e.target.value || 0)) } }))} /></td>
                       <td><input type="checkbox" checked={Boolean(draft.allow_create ?? pkg.allow_create ?? true)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), allow_create: e.target.checked } }))} /></td>

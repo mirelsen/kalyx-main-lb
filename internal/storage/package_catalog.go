@@ -105,8 +105,8 @@ func (r *Repository) UpsertLinePackageCatalog(ctx context.Context, in UpsertLine
 	if in.MaxConnections <= 0 {
 		return fmt.Errorf("max_connections must be > 0")
 	}
-	if in.DefaultCredits <= 0 {
-		return fmt.Errorf("default_credits must be > 0")
+	if in.DefaultCredits < 0 {
+		return fmt.Errorf("default_credits must be >= 0")
 	}
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO line_package_catalog (
