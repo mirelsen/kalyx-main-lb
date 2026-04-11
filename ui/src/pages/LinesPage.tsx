@@ -146,6 +146,7 @@ export default function LinesPage() {
   const canSelectStreamDNS = role === "ADMIN";
   const canViewServedBy = role === "ADMIN";
   const canViewOwnerFilter = role !== "SUBRESELLER";
+  const canViewOwnerColumn = role !== "SUBRESELLER";
   const session = getSession();
   const currentUserID = Number(session?.userId ?? 0);
   const [activeTab, setActiveTab] = useState<"lines" | "resellers" | "subresellers" | "credits">("lines");
@@ -1103,7 +1104,7 @@ export default function LinesPage() {
                     <th>{t("lines.table.type")}</th>
                     <th>{t("lines.table.expires")}</th>
                     <th>{t("lines.table.active")}</th>
-                    <th>{t("lines.table.owner")}</th>
+                    {canViewOwnerColumn ? <th>{t("lines.table.owner")}</th> : null}
                     <th>{t("lines.table.streamDns")}</th>
                     <th>{t("lines.table.watching")}</th>
                     <th>{t("lines.table.countryCity")}</th>
@@ -1127,7 +1128,7 @@ export default function LinesPage() {
                       </td>
                       <td>{formatDateTimeUniversal(line.expires_at)}</td>
                       <td>{line.max_connections}</td>
-                      <td>{line.owner_username || `#${line.owner_reseller_id}`}</td>
+                      {canViewOwnerColumn ? <td>{line.owner_username || `#${line.owner_reseller_id}`}</td> : null}
                       <td>{line.stream_dns_host || "-"}</td>
                       <td>
                         {isLineOnline(line) ? (
