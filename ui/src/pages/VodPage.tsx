@@ -998,7 +998,7 @@ export default function VodPage() {
       const resp = await apiPost<{ items: VodTMDBItem[] }>("/api/admin/tools/tmdb/search", {
         query,
         media_type: "movie",
-        language: String(importLanguage || "ro-RO"),
+        language: String(importLanguage || "en-US"),
         year: Number.isFinite(Number(row.inferred_year)) && Number(row.inferred_year) > 1900 ? Number(row.inferred_year) : undefined,
         include_adult: false
       });
@@ -1126,7 +1126,7 @@ export default function VodPage() {
       setError("");
       const resp = await apiPost<{ created: number; updated: number; skipped: number; errors: Array<{ file_path?: string; error?: string }> }>("/api/admin/vod/import-multiple/apply", {
         scope: String(importScope || "main"),
-        language: String(importLanguage || "ro-RO"),
+        language: String(importLanguage || "en-US"),
         items: importRows
       });
       setImportSummary(resp);
@@ -1364,7 +1364,7 @@ export default function VodPage() {
         const details = await apiPost<VodTMDBDetailsResponse>("/api/admin/tools/tmdb/details", {
           tmdb_id: Number(tmdbIDFromInput),
           media_type: "movie",
-          language: editor.tmdb_language || "ro-RO"
+          language: editor.tmdb_language || "en-US"
         });
         const exact: VodTMDBItem = {
           tmdb_id: Number(details.tmdb_id || tmdbIDFromInput),
@@ -1382,7 +1382,7 @@ export default function VodPage() {
       const primaryResp = await apiPost<{ items: VodTMDBItem[] }>("/api/admin/tools/tmdb/search", {
         query,
         media_type: "movie",
-        language: editor.tmdb_language || "ro-RO",
+        language: editor.tmdb_language || "en-US",
         year: Number.isFinite(Number(expectedYear)) && Number(expectedYear) > 1900 ? Number(expectedYear) : undefined,
         include_adult: false
       });
@@ -1391,7 +1391,7 @@ export default function VodPage() {
         const fallbackResp = await apiPost<{ items: VodTMDBItem[] }>("/api/admin/tools/tmdb/search", {
           query,
           media_type: "movie",
-          language: editor.tmdb_language || "ro-RO",
+          language: editor.tmdb_language || "en-US",
           include_adult: false
         });
         items = Array.isArray(fallbackResp.items) ? fallbackResp.items : [];
@@ -1419,7 +1419,7 @@ export default function VodPage() {
       const details = await apiPost<VodTMDBDetailsResponse>("/api/admin/tools/tmdb/details", {
         tmdb_id: Number(item.tmdb_id),
         media_type: "movie",
-        language: editor.tmdb_language || "ro-RO"
+        language: editor.tmdb_language || "en-US"
       });
       updateEditor({
         tmdb_id: String(details.tmdb_id || item.tmdb_id || ""),

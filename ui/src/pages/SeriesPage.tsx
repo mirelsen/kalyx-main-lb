@@ -824,7 +824,7 @@ export default function SeriesPage() {
         }>("/api/admin/tools/tmdb/details", {
           tmdb_id: Number(tmdbIDFromInput),
           media_type: "tv",
-          language: editor.tmdb_language || "ro-RO"
+          language: editor.tmdb_language || "en-US"
         });
         const exact: TMDBItem = {
           tmdb_id: Number(details.tmdb_id || tmdbIDFromInput),
@@ -842,7 +842,7 @@ export default function SeriesPage() {
       const resp = await apiPost<{ items: TMDBItem[] }>("/api/admin/tools/tmdb/search", {
         query,
         media_type: "tv",
-        language: editor.tmdb_language || "ro-RO",
+        language: editor.tmdb_language || "en-US",
         first_air_date_year: Number.isFinite(Number(expectedYear)) && Number(expectedYear) > 1900 ? Number(expectedYear) : undefined,
         include_adult: false
       });
@@ -851,7 +851,7 @@ export default function SeriesPage() {
         const fallback = await apiPost<{ items: TMDBItem[] }>("/api/admin/tools/tmdb/search", {
           query,
           media_type: "tv",
-          language: editor.tmdb_language || "ro-RO",
+          language: editor.tmdb_language || "en-US",
           include_adult: false
         });
         items = Array.isArray(fallback.items) ? fallback.items : [];
@@ -889,7 +889,7 @@ export default function SeriesPage() {
       }>("/api/admin/tools/tmdb/details", {
         tmdb_id: Number(item.tmdb_id),
         media_type: "tv",
-        language: editor.tmdb_language || "ro-RO"
+        language: editor.tmdb_language || "en-US"
       });
       updateEditor({
         tmdb_id: String(details.tmdb_id || item.tmdb_id || ""),
@@ -937,7 +937,7 @@ export default function SeriesPage() {
       const resp = await apiPost<{ items: SeriesImportPreviewItem[] }>("/api/admin/series/import-multiple/scan", {
         scope: String(importScope || "main"),
         root_path: String(importRootPath || "").trim(),
-        language: String(importLanguage || "ro-RO"),
+        language: String(importLanguage || "en-US"),
         max_files: 5000
       });
       setImportRows(Array.isArray(resp.items) ? resp.items : []);
@@ -1031,7 +1031,7 @@ export default function SeriesPage() {
       const resp = await apiPost<{ items: TMDBItem[] }>("/api/admin/tools/tmdb/search", {
         query,
         media_type: "tv",
-        language: String(importLanguage || "ro-RO"),
+        language: String(importLanguage || "en-US"),
         year: Number.isFinite(Number(row.inferred_year)) && Number(row.inferred_year) > 1900 ? Number(row.inferred_year) : undefined,
         include_adult: false
       });
@@ -1159,7 +1159,7 @@ export default function SeriesPage() {
       setError("");
       const resp = await apiPost<{ created: number; updated: number; skipped: number; errors: Array<{ series_name?: string; error?: string }> }>("/api/admin/series/import-multiple/apply", {
         scope: String(importScope || "main"),
-        language: String(importLanguage || "ro-RO"),
+        language: String(importLanguage || "en-US"),
         items: importRows
       });
       setImportSummary(resp);
