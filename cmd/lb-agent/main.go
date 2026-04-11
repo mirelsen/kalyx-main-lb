@@ -470,7 +470,14 @@ func main() {
 		}
 		_, _, assetPath := extractPlaybackPathParts(originalURI)
 		assetLower := strings.ToLower(strings.TrimSpace(assetPath))
-		shouldRefreshSession := assetLower == "" || strings.HasSuffix(assetLower, ".m3u8") || strings.HasSuffix(assetLower, ".mp4") || strings.HasSuffix(assetLower, ".mkv")
+		shouldRefreshSession := assetLower == "" ||
+			strings.HasSuffix(assetLower, ".m3u8") ||
+			strings.HasSuffix(assetLower, ".mp4") ||
+			strings.HasSuffix(assetLower, ".mkv") ||
+			assetLower == "film" ||
+			assetLower == "series" ||
+			assetLower == "stream" ||
+			assetLower == "radio"
 		if shouldRefreshSession {
 			if _, err := enforceLocalLease(r.Context(), claims, token, clientIP, r.UserAgent()); err != nil {
 				log.Printf("auth reject: max connections uri=%q ip=%q err=%v", originalURI, clientIP, err)
@@ -625,6 +632,12 @@ func main() {
 			return
 		}
 		http.ServeFile(w, r, target)
+	})
+	mux.HandleFunc("/movie/", func(w http.ResponseWriter, r *http.Request) {
+		handleDirectMediaRequestViaNginx(w, r, cfg, authz, streams, lineActivity, liveSessions, enforceLocalLease, refreshSessionKeepalive, "movie", "film")
+	})
+	mux.HandleFunc("/series/", func(w http.ResponseWriter, r *http.Request) {
+		handleDirectMediaRequestViaNginx(w, r, cfg, authz, streams, lineActivity, liveSessions, enforceLocalLease, refreshSessionKeepalive, "series", "series")
 	})
 	mux.HandleFunc("/cluster-live/", func(w http.ResponseWriter, r *http.Request) {
 		if !validateClusterInternalToken(r, cfg.InternalAPIToken) {
@@ -967,20 +980,39 @@ func extractPlaybackPathParts(uri string) (string, string, string) {
 	}
 	trimmed = strings.SplitN(trimmed, "?", 2)[0]
 	parts := strings.Split(trimmed, "/")
-	// Expected playlist: /live/{jwt}/{stream_id}.m3u8
-	// Expected segment:  /live/{jwt}/{segment.ts}
+	// Supported:
+	// - /live/{jwt}/{stream_id}.m3u8|.ts|/stream|/radio
+	// - /movie/{jwt}/{stream_id}/film
+	// - /series/{jwt}/{stream_id}/series
 	for i := 0; i < len(parts)-1; i++ {
-		if parts[i] == "live" {
+		prefix := strings.ToLower(strings.TrimSpace(parts[i]))
+		if prefix == "live" {
 			jwtToken := strings.TrimSpace(parts[i+1])
 			asset := ""
 			streamID := ""
 			if i+2 < len(parts) {
 				asset = strings.TrimSpace(parts[i+2])
-				if strings.HasSuffix(asset, ".m3u8") {
-					streamID = strings.TrimSuffix(asset, ".m3u8")
+				streamID = asset
+				if dot := strings.LastIndex(streamID, "."); dot > 0 {
+					streamID = strings.TrimSpace(streamID[:dot])
+				}
+				if i+3 < len(parts) {
+					asset = strings.TrimSpace(parts[i+3])
 				}
 			}
-			return jwtToken, streamID, asset
+			return jwtToken, strings.TrimSpace(streamID), strings.TrimSpace(strings.ToLower(asset))
+		}
+		if (prefix == "movie" || prefix == "series") && i+2 < len(parts) {
+			jwtToken := strings.TrimSpace(parts[i+1])
+			streamID := strings.TrimSpace(parts[i+2])
+			if dot := strings.LastIndex(streamID, "."); dot > 0 {
+				streamID = strings.TrimSpace(streamID[:dot])
+			}
+			asset := ""
+			if i+3 < len(parts) {
+				asset = strings.TrimSpace(parts[i+3])
+			}
+			return jwtToken, streamID, strings.TrimSpace(strings.ToLower(asset))
 		}
 	}
 	return "", "", ""
@@ -1008,6 +1040,124 @@ func extractClusterLivePathParts(uri string) (string, string) {
 		return "", ""
 	}
 	return streamID, asset
+}
+
+func handleDirectMediaRequestViaNginx(
+	w http.ResponseWriter,
+	r *http.Request,
+	cfg config.Config,
+	authz *edge.PlaybackAuthorizer,
+	streams *streamManager,
+	lineActivity *lineActivityClient,
+	liveSessions *liveSessionTracker,
+	enforceLocalLease func(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (int, error),
+	refreshSessionKeepalive func(claims jwt.MapClaims, tokenString, clientIP, userAgent string),
+	prefix string,
+	expectedMarker string,
+) {
+	token, streamIDFromPath, marker := extractJWTPrefixedMediaPathParts(r.URL.Path, prefix)
+	if token == "" || streamIDFromPath == "" {
+		http.Error(w, "invalid media path", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(expectedMarker) != "" && strings.TrimSpace(marker) != "" && !strings.EqualFold(strings.TrimSpace(marker), strings.TrimSpace(expectedMarker)) {
+		http.Error(w, "invalid media marker", http.StatusBadRequest)
+		return
+	}
+	claims, err := validatePlaybackJWT(token, cfg.JWTSignKey)
+	if err != nil {
+		if errors.Is(err, jwt.ErrTokenExpired) {
+			clientIP := requestClientIP(r)
+			expiredClaims, parseErr := parsePlaybackJWTAllowExpired(token, cfg.JWTSignKey)
+			if parseErr != nil {
+				http.Error(w, "invalid token", http.StatusUnauthorized)
+				return
+			}
+			active, activeErr := authz.HasActiveSession(r.Context(), expiredClaims, token, clientIP, r.UserAgent())
+			if activeErr != nil || !active {
+				http.Error(w, "token expired", http.StatusUnauthorized)
+				return
+			}
+			claims = expiredClaims
+		} else {
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+			return
+		}
+	}
+	streamIDClaim := streamIDFromClaims(claims)
+	if streamIDClaim == "" || streamIDClaim != streamIDFromPath {
+		http.Error(w, "stream mismatch", http.StatusForbidden)
+		return
+	}
+	if !userAgentMatchesClaim(claims, r.UserAgent()) {
+		http.Error(w, "user-agent locked", http.StatusForbidden)
+		return
+	}
+	clientIP := requestClientIP(r)
+	lineID, _ := lineIDFromClaims(claims)
+	enforceLease := func() error {
+		_, enforceErr := enforceLocalLease(r.Context(), claims, token, clientIP, r.UserAgent())
+		if enforceErr == nil && lineActivity != nil && lineID > 0 {
+			lineActivity.Touch(lineID, streamIDClaim, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
+		}
+		if enforceErr == nil && lineID > 0 {
+			liveSessions.Touch(
+				buildLiveSessionKey(claims, clientIP, r.UserAgent()),
+				lineID,
+				streamIDClaim,
+				clientIP,
+				r.UserAgent(),
+			)
+		}
+		if enforceErr == nil && refreshSessionKeepalive != nil {
+			refreshSessionKeepalive(claims, token, clientIP, r.UserAgent())
+		}
+		return enforceErr
+	}
+	directSource, ok := streams.ResolveDirectPlaybackSource(streamIDClaim)
+	if !ok {
+		http.Error(w, "stream unavailable", http.StatusNotFound)
+		return
+	}
+	if serveDirectPlaybackSourceViaNginx(w, r, directSource, enforceLease) {
+		return
+	}
+	if serveDirectPlaybackSource(w, r, directSource, enforceLease) {
+		return
+	}
+	http.Error(w, "stream unavailable", http.StatusBadGateway)
+}
+
+func extractJWTPrefixedMediaPathParts(uri string, prefix string) (string, string, string) {
+	trimmed := strings.TrimSpace(uri)
+	if trimmed == "" {
+		return "", "", ""
+	}
+	trimmed = strings.SplitN(trimmed, "?", 2)[0]
+	trimmed = strings.TrimPrefix(trimmed, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) < 3 {
+		return "", "", ""
+	}
+	want := strings.Trim(strings.ToLower(strings.TrimSpace(prefix)), "/")
+	if want == "" || strings.ToLower(strings.TrimSpace(parts[0])) != want {
+		return "", "", ""
+	}
+	token := strings.TrimSpace(parts[1])
+	streamPart := strings.TrimSpace(parts[2])
+	streamID := streamPart
+	marker := ""
+	if dot := strings.LastIndex(streamPart, "."); dot > 0 {
+		marker = strings.ToLower(strings.TrimSpace(streamPart[dot+1:]))
+		streamID = strings.TrimSpace(streamPart[:dot])
+	}
+	if marker == "" && len(parts) >= 4 {
+		marker = strings.ToLower(strings.TrimSpace(parts[3]))
+	}
+	if token == "" || streamID == "" {
+		return "", "", ""
+	}
+	return token, streamID, marker
 }
 
 func serveClusterPlaylistWithToken(w http.ResponseWriter, playlistPath string, internalToken string) error {
@@ -2963,6 +3113,69 @@ func serveDirectPlaybackSource(w http.ResponseWriter, r *http.Request, source st
 		nextCheck: time.Time{},
 	}
 	http.ServeContent(w, r, filepath.Base(source), info.ModTime(), reader)
+	return true
+}
+
+func buildNginxInternalAccelPath(source string) (string, bool) {
+	clean := filepath.Clean(strings.TrimSpace(source))
+	if clean == "" || !filepath.IsAbs(clean) {
+		return "", false
+	}
+	normalized := filepath.ToSlash(clean)
+	if !strings.HasPrefix(normalized, "/") {
+		return "", false
+	}
+	parts := strings.Split(strings.TrimPrefix(normalized, "/"), "/")
+	if len(parts) == 0 {
+		return "", false
+	}
+	escaped := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" || part == "." || part == ".." {
+			return "", false
+		}
+		escaped = append(escaped, neturl.PathEscape(part))
+	}
+	return "/__direct_media__/" + strings.Join(escaped, "/"), true
+}
+
+func serveDirectPlaybackSourceViaNginx(w http.ResponseWriter, r *http.Request, source string, checkAccess func() error) bool {
+	source = strings.TrimSpace(source)
+	if source == "" || isHTTPSourceURL(source) {
+		return false
+	}
+	if !filepath.IsAbs(source) {
+		return false
+	}
+	info, err := os.Stat(source)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if checkAccess != nil {
+		if err := checkAccess(); err != nil {
+			return false
+		}
+	}
+	internalPath, ok := buildNginxInternalAccelPath(source)
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(source)) {
+	case ".mp4", ".m4v":
+		w.Header().Set("Content-Type", "video/mp4")
+	case ".mkv":
+		w.Header().Set("Content-Type", "video/x-matroska")
+	case ".avi":
+		w.Header().Set("Content-Type", "video/x-msvideo")
+	case ".mpg", ".mpeg":
+		w.Header().Set("Content-Type", "video/mpeg")
+	case ".webm":
+		w.Header().Set("Content-Type", "video/webm")
+	}
+	w.Header().Set("X-Accel-Redirect", internalPath)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
 	return true
 }
 

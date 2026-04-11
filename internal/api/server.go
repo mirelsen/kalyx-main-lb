@@ -1964,41 +1964,81 @@ func streamSingleHLSSegment(ctx context.Context, client *http.Client, w http.Res
 }
 
 func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
-	if token, streamID, mediaHint := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "movie"); token != "" && streamID != "" {
-		clone := r.Clone(r.Context())
-		ext := normalizeDirectMediaExt(mediaHint)
-		if ext == "" {
-			if sid, err := strconv.ParseInt(strings.TrimSpace(streamID), 10, 64); err == nil && sid > 0 {
-				ext = s.resolveStreamDirectMediaExt(r.Context(), sid, "movie")
-			}
+	if token, streamID, _ := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "movie"); token != "" && streamID != "" {
+		if s.redirectJWTMediaTokenPath(w, r, token, streamID, "movie", "film") {
+			return
 		}
-		if ext == "" {
-			ext = ".mp4"
-		}
-		clone.URL.Path = "/live/" + token + "/" + streamID + ext
-		s.handleLiveRedirect(w, clone)
+		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	s.handleXtreamMediaRedirectByPath(w, r, "movie", "playback:xtream-movie-path")
 }
 
 func (s *Server) handleSeriesRedirect(w http.ResponseWriter, r *http.Request) {
-	if token, streamID, mediaHint := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "series"); token != "" && streamID != "" {
-		clone := r.Clone(r.Context())
-		ext := normalizeDirectMediaExt(mediaHint)
-		if ext == "" {
-			if sid, err := strconv.ParseInt(strings.TrimSpace(streamID), 10, 64); err == nil && sid > 0 {
-				ext = s.resolveStreamDirectMediaExt(r.Context(), sid, "series")
-			}
+	if token, streamID, _ := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "series"); token != "" && streamID != "" {
+		if s.redirectJWTMediaTokenPath(w, r, token, streamID, "series", "series") {
+			return
 		}
-		if ext == "" {
-			ext = ".mp4"
-		}
-		clone.URL.Path = "/live/" + token + "/" + streamID + ext
-		s.handleLiveRedirect(w, clone)
+		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	s.handleXtreamMediaRedirectByPath(w, r, "series", "playback:xtream-series-path")
+}
+
+func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Request, token string, streamID string, pathPrefix string, marker string) bool {
+	token = strings.TrimSpace(token)
+	streamID = strings.TrimSpace(streamID)
+	pathPrefix = strings.Trim(strings.ToLower(strings.TrimSpace(pathPrefix)), "/")
+	marker = strings.Trim(strings.ToLower(strings.TrimSpace(marker)), "/")
+	if token == "" || streamID == "" || pathPrefix == "" || marker == "" {
+		return false
+	}
+	claims, err := security.ValidatePlaybackJWT(token, s.cfg.JWTSignKey)
+	if err != nil {
+		if errors.Is(err, jwt.ErrTokenExpired) && s.playbackAuthz != nil {
+			expiredClaims, parseErr := parsePlaybackJWTAllowExpired(token, s.cfg.JWTSignKey)
+			if parseErr != nil {
+				return false
+			}
+			active, activeErr := s.playbackAuthz.HasActiveSession(r.Context(), expiredClaims, token, clientIP(r), r.UserAgent())
+			if activeErr != nil || !active {
+				return false
+			}
+			claims = expiredClaims
+		} else {
+			return false
+		}
+	}
+	claimStream, _ := claims["stream_id"].(string)
+	claimStream = strings.TrimSpace(claimStream)
+	if claimStream == "" || claimStream != streamID {
+		return false
+	}
+	lineID, ok := int64Claim(claims, "line_id")
+	if !ok || lineID <= 0 {
+		return false
+	}
+	lbClaim, _ := claims["lb_id"].(string)
+	lbBaseClaim, _ := claims["lb_base_url"].(string)
+	geo := s.lookupGeoIPInfo(clientIP(r))
+	target, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim), geo.Country)
+	target = strings.TrimSpace(target)
+	if resolveErr != nil || target == "" {
+		target = strings.TrimSpace(lbBaseClaim)
+	}
+	if target == "" {
+		return false
+	}
+	tokenForTarget := token
+	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, clientIP(r), r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
+		tokenForTarget = leasedToken
+	} else if leaseErr != nil {
+		return false
+	}
+	redirectURL := strings.TrimRight(target, "/") + "/" + pathPrefix + "/" + tokenForTarget + "/" + streamID + "/" + marker
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, redirectURL, http.StatusFound)
+	return true
 }
 
 func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.Request, prefix string, auditSource string) {
