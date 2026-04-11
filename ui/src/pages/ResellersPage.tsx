@@ -98,6 +98,7 @@ export default function ResellersPage() {
   const [passwordDialog, setPasswordDialog] = useState<ManagedPasswordDialog | null>(null);
   const [creditTransferDialog, setCreditTransferDialog] = useState<CreditTransferDialog | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
+  const canManagePackageCredits = role === "ADMIN";
   const defaultMemberGroupForRole = (rawRole?: string) => {
     const roleName = String(rawRole ?? "").trim().toUpperCase();
     if (roleName === "RESELLER") return "Reseller";
@@ -503,6 +504,7 @@ export default function ResellersPage() {
   };
 
   const onSavePackageSettings = async () => {
+    if (!canManagePackageCredits) return;
     if (!packageTarget) return;
     try {
       setBusy(true);
@@ -554,14 +556,7 @@ export default function ResellersPage() {
     try {
       setBusy(true);
       setError("");
-      const package_overrides = orderedPackages.map((pkg) => {
-        const raw = (overrideDraft[pkg.package_code] ?? "").trim();
-        return {
-          package_code: pkg.package_code,
-          override_credits: raw === "" ? null : Number(raw.replace(",", "."))
-        };
-      });
-      await apiPatch(`/api/admin/users/${editingUser.id}/settings`, {
+      const payload: Record<string, unknown> = {
         email: settings.email,
         member_group: settings.member_group,
         reseller_dns: settings.reseller_dns,
@@ -569,9 +564,18 @@ export default function ResellersPage() {
         credit_expiration_enabled: settings.credit_expiration_enabled,
         credit_expire_at: settings.credit_expiration_enabled && settings.credit_expire_at ? new Date(settings.credit_expire_at).toISOString() : null,
         package_override_enabled: settings.package_override_enabled,
-        notes: settings.notes,
-        package_overrides
-      });
+        notes: settings.notes
+      };
+      if (canManagePackageCredits) {
+        payload.package_overrides = orderedPackages.map((pkg) => {
+          const raw = (overrideDraft[pkg.package_code] ?? "").trim();
+          return {
+            package_code: pkg.package_code,
+            override_credits: raw === "" ? null : Number(raw.replace(",", "."))
+          };
+        });
+      }
+      await apiPatch(`/api/admin/users/${editingUser.id}/settings`, payload);
       closeSettingsEditor();
       await Promise.all([loadCredits(), loadManagedUsers("RESELLER"), loadManagedUsers("SUBRESELLER")]);
       return true;
@@ -633,9 +637,11 @@ export default function ResellersPage() {
         <button className={`btn ${activeTab === "credits" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("credits")}>
           {t("resellers.tabs.credits")}
         </button>
-        <button className={`btn ${activeTab === "packages" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("packages")}>
-          {t("resellers.tabs.packages")}
-        </button>
+        {canManagePackageCredits ? (
+          <button className={`btn ${activeTab === "packages" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("packages")}>
+            {t("resellers.tabs.packages")}
+          </button>
+        ) : null}
       </FilterBar>
 
       {activeTab === "resellers" ? (
@@ -790,7 +796,7 @@ export default function ResellersPage() {
         </section>
       ) : null}
 
-      {activeTab === "packages" ? (
+      {activeTab === "packages" && canManagePackageCredits ? (
         <section className="card">
           <h3 style={{ marginTop: 0 }}>{t("resellers.sections.packages")}</h3>
           <div className="inline-form">
@@ -808,7 +814,7 @@ export default function ResellersPage() {
             <button className="btn btn-secondary" onClick={() => void loadPackageSettings(packageTargetUserID)} disabled={busy || packageTargetUserID <= 0}>
               {t("resellers.actions.loadPackages")}
             </button>
-            <button className="btn btn-primary" onClick={() => void onSavePackageSettings()} disabled={busy || !packageTarget || packageCreditsList.length <= 0}>
+            <button className="btn btn-primary" onClick={() => void onSavePackageSettings()} disabled={busy || !canManagePackageCredits || !packageTarget || packageCreditsList.length <= 0}>
               {t("resellers.actions.savePackageCredits")}
             </button>
           </div>
@@ -834,6 +840,7 @@ export default function ResellersPage() {
                           value={packageDraft[pkg.package_code] ?? ""}
                           onChange={(e) => setPackageDraft((old) => ({ ...old, [pkg.package_code]: e.target.value }))}
                           placeholder={t("resellers.placeholders.blankDefault")}
+                          readOnly={!canManagePackageCredits}
                         />
                       </td>
                       <td>{Number(effective).toFixed(2)}</td>
@@ -899,11 +906,15 @@ export default function ResellersPage() {
                       })()
                     }</td>
                     <td>
-                      <input
-                        value={overrideDraft[pkg.package_code] ?? ""}
-                        onChange={(e) => setOverrideDraft((old) => ({ ...old, [pkg.package_code]: e.target.value }))}
-                        placeholder={t("resellers.placeholders.leaveBlankDefault")}
-                      />
+                      {canManagePackageCredits ? (
+                        <input
+                          value={overrideDraft[pkg.package_code] ?? ""}
+                          onChange={(e) => setOverrideDraft((old) => ({ ...old, [pkg.package_code]: e.target.value }))}
+                          placeholder={t("resellers.placeholders.leaveBlankDefault")}
+                        />
+                      ) : (
+                        <input value={overrideDraft[pkg.package_code] ?? ""} placeholder={t("resellers.placeholders.leaveBlankDefault")} readOnly />
+                      )}
                     </td>
                   </tr>
                 ))}
