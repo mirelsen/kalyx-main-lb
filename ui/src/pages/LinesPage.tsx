@@ -144,6 +144,7 @@ export default function LinesPage() {
   const navigate = useNavigate();
   const role = getRole();
   const canSelectStreamDNS = role === "ADMIN";
+  const canViewServedBy = role === "ADMIN";
   const session = getSession();
   const currentUserID = Number(session?.userId ?? 0);
   const [activeTab, setActiveTab] = useState<"lines" | "resellers" | "subresellers" | "credits">("lines");
@@ -349,11 +350,11 @@ export default function LinesPage() {
         const matchesAgent = !ua || lineUA === ua;
         const served = servedByFilter.trim().toLowerCase();
         const lineServedBy = String(line.last_served_by ?? "").trim().toLowerCase();
-        const matchesServedBy = !served || lineServedBy === served;
+        const matchesServedBy = !canViewServedBy || !served || lineServedBy === served;
         const matchesOwner = ownerFilterUserID <= 0 || Number(line.owner_reseller_id || 0) === ownerFilterUserID;
         return matchesStatus && matchesSearch && matchesSession && matchesAgent && matchesServedBy && matchesOwner;
       }),
-    [items, search, status, sessionState, agentFilter, servedByFilter, ownerFilterUserID]
+    [items, search, status, sessionState, agentFilter, servedByFilter, ownerFilterUserID, canViewServedBy]
   );
   const userAgentFilterOptions = useMemo(() => {
     const set = new Set<string>();
@@ -1061,14 +1062,16 @@ export default function LinesPage() {
                 </option>
               ))}
             </select>
-            <select value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)}>
-              <option value="">{t("lines.filters.allServedBy")}</option>
-              {servedByFilterOptions.map((servedBy) => (
-                <option key={`served-by-filter-${servedBy}`} value={servedBy}>
-                  {servedBy}
-                </option>
-              ))}
-            </select>
+            {canViewServedBy ? (
+              <select value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)}>
+                <option value="">{t("lines.filters.allServedBy")}</option>
+                {servedByFilterOptions.map((servedBy) => (
+                  <option key={`served-by-filter-${servedBy}`} value={servedBy}>
+                    {servedBy}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <select value={ownerFilterUserID} onChange={(e) => setOwnerFilterUserID(Number(e.target.value) || 0)}>
               <option value={0}>{t("lines.filters.allOwners")}</option>
               {ownerFilterOptions.map((opt) => (
@@ -1103,7 +1106,7 @@ export default function LinesPage() {
                     <th>{t("lines.table.countryCity")}</th>
                     <th>{t("lines.table.isp")}</th>
                     <th>{t("lines.table.userAgent")}</th>
-                    <th>{t("lines.table.servedBy")}</th>
+                    {canViewServedBy ? <th>{t("lines.table.servedBy")}</th> : null}
                     <th>{t("lines.table.status")}</th>
                     <th>{t("lines.table.notes")}</th>
                     <th>{t("lines.table.manage")}</th>
@@ -1214,7 +1217,7 @@ export default function LinesPage() {
                           </div>
                         </div>
                       </td>
-                      <td>{line.last_served_by || "-"}</td>
+                      {canViewServedBy ? <td>{line.last_served_by || "-"}</td> : null}
                       <td>
                         <span className={`status ${isLineOnline(line) ? "status-online" : "status-offline"}`}>
                           {isLineOnline(line)
