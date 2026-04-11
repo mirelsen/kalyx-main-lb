@@ -227,11 +227,26 @@ type BackupBootstrapResponse = {
   items: BackupFileItem[];
   lb_nodes: Array<{ id: number; name: string; status: string }>;
   last_restore_at?: string;
+  remote_config?: BackupRemoteConfig;
   backup_schedule?: {
     interval_hours: number;
     last_run_at?: string;
     include_lb_snapshots: boolean;
   };
+};
+
+type BackupRemoteConfig = {
+  enabled: boolean;
+  host: string;
+  ssh_port: number;
+  user: string;
+  remote_path: string;
+  keep_last_local: number;
+  keep_last_remote: number;
+  last_sync_at?: string;
+  last_sync_error?: string;
+  last_connect_at?: string;
+  last_connect_status?: string;
 };
 
 type BackupCreateResponse = {
@@ -423,6 +438,20 @@ export default function ToolsPage() {
   const [backupAutoIncludeLB, setBackupAutoIncludeLB] = useState(true);
   const [backupAutoValue, setBackupAutoValue] = useState(24);
   const [backupAutoUnit, setBackupAutoUnit] = useState<"hours" | "days">("hours");
+  const [backupRemoteEnabled, setBackupRemoteEnabled] = useState(false);
+  const [backupRemoteHost, setBackupRemoteHost] = useState("");
+  const [backupRemoteSSHPort, setBackupRemoteSSHPort] = useState(22);
+  const [backupRemoteUser, setBackupRemoteUser] = useState("root");
+  const [backupRemotePassword, setBackupRemotePassword] = useState("");
+  const [backupRemotePath, setBackupRemotePath] = useState("/root/kalyx/data/backups");
+  const [backupKeepLastLocal, setBackupKeepLastLocal] = useState(30);
+  const [backupKeepLastRemote, setBackupKeepLastRemote] = useState(30);
+  const [backupRemoteLastSyncAt, setBackupRemoteLastSyncAt] = useState("");
+  const [backupRemoteLastSyncError, setBackupRemoteLastSyncError] = useState("");
+  const [backupRemotePathModalOpen, setBackupRemotePathModalOpen] = useState(false);
+  const [backupRemotePathBrowseCurrent, setBackupRemotePathBrowseCurrent] = useState("/");
+  const [backupRemotePathBrowseParent, setBackupRemotePathBrowseParent] = useState("/");
+  const [backupRemotePathBrowseItems, setBackupRemotePathBrowseItems] = useState<Array<{ name: string; path: string; is_dir: boolean }>>([]);
   const epgManualSearchTimersRef = useRef<Record<string, number>>({});
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -582,6 +611,16 @@ export default function ToolsPage() {
     setBackupAutoLastRunAt(String(schedule?.last_run_at ?? ""));
     setBackupAutoIncludeLB(Boolean(schedule?.include_lb_snapshots ?? true));
     setBackupLastRestoreAt(String(resp.last_restore_at ?? ""));
+    const remote = resp.remote_config;
+    setBackupRemoteEnabled(Boolean(remote?.enabled));
+    setBackupRemoteHost(String(remote?.host ?? ""));
+    setBackupRemoteSSHPort(Math.max(1, Number(remote?.ssh_port ?? 22) || 22));
+    setBackupRemoteUser(String(remote?.user ?? "root") || "root");
+    setBackupRemotePath(String(remote?.remote_path ?? "/root/kalyx/data/backups") || "/root/kalyx/data/backups");
+    setBackupKeepLastLocal(Math.max(0, Number(remote?.keep_last_local ?? 30) || 0));
+    setBackupKeepLastRemote(Math.max(0, Number(remote?.keep_last_remote ?? 30) || 0));
+    setBackupRemoteLastSyncAt(String(remote?.last_sync_at ?? ""));
+    setBackupRemoteLastSyncError(String(remote?.last_sync_error ?? ""));
     if (intervalHours > 0) {
       if (intervalHours % 24 === 0) {
         setBackupAutoUnit("days");
@@ -1204,6 +1243,77 @@ export default function ToolsPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const onSaveBackupRemoteConfig = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/backup/remote/config", {
+        enabled: backupRemoteEnabled,
+        host: backupRemoteHost.trim(),
+        ssh_port: Math.max(1, Number(backupRemoteSSHPort || 22)),
+        user: backupRemoteUser.trim() || "root",
+        remote_path: backupRemotePath.trim(),
+        keep_last_local: Math.max(0, Number(backupKeepLastLocal || 0)),
+        keep_last_remote: Math.max(0, Number(backupKeepLastRemote || 0))
+      });
+      await loadBackupBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.saveBackupRemoteConfig"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onConnectBackupRemote = async () => {
+    if (!backupRemoteHost.trim() || !backupRemotePassword.trim()) {
+      setError(t("tools.errors.remoteHostAndPasswordRequired"));
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/tools/backup/remote/connect", {
+        host: backupRemoteHost.trim(),
+        ssh_port: Math.max(1, Number(backupRemoteSSHPort || 22)),
+        user: backupRemoteUser.trim() || "root",
+        password: backupRemotePassword,
+        remote_path: backupRemotePath.trim()
+      });
+      setBackupRemotePassword("");
+      await loadBackupBootstrap();
+      setBackupRemotePathModalOpen(true);
+      await onBrowseBackupRemotePath(backupRemotePath.trim() || "/");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.connectBackupRemote"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onBrowseBackupRemotePath = async (path: string) => {
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{ path: string; parent: string; items: Array<{ name: string; path: string; is_dir: boolean }> }>(
+        "/api/admin/tools/backup/remote/browse",
+        { path }
+      );
+      setBackupRemotePathBrowseCurrent(String(resp.path || "/"));
+      setBackupRemotePathBrowseParent(String(resp.parent || "/"));
+      setBackupRemotePathBrowseItems(Array.isArray(resp.items) ? resp.items : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.browseBackupRemotePath"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSelectBackupRemotePath = async (path: string) => {
+    setBackupRemotePath(path);
+    setBackupRemotePathModalOpen(false);
+    await onSaveBackupRemoteConfig();
   };
 
   const onDownloadBackup = async (item: BackupFileItem) => {
@@ -3230,6 +3340,61 @@ export default function ToolsPage() {
             </label>
             {backupUploadName ? <small className="page-note">{t("tools.backup.labels.lastUploaded", { value: backupUploadName })}</small> : null}
           </div>
+          <div className="card" style={{ marginTop: 12 }}>
+            <h4 style={{ marginTop: 0 }}>{t("tools.backup.sections.remoteServer")}</h4>
+            <div className="inline-form">
+              <label className="field" style={{ minWidth: 220 }}>
+                <span>{t("tools.backup.fields.remoteEnabled")}</span>
+                <span className="checkbox-row">
+                  <input type="checkbox" checked={backupRemoteEnabled} onChange={(e) => setBackupRemoteEnabled(e.target.checked)} disabled={busy} />
+                  {backupRemoteEnabled ? t("common.enabled") : t("common.disabled")}
+                </span>
+              </label>
+              <label className="field" style={{ minWidth: 220 }}>
+                <span>{t("tools.backup.fields.remoteHost")}</span>
+                <input value={backupRemoteHost} onChange={(e) => setBackupRemoteHost(e.target.value)} placeholder="1.2.3.4" disabled={busy} />
+              </label>
+              <label className="field" style={{ minWidth: 140 }}>
+                <span>{t("tools.backup.fields.remoteSshPort")}</span>
+                <input type="number" min={1} max={65535} value={backupRemoteSSHPort} onChange={(e) => setBackupRemoteSSHPort(Math.max(1, Number(e.target.value || 22)))} disabled={busy} />
+              </label>
+              <label className="field" style={{ minWidth: 180 }}>
+                <span>{t("tools.backup.fields.remoteUser")}</span>
+                <input value={backupRemoteUser} onChange={(e) => setBackupRemoteUser(e.target.value)} placeholder="root" disabled={busy} />
+              </label>
+              <label className="field" style={{ minWidth: 240 }}>
+                <span>{t("tools.backup.fields.remotePassword")}</span>
+                <input type="password" value={backupRemotePassword} onChange={(e) => setBackupRemotePassword(e.target.value)} placeholder={t("tools.backup.placeholders.remotePassword")} disabled={busy} />
+              </label>
+            </div>
+            <div className="inline-form" style={{ marginTop: 8 }}>
+              <label className="field" style={{ minWidth: 420 }}>
+                <span>{t("tools.backup.fields.remotePath")}</span>
+                <input value={backupRemotePath} onChange={(e) => setBackupRemotePath(e.target.value)} placeholder="/root/kalyx/data/backups" disabled={busy} />
+              </label>
+              <button className="btn btn-secondary" type="button" onClick={() => { setBackupRemotePathModalOpen(true); void onBrowseBackupRemotePath(backupRemotePath || "/"); }} disabled={busy || !backupRemoteHost.trim()}>
+                {t("common.browse")}
+              </button>
+              <label className="field" style={{ minWidth: 160 }}>
+                <span>{t("tools.backup.fields.keepLastLocal")}</span>
+                <input type="number" min={0} max={200} value={backupKeepLastLocal} onChange={(e) => setBackupKeepLastLocal(Math.max(0, Number(e.target.value || 0)))} disabled={busy} />
+              </label>
+              <label className="field" style={{ minWidth: 160 }}>
+                <span>{t("tools.backup.fields.keepLastRemote")}</span>
+                <input type="number" min={0} max={200} value={backupKeepLastRemote} onChange={(e) => setBackupKeepLastRemote(Math.max(0, Number(e.target.value || 0)))} disabled={busy} />
+              </label>
+              <button className="btn btn-secondary" type="button" onClick={() => void onConnectBackupRemote()} disabled={busy || !backupRemoteHost.trim() || !backupRemotePassword.trim()}>
+                {t("tools.backup.actions.connectRemote")}
+              </button>
+              <button className="btn btn-primary" type="button" onClick={() => void onSaveBackupRemoteConfig()} disabled={busy}>
+                {t("common.save")}
+              </button>
+            </div>
+            <div className="inline-actions" style={{ marginTop: 8 }}>
+              {backupRemoteLastSyncAt ? <span className="page-note">{t("tools.backup.labels.remoteLastSyncAt", { value: formatDayHourMinute(backupRemoteLastSyncAt) })}</span> : null}
+              {backupRemoteLastSyncError ? <span className="error-text">{t("tools.backup.labels.remoteLastSyncError", { value: backupRemoteLastSyncError })}</span> : null}
+            </div>
+          </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 360 }}>
               <span>{t("tools.backup.fields.restoreFromBackup")}</span>
@@ -3676,6 +3841,63 @@ export default function ToolsPage() {
                   {t("common.close")}
                 </button>
               )}
+            </div>
+          </section>
+        </div>
+      ) : null}
+      {backupRemotePathModalOpen ? (
+        <div className="modal-overlay" onClick={() => setBackupRemotePathModalOpen(false)}>
+          <section className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{t("tools.backup.modal.remotePathTitle")}</h3>
+            </div>
+            <div className="modal-body">
+              <div className="inline-actions">
+                <button className="btn btn-secondary btn-mini" type="button" onClick={() => void onBrowseBackupRemotePath("/")} disabled={busy}>
+                  /
+                </button>
+                <button className="btn btn-secondary btn-mini" type="button" onClick={() => void onBrowseBackupRemotePath(backupRemotePathBrowseParent || "/")} disabled={busy}>
+                  ..
+                </button>
+                <code>{backupRemotePathBrowseCurrent}</code>
+              </div>
+              <div className="table-wrap" style={{ marginTop: 8, maxHeight: 320, overflow: "auto" }}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>{t("tools.backup.columns.remoteName")}</th>
+                      <th>{t("tools.backup.columns.remotePath")}</th>
+                      <th>{t("tools.backup.columns.remoteAction")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {backupRemotePathBrowseItems.filter((entry) => entry.is_dir).map((entry) => (
+                      <tr key={`backup-remote-path-${entry.path}`}>
+                        <td>{entry.name}</td>
+                        <td><code>{entry.path}</code></td>
+                        <td>
+                          <button className="btn btn-secondary btn-mini" type="button" onClick={() => void onBrowseBackupRemotePath(entry.path)} disabled={busy}>
+                            {t("common.open")}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {backupRemotePathBrowseItems.filter((entry) => entry.is_dir).length <= 0 ? (
+                      <tr>
+                        <td colSpan={3}>{t("common.noData")}</td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="actions">
+              <button className="btn btn-secondary" type="button" onClick={() => setBackupRemotePathModalOpen(false)} disabled={busy}>
+                {t("common.cancel")}
+              </button>
+              <button className="btn btn-primary" type="button" onClick={() => void onSelectBackupRemotePath(backupRemotePathBrowseCurrent || "/")} disabled={busy}>
+                {t("common.save")}
+              </button>
             </div>
           </section>
         </div>

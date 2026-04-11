@@ -156,6 +156,7 @@ const (
 	mainBackupLastRunSecretKey       = "main_backup_last_run_at"
 	mainBackupIncludeLBSecretKey     = "main_backup_include_lb_snapshots"
 	mainBackupLastRestoreSecretKey   = "main_backup_last_restore_at"
+	mainBackupRemoteConfigSecretKey  = "main_backup_remote_config_v1"
 )
 
 type RequestUser struct {
@@ -325,6 +326,9 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/backup/upload", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupUpload)))
 	s.mux.Handle("/api/admin/tools/backup/delete", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupDelete)))
 	s.mux.Handle("/api/admin/tools/backup/schedule", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupSchedule)))
+	s.mux.Handle("/api/admin/tools/backup/remote/config", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRemoteConfig)))
+	s.mux.Handle("/api/admin/tools/backup/remote/connect", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRemoteConnect)))
+	s.mux.Handle("/api/admin/tools/backup/remote/browse", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRemoteBrowse)))
 	s.mux.Handle("/api/admin/tools/backup/restore", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRestore)))
 	s.mux.Handle("/api/admin/tools/backup/restore/status", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRestoreStatus)))
 	s.mux.Handle("/api/admin/tools/epg/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsEPGBootstrap)))

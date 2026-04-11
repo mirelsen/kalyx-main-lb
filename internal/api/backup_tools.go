@@ -41,6 +41,20 @@ type mainBackupContentOptions struct {
 	IncludeLBSnapshots  bool `json:"include_lb_snapshots"`
 }
 
+type backupRemoteConfig struct {
+	Enabled           bool   `json:"enabled"`
+	Host              string `json:"host"`
+	SSHPort           int    `json:"ssh_port"`
+	User              string `json:"user"`
+	RemotePath        string `json:"remote_path"`
+	KeepLastLocal     int    `json:"keep_last_local"`
+	KeepLastRemote    int    `json:"keep_last_remote"`
+	LastSyncAt        string `json:"last_sync_at,omitempty"`
+	LastSyncError     string `json:"last_sync_error,omitempty"`
+	LastConnectAt     string `json:"last_connect_at,omitempty"`
+	LastConnectStatus string `json:"last_connect_status,omitempty"`
+}
+
 func defaultMainBackupContentOptions() mainBackupContentOptions {
 	return mainBackupContentOptions{
 		IncludePostgresDump: true,
@@ -49,6 +63,54 @@ func defaultMainBackupContentOptions() mainBackupContentOptions {
 		IncludeMainCerts:    false,
 		IncludeLBSnapshots:  true,
 	}
+}
+
+func defaultBackupRemoteConfig() backupRemoteConfig {
+	return backupRemoteConfig{
+		Enabled:        false,
+		Host:           "",
+		SSHPort:        22,
+		User:           "root",
+		RemotePath:     "/root/kalyx/data/backups",
+		KeepLastLocal:  30,
+		KeepLastRemote: 30,
+	}
+}
+
+func normalizeBackupRemoteConfig(in backupRemoteConfig) backupRemoteConfig {
+	out := in
+	out.Host = strings.TrimSpace(out.Host)
+	out.User = strings.TrimSpace(out.User)
+	if out.User == "" {
+		out.User = "root"
+	}
+	if out.SSHPort <= 0 || out.SSHPort > 65535 {
+		out.SSHPort = 22
+	}
+	out.RemotePath = strings.TrimSpace(out.RemotePath)
+	if out.RemotePath == "" {
+		out.RemotePath = "/root/kalyx/data/backups"
+	}
+	if !strings.HasPrefix(out.RemotePath, "/") {
+		out.RemotePath = "/" + out.RemotePath
+	}
+	if out.KeepLastLocal < 0 {
+		out.KeepLastLocal = 0
+	}
+	if out.KeepLastLocal > 200 {
+		out.KeepLastLocal = 200
+	}
+	if out.KeepLastRemote < 0 {
+		out.KeepLastRemote = 0
+	}
+	if out.KeepLastRemote > 200 {
+		out.KeepLastRemote = 200
+	}
+	out.LastSyncAt = strings.TrimSpace(out.LastSyncAt)
+	out.LastSyncError = strings.TrimSpace(out.LastSyncError)
+	out.LastConnectAt = strings.TrimSpace(out.LastConnectAt)
+	out.LastConnectStatus = strings.TrimSpace(out.LastConnectStatus)
+	return out
 }
 
 func (s *Server) handleAdminToolsBackupBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +135,7 @@ func (s *Server) handleAdminToolsBackupBootstrap(w http.ResponseWriter, r *http.
 		return
 	}
 	schedule, _ := s.loadBackupScheduleState(r.Context())
+	remoteCfg, _ := s.loadBackupRemoteConfig(r.Context())
 	lastRestoreAt, _ := s.repo.GetRuntimeSecret(r.Context(), mainBackupLastRestoreSecretKey)
 	nodes, _ := s.repo.ListLBNodes(r.Context())
 	lbNodes := make([]map[string]any, 0, len(nodes))
@@ -90,6 +153,7 @@ func (s *Server) handleAdminToolsBackupBootstrap(w http.ResponseWriter, r *http.
 		"items":           items,
 		"lb_nodes":        lbNodes,
 		"backup_schedule": schedule,
+		"remote_config":   remoteCfg,
 		"last_restore_at": strings.TrimSpace(lastRestoreAt),
 	})
 }
@@ -116,6 +180,17 @@ func (s *Server) handleAdminToolsBackupCreate(w http.ResponseWriter, r *http.Req
 		http.Error(w, "failed to create backup: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	remoteCfg, _ := s.loadBackupRemoteConfig(r.Context())
+	if syncWarn := s.syncBackupToRemote(r.Context(), item.Name, &remoteCfg); strings.TrimSpace(syncWarn) != "" {
+		warnings = append(warnings, syncWarn)
+	}
+	if localRetWarn := s.enforceLocalBackupRetention(item.Name, remoteCfg.KeepLastLocal); strings.TrimSpace(localRetWarn) != "" {
+		warnings = append(warnings, localRetWarn)
+	}
+	if remoteRetWarn := s.enforceRemoteBackupRetention(r.Context(), &remoteCfg); strings.TrimSpace(remoteRetWarn) != "" {
+		warnings = append(warnings, remoteRetWarn)
+	}
+	_ = s.saveBackupRemoteConfig(r.Context(), remoteCfg)
 	_ = s.saveBackupLastRunAt(r.Context(), time.Now().UTC())
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "file": item, "warnings": warnings})
 }
@@ -309,6 +384,146 @@ func (s *Server) handleAdminToolsBackupSchedule(w http.ResponseWriter, r *http.R
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleAdminToolsBackupRemoteConfig(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		cfg, err := s.loadBackupRemoteConfig(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load remote backup config", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"config": cfg})
+	case http.MethodPost:
+		var req backupRemoteConfig
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		cfg := normalizeBackupRemoteConfig(req)
+		if err := s.saveBackupRemoteConfig(r.Context(), cfg); err != nil {
+			http.Error(w, "failed to save remote backup config", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "config": cfg})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminToolsBackupRemoteConnect(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Host       string `json:"host"`
+		SSHPort    int    `json:"ssh_port"`
+		User       string `json:"user"`
+		Password   string `json:"password"`
+		RemotePath string `json:"remote_path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	host := strings.TrimSpace(req.Host)
+	if host == "" {
+		http.Error(w, "host is required", http.StatusBadRequest)
+		return
+	}
+	sshPort := req.SSHPort
+	if sshPort <= 0 || sshPort > 65535 {
+		sshPort = 22
+	}
+	sshUser := strings.TrimSpace(req.User)
+	if sshUser == "" {
+		sshUser = "root"
+	}
+	if strings.TrimSpace(req.Password) == "" {
+		http.Error(w, "password is required for first connect", http.StatusBadRequest)
+		return
+	}
+	if err := s.bootstrapRemoteBackupKeyAuth(r.Context(), host, sshPort, sshUser, req.Password); err != nil {
+		http.Error(w, "remote connect failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	cfg, _ := s.loadBackupRemoteConfig(r.Context())
+	cfg.Host = host
+	cfg.SSHPort = sshPort
+	cfg.User = sshUser
+	if strings.TrimSpace(req.RemotePath) != "" {
+		cfg.RemotePath = strings.TrimSpace(req.RemotePath)
+	}
+	cfg.LastConnectAt = time.Now().UTC().Format(time.RFC3339)
+	cfg.LastConnectStatus = "ok"
+	cfg.LastSyncError = ""
+	cfg.Enabled = true
+	cfg = normalizeBackupRemoteConfig(cfg)
+	_ = s.saveBackupRemoteConfig(r.Context(), cfg)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"config": cfg,
+	})
+}
+
+func (s *Server) handleAdminToolsBackupRemoteBrowse(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	cfg, err := s.loadBackupRemoteConfig(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load remote config", http.StatusInternalServerError)
+		return
+	}
+	if strings.TrimSpace(cfg.Host) == "" {
+		http.Error(w, "remote host is not configured", http.StatusBadRequest)
+		return
+	}
+	path := strings.TrimSpace(req.Path)
+	if path == "" {
+		path = cfg.RemotePath
+	}
+	if path == "" {
+		path = "/"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	listing, err := s.listRemoteBackupDirs(r.Context(), cfg, path)
+	if err != nil {
+		http.Error(w, "failed to browse remote path: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":   path,
+		"parent": remotePathParent(path),
+		"items":  listing,
+	})
 }
 
 func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Request) {
@@ -952,12 +1167,303 @@ func (s *Server) runBackupSchedulerPass(ctx context.Context) {
 		log.Printf("backup scheduler warning: err=%v", runErr)
 		return
 	}
+	remoteCfg, _ := s.loadBackupRemoteConfig(ctx)
+	if syncWarn := s.syncBackupToRemote(passCtx, item.Name, &remoteCfg); strings.TrimSpace(syncWarn) != "" {
+		warnings = append(warnings, syncWarn)
+	}
+	if localRetWarn := s.enforceLocalBackupRetention(item.Name, remoteCfg.KeepLastLocal); strings.TrimSpace(localRetWarn) != "" {
+		warnings = append(warnings, localRetWarn)
+	}
+	if remoteRetWarn := s.enforceRemoteBackupRetention(passCtx, &remoteCfg); strings.TrimSpace(remoteRetWarn) != "" {
+		warnings = append(warnings, remoteRetWarn)
+	}
+	_ = s.saveBackupRemoteConfig(ctx, remoteCfg)
 	_ = s.saveBackupLastRunAt(ctx, now)
 	if len(warnings) > 0 {
 		log.Printf("backup scheduler created %s with warnings: %s", item.Name, strings.Join(warnings, " | "))
 		return
 	}
 	log.Printf("backup scheduler created %s", item.Name)
+}
+
+func (s *Server) loadBackupRemoteConfig(ctx context.Context) (backupRemoteConfig, error) {
+	cfg := defaultBackupRemoteConfig()
+	raw, err := s.repo.GetRuntimeSecret(ctx, mainBackupRemoteConfigSecretKey)
+	if err != nil {
+		return cfg, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return cfg, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return defaultBackupRemoteConfig(), nil
+	}
+	return normalizeBackupRemoteConfig(cfg), nil
+}
+
+func (s *Server) saveBackupRemoteConfig(ctx context.Context, cfg backupRemoteConfig) error {
+	cfg = normalizeBackupRemoteConfig(cfg)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, mainBackupRemoteConfigSecretKey, string(raw))
+}
+
+func (s *Server) ensureProvisionSSHKeyExists() error {
+	if err := os.MkdirAll("/app/deploy/ssh", 0o700); err != nil {
+		return err
+	}
+	if _, err := os.Stat(s.provisionSSHKey); os.IsNotExist(err) {
+		cmd := exec.Command("ssh-keygen", "-t", "ed25519", "-N", "", "-f", s.provisionSSHKey)
+		if out, runErr := cmd.CombinedOutput(); runErr != nil {
+			return fmt.Errorf("ssh-keygen failed: %s", strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+func (s *Server) bootstrapRemoteBackupKeyAuth(ctx context.Context, host string, sshPort int, sshUser, password string) error {
+	if err := s.ensureProvisionSSHKeyExists(); err != nil {
+		return err
+	}
+	sshTarget := strings.TrimSpace(sshUser) + "@" + strings.TrimSpace(host)
+	port := strconv.Itoa(sshPort)
+	pubPath := s.provisionSSHKey + ".pub"
+	cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	cmd1 := exec.CommandContext(
+		cctx,
+		"sshpass", "-p", password, "ssh",
+		"-o", "StrictHostKeyChecking=no",
+		"-p", port, sshTarget,
+		"mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys",
+	)
+	if out, err := cmd1.CombinedOutput(); err != nil {
+		return fmt.Errorf("password ssh init failed: %s", strings.TrimSpace(string(out)))
+	}
+	cmd2 := exec.CommandContext(
+		cctx,
+		"sshpass", "-p", password, "scp",
+		"-P", port, "-o", "StrictHostKeyChecking=no", pubPath, sshTarget+":/tmp/kalyx_main.pub",
+	)
+	if out, err := cmd2.CombinedOutput(); err != nil {
+		return fmt.Errorf("upload pub key failed: %s", strings.TrimSpace(string(out)))
+	}
+	cmd3 := exec.CommandContext(
+		cctx,
+		"sshpass", "-p", password, "ssh",
+		"-o", "StrictHostKeyChecking=no",
+		"-p", port, sshTarget,
+		"cat /tmp/kalyx_main.pub >> ~/.ssh/authorized_keys && sort -u ~/.ssh/authorized_keys -o ~/.ssh/authorized_keys && rm -f /tmp/kalyx_main.pub",
+	)
+	if out, err := cmd3.CombinedOutput(); err != nil {
+		return fmt.Errorf("activate key auth failed: %s", strings.TrimSpace(string(out)))
+	}
+	cmd4 := exec.CommandContext(
+		cctx,
+		"ssh", "-i", s.provisionSSHKey,
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "BatchMode=yes",
+		"-p", port, sshTarget,
+		"echo key-auth-ok",
+	)
+	if out, err := cmd4.CombinedOutput(); err != nil {
+		return fmt.Errorf("validate key auth failed: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (s *Server) runRemoteBackupSSH(ctx context.Context, cfg backupRemoteConfig, remoteCmd string, timeout time.Duration) (string, error) {
+	if err := s.ensureProvisionSSHKeyExists(); err != nil {
+		return "", err
+	}
+	sshTarget := strings.TrimSpace(cfg.User) + "@" + strings.TrimSpace(cfg.Host)
+	port := strconv.Itoa(cfg.SSHPort)
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(
+		cctx,
+		"ssh", "-i", s.provisionSSHKey,
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "BatchMode=yes",
+		"-p", port, sshTarget,
+		remoteCmd,
+	)
+	out, err := cmd.CombinedOutput()
+	msg := strings.TrimSpace(string(out))
+	if err != nil {
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("%s", msg)
+	}
+	return msg, nil
+}
+
+func (s *Server) runRemoteBackupSCP(ctx context.Context, cfg backupRemoteConfig, localPath, remotePath string, timeout time.Duration) error {
+	if err := s.ensureProvisionSSHKeyExists(); err != nil {
+		return err
+	}
+	sshTarget := strings.TrimSpace(cfg.User) + "@" + strings.TrimSpace(cfg.Host)
+	port := strconv.Itoa(cfg.SSHPort)
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(
+		cctx,
+		"scp", "-i", s.provisionSSHKey,
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "BatchMode=yes",
+		"-P", port,
+		localPath,
+		sshTarget+":"+remotePath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (s *Server) listRemoteBackupDirs(ctx context.Context, cfg backupRemoteConfig, path string) ([]map[string]any, error) {
+	remoteBody := fmt.Sprintf(
+		"set -e; p=%s; [ -d \"$p\" ] || p=/; ls -1Ap \"$p\" 2>/dev/null || true",
+		shellSingleQuote(path),
+	)
+	out, err := s.runRemoteBackupSSH(ctx, cfg, "bash -lc "+shellSingleQuote(remoteBody), 20*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
+	items := make([]map[string]any, 0, len(lines))
+	for _, line := range lines {
+		v := strings.TrimSpace(line)
+		if v == "" || v == "." || v == ".." {
+			continue
+		}
+		isDir := strings.HasSuffix(v, "/")
+		name := strings.TrimSuffix(v, "/")
+		items = append(items, map[string]any{
+			"name":   name,
+			"is_dir": isDir,
+			"path":   remotePathJoin(path, name),
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		di := items[i]["is_dir"] == true
+		dj := items[j]["is_dir"] == true
+		if di != dj {
+			return di
+		}
+		return strings.ToLower(fmt.Sprint(items[i]["name"])) < strings.ToLower(fmt.Sprint(items[j]["name"]))
+	})
+	return items, nil
+}
+
+func remotePathParent(path string) string {
+	p := strings.TrimSpace(path)
+	if p == "" || p == "/" {
+		return "/"
+	}
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	if len(parts) <= 1 {
+		return "/"
+	}
+	return "/" + strings.Join(parts[:len(parts)-1], "/")
+}
+
+func remotePathJoin(base, name string) string {
+	b := strings.TrimSuffix(strings.TrimSpace(base), "/")
+	n := strings.Trim(strings.TrimSpace(name), "/")
+	if b == "" {
+		b = "/"
+	}
+	if b == "/" {
+		return "/" + n
+	}
+	return b + "/" + n
+}
+
+func (s *Server) syncBackupToRemote(ctx context.Context, backupName string, cfg *backupRemoteConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	c := normalizeBackupRemoteConfig(*cfg)
+	if !c.Enabled || c.Host == "" {
+		*cfg = c
+		return ""
+	}
+	projectDir := resolveBackupProjectDir()
+	localPath := filepath.Join(projectDir, "data", "backups", backupName)
+	if _, err := os.Stat(localPath); err != nil {
+		return "remote sync skipped: local backup file missing"
+	}
+	_, mkErr := s.runRemoteBackupSSH(
+		ctx,
+		c,
+		"bash -lc "+shellSingleQuote("mkdir -p "+shellSingleQuote(c.RemotePath)),
+		35*time.Second,
+	)
+	if mkErr != nil {
+		c.LastSyncError = mkErr.Error()
+		*cfg = c
+		return "remote sync failed: " + mkErr.Error()
+	}
+	if err := s.runRemoteBackupSCP(ctx, c, localPath, remotePathJoin(c.RemotePath, backupName), 2*time.Minute); err != nil {
+		c.LastSyncError = err.Error()
+		*cfg = c
+		return "remote sync failed: " + err.Error()
+	}
+	c.LastSyncAt = time.Now().UTC().Format(time.RFC3339)
+	c.LastSyncError = ""
+	*cfg = c
+	return ""
+}
+
+func (s *Server) enforceLocalBackupRetention(latestBackupName string, keepLast int) string {
+	if keepLast <= 0 {
+		return ""
+	}
+	projectDir := resolveBackupProjectDir()
+	backupDir := filepath.Join(projectDir, "data", "backups")
+	items, err := listToolsBackupFiles(backupDir)
+	if err != nil {
+		return "local retention failed: " + err.Error()
+	}
+	if len(items) <= keepLast {
+		return ""
+	}
+	toDelete := items[keepLast:]
+	for _, item := range toDelete {
+		if strings.EqualFold(strings.TrimSpace(item.Name), strings.TrimSpace(latestBackupName)) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(backupDir, item.Name))
+	}
+	return ""
+}
+
+func (s *Server) enforceRemoteBackupRetention(ctx context.Context, cfg *backupRemoteConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	c := normalizeBackupRemoteConfig(*cfg)
+	if !c.Enabled || c.Host == "" || c.KeepLastRemote <= 0 {
+		*cfg = c
+		return ""
+	}
+	remoteBody := fmt.Sprintf(
+		"set -e; p=%s; [ -d \"$p\" ] || exit 0; cd \"$p\"; ls -1t *.tar.gz 2>/dev/null | tail -n +%d | xargs -r rm -f --",
+		shellSingleQuote(c.RemotePath),
+		c.KeepLastRemote+1,
+	)
+	if _, err := s.runRemoteBackupSSH(ctx, c, "bash -lc "+shellSingleQuote(remoteBody), 40*time.Second); err != nil {
+		c.LastSyncError = err.Error()
+		*cfg = c
+		return "remote retention failed: " + err.Error()
+	}
+	c.LastSyncError = ""
+	*cfg = c
+	return ""
 }
 
 func (s *Server) dumpMainPostgresBackup(ctx context.Context, projectDir string, dstPath string) error {
