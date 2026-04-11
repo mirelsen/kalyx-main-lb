@@ -380,9 +380,6 @@ export default function DashboardPage() {
       return [
         { label: t("dashboard.kpi.openConnections"), value: String(openConnections), to: "/lines?session=ONLINE" },
         { label: t("dashboard.kpi.onlineUsers"), value: String(onlineLines), to: "/lines?session=ONLINE" },
-        { label: t("dashboard.kpi.onlineStreams"), value: String(onlineStreams), hint: `${t("streams.kpi.onDemand")}: ${onDemandStreams}`, to: "/streams?state=online" },
-        { label: t("streams.kpi.onDemand"), value: String(onDemandStreams), to: "/streams?state=on_demand" },
-        { label: t("dashboard.kpi.offlineStreams"), value: String(offlineStreams), to: "/streams?state=offline" },
         { label: t("dashboard.kpi.lines"), value: String(lines.length), hint: t("dashboard.hint.demo", { count: demoLines }), to: "/lines" },
         { label: t("dashboard.kpi.channels"), value: String(streams.length), to: "/streams" },
         { label: t("dashboard.kpi.movies"), value: String(moviesTotal), to: "/vod" },
