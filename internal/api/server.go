@@ -2220,9 +2220,16 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 		}
 		bouquetType := strings.TrimSpace(bouquetTypeByID[stream.BouquetID])
 		streamType := strings.ToLower(strings.TrimSpace(stream.Type))
+		effectiveType := normalizeContentType(streamType)
+		if effectiveType == "" {
+			effectiveType = normalizeContentType(bouquetType)
+		}
+		if effectiveType == "" {
+			effectiveType = "live"
+		}
 		groupTitle := strings.TrimSpace(bouquetNameByID[stream.BouquetID])
 		extraAttrs := make([]string, 0, 2)
-		isRadio := bouquetType == "radio" || streamType == "radio"
+		isRadio := effectiveType == "radio"
 		if isRadio {
 			if groupTitle == "" || strings.EqualFold(groupTitle, "Ungrouped") {
 				groupTitle = "Radio"
@@ -2232,7 +2239,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 		if groupTitle == "" {
 			groupTitle = "Ungrouped"
 		}
-		isSeries := bouquetType == "series" || streamType == "series"
+		isSeries := effectiveType == "series"
 		if isSeries {
 			if full, fullErr := s.repo.GetStreamByID(ctx, stream.ID); fullErr == nil {
 				var meta map[string]any
@@ -2313,15 +2320,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 				}
 			}
 		}
-		var (
-			url string
-			err error
-		)
-		if isRadio {
-			url, err = buildURLByType("radio", stream.ID)
-		} else {
-			url, err = s.buildPlaylistPlaybackURL(ctx, line, stream, targets, opts)
-		}
+		url, err := buildURLByType(effectiveType, stream.ID)
 		if err != nil {
 			continue
 		}
