@@ -1323,6 +1323,26 @@ export default function ToolsPage() {
     await onSaveBackupRemoteConfig();
   };
 
+  const onSyncBackupRemoteNow = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{ status?: string; logs?: string[]; error?: string }>("/api/admin/tools/backup/remote/sync", {});
+      const syncLogs = Array.isArray(resp.logs) ? resp.logs.map((line) => `[remote-sync] ${String(line)}`) : [];
+      if (syncLogs.length > 0) {
+        setBackupRestoreLogs((prev) => [...prev, ...syncLogs]);
+      }
+      if (resp.status === "error") {
+        setError(String(resp.error || t("tools.errors.syncBackupRemote")));
+      }
+      await loadBackupBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.syncBackupRemote"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onCreateBackupRemoteFolder = async () => {
     const folderName = backupRemoteNewFolderName.trim();
     if (!folderName) return;
@@ -3416,6 +3436,9 @@ export default function ToolsPage() {
               <button className="btn btn-secondary" type="button" onClick={() => void onConnectBackupRemote()} disabled={busy || !backupRemoteHost.trim() || !backupRemotePassword.trim()}>
                 {t("tools.backup.actions.connectRemote")}
               </button>
+              <button className="btn btn-secondary" type="button" onClick={() => void onSyncBackupRemoteNow()} disabled={busy || !backupRemoteHost.trim()}>
+                {t("tools.backup.actions.syncRemoteNow")}
+              </button>
               <button className="btn btn-primary" type="button" onClick={() => void onSaveBackupRemoteConfig()} disabled={busy}>
                 {t("common.save")}
               </button>
@@ -3920,18 +3943,22 @@ export default function ToolsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {backupRemotePathBrowseItems.filter((entry) => entry.is_dir).map((entry) => (
+                    {backupRemotePathBrowseItems.map((entry) => (
                       <tr key={`backup-remote-path-${entry.path}`}>
-                        <td>{entry.name}</td>
+                        <td>{entry.is_dir ? `[DIR] ${entry.name}` : entry.name}</td>
                         <td><code>{entry.path}</code></td>
                         <td>
-                          <button className="btn btn-secondary btn-mini" type="button" onClick={() => void onBrowseBackupRemotePath(entry.path)} disabled={busy}>
-                            {t("common.open")}
-                          </button>
+                          {entry.is_dir ? (
+                            <button className="btn btn-secondary btn-mini" type="button" onClick={() => void onBrowseBackupRemotePath(entry.path)} disabled={busy}>
+                              {t("common.open")}
+                            </button>
+                          ) : (
+                            <span className="page-note">{t("tools.backup.labels.remoteFile")}</span>
+                          )}
                         </td>
                       </tr>
                     ))}
-                    {backupRemotePathBrowseItems.filter((entry) => entry.is_dir).length <= 0 ? (
+                    {backupRemotePathBrowseItems.length <= 0 ? (
                       <tr>
                         <td colSpan={3}>{t("tools.backup.empty.noRemoteFolders")}</td>
                       </tr>

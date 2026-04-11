@@ -583,6 +583,51 @@ func (s *Server) handleAdminToolsBackupRemoteMkdir(w http.ResponseWriter, r *htt
 	})
 }
 
+func (s *Server) handleAdminToolsBackupRemoteSync(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	cfg, err := s.loadBackupRemoteConfig(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load remote config", http.StatusInternalServerError)
+		return
+	}
+	cfg = normalizeBackupRemoteConfig(cfg)
+	if strings.TrimSpace(cfg.Host) == "" {
+		http.Error(w, "remote host is not configured", http.StatusBadRequest)
+		return
+	}
+	if !cfg.Enabled {
+		cfg.Enabled = true
+	}
+	logs, syncErr := s.syncAllLocalBackupsToRemote(r.Context(), &cfg)
+	if retWarn := s.enforceRemoteBackupRetention(r.Context(), &cfg); strings.TrimSpace(retWarn) != "" {
+		logs = append(logs, retWarn)
+	}
+	_ = s.saveBackupRemoteConfig(r.Context(), cfg)
+	status := "ok"
+	if syncErr != nil {
+		status = "error"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": status,
+		"logs":   logs,
+		"error": func() string {
+			if syncErr != nil {
+				return syncErr.Error()
+			}
+			return ""
+		}(),
+		"config": cfg,
+	})
+}
+
 func (s *Server) handleAdminToolsBackupRestore(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -1517,6 +1562,64 @@ func (s *Server) syncBackupToRemote(ctx context.Context, backupName string, cfg 
 	c.LastSyncError = ""
 	*cfg = c
 	return ""
+}
+
+func (s *Server) syncAllLocalBackupsToRemote(ctx context.Context, cfg *backupRemoteConfig) ([]string, error) {
+	logs := make([]string, 0, 32)
+	if cfg == nil {
+		return logs, fmt.Errorf("missing remote config")
+	}
+	c := normalizeBackupRemoteConfig(*cfg)
+	if !c.Enabled || strings.TrimSpace(c.Host) == "" {
+		*cfg = c
+		return logs, fmt.Errorf("remote backup is not configured")
+	}
+	projectDir := resolveBackupProjectDir()
+	backupDir := filepath.Join(projectDir, "data", "backups")
+	items, err := listToolsBackupFiles(backupDir)
+	if err != nil {
+		return logs, err
+	}
+	logs = append(logs, fmt.Sprintf("found %d local backups", len(items)))
+	if len(items) == 0 {
+		*cfg = c
+		return logs, nil
+	}
+	if _, mkErr := s.runRemoteBackupSSH(
+		ctx,
+		c,
+		"bash -lc "+shellSingleQuote("mkdir -p "+shellSingleQuote(c.RemotePath)),
+		35*time.Second,
+	); mkErr != nil {
+		c.LastSyncError = mkErr.Error()
+		*cfg = c
+		return logs, mkErr
+	}
+	uploaded := 0
+	var firstErr error
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		localPath := filepath.Join(backupDir, item.Name)
+		remotePath := remotePathJoin(c.RemotePath, item.Name)
+		if err := s.runRemoteBackupSCP(ctx, c, localPath, remotePath, 2*time.Minute); err != nil {
+			logs = append(logs, "sync failed for "+item.Name+": "+err.Error())
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		uploaded++
+		logs = append(logs, "synced "+item.Name)
+	}
+	c.LastSyncAt = time.Now().UTC().Format(time.RFC3339)
+	if firstErr != nil {
+		c.LastSyncError = firstErr.Error()
+	} else {
+		c.LastSyncError = ""
+	}
+	logs = append(logs, fmt.Sprintf("sync done: %d/%d uploaded", uploaded, len(items)))
+	*cfg = c
+	return logs, firstErr
 }
 
 func (s *Server) enforceLocalBackupRetention(latestBackupName string, keepLast int) string {
