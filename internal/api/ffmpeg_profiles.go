@@ -365,7 +365,7 @@ func (s *Server) fetchSystemLogs(ctx context.Context, kind string, lbID int64, t
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
 containers="$(printf '%%s\n' kalyx-lb-agent lb-agent kalyx-main-agent; docker ps -a --format '{{.Names}}' | grep -Ei 'ffmpeg|transcod|lb-agent|kalyx-main-agent' || true)"
-echo "$containers" | awk 'NF && !seen[$0]++' | while read -r c; do
+echo "$containers" | while read -r c; do
   [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
   lp="$(docker inspect -f '{{.LogPath}}' "$c" 2>/dev/null || true)"
@@ -380,7 +380,7 @@ done
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
 containers="$(printf '%%s\n' kalyx-lb-agent lb-agent kalyx-main-agent; docker ps -a --format '{{.Names}}' | grep -Ei '(^|-)lb-agent($|-)|kalyx-main-agent' || true)"
-echo "$containers" | awk 'NF && !seen[$0]++' | while read -r c; do
+echo "$containers" | while read -r c; do
   [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
   lp="$(docker inspect -f '{{.LogPath}}' "$c" 2>/dev/null || true)"
@@ -423,7 +423,13 @@ func filterSystemLogOutput(kind, raw string, ffmpegErrorsOnly bool) string {
 		}
 
 		if kind == "lb_ffmpeg" {
-			if !strings.Contains(lower, "ffmpeg") && !strings.Contains(lower, "stream process exited") {
+			if !strings.Contains(lower, "ffmpeg") &&
+				!strings.Contains(lower, "stream process exited") &&
+				!strings.Contains(lower, "stream start") &&
+				!strings.Contains(lower, "stream stop") &&
+				!strings.Contains(lower, "watchdog") &&
+				!strings.Contains(lower, "restart") &&
+				!strings.Contains(lower, "stream_id=") {
 				continue
 			}
 			if ffmpegErrorsOnly && !isImportantFFmpegLogLine(lower) {
