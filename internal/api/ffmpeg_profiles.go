@@ -364,18 +364,14 @@ func (s *Server) fetchSystemLogs(ctx context.Context, kind string, lbID int64, t
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-for svc in kalyx-lb-agent lb-agent; do
-  if docker compose -f docker-compose.lb.yml config --services 2>/dev/null | grep -Fx "$svc" >/dev/null 2>&1; then
-    docker compose -f docker-compose.lb.yml logs --tail="$n" "$svc" 2>&1 || true
-  fi
-done
-for c in kalyx-lb-agent lb-agent kalyx-main-agent; do
-  if docker ps -a --format '{{.Names}}' | grep -Fx "$c" >/dev/null 2>&1; then
-    docker logs --tail "$n" "$c" 2>&1 || true
-  fi
-done
-for c in $(docker ps -a --format '{{.Names}}' | grep -Ei 'ffmpeg|transcod' || true); do
+containers="$(printf '%%s\n' kalyx-lb-agent lb-agent kalyx-main-agent; docker ps -a --format '{{.Names}}' | grep -Ei 'ffmpeg|transcod|lb-agent|kalyx-main-agent' || true)"
+echo "$containers" | awk 'NF && !seen[$0]++' | while read -r c; do
+  [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
+  lp="$(docker inspect -f '{{.LogPath}}' "$c" 2>/dev/null || true)"
+  if [ -n "$lp" ] && [ -f "$lp" ]; then
+    tail -n "$n" "$lp" 2>/dev/null || true
+  fi
 done
 `, tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
@@ -383,13 +379,14 @@ done
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-for svc in kalyx-lb-agent lb-agent; do
-  if docker compose -f docker-compose.lb.yml config --services 2>/dev/null | grep -Fx "$svc" >/dev/null 2>&1; then
-    docker compose -f docker-compose.lb.yml logs --tail="$n" "$svc" 2>&1 || true
-  fi
-done
-for c in $(docker ps -a --format '{{.Names}}' | grep -Ei '(^|-)lb-agent($|-)|kalyx-main-agent' || true); do
+containers="$(printf '%%s\n' kalyx-lb-agent lb-agent kalyx-main-agent; docker ps -a --format '{{.Names}}' | grep -Ei '(^|-)lb-agent($|-)|kalyx-main-agent' || true)"
+echo "$containers" | awk 'NF && !seen[$0]++' | while read -r c; do
+  [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
+  lp="$(docker inspect -f '{{.LogPath}}' "$c" 2>/dev/null || true)"
+  if [ -n "$lp" ] && [ -f "$lp" ]; then
+    tail -n "$n" "$lp" 2>/dev/null || true
+  fi
 done
 `, tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
