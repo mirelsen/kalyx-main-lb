@@ -185,9 +185,21 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     return streams.filter((row) => row.stream_type === lockedStreamType);
   }, [streams, lockedStreamType]);
   const streamKpis = useMemo(() => {
-    const online = visibleStreams.filter((s) => String(s.runtime_status || "").toLowerCase() === "running").length;
-    const offline = visibleStreams.length - online;
-    return { total: visibleStreams.length, online, offline };
+    let online = 0;
+    let onDemand = 0;
+    let offline = 0;
+    for (const stream of visibleStreams) {
+      const state = getStreamRuntimeState(stream);
+      if (state === "offline") {
+        offline += 1;
+        continue;
+      }
+      if (state === "on_demand") {
+        onDemand += 1;
+      }
+      online += 1;
+    }
+    return { total: visibleStreams.length, online, onDemand, offline };
   }, [visibleStreams]);
   const renderRuntimeBadge = (row: StreamListItem) => {
     const state = getStreamRuntimeState(row);
@@ -663,11 +675,15 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
             <div className="kpi-value">{streamKpis.total}</div>
           </article>
           <article className="card kpi-card">
-            <div className="kpi-label">{t("streams.kpi.running")}</div>
+            <div className="kpi-label">{t("streams.kpi.online")}</div>
             <div className="kpi-value">{streamKpis.online}</div>
           </article>
           <article className="card kpi-card">
-            <div className="kpi-label">{t("streams.kpi.stopped")}</div>
+            <div className="kpi-label">{t("streams.kpi.onDemand")}</div>
+            <div className="kpi-value">{streamKpis.onDemand}</div>
+          </article>
+          <article className="card kpi-card">
+            <div className="kpi-label">{t("streams.kpi.offline")}</div>
             <div className="kpi-value">{streamKpis.offline}</div>
           </article>
         </div>

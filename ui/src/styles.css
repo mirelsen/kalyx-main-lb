@@ -246,7 +246,7 @@ a {
   margin-top: 8px;
   display: grid;
   gap: 8px;
-  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .lb-card {
@@ -1525,7 +1525,7 @@ input[type="number"]::-webkit-inner-spin-button {
   }
 
   .server-overview-metrics {
-    grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -1587,7 +1587,7 @@ input[type="number"]::-webkit-inner-spin-button {
   }
 
   .server-overview-metrics {
-    grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
   }
 

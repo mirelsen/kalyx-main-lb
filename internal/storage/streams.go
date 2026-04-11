@@ -949,24 +949,26 @@ func (r *Repository) GetLBStreamRuntimeCounts(ctx context.Context, nodeID int64)
 	}
 	var out LBStreamRuntimeCounts
 	err := r.db.QueryRowContext(ctx, `
+WITH per_stream AS (
+	SELECT
+		sn.stream_id,
+		CASE
+			WHEN COALESCE(sr.is_running, FALSE) = TRUE OR LOWER(COALESCE(sr.runtime_status, '')) = 'running' THEN 'online'
+			WHEN COALESCE(ss.on_demand, FALSE) = TRUE THEN 'on_demand'
+			ELSE 'offline'
+		END AS runtime_state
+	FROM stream_nodes sn
+	JOIN streams s ON s.id = sn.stream_id
+	LEFT JOIN stream_settings ss ON ss.stream_id = s.id
+	LEFT JOIN stream_runtime_status sr ON sr.stream_id = sn.stream_id AND sr.node_id = sn.node_id
+	WHERE sn.node_id = $1
+	  AND sn.is_enabled = TRUE
+	  AND LOWER(COALESCE(s.status, '')) = 'active'
+)
 SELECT
-	COUNT(*) FILTER (
-		WHERE NOT COALESCE(ss.on_demand, FALSE)
-	)::int AS total_non_demand,
-	COUNT(*) FILTER (
-		WHERE NOT COALESCE(ss.on_demand, FALSE)
-		  AND (
-		    COALESCE(sr.is_running, FALSE) = TRUE
-		    OR LOWER(COALESCE(sr.runtime_status, '')) IN ('running', 'restarting', 'switching_source', 'starting')
-		  )
-	)::int AS online_non_demand
-FROM stream_nodes sn
-JOIN streams s ON s.id = sn.stream_id
-LEFT JOIN stream_settings ss ON ss.stream_id = s.id
-LEFT JOIN stream_runtime_status sr ON sr.stream_id = sn.stream_id AND sr.node_id = sn.node_id
-WHERE sn.node_id = $1
-  AND sn.is_enabled = TRUE
-  AND LOWER(COALESCE(s.status, '')) = 'active'
+	COUNT(*)::int AS total_assigned,
+	COUNT(*) FILTER (WHERE runtime_state IN ('online', 'on_demand'))::int AS online_effective
+FROM per_stream
 `, nodeID).Scan(&out.Total, &out.Online)
 	if err != nil {
 		return LBStreamRuntimeCounts{}, err
