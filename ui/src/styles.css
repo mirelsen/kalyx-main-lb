@@ -301,6 +301,24 @@ select {
   min-width: 180px;
 }
 
+/* Global: hide number input spinner arrows */
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Compact numeric fields for dense tables/forms */
+.input-number-compact {
+  min-width: 88px !important;
+  width: 88px;
+  padding: 7px 8px;
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;
