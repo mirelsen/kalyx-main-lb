@@ -380,6 +380,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/vod/import-multiple/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminVODImportMultipleApply)))
 	s.mux.Handle("/api/admin/series/import-multiple/scan", s.authMiddleware(http.HandlerFunc(s.handleAdminSeriesImportMultipleScan)))
 	s.mux.Handle("/api/admin/series/import-multiple/apply", s.authMiddleware(http.HandlerFunc(s.handleAdminSeriesImportMultipleApply)))
+	s.mux.Handle("/api/admin/series/episodes/scan-folder", s.authMiddleware(http.HandlerFunc(s.handleAdminSeriesEpisodesScanFolder)))
 	s.mux.Handle("/api/admin/ip-pool/system-discovery", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolSystemDiscovery)))
 	s.mux.Handle("/api/admin/ip-pool/import-system", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolImportSystem)))
 	s.mux.Handle("/api/admin/ip-pool/rotate-token", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolRotateToken)))

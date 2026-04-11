@@ -8,7 +8,7 @@ import { useI18n } from "../i18n";
 
 type SeriesWizardTab = "details" | "information" | "advanced" | "server" | "seasons";
 type SeriesStatus = "ACTIVE" | "DISABLED";
-type SeriesFileBrowserPurpose = "series_file" | "import_root";
+type SeriesFileBrowserPurpose = "series_file" | "import_root" | "episodes_folder";
 type SeriesPageMode = "list" | "editor" | "import_multiple";
 
 type Bouquet = {
@@ -240,6 +240,16 @@ type SeriesImportManualSearchState = {
   busy: boolean;
   items: SeriesImportTMDBCandidate[];
   error?: string;
+};
+
+type SeriesFolderEpisodeItem = {
+  id: string;
+  file_path: string;
+  file_name: string;
+  season_number: number;
+  episode_number: number;
+  episode_title: string;
+  selected: boolean;
 };
 
 const TRANSCODING_DISABLED = "Transcoding Disabled";
@@ -502,6 +512,10 @@ export default function SeriesPage() {
   const [importRows, setImportRows] = useState<SeriesImportPreviewItem[]>([]);
   const [importSearch, setImportSearch] = useState("");
   const [importSummary, setImportSummary] = useState<{ created: number; updated: number; skipped: number; errors: Array<{ series_name?: string; error?: string }> } | null>(null);
+  const [folderEpisodesBusy, setFolderEpisodesBusy] = useState(false);
+  const [folderEpisodesScope, setFolderEpisodesScope] = useState("main");
+  const [folderEpisodesPath, setFolderEpisodesPath] = useState("");
+  const [folderEpisodesRows, setFolderEpisodesRows] = useState<SeriesFolderEpisodeItem[]>([]);
   const [importManualSearchByRow, setImportManualSearchByRow] = useState<Record<string, SeriesImportManualSearchState>>({});
   const [importPosterPreview, setImportPosterPreview] = useState<{ posterURL: string; title: string; x: number; y: number } | null>(null);
   const importManualSearchTimersRef = useRef<Record<string, number>>({});
@@ -590,10 +604,35 @@ export default function SeriesPage() {
     await loadFileBrowser(scope, normalizeBrowsePath(String(preferredPath || "").trim()));
   };
 
-  const chooseFileFromBrowser = (entry: FileBrowserEntry) => {
+  const scanEpisodesFromFolder = async (scope: string, rootPath: string) => {
+    try {
+      setFolderEpisodesBusy(true);
+      setError("");
+      const resp = await apiPost<{ scope: string; root_path: string; items: SeriesFolderEpisodeItem[] }>("/api/admin/series/episodes/scan-folder", {
+        scope: String(scope || "main"),
+        root_path: String(rootPath || "").trim()
+      });
+      const rows = Array.isArray(resp.items) ? resp.items : [];
+      setFolderEpisodesRows(rows.map((row, index) => ({ ...row, id: String(row.id || index + 1), selected: row.selected !== false })));
+      setFolderEpisodesScope(String(resp.scope || scope || "main"));
+      setFolderEpisodesPath(String(resp.root_path || rootPath || ""));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("seriesPage.errors.scanEpisodesFolder"));
+    } finally {
+      setFolderEpisodesBusy(false);
+    }
+  };
+
+  const chooseFileFromBrowser = async (entry: FileBrowserEntry) => {
     if (!entry) return;
     if (fileBrowserPurpose === "import_root") {
       chooseImportRootFromBrowser(entry);
+      return;
+    }
+    if (fileBrowserPurpose === "episodes_folder") {
+      if (!entry.is_dir) return;
+      setFileBrowserOpen(false);
+      await scanEpisodesFromFolder(String(fileBrowserScope || "main"), entry.path);
       return;
     }
     if (entry.is_dir) {
@@ -773,6 +812,8 @@ export default function SeriesPage() {
         seasons: Array.isArray(meta.seasons) ? meta.seasons : []
       });
       setNewSeriesBouquetName("");
+      setFolderEpisodesRows([]);
+      setFolderEpisodesPath("");
       setTMDBItems([]);
       setTMDBSelectedID(0);
       setSelectedID(row.id);
@@ -790,6 +831,8 @@ export default function SeriesPage() {
     setSelectedID(null);
     setEditor({ ...emptyEditor });
     setNewSeriesBouquetName("");
+    setFolderEpisodesRows([]);
+    setFolderEpisodesPath("");
     setTMDBItems([]);
     setTMDBSelectedID(0);
     setMode("editor");
@@ -1172,6 +1215,73 @@ export default function SeriesPage() {
     } finally {
       setImportBusy(false);
     }
+  };
+
+  const toggleFolderEpisodeRow = (rowID: string, selected: boolean) => {
+    setFolderEpisodesRows((prev) => prev.map((row) => (row.id === rowID ? { ...row, selected } : row)));
+  };
+
+  const toggleFolderEpisodesAll = (selected: boolean) => {
+    setFolderEpisodesRows((prev) => prev.map((row) => ({ ...row, selected })));
+  };
+
+  const applyFolderEpisodesToEditor = () => {
+    const selectedRows = folderEpisodesRows.filter((row) => row.selected);
+    if (!selectedRows.length) {
+      setError(t("seriesPage.errors.selectAtLeastOneEpisode"));
+      return;
+    }
+    setError("");
+    setEditor((prev) => {
+      const seasons = [...(prev.seasons || [])].map((season) => ({ ...season, episodes: [...(season.episodes || [])] }));
+      const seasonMap = new Map<number, SeriesSeason>();
+      for (const season of seasons) {
+        const no = Number(season.season_number || 0);
+        if (no > 0) seasonMap.set(no, season);
+      }
+      for (const row of selectedRows) {
+        const seasonNo = Number(row.season_number || 0) > 0 ? Number(row.season_number) : 1;
+        const episodeNo = Number(row.episode_number || 0);
+        const sourceURL = String(row.file_path || "").trim();
+        if (!sourceURL) continue;
+        let season = seasonMap.get(seasonNo);
+        if (!season) {
+          season = newSeason(seasonNo);
+          season.season_number = seasonNo;
+          season.name = `Season ${seasonNo}`;
+          season.episodes = [];
+          seasons.push(season);
+          seasonMap.set(seasonNo, season);
+        }
+        if ((season.episodes || []).some((ep) => String(ep.source_url || "").trim() === sourceURL)) {
+          continue;
+        }
+        const resolvedEpisodeNo =
+          episodeNo > 0 ? episodeNo : Math.max(0, ...(season.episodes || []).map((ep) => Number(ep.episode_number || 0))) + 1;
+        season.episodes = [
+          ...(season.episodes || []),
+          {
+            id: `episode-folder-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+            episode_number: resolvedEpisodeNo,
+            title: String(row.episode_title || "").trim() || `Episode ${resolvedEpisodeNo}`,
+            source_url: sourceURL,
+            runtime: "",
+            release_date: "",
+            plot: "",
+            tmdb_id: "",
+            poster_url: ""
+          }
+        ];
+      }
+      for (const season of seasons) {
+        season.episodes = [...(season.episodes || [])].sort((a, b) => Number(a.episode_number || 0) - Number(b.episode_number || 0));
+      }
+      seasons.sort((a, b) => Number(a.season_number || 0) - Number(b.season_number || 0));
+      const nextScope = String(folderEpisodesScope || prev.source_scope || "main");
+      const nextServers =
+        nextScope.startsWith("lb:") && !prev.selected_servers.includes(nextScope) ? [...prev.selected_servers, nextScope] : prev.selected_servers;
+      return { ...prev, seasons, source_scope: nextScope, selected_servers: nextServers };
+    });
   };
 
   const goNext = () => {
@@ -1770,8 +1880,62 @@ export default function SeriesPage() {
                 <button className="btn btn-secondary btn-mini" type="button" onClick={addSeason}>
                   {t("seriesPage.actions.addSeason")}
                 </button>
+                <button
+                  className="btn btn-secondary btn-mini"
+                  type="button"
+                  onClick={() => void openFileBrowser("episodes_folder", editor.source_scope || editor.selected_servers[0] || "main", editor.series_path_url)}
+                  disabled={folderEpisodesBusy}
+                >
+                  {folderEpisodesBusy ? t("common.scanning") : t("seriesPage.actions.scanEpisodesFolder")}
+                </button>
               </span>
               <small className="page-note">{t("seriesPage.stats.seasonsEpisodes", { seasons: editor.seasons.length, episodes: totalEpisodes })}</small>
+              {folderEpisodesRows.length ? (
+                <div className="card" style={{ marginTop: 8, marginBottom: 8 }}>
+                  <div className="row-between">
+                    <small className="page-note">{t("seriesPage.stats.detectedEpisodes", { value: folderEpisodesRows.length, path: folderEpisodesPath || "-" })}</small>
+                    <div className="inline-actions">
+                      <button className="btn btn-secondary btn-mini" type="button" onClick={() => toggleFolderEpisodesAll(true)}>
+                        {t("common.selectAll")}
+                      </button>
+                      <button className="btn btn-secondary btn-mini" type="button" onClick={() => toggleFolderEpisodesAll(false)}>
+                        {t("common.unselectAll")}
+                      </button>
+                      <button className="btn btn-primary btn-mini" type="button" onClick={applyFolderEpisodesToEditor}>
+                        {t("seriesPage.actions.addSelectedEpisodes")}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="table-wrap" style={{ marginTop: 8 }}>
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>{t("seriesPage.columns.select")}</th>
+                          <th>{t("seriesPage.columns.season")}</th>
+                          <th>{t("seriesPage.columns.episode")}</th>
+                          <th>{t("seriesPage.columns.title")}</th>
+                          <th>{t("seriesPage.columns.file")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {folderEpisodesRows.map((row) => (
+                          <tr key={`series-folder-row-${row.id}`}>
+                            <td>
+                              <input type="checkbox" checked={Boolean(row.selected)} onChange={(e) => toggleFolderEpisodeRow(row.id, e.target.checked)} />
+                            </td>
+                            <td>{row.season_number}</td>
+                            <td>{row.episode_number}</td>
+                            <td>{row.episode_title || "-"}</td>
+                            <td>
+                              <code>{row.file_path}</code>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : null}
               <div style={{ display: "grid", gap: 10, marginTop: 8 }}>
                 {editor.seasons.length ? (
                   editor.seasons
@@ -2070,7 +2234,13 @@ export default function SeriesPage() {
         <div className="modal-overlay" onClick={() => setFileBrowserOpen(false)}>
           <section className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>{fileBrowserPurpose === "import_root" ? t("seriesPage.modal.selectImportRootFolder") : t("seriesPage.modal.selectSeriesFile")}</h3>
+              <h3>
+                {fileBrowserPurpose === "import_root"
+                  ? t("seriesPage.modal.selectImportRootFolder")
+                  : fileBrowserPurpose === "episodes_folder"
+                    ? t("seriesPage.modal.selectEpisodesFolder")
+                    : t("seriesPage.modal.selectSeriesFile")}
+              </h3>
             </div>
             <div className="modal-body">
               <div className="inline-form" style={{ marginBottom: 8 }}>
@@ -2170,14 +2340,19 @@ export default function SeriesPage() {
                                   </button>
                                 ) : null}
                                 {fileBrowserPurpose === "series_file" ? (
-                                  <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                  <button className="btn btn-primary btn-mini" type="button" onClick={() => void chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                    {t("seriesPage.actions.useFolder")}
+                                  </button>
+                                ) : null}
+                                {fileBrowserPurpose === "episodes_folder" ? (
+                                  <button className="btn btn-primary btn-mini" type="button" onClick={() => void chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
                                     {t("seriesPage.actions.useFolder")}
                                   </button>
                                 ) : null}
                               </div>
                             ) : (
                               fileBrowserPurpose === "series_file" ? (
-                                <button className="btn btn-primary btn-mini" type="button" onClick={() => chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
+                                <button className="btn btn-primary btn-mini" type="button" onClick={() => void chooseFileFromBrowser(entry)} disabled={fileBrowserBusy}>
                                   {t("seriesPage.actions.useFile")}
                                 </button>
                               ) : <span className="muted-row">-</span>
@@ -2199,7 +2374,9 @@ export default function SeriesPage() {
                 <small className="page-note">
                   {fileBrowserPurpose === "series_file"
                     ? "Tip: daca selectezi un fisier de pe LB, serverul LB este adaugat automat in tabul Server. Extensii video: mp4, mkv, ts, avi, mpg, mpeg."
-                    : "Tip: pentru import multiple, alege folderul radacina (ex: /media, /home/xxx) si apoi ruleaza Scan + Preview."}
+                    : fileBrowserPurpose === "episodes_folder"
+                      ? "Tip: alege folderul serialului; sistemul detecteaza automat episoadele din nume de tip S01E02 sau 1x02."
+                      : "Tip: pentru import multiple, alege folderul radacina (ex: /media, /home/xxx) si apoi ruleaza Scan + Preview."}
                 </small>
               </div>
               <div className="actions" style={{ marginTop: 10 }}>

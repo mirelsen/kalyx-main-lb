@@ -42,6 +42,16 @@ type seriesImportPreviewItem struct {
 	BestReleaseDate string                     `json:"best_release_date,omitempty"`
 }
 
+type seriesFolderEpisodeItem struct {
+	ID            string `json:"id"`
+	FilePath      string `json:"file_path"`
+	FileName      string `json:"file_name"`
+	SeasonNumber  int    `json:"season_number"`
+	EpisodeNumber int    `json:"episode_number"`
+	EpisodeTitle  string `json:"episode_title"`
+	Selected      bool   `json:"selected"`
+}
+
 func (s *Server) handleAdminSeriesImportMultipleScan(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || user.Role == RoleClient {
@@ -154,6 +164,83 @@ func (s *Server) handleAdminSeriesImportMultipleScan(w http.ResponseWriter, r *h
 		"items":     items,
 		"total":     len(items),
 		"truncated": len(items) >= maxFiles,
+		"max_files": maxFiles,
+	})
+}
+
+func (s *Server) handleAdminSeriesEpisodesScanFolder(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || user.Role == RoleClient {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Scope    string `json:"scope"`
+		RootPath string `json:"root_path"`
+		MaxFiles int    `json:"max_files"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	scope, lbNodeID, scopeErr := s.resolveDNSNodeScope(r.Context(), strings.TrimSpace(req.Scope))
+	if scopeErr != nil {
+		http.Error(w, "invalid scope", http.StatusBadRequest)
+		return
+	}
+	rootPath := normalizeAnyAbsolutePath(req.RootPath)
+	if rootPath == "" {
+		http.Error(w, "root_path is required and must be absolute", http.StatusBadRequest)
+		return
+	}
+	maxFiles := req.MaxFiles
+	if maxFiles <= 0 {
+		maxFiles = 4000
+	}
+	if maxFiles > 10000 {
+		maxFiles = 10000
+	}
+	videoFiles, err := s.listVODVideoFilesRecursively(r.Context(), lbNodeID, rootPath, maxFiles)
+	if err != nil {
+		http.Error(w, "failed to scan folder: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	items := make([]seriesFolderEpisodeItem, 0, len(videoFiles))
+	for _, filePath := range videoFiles {
+		fileName := strings.TrimSpace(filepath.Base(filePath))
+		seasonNo, episodeNo, ok := parseSeasonEpisodeFromName(fileName)
+		if !ok || seasonNo <= 0 || episodeNo <= 0 {
+			continue
+		}
+		episodeTitle := buildEpisodeTitleFromName(fileName, seasonNo, episodeNo)
+		items = append(items, seriesFolderEpisodeItem{
+			ID:            strconv.Itoa(len(items) + 1),
+			FilePath:      filePath,
+			FileName:      fileName,
+			SeasonNumber:  seasonNo,
+			EpisodeNumber: episodeNo,
+			EpisodeTitle:  episodeTitle,
+			Selected:      true,
+		})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].SeasonNumber != items[j].SeasonNumber {
+			return items[i].SeasonNumber < items[j].SeasonNumber
+		}
+		if items[i].EpisodeNumber != items[j].EpisodeNumber {
+			return items[i].EpisodeNumber < items[j].EpisodeNumber
+		}
+		return strings.ToLower(items[i].FilePath) < strings.ToLower(items[j].FilePath)
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scope":     scope,
+		"root_path": rootPath,
+		"items":     items,
+		"total":     len(items),
 		"max_files": maxFiles,
 	})
 }
@@ -823,5 +910,42 @@ func (s *Server) ensureSeriesBouquetByName(ctx context.Context, name string, cac
 	}
 	cache[key] = created.ID
 	return created.ID, nil
+}
+
+func parseSeasonEpisodeFromName(name string) (int, int, bool) {
+	base := strings.TrimSpace(strings.TrimSuffix(name, filepath.Ext(name)))
+	if base == "" {
+		return 0, 0, false
+	}
+	if m := regexp.MustCompile(`(?i)s([0-9]{1,2})[\s._-]*e([0-9]{1,3})`).FindStringSubmatch(base); len(m) >= 3 {
+		seasonNo, _ := strconv.Atoi(m[1])
+		episodeNo, _ := strconv.Atoi(m[2])
+		if seasonNo > 0 && episodeNo > 0 {
+			return seasonNo, episodeNo, true
+		}
+	}
+	if m := regexp.MustCompile(`(?i)\b([0-9]{1,2})x([0-9]{1,3})\b`).FindStringSubmatch(base); len(m) >= 3 {
+		seasonNo, _ := strconv.Atoi(m[1])
+		episodeNo, _ := strconv.Atoi(m[2])
+		if seasonNo > 0 && episodeNo > 0 {
+			return seasonNo, episodeNo, true
+		}
+	}
+	return 0, 0, false
+}
+
+func buildEpisodeTitleFromName(name string, seasonNo int, episodeNo int) string {
+	base := strings.TrimSpace(strings.TrimSuffix(name, filepath.Ext(name)))
+	base = regexp.MustCompile(`(?i)s[0-9]{1,2}[\s._-]*e[0-9]{1,3}`).ReplaceAllString(base, " ")
+	base = regexp.MustCompile(`(?i)\b[0-9]{1,2}x[0-9]{1,3}\b`).ReplaceAllString(base, " ")
+	base = regexp.MustCompile(`(?i)\b(1080p|720p|2160p|4k|x264|x265|h264|h265|hevc|bluray|brrip|webrip|web-dl|hdrip|dvdrip|aac|dts)\b`).ReplaceAllString(base, " ")
+	base = strings.ReplaceAll(base, ".", " ")
+	base = strings.ReplaceAll(base, "_", " ")
+	base = strings.ReplaceAll(base, "-", " ")
+	base = strings.Join(strings.Fields(base), " ")
+	if base == "" {
+		return fmt.Sprintf("Episode %d", episodeNo)
+	}
+	return fmt.Sprintf("%s S%02dE%02d", base, seasonNo, episodeNo)
 }
 
