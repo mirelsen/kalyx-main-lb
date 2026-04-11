@@ -330,6 +330,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/backup/remote/connect", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRemoteConnect)))
 	s.mux.Handle("/api/admin/tools/backup/remote/browse", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRemoteBrowse)))
 	s.mux.Handle("/api/admin/tools/backup/remote/mkdir", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRemoteMkdir)))
+	s.mux.Handle("/api/admin/tools/backup/remote/download", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRemoteDownload)))
 	s.mux.Handle("/api/admin/tools/backup/remote/sync", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRemoteSync)))
 	s.mux.Handle("/api/admin/tools/backup/restore", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRestore)))
 	s.mux.Handle("/api/admin/tools/backup/restore/status", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupRestoreStatus)))

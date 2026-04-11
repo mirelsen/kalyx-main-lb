@@ -1366,6 +1366,32 @@ export default function ToolsPage() {
     }
   };
 
+  const onDownloadBackupFromRemote = async (entry: { name: string; path: string; is_dir: boolean }) => {
+    if (entry.is_dir) return;
+    const lower = String(entry.name || "").toLowerCase();
+    if (!lower.endsWith(".tar.gz")) {
+      setError(t("tools.errors.remoteDownloadOnlyTarGz"));
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{ status?: string; log?: string; file?: BackupFileItem }>(
+        "/api/admin/tools/backup/remote/download",
+        { path: entry.path }
+      );
+      if (resp.file?.name) {
+        setBackupRestoreLogs((prev) => [...prev, `[remote-download] ${String(resp.log || `downloaded ${resp.file?.name}`)}`]);
+        setBackupRestoreFile(resp.file.name);
+      }
+      await loadBackupBootstrap();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.downloadBackupRemote"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onDownloadBackup = async (item: BackupFileItem) => {
     const path = String(item.download_path || "").trim();
     if (!path) return;
@@ -3953,7 +3979,17 @@ export default function ToolsPage() {
                               {t("common.open")}
                             </button>
                           ) : (
-                            <span className="page-note">{t("tools.backup.labels.remoteFile")}</span>
+                            <div className="inline-actions">
+                              <span className="page-note">{t("tools.backup.labels.remoteFile")}</span>
+                              <button
+                                className="btn btn-secondary btn-mini"
+                                type="button"
+                                onClick={() => void onDownloadBackupFromRemote(entry)}
+                                disabled={busy || !String(entry.name || "").toLowerCase().endsWith(".tar.gz")}
+                              >
+                                {t("tools.backup.actions.downloadFromRemote")}
+                              </button>
+                            </div>
                           )}
                         </td>
                       </tr>

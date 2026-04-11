@@ -583,6 +583,85 @@ func (s *Server) handleAdminToolsBackupRemoteMkdir(w http.ResponseWriter, r *htt
 	})
 }
 
+func (s *Server) handleAdminToolsBackupRemoteDownload(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	remotePath := strings.TrimSpace(req.Path)
+	if remotePath == "" || !strings.HasPrefix(remotePath, "/") || strings.Contains(remotePath, "..") {
+		http.Error(w, "invalid remote file path", http.StatusBadRequest)
+		return
+	}
+	name := filepath.Base(remotePath)
+	if name == "" || strings.Contains(name, "..") || !strings.HasSuffix(strings.ToLower(name), ".tar.gz") {
+		http.Error(w, "remote file must be .tar.gz", http.StatusBadRequest)
+		return
+	}
+	cfg, err := s.loadBackupRemoteConfig(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load remote config", http.StatusInternalServerError)
+		return
+	}
+	if strings.TrimSpace(cfg.Host) == "" {
+		http.Error(w, "remote host is not configured", http.StatusBadRequest)
+		return
+	}
+	checkBody := "set -e; p=" + shellSingleQuote(remotePath) + "; [ -f \"$p\" ] && echo ok || { echo missing; exit 1; }"
+	if _, err := s.runRemoteBackupSSH(r.Context(), cfg, "bash -lc "+shellSingleQuote(checkBody), 20*time.Second); err != nil {
+		http.Error(w, "remote file not accessible: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	projectDir := resolveBackupProjectDir()
+	backupDir := filepath.Join(projectDir, "data", "backups")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		http.Error(w, "failed to prepare backup dir", http.StatusInternalServerError)
+		return
+	}
+	dstName := name
+	dstPath := filepath.Join(backupDir, dstName)
+	if _, statErr := os.Stat(dstPath); statErr == nil {
+		stamp := time.Now().UTC().Format("20060102-150405")
+		baseNoExt := strings.TrimSuffix(strings.TrimSuffix(name, ".gz"), ".tar")
+		dstName = fmt.Sprintf("%s-remote-%s.tar.gz", strings.TrimSpace(baseNoExt), stamp)
+		dstPath = filepath.Join(backupDir, dstName)
+	}
+	if err := s.runRemoteBackupSCPFromRemote(r.Context(), cfg, remotePath, dstPath, 3*time.Minute); err != nil {
+		http.Error(w, "remote download failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	info, statErr := os.Stat(dstPath)
+	if statErr != nil || info.IsDir() {
+		http.Error(w, "download completed but local file is missing", http.StatusBadGateway)
+		return
+	}
+	cfg.LastSyncAt = time.Now().UTC().Format(time.RFC3339)
+	cfg.LastSyncError = ""
+	_ = s.saveBackupRemoteConfig(r.Context(), cfg)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"file": toolsBackupFileItem{
+			Name:         dstName,
+			SizeBytes:    info.Size(),
+			ModifiedAt:   info.ModTime().UTC().Format(time.RFC3339),
+			DownloadPath: "/api/admin/tools/backup/download?file=" + url.QueryEscape(dstName),
+		},
+		"log": "downloaded remote backup to local: " + dstName,
+	})
+}
+
 func (s *Server) handleAdminToolsBackupRemoteSync(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -1462,6 +1541,29 @@ func (s *Server) runRemoteBackupSCP(ctx context.Context, cfg backupRemoteConfig,
 		"-P", port,
 		localPath,
 		sshTarget+":"+remotePath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (s *Server) runRemoteBackupSCPFromRemote(ctx context.Context, cfg backupRemoteConfig, remotePath, localPath string, timeout time.Duration) error {
+	if err := s.ensureProvisionSSHKeyExists(); err != nil {
+		return err
+	}
+	sshTarget := strings.TrimSpace(cfg.User) + "@" + strings.TrimSpace(cfg.Host)
+	port := strconv.Itoa(cfg.SSHPort)
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(
+		cctx,
+		"scp", "-i", s.provisionSSHKey,
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "BatchMode=yes",
+		"-P", port,
+		sshTarget+":"+remotePath,
+		localPath,
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
