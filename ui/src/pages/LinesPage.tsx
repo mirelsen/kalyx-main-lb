@@ -632,9 +632,9 @@ export default function LinesPage() {
     }
     return newOwnerResellerID > 0 ? newOwnerResellerID : currentUserID;
   };
-  const ensureOwnerPackagePrices = async (ownerUserID: number) => {
+  const ensureOwnerPackagePrices = async (ownerUserID: number, force = false) => {
     if (ownerUserID <= 0) return;
-    if (packagePricesByOwner[ownerUserID]) return;
+    if (!force && packagePricesByOwner[ownerUserID]) return;
     try {
       const resp = await apiGet<{ packages: PackageCredit[] }>(`/api/admin/users/${ownerUserID}/settings`);
       const rows = resp.packages ?? [];
@@ -654,23 +654,42 @@ export default function LinesPage() {
     if (Math.abs(value - Math.round(value)) < 0.000001) return String(Math.round(value));
     return value.toFixed(2);
   };
-  const extendOptionLabel = (pkg: { code: CreatePackageCode; billingCode: string; label: string }) => {
-    const ownerUserID = Number(extendLine?.owner_reseller_id ?? 0);
-    if (ownerUserID <= 0) return pkg.label;
-    const code = pkg.billingCode || pkg.code;
-    const credits = packagePricesByOwner[ownerUserID]?.[code];
-    if (!Number.isFinite(credits) || (credits ?? 0) <= 0) return pkg.label;
-    const amount = formatCredits(Number(credits));
-    return `${pkg.label} (${amount} CREDIT${Number(credits) === 1 ? "" : "E"})`;
+  const packageVolumeHint = (pkg: { months: number; maxConnections: number }) => {
+    const months = Number(pkg.months || 0);
+    const maxConnections = Number(pkg.maxConnections || 1);
+    const monthPart =
+      months <= 0
+        ? ""
+        : months === 12
+          ? "+1 an"
+          : months === 1
+            ? "+1 luna"
+            : `+${months} luni`;
+    const connPart = maxConnections > 1 ? `+${maxConnections - 1} conexiune${maxConnections-1 === 1 ? "" : "i"}` : "";
+    if (monthPart && connPart) return `${monthPart} / ${connPart}`;
+    return monthPart || connPart || "";
   };
-  const createOptionLabel = (pkg: { code: CreatePackageCode; billingCode: string; label: string }) => {
-    const ownerUserID = createOwnerUserID();
-    if (ownerUserID <= 0) return pkg.label;
+  const extendOptionLabel = (pkg: { code: CreatePackageCode; billingCode: string; label: string; months: number; maxConnections: number }) => {
+    const ownerUserID = Number(extendLine?.owner_reseller_id ?? 0);
+    const volume = packageVolumeHint(pkg);
+    const baseLabel = volume ? `${pkg.label} (${volume})` : pkg.label;
+    if (ownerUserID <= 0) return baseLabel;
     const code = pkg.billingCode || pkg.code;
     const credits = packagePricesByOwner[ownerUserID]?.[code];
-    if (!Number.isFinite(credits) || (credits ?? 0) <= 0) return pkg.label;
+    if (!Number.isFinite(credits) || (credits ?? 0) <= 0) return baseLabel;
     const amount = formatCredits(Number(credits));
-    return `${pkg.label} (${amount} CREDIT${Number(credits) === 1 ? "" : "E"})`;
+    return `${baseLabel} | ${amount} CREDIT${Number(credits) === 1 ? "" : "E"}`;
+  };
+  const createOptionLabel = (pkg: { code: CreatePackageCode; billingCode: string; label: string; months: number; maxConnections: number }) => {
+    const ownerUserID = createOwnerUserID();
+    const volume = packageVolumeHint(pkg);
+    const baseLabel = volume ? `${pkg.label} (${volume})` : pkg.label;
+    if (ownerUserID <= 0) return baseLabel;
+    const code = pkg.billingCode || pkg.code;
+    const credits = packagePricesByOwner[ownerUserID]?.[code];
+    if (!Number.isFinite(credits) || (credits ?? 0) <= 0) return baseLabel;
+    const amount = formatCredits(Number(credits));
+    return `${baseLabel} | ${amount} CREDIT${Number(credits) === 1 ? "" : "E"}`;
   };
   const onConfirmExtend = async () => {
     if (!extendLine) return;
@@ -683,7 +702,7 @@ export default function LinesPage() {
     if (!showCreate) return;
     const ownerUserID = createOwnerUserID();
     if (ownerUserID <= 0) return;
-    void ensureOwnerPackagePrices(ownerUserID);
+    void ensureOwnerPackagePrices(ownerUserID, true);
   }, [showCreate, role, newOwnerResellerID, currentUserID]);
   const onDisable = async (lineId: number) => {
     if (!(await showConfirmDialog(t("lines.confirm.disableUser")))) return;
@@ -1210,7 +1229,7 @@ export default function LinesPage() {
                             }}
                           >
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>{t("lines.menu.editUser")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); void ensureOwnerPackagePrices(line.owner_reseller_id); }} disabled={busy}>{t("lines.menu.extendUser")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); void ensureOwnerPackagePrices(line.owner_reseller_id, true); }} disabled={busy}>{t("lines.menu.extendUser")}</button>
                             {role === "ADMIN" ? (
                               <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>{t("lines.menu.addConnections")}</button>
                             ) : null}

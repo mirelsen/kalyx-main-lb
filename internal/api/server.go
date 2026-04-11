@@ -9063,12 +9063,16 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminUserByID(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
-	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller) {
+	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller && user.Role != RoleSubreseller) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/settings") {
 		s.handleAdminUserSettings(w, r, user)
+		return
+	}
+	if user.Role == RoleSubreseller {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/password") {
@@ -9205,6 +9209,10 @@ func (s *Server) handleAdminUserSettings(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if actor.Role == RoleReseller && target.ID != actor.ID && target.OwnerUserID != actor.ID {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if actor.Role == RoleSubreseller && target.ID != actor.ID {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
