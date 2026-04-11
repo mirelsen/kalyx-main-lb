@@ -2019,11 +2019,19 @@ func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Reques
 	}
 	lbClaim, _ := claims["lb_id"].(string)
 	lbBaseClaim, _ := claims["lb_base_url"].(string)
-	geo := s.lookupGeoIPInfo(clientIP(r))
-	target, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim), geo.Country)
-	target = strings.TrimSpace(target)
-	if resolveErr != nil || target == "" {
+	target := ""
+	// Keep movie/series pinned to the LB encoded in the token because direct
+	// sources are LB-local; live resolver may pick a different node and return 404.
+	if pathPrefix == "movie" || pathPrefix == "series" {
 		target = strings.TrimSpace(lbBaseClaim)
+	}
+	if target == "" {
+		geo := s.lookupGeoIPInfo(clientIP(r))
+		resolved, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim), geo.Country)
+		target = strings.TrimSpace(resolved)
+		if resolveErr != nil || target == "" {
+			target = strings.TrimSpace(lbBaseClaim)
+		}
 	}
 	if target == "" {
 		return false
