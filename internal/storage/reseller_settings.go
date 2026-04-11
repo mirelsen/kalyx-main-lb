@@ -36,24 +36,11 @@ type ResellerPackageCredit struct {
 	PackageName     string   `json:"package_name"`
 	DefaultCredits  float64  `json:"default_credits"`
 	OverrideCredits *float64 `json:"override_credits,omitempty"`
-}
-
-func resellerDefaultPackages() []ResellerPackageCredit {
-	return []ResellerPackageCredit{
-		{PackageCode: "full_24h", PackageName: "full", DefaultCredits: 1.00},
-		{PackageCode: "full_1m", PackageName: "full 1 luna", DefaultCredits: 1.00},
-		{PackageCode: "full_2m", PackageName: "full 2 luni", DefaultCredits: 2.00},
-		{PackageCode: "full_3m", PackageName: "full 3 luni", DefaultCredits: 3.00},
-		{PackageCode: "full_6m", PackageName: "full 6 luni", DefaultCredits: 5.00},
-		{PackageCode: "full_1y", PackageName: "full 1 an", DefaultCredits: 10.00},
-		{PackageCode: "full_1m_2conn", PackageName: "1luna+2conex", DefaultCredits: 1.50},
-		{PackageCode: "full_6m_2conn", PackageName: "6luni+2conex", DefaultCredits: 6.00},
-		{PackageCode: "full_6m_3conn", PackageName: "6luni+3conex", DefaultCredits: 7.00},
-		{PackageCode: "full_1y_2conn", PackageName: "1an+2conex", DefaultCredits: 12.00},
-		{PackageCode: "add_1conn", PackageName: "+ 1 conex", DefaultCredits: 0.50},
-		{PackageCode: "add_2conn", PackageName: "+2Conex(1 CREDIT)", DefaultCredits: 1.00},
-		{PackageCode: "full_1y_3conn", PackageName: "1 an -3conex/luni", DefaultCredits: 12.00},
-	}
+	DurationHours   int      `json:"duration_hours"`
+	MaxConnections  int      `json:"max_connections"`
+	ConnectionIncrement int   `json:"connection_increment"`
+	AllowCreate     bool     `json:"allow_create"`
+	AllowExtend     bool     `json:"allow_extend"`
 }
 
 func (r *Repository) EnsureResellerSettings(ctx context.Context, userID int64) error {
@@ -72,12 +59,17 @@ func (r *Repository) EnsureResellerPackageDefaults(ctx context.Context, userID i
 	if userID <= 0 {
 		return fmt.Errorf("invalid user id")
 	}
-	for _, item := range resellerDefaultPackages() {
+	catalog, err := r.ListLinePackageCatalog(ctx, false)
+	if err != nil {
+		return err
+	}
+	for _, item := range catalog {
 		_, err := r.db.ExecContext(ctx, `
 INSERT INTO reseller_package_overrides (user_id, package_code, package_name, default_credits)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id, package_code) DO UPDATE
 SET package_name = EXCLUDED.package_name,
+    default_credits = EXCLUDED.default_credits,
     updated_at = NOW()
 `, userID, item.PackageCode, item.PackageName, item.DefaultCredits)
 		if err != nil {
@@ -152,10 +144,21 @@ func (r *Repository) ListResellerPackageCredits(ctx context.Context, userID int6
 	}
 	_ = r.EnsureResellerPackageDefaults(ctx, userID)
 	rows, err := r.db.QueryContext(ctx, `
-SELECT package_code, package_name, default_credits::float8, override_credits::float8
-FROM reseller_package_overrides
-WHERE user_id = $1
-ORDER BY id ASC
+SELECT
+    o.package_code,
+    COALESCE(c.package_name, o.package_name) AS package_name,
+    COALESCE(c.default_credits, o.default_credits)::float8 AS default_credits,
+    o.override_credits::float8,
+    COALESCE(c.duration_hours, 0) AS duration_hours,
+    COALESCE(c.max_connections, 1) AS max_connections,
+    COALESCE(c.connection_increment, 0) AS connection_increment,
+    COALESCE(c.allow_create, TRUE) AS allow_create,
+    COALESCE(c.allow_extend, TRUE) AS allow_extend
+FROM reseller_package_overrides o
+LEFT JOIN line_package_catalog c ON c.package_code = o.package_code
+WHERE o.user_id = $1
+  AND (c.active IS NULL OR c.active = TRUE)
+ORDER BY COALESCE(c.sort_order, 1000) ASC, o.id ASC
 `, userID)
 	if err != nil {
 		return nil, err
@@ -165,7 +168,17 @@ ORDER BY id ASC
 	for rows.Next() {
 		var item ResellerPackageCredit
 		var override sql.NullFloat64
-		if err := rows.Scan(&item.PackageCode, &item.PackageName, &item.DefaultCredits, &override); err != nil {
+		if err := rows.Scan(
+			&item.PackageCode,
+			&item.PackageName,
+			&item.DefaultCredits,
+			&override,
+			&item.DurationHours,
+			&item.MaxConnections,
+			&item.ConnectionIncrement,
+			&item.AllowCreate,
+			&item.AllowExtend,
+		); err != nil {
 			return nil, err
 		}
 		if override.Valid {

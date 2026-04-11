@@ -46,6 +46,13 @@ type PackageCredit = {
   package_name: string;
   default_credits: number;
   override_credits?: number;
+  duration_hours?: number;
+  max_connections?: number;
+  connection_increment?: number;
+  allow_create?: boolean;
+  allow_extend?: boolean;
+  sort_order?: number;
+  active?: boolean;
 };
 
 type SettingsResponse = {
@@ -73,7 +80,7 @@ export default function ResellersPage() {
   const role = getRole();
   const session = getSession();
   const currentUserID = Number(session?.userId ?? 0);
-  const [activeTab, setActiveTab] = useState<"resellers" | "subresellers" | "credits" | "packages">(role === "ADMIN" ? "resellers" : "subresellers");
+  const [activeTab, setActiveTab] = useState<"resellers" | "subresellers" | "credits" | "packages" | "package_editor">(role === "ADMIN" ? "resellers" : "subresellers");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [resellers, setResellers] = useState<ManagedUser[]>([]);
@@ -99,6 +106,16 @@ export default function ResellersPage() {
   const [creditTransferDialog, setCreditTransferDialog] = useState<CreditTransferDialog | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const canManagePackageCredits = role === "ADMIN";
+  const [packageCatalog, setPackageCatalog] = useState<PackageCredit[]>([]);
+  const [packageCatalogDraft, setPackageCatalogDraft] = useState<Record<string, Partial<PackageCredit>>>({});
+  const [newCatalogPackageCode, setNewCatalogPackageCode] = useState("");
+  const [newCatalogPackageName, setNewCatalogPackageName] = useState("");
+  const [newCatalogDurationHours, setNewCatalogDurationHours] = useState(24);
+  const [newCatalogDefaultCredits, setNewCatalogDefaultCredits] = useState(1);
+  const [newCatalogMaxConnections, setNewCatalogMaxConnections] = useState(1);
+  const [newCatalogConnectionIncrement, setNewCatalogConnectionIncrement] = useState(0);
+  const [newCatalogAllowCreate, setNewCatalogAllowCreate] = useState(true);
+  const [newCatalogAllowExtend, setNewCatalogAllowExtend] = useState(true);
   const defaultMemberGroupForRole = (rawRole?: string) => {
     const roleName = String(rawRole ?? "").trim().toUpperCase();
     if (roleName === "RESELLER") return "Reseller";
@@ -587,12 +604,117 @@ export default function ResellersPage() {
     }
   };
 
-  const onSwitchTab = async (tab: "resellers" | "subresellers" | "credits" | "packages") => {
+  const onSwitchTab = async (tab: "resellers" | "subresellers" | "credits" | "packages" | "package_editor") => {
     if (editingUser) {
       const ok = await requestCloseSettings();
       if (!ok) return;
     }
     setActiveTab(tab);
+    if (tab === "package_editor" && canManagePackageCredits) {
+      await loadPackageCatalog();
+    }
+  };
+  const loadPackageCatalog = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiGet<{ items: PackageCredit[] }>("/api/admin/packages/catalog?include_inactive=1");
+      const rows = Array.isArray(resp.items) ? resp.items : [];
+      setPackageCatalog(rows);
+      const nextDraft: Record<string, Partial<PackageCredit>> = {};
+      rows.forEach((item) => {
+        nextDraft[item.package_code] = {
+          package_name: item.package_name,
+          duration_hours: Number(item.duration_hours ?? 0),
+          max_connections: Number(item.max_connections ?? 1),
+          connection_increment: Number(item.connection_increment ?? 0),
+          default_credits: Number(item.default_credits ?? 1),
+          allow_create: item.allow_create !== false,
+          allow_extend: item.allow_extend !== false,
+          sort_order: Number(item.sort_order ?? 1000),
+          active: item.active !== false
+        };
+      });
+      setPackageCatalogDraft(nextDraft);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("resellers.errors.loadPackageSettings"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSaveCatalogPackage = async (packageCode: string) => {
+    const code = String(packageCode || "").trim();
+    if (!code) return;
+    const draft = packageCatalogDraft[code] || {};
+    try {
+      setBusy(true);
+      setError("");
+      await apiPatch(`/api/admin/packages/catalog/${encodeURIComponent(code)}`, {
+        package_name: String(draft.package_name ?? "").trim(),
+        duration_hours: Math.max(0, Number(draft.duration_hours ?? 0)),
+        max_connections: Math.max(1, Number(draft.max_connections ?? 1)),
+        connection_increment: Math.max(0, Number(draft.connection_increment ?? 0)),
+        default_credits: Math.max(0.01, Number(draft.default_credits ?? 1)),
+        allow_create: Boolean(draft.allow_create),
+        allow_extend: Boolean(draft.allow_extend),
+        sort_order: Math.max(1, Number(draft.sort_order ?? 1000)),
+        active: Boolean(draft.active)
+      });
+      await loadPackageCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("resellers.errors.savePackageSettings"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDeleteCatalogPackage = async (packageCode: string) => {
+    const code = String(packageCode || "").trim();
+    if (!code) return;
+    const confirmed = await showConfirmDialog(`Delete package ${code}?`);
+    if (!confirmed) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiDelete(`/api/admin/packages/catalog/${encodeURIComponent(code)}`);
+      await loadPackageCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("resellers.errors.savePackageSettings"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCreateCatalogPackage = async () => {
+    if (!newCatalogPackageCode.trim() || !newCatalogPackageName.trim()) return;
+    try {
+      setBusy(true);
+      setError("");
+      await apiPost("/api/admin/packages/catalog", {
+        package_code: newCatalogPackageCode.trim(),
+        package_name: newCatalogPackageName.trim(),
+        duration_hours: Math.max(0, Number(newCatalogDurationHours || 0)),
+        max_connections: Math.max(1, Number(newCatalogMaxConnections || 1)),
+        connection_increment: Math.max(0, Number(newCatalogConnectionIncrement || 0)),
+        default_credits: Math.max(0.01, Number(newCatalogDefaultCredits || 1)),
+        allow_create: newCatalogAllowCreate,
+        allow_extend: newCatalogAllowExtend
+      });
+      setNewCatalogPackageCode("");
+      setNewCatalogPackageName("");
+      setNewCatalogDurationHours(24);
+      setNewCatalogDefaultCredits(1);
+      setNewCatalogMaxConnections(1);
+      setNewCatalogConnectionIncrement(0);
+      setNewCatalogAllowCreate(true);
+      setNewCatalogAllowExtend(true);
+      await loadPackageCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("resellers.errors.savePackageSettings"));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const showResellerDNSReadonly = role === "RESELLER" && !!editingUser && editingUser.id === currentUserID;
@@ -640,6 +762,11 @@ export default function ResellersPage() {
         {canManagePackageCredits ? (
           <button className={`btn ${activeTab === "packages" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("packages")}>
             {t("resellers.tabs.packages")}
+          </button>
+        ) : null}
+        {canManagePackageCredits ? (
+          <button className={`btn ${activeTab === "package_editor" ? "btn-primary" : "btn-secondary"}`} onClick={() => void onSwitchTab("package_editor")}>
+            Package Editor
           </button>
         ) : null}
       </FilterBar>
@@ -849,6 +976,65 @@ export default function ResellersPage() {
                 })}
                 {packageCreditsList.length <= 0 ? (
                   <tr><td colSpan={6} className="muted-row">{t("resellers.empty.loadAccountForPackageCredits")}</td></tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {activeTab === "package_editor" && canManagePackageCredits ? (
+        <section className="card">
+          <h3 style={{ marginTop: 0 }}>Package Editor</h3>
+          <div className="inline-form">
+            <label className="field"><span>Code</span><input value={newCatalogPackageCode} onChange={(e) => setNewCatalogPackageCode(e.target.value)} placeholder="ex: full_2h" /></label>
+            <label className="field"><span>Name</span><input value={newCatalogPackageName} onChange={(e) => setNewCatalogPackageName(e.target.value)} placeholder="ex: full 2 ore" /></label>
+            <label className="field"><span>Duration (hours)</span><input type="number" min={0} value={newCatalogDurationHours} onChange={(e) => setNewCatalogDurationHours(Math.max(0, Number(e.target.value || 0)))} /></label>
+            <label className="field"><span>Default Credits</span><input type="number" min={0.01} step={0.01} value={newCatalogDefaultCredits} onChange={(e) => setNewCatalogDefaultCredits(Math.max(0.01, Number(e.target.value || 0.01)))} /></label>
+            <label className="field"><span>Max Connections</span><input type="number" min={1} value={newCatalogMaxConnections} onChange={(e) => setNewCatalogMaxConnections(Math.max(1, Number(e.target.value || 1)))} /></label>
+            <label className="field"><span>Connection Increment</span><input type="number" min={0} value={newCatalogConnectionIncrement} onChange={(e) => setNewCatalogConnectionIncrement(Math.max(0, Number(e.target.value || 0)))} /></label>
+            <label className="field">
+              <span>Allow create</span>
+              <span className="checkbox-row"><input type="checkbox" checked={newCatalogAllowCreate} onChange={(e) => setNewCatalogAllowCreate(e.target.checked)} />{newCatalogAllowCreate ? t("common.enabled") : t("common.disabled")}</span>
+            </label>
+            <label className="field">
+              <span>Allow extend</span>
+              <span className="checkbox-row"><input type="checkbox" checked={newCatalogAllowExtend} onChange={(e) => setNewCatalogAllowExtend(e.target.checked)} />{newCatalogAllowExtend ? t("common.enabled") : t("common.disabled")}</span>
+            </label>
+            <button className="btn btn-primary" onClick={() => void onCreateCatalogPackage()} disabled={busy || !newCatalogPackageCode.trim() || !newCatalogPackageName.trim()}>
+              Add package
+            </button>
+            <button className="btn btn-secondary" onClick={() => void loadPackageCatalog()} disabled={busy}>
+              {t("common.refresh")}
+            </button>
+          </div>
+          <div className="table-wrap" style={{ marginTop: 12 }}>
+            <table className="table">
+              <thead><tr><th>Code</th><th>Name</th><th>Hours</th><th>Credits</th><th>Max Conn</th><th>+Conn</th><th>Create</th><th>Extend</th><th>Order</th><th>Active</th><th>Actions</th></tr></thead>
+              <tbody>
+                {packageCatalog.map((pkg) => {
+                  const draft = packageCatalogDraft[pkg.package_code] || {};
+                  return (
+                    <tr key={`pkg-cat-${pkg.package_code}`}>
+                      <td>{pkg.package_code}</td>
+                      <td><input value={String(draft.package_name ?? pkg.package_name ?? "")} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), package_name: e.target.value } }))} /></td>
+                      <td><input type="number" min={0} value={Number(draft.duration_hours ?? pkg.duration_hours ?? 0)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), duration_hours: Math.max(0, Number(e.target.value || 0)) } }))} /></td>
+                      <td><input type="number" min={0.01} step={0.01} value={Number(draft.default_credits ?? pkg.default_credits ?? 1)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), default_credits: Math.max(0.01, Number(e.target.value || 0.01)) } }))} /></td>
+                      <td><input type="number" min={1} value={Number(draft.max_connections ?? pkg.max_connections ?? 1)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), max_connections: Math.max(1, Number(e.target.value || 1)) } }))} /></td>
+                      <td><input type="number" min={0} value={Number(draft.connection_increment ?? pkg.connection_increment ?? 0)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), connection_increment: Math.max(0, Number(e.target.value || 0)) } }))} /></td>
+                      <td><input type="checkbox" checked={Boolean(draft.allow_create ?? pkg.allow_create ?? true)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), allow_create: e.target.checked } }))} /></td>
+                      <td><input type="checkbox" checked={Boolean(draft.allow_extend ?? pkg.allow_extend ?? true)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), allow_extend: e.target.checked } }))} /></td>
+                      <td><input type="number" min={1} value={Number(draft.sort_order ?? pkg.sort_order ?? 1000)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), sort_order: Math.max(1, Number(e.target.value || 1)) } }))} /></td>
+                      <td><input type="checkbox" checked={Boolean(draft.active ?? pkg.active ?? true)} onChange={(e) => setPackageCatalogDraft((old) => ({ ...old, [pkg.package_code]: { ...(old[pkg.package_code] || {}), active: e.target.checked } }))} /></td>
+                      <td>
+                        <button className="btn btn-secondary btn-mini" onClick={() => void onSaveCatalogPackage(pkg.package_code)} disabled={busy}>Save</button>
+                        <button className="btn btn-danger btn-mini" onClick={() => void onDeleteCatalogPackage(pkg.package_code)} disabled={busy}>Delete</button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {packageCatalog.length <= 0 ? (
+                  <tr><td colSpan={11} className="muted-row">No packages in catalog.</td></tr>
                 ) : null}
               </tbody>
             </table>

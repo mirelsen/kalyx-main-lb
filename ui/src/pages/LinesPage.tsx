@@ -61,6 +61,11 @@ type PackageCredit = {
   package_name: string;
   default_credits: number;
   override_credits?: number;
+  duration_hours?: number;
+  max_connections?: number;
+  connection_increment?: number;
+  allow_create?: boolean;
+  allow_extend?: boolean;
 };
 
 type CreditLedgerItem = {
@@ -98,38 +103,17 @@ type StreamDNSDialog = {
   streamDNSEntryID: number;
 };
 
-type CreatePackageCode =
-  | "demo_24h"
-  | "full_24h"
-  | "full_1m"
-  | "full_2m"
-  | "full_3m"
-  | "full_6m"
-  | "full_1y"
-  | "full_1m_2conn"
-  | "full_6m_2conn"
-  | "full_6m_3conn"
-  | "full_1y_2conn"
-  | "add_1conn"
-  | "add_2conn"
-  | "full_1y_3conn";
+type OwnerPackageOption = {
+  code: string;
+  label: string;
+  durationHours: number;
+  maxConnections: number;
+  connectionIncrement: number;
+  allowCreate: boolean;
+  allowExtend: boolean;
+};
 
-const createPackageOptions: { code: CreatePackageCode; billingCode: string; label: string; months: number; maxConnections: number; test24h?: boolean }[] = [
-  { code: "demo_24h", billingCode: "", label: "demo", months: 0, maxConnections: 1, test24h: true },
-  { code: "full_24h", billingCode: "full_24h", label: "full", months: 0, maxConnections: 1, test24h: true },
-  { code: "full_1m", billingCode: "full_1m", label: "full 1 luna", months: 1, maxConnections: 1 },
-  { code: "full_2m", billingCode: "full_2m", label: "full 2 luni", months: 2, maxConnections: 1 },
-  { code: "full_3m", billingCode: "full_3m", label: "full 3 luni", months: 3, maxConnections: 1 },
-  { code: "full_6m", billingCode: "full_6m", label: "full 6 luni", months: 6, maxConnections: 1 },
-  { code: "full_1y", billingCode: "full_1y", label: "full 1 an", months: 12, maxConnections: 1 },
-  { code: "full_1m_2conn", billingCode: "full_1m_2conn", label: "1luna+2conex", months: 1, maxConnections: 2 },
-  { code: "full_6m_2conn", billingCode: "full_6m_2conn", label: "6luni+2conex", months: 6, maxConnections: 2 },
-  { code: "full_6m_3conn", billingCode: "full_6m_3conn", label: "6luni+3conex", months: 6, maxConnections: 3 },
-  { code: "full_1y_2conn", billingCode: "full_1y_2conn", label: "1an+2conex", months: 12, maxConnections: 2 },
-  { code: "add_1conn", billingCode: "add_1conn", label: "+ 1 conex", months: 0, maxConnections: 2 },
-  { code: "add_2conn", billingCode: "add_2conn", label: "+2Conex", months: 0, maxConnections: 3 },
-  { code: "full_1y_3conn", billingCode: "full_1y_3conn", label: "1 an -3conex/luni", months: 12, maxConnections: 3 }
-];
+type CreatePackageCode = string;
 
 function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
   const { rows } = props;
@@ -189,6 +173,7 @@ export default function LinesPage() {
   const [extendLine, setExtendLine] = useState<Line | null>(null);
   const [extendPackageCode, setExtendPackageCode] = useState<CreatePackageCode>("full_1m");
   const [packagePricesByOwner, setPackagePricesByOwner] = useState<Record<number, Record<string, number>>>({});
+  const [packageRowsByOwner, setPackageRowsByOwner] = useState<Record<number, PackageCredit[]>>({});
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const [notesDialog, setNotesDialog] = useState<NotesDialog | null>(null);
   const [streamDNSDialog, setStreamDNSDialog] = useState<StreamDNSDialog | null>(null);
@@ -486,7 +471,13 @@ export default function LinesPage() {
     event.preventDefault();
     const username = newUsername.trim() || generateUsername();
     const password = newPassword.trim() || generatePassword();
-    const selectedPackage = createPackageOptions.find((item) => item.code === newPackageCode) ?? createPackageOptions[0];
+    const ownerUserID = createOwnerUserID();
+    const createOptions = getOwnerPackageOptions(ownerUserID, true);
+    const selectedPackage = createOptions.find((item) => item.code === newPackageCode) ?? createOptions[0];
+    if (!selectedPackage) {
+      setError(t("lines.errors.createLine"));
+      return;
+    }
     const payload: Record<string, unknown> = {
       owner_reseller_id: newOwnerResellerID,
       username,
@@ -498,16 +489,9 @@ export default function LinesPage() {
     if (canSelectStreamDNS && newStreamDNSEntryID > 0) {
       payload.stream_dns_entry_id = newStreamDNSEntryID;
     }
-    if (selectedPackage.code === "demo_24h") {
-      payload.demo = true;
-    } else {
-      payload.package_code = selectedPackage.billingCode;
-    }
-    if (selectedPackage.test24h) {
-      payload.test_24h = true;
-    } else {
-      const next = new Date();
-      next.setUTCMonth(next.getUTCMonth() + selectedPackage.months);
+    payload.package_code = selectedPackage.code;
+    if (selectedPackage.durationHours > 0) {
+      const next = new Date(Date.now() + selectedPackage.durationHours * 60 * 60 * 1000);
       payload.expires_at = next.toISOString();
     }
     try {
@@ -611,10 +595,11 @@ export default function LinesPage() {
   };
 
   const onExtendLine = async (lineId: number, packageCode: CreatePackageCode) => {
-    const selectedPackage = createPackageOptions.find((item) => item.code === packageCode);
+    const ownerID = Number(items.find((line) => line.id === lineId)?.owner_reseller_id ?? 0);
+    const selectedPackage = getOwnerPackageOptions(ownerID, false).find((item) => item.code === packageCode);
     if (!selectedPackage) return;
     const payload: Record<string, unknown> = {
-      package_code: selectedPackage.billingCode || selectedPackage.code
+      package_code: selectedPackage.code
     };
     try {
       setBusy(true);
@@ -645,6 +630,7 @@ export default function LinesPage() {
         priceMap[String(pkg.package_code)] = value;
       });
       setPackagePricesByOwner((old) => ({ ...old, [ownerUserID]: priceMap }));
+      setPackageRowsByOwner((old) => ({ ...old, [ownerUserID]: rows }));
     } catch {
       // Silent fallback: extend still works even if prices cannot be shown.
     }
@@ -654,38 +640,54 @@ export default function LinesPage() {
     if (Math.abs(value - Math.round(value)) < 0.000001) return String(Math.round(value));
     return value.toFixed(2);
   };
-  const packageVolumeHint = (pkg: { months: number; maxConnections: number }) => {
-    const months = Number(pkg.months || 0);
-    const maxConnections = Number(pkg.maxConnections || 1);
-    const monthPart =
-      months <= 0
+  function getOwnerPackageOptions(ownerUserID: number, forCreate: boolean): OwnerPackageOption[] {
+    const rows = packageRowsByOwner[ownerUserID] ?? [];
+    const options = rows
+      .map((row) => ({
+        code: String(row.package_code || "").trim(),
+        label: String(row.package_name || "").trim() || String(row.package_code || "").trim(),
+        durationHours: Math.max(0, Number(row.duration_hours ?? 0) || 0),
+        maxConnections: Math.max(1, Number(row.max_connections ?? 1) || 1),
+        connectionIncrement: Math.max(0, Number(row.connection_increment ?? 0) || 0),
+        allowCreate: row.allow_create !== false,
+        allowExtend: row.allow_extend !== false
+      }))
+      .filter((item) => item.code !== "");
+    const filtered = options.filter((item) => (forCreate ? item.allowCreate : item.allowExtend));
+    return filtered;
+  }
+  const packageVolumeHint = (pkg: { durationHours: number; connectionIncrement: number }) => {
+    const hours = Number(pkg.durationHours || 0);
+    const connInc = Number(pkg.connectionIncrement || 0);
+    const durationPart =
+      hours <= 0
         ? ""
-        : months === 12
-          ? "+1 an"
-          : months === 1
-            ? "+1 luna"
-            : `+${months} luni`;
-    const connPart = maxConnections > 1 ? `+${maxConnections - 1} conexiune${maxConnections-1 === 1 ? "" : "i"}` : "";
-    if (monthPart && connPart) return `${monthPart} / ${connPart}`;
-    return monthPart || connPart || "";
+        : hours === 24
+          ? "+24h"
+          : hours % 24 === 0
+            ? `+${hours / 24} zile`
+            : `+${hours} ore`;
+    const connPart = connInc > 0 ? `+${connInc} conexiune${connInc === 1 ? "" : "i"}` : "";
+    if (durationPart && connPart) return `${durationPart} / ${connPart}`;
+    return durationPart || connPart || "";
   };
-  const extendOptionLabel = (pkg: { code: CreatePackageCode; billingCode: string; label: string; months: number; maxConnections: number }) => {
+  const extendOptionLabel = (pkg: OwnerPackageOption) => {
     const ownerUserID = Number(extendLine?.owner_reseller_id ?? 0);
     const volume = packageVolumeHint(pkg);
     const baseLabel = volume ? `${pkg.label} (${volume})` : pkg.label;
     if (ownerUserID <= 0) return baseLabel;
-    const code = pkg.billingCode || pkg.code;
+    const code = pkg.code;
     const credits = packagePricesByOwner[ownerUserID]?.[code];
     if (!Number.isFinite(credits) || (credits ?? 0) <= 0) return baseLabel;
     const amount = formatCredits(Number(credits));
     return `${baseLabel} | ${amount} CREDIT${Number(credits) === 1 ? "" : "E"}`;
   };
-  const createOptionLabel = (pkg: { code: CreatePackageCode; billingCode: string; label: string; months: number; maxConnections: number }) => {
+  const createOptionLabel = (pkg: OwnerPackageOption) => {
     const ownerUserID = createOwnerUserID();
     const volume = packageVolumeHint(pkg);
     const baseLabel = volume ? `${pkg.label} (${volume})` : pkg.label;
     if (ownerUserID <= 0) return baseLabel;
-    const code = pkg.billingCode || pkg.code;
+    const code = pkg.code;
     const credits = packagePricesByOwner[ownerUserID]?.[code];
     if (!Number.isFinite(credits) || (credits ?? 0) <= 0) return baseLabel;
     const amount = formatCredits(Number(credits));
@@ -704,6 +706,24 @@ export default function LinesPage() {
     if (ownerUserID <= 0) return;
     void ensureOwnerPackagePrices(ownerUserID, true);
   }, [showCreate, role, newOwnerResellerID, currentUserID]);
+  const createPackageOptionsForOwner = getOwnerPackageOptions(createOwnerUserID(), true);
+  const extendPackageOptionsForOwner = getOwnerPackageOptions(Number(extendLine?.owner_reseller_id ?? 0), false);
+  useEffect(() => {
+    if (!showCreate) return;
+    if (createPackageOptionsForOwner.length <= 0) return;
+    const selectedExists = createPackageOptionsForOwner.some((item) => item.code === newPackageCode);
+    if (!selectedExists) {
+      setNewPackageCode(createPackageOptionsForOwner[0].code);
+    }
+  }, [showCreate, createPackageOptionsForOwner, newPackageCode]);
+  useEffect(() => {
+    if (!extendLine) return;
+    if (extendPackageOptionsForOwner.length <= 0) return;
+    const selectedExists = extendPackageOptionsForOwner.some((item) => item.code === extendPackageCode);
+    if (!selectedExists) {
+      setExtendPackageCode(extendPackageOptionsForOwner[0].code);
+    }
+  }, [extendLine, extendPackageOptionsForOwner, extendPackageCode]);
   const onDisable = async (lineId: number) => {
     if (!(await showConfirmDialog(t("lines.confirm.disableUser")))) return;
     try {
@@ -958,7 +978,7 @@ export default function LinesPage() {
                 <label className="field">
                   <span>{t("lines.create.package")}</span>
                   <select value={newPackageCode} onChange={(e) => setNewPackageCode(e.target.value as CreatePackageCode)}>
-                    {createPackageOptions.map((pkg) => (
+                    {createPackageOptionsForOwner.map((pkg) => (
                       <option key={pkg.code} value={pkg.code}>
                         {createOptionLabel(pkg)}
                       </option>
@@ -1229,7 +1249,7 @@ export default function LinesPage() {
                             }}
                           >
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>{t("lines.menu.editUser")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode("full_1m"); void ensureOwnerPackagePrices(line.owner_reseller_id, true); }} disabled={busy}>{t("lines.menu.extendUser")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode(""); void ensureOwnerPackagePrices(line.owner_reseller_id, true); }} disabled={busy}>{t("lines.menu.extendUser")}</button>
                             {role === "ADMIN" ? (
                               <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>{t("lines.menu.addConnections")}</button>
                             ) : null}
@@ -1393,13 +1413,11 @@ export default function LinesPage() {
               <label className="field">
                 <span>{t("lines.extend.selectPackage")}</span>
                 <select value={extendPackageCode} onChange={(e) => setExtendPackageCode(e.target.value as CreatePackageCode)}>
-                  {createPackageOptions
-                    .filter((pkg) => pkg.code !== "demo_24h")
-                    .map((pkg) => (
-                      <option key={`extend-pkg-${pkg.code}`} value={pkg.code}>
-                        {extendOptionLabel(pkg)}
-                      </option>
-                    ))}
+                  {extendPackageOptionsForOwner.map((pkg) => (
+                    <option key={`extend-pkg-${pkg.code}`} value={pkg.code}>
+                      {extendOptionLabel(pkg)}
+                    </option>
+                  ))}
                 </select>
               </label>
             </div>

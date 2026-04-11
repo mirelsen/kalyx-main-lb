@@ -366,6 +366,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/user-find", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityUserFind)))
 	s.mux.Handle("/api/admin/users", s.authMiddleware(http.HandlerFunc(s.handleAdminUsers)))
 	s.mux.Handle("/api/admin/users/", s.authMiddleware(http.HandlerFunc(s.handleAdminUserByID)))
+	s.mux.Handle("/api/admin/packages/catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminPackagesCatalog)))
+	s.mux.Handle("/api/admin/packages/catalog/", s.authMiddleware(http.HandlerFunc(s.handleAdminPackagesCatalog)))
 	s.mux.Handle("/api/admin/dns-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPool)))
 	s.mux.Handle("/api/admin/dns-pool/rotate", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolRotate)))
 	s.mux.Handle("/api/admin/dns-pool/install-cert", s.authMiddleware(http.HandlerFunc(s.handleAdminDNSPoolInstallCert)))
@@ -9289,6 +9291,169 @@ func (s *Server) handleAdminUserSettings(w http.ResponseWriter, r *http.Request,
 	}
 }
 
+func (s *Server) handleAdminPackagesCatalog(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	trimmed := strings.TrimPrefix(r.URL.Path, "/api/admin/packages/catalog")
+	trimmed = strings.Trim(trimmed, "/")
+	if trimmed == "" {
+		switch r.Method {
+		case http.MethodGet:
+			includeInactive := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_inactive")), "1")
+			items, err := s.repo.ListLinePackageCatalog(r.Context(), includeInactive)
+			if err != nil {
+				http.Error(w, "failed to load package catalog", http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		case http.MethodPost:
+			var req struct {
+				PackageCode         string   `json:"package_code"`
+				PackageName         string   `json:"package_name"`
+				DurationHours       int      `json:"duration_hours"`
+				MaxConnections      int      `json:"max_connections"`
+				ConnectionIncrement int      `json:"connection_increment"`
+				DefaultCredits      float64  `json:"default_credits"`
+				AllowCreate         *bool    `json:"allow_create"`
+				AllowExtend         *bool    `json:"allow_extend"`
+				SortOrder           *int     `json:"sort_order"`
+				Active              *bool    `json:"active"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "invalid json", http.StatusBadRequest)
+				return
+			}
+			in := storage.UpsertLinePackageCatalogInput{
+				PackageCode:         strings.TrimSpace(req.PackageCode),
+				PackageName:         strings.TrimSpace(req.PackageName),
+				DurationHours:       req.DurationHours,
+				MaxConnections:      req.MaxConnections,
+				ConnectionIncrement: req.ConnectionIncrement,
+				DefaultCredits:      req.DefaultCredits,
+				AllowCreate:         req.AllowCreate == nil || *req.AllowCreate,
+				AllowExtend:         req.AllowExtend == nil || *req.AllowExtend,
+				SortOrder:           1000,
+				Active:              req.Active == nil || *req.Active,
+			}
+			if req.SortOrder != nil {
+				in.SortOrder = *req.SortOrder
+			}
+			if err := s.repo.UpsertLinePackageCatalog(r.Context(), in); err != nil {
+				http.Error(w, "failed to save package catalog item: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			_ = s.syncPackageCatalogDefaultsToAllUsers(r.Context())
+			writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+		return
+	}
+
+	packageCode := strings.TrimSpace(trimmed)
+	if packageCode == "" {
+		http.Error(w, "invalid package code", http.StatusBadRequest)
+		return
+	}
+	switch r.Method {
+	case http.MethodPatch:
+		current, err := s.repo.GetLinePackageCatalogByCode(r.Context(), packageCode)
+		if err != nil {
+			http.Error(w, "package not found", http.StatusNotFound)
+			return
+		}
+		var req struct {
+			PackageName         *string  `json:"package_name"`
+			DurationHours       *int     `json:"duration_hours"`
+			MaxConnections      *int     `json:"max_connections"`
+			ConnectionIncrement *int     `json:"connection_increment"`
+			DefaultCredits      *float64 `json:"default_credits"`
+			AllowCreate         *bool    `json:"allow_create"`
+			AllowExtend         *bool    `json:"allow_extend"`
+			SortOrder           *int     `json:"sort_order"`
+			Active              *bool    `json:"active"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		in := storage.UpsertLinePackageCatalogInput{
+			PackageCode:         current.PackageCode,
+			PackageName:         current.PackageName,
+			DurationHours:       current.DurationHours,
+			MaxConnections:      current.MaxConnections,
+			ConnectionIncrement: current.ConnectionIncrement,
+			DefaultCredits:      current.DefaultCredits,
+			AllowCreate:         current.AllowCreate,
+			AllowExtend:         current.AllowExtend,
+			SortOrder:           current.SortOrder,
+			Active:              current.Active,
+		}
+		if req.PackageName != nil {
+			in.PackageName = strings.TrimSpace(*req.PackageName)
+		}
+		if req.DurationHours != nil {
+			in.DurationHours = *req.DurationHours
+		}
+		if req.MaxConnections != nil {
+			in.MaxConnections = *req.MaxConnections
+		}
+		if req.ConnectionIncrement != nil {
+			in.ConnectionIncrement = *req.ConnectionIncrement
+		}
+		if req.DefaultCredits != nil {
+			in.DefaultCredits = *req.DefaultCredits
+		}
+		if req.AllowCreate != nil {
+			in.AllowCreate = *req.AllowCreate
+		}
+		if req.AllowExtend != nil {
+			in.AllowExtend = *req.AllowExtend
+		}
+		if req.SortOrder != nil {
+			in.SortOrder = *req.SortOrder
+		}
+		if req.Active != nil {
+			in.Active = *req.Active
+		}
+		if err := s.repo.UpsertLinePackageCatalog(r.Context(), in); err != nil {
+			http.Error(w, "failed to update package: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = s.syncPackageCatalogDefaultsToAllUsers(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	case http.MethodDelete:
+		if err := s.repo.DeleteLinePackageCatalog(r.Context(), packageCode); err != nil {
+			http.Error(w, "failed to delete package", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) syncPackageCatalogDefaultsToAllUsers(ctx context.Context) error {
+	roles := []string{string(RoleReseller), string(RoleSubreseller)}
+	for _, role := range roles {
+		roleCopy := role
+		users, err := s.repo.ListUsers(ctx, &roleCopy, nil, 2000)
+		if err != nil {
+			return err
+		}
+		for _, item := range users {
+			if item.ID <= 0 {
+				continue
+			}
+			_ = s.repo.EnsureResellerPackageDefaults(ctx, item.ID)
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleAdminCredits(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller && user.Role != RoleSubreseller) {
@@ -13679,6 +13844,21 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "subreseller can create only own lines", http.StatusForbidden)
 			return
 		}
+		if !req.Demo {
+			pkgCode := strings.TrimSpace(req.PackageCode)
+			if pkgCode != "" {
+				pkgSpec, pkgErr := s.repo.GetLinePackageCatalogByCode(r.Context(), pkgCode)
+				if pkgErr != nil || !pkgSpec.Active || !pkgSpec.AllowCreate {
+					http.Error(w, "invalid package_code", http.StatusBadRequest)
+					return
+				}
+				req.MaxConnections = pkgSpec.MaxConnections
+				if pkgSpec.DurationHours > 0 {
+					expiresAt := time.Now().UTC().Add(time.Duration(pkgSpec.DurationHours) * time.Hour)
+					req.ExpiresAt = &expiresAt
+				}
+			}
+		}
 		role, roleErr := s.repo.GetUserRole(r.Context(), ownerID)
 		if roleErr != nil {
 			http.Error(w, "invalid owner", http.StatusBadRequest)
@@ -13981,21 +14161,23 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		}
 		packageCode := strings.TrimSpace(req.PackageCode)
 		connectionIncrement := 0
+		durationHours := 0
 		if packageCode != "" {
-			months, test24h, connInc, ok := resolveLineExtendPackage(packageCode)
-			if !ok {
+			pkgSpec, pkgErr := s.repo.GetLinePackageCatalogByCode(r.Context(), packageCode)
+			if pkgErr != nil || !pkgSpec.Active || !pkgSpec.AllowExtend {
 				http.Error(w, "invalid package_code", http.StatusBadRequest)
 				return
 			}
-			req.Months = months
-			req.Test24h = test24h
-			connectionIncrement = connInc
+			durationHours = pkgSpec.DurationHours
+			req.Months = 0
+			req.Test24h = false
+			connectionIncrement = pkgSpec.ConnectionIncrement
 		}
 		if req.Test24h && req.Months > 0 {
 			http.Error(w, "choose either test_24h or months", http.StatusBadRequest)
 			return
 		}
-		if !req.Test24h && !isAllowedMonths(req.Months) && !(req.Months == 0 && connectionIncrement > 0) {
+		if durationHours <= 0 && !req.Test24h && !isAllowedMonths(req.Months) && !(req.Months == 0 && connectionIncrement > 0) {
 			http.Error(w, "months must be one of: 1,2,3,6,12", http.StatusBadRequest)
 			return
 		}
@@ -14066,7 +14248,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 				debitedAmount = price
 			}
 		}
-		if err := s.repo.ExtendLine(r.Context(), lineID, req.Months, req.Test24h, connectionIncrement, promoteToActive); err != nil {
+		if err := s.repo.ExtendLine(r.Context(), lineID, req.Months, req.Test24h, connectionIncrement, promoteToActive, durationHours); err != nil {
 			http.Error(w, "failed to extend line", http.StatusInternalServerError)
 			return
 		}
@@ -14100,6 +14282,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			"extended_by_role": user.Role,
 			"months":           req.Months,
 			"test_24h":         req.Test24h,
+			"duration_hours":   durationHours,
 			"connections_add":  connectionIncrement,
 		})
 		writeJSON(w, http.StatusOK, map[string]any{

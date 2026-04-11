@@ -709,9 +709,20 @@ func (r *Repository) GetLineUsername(ctx context.Context, lineID int64) (string,
 	return username, err
 }
 
-func (r *Repository) ExtendLine(ctx context.Context, lineID int64, months int, test24h bool, connectionIncrement int, promoteToActive bool) error {
+func (r *Repository) ExtendLine(ctx context.Context, lineID int64, months int, test24h bool, connectionIncrement int, promoteToActive bool, durationHours int) error {
 	if connectionIncrement < 0 {
 		connectionIncrement = 0
+	}
+	if durationHours > 0 {
+		_, err := r.db.ExecContext(ctx, `
+UPDATE lines
+SET expires_at = COALESCE(GREATEST(expires_at, NOW()), NOW()) + make_interval(hours => $2),
+    max_connections = GREATEST(1, COALESCE(max_connections, 1) + $3),
+    status = CASE WHEN $4 THEN 'ACTIVE' ELSE status END,
+    updated_at = NOW()
+WHERE id = $1
+`, lineID, durationHours, connectionIncrement, promoteToActive)
+		return err
 	}
 	if test24h {
 		_, err := r.db.ExecContext(ctx, `
