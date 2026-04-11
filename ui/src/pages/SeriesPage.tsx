@@ -481,6 +481,7 @@ export default function SeriesPage() {
   const [ffmpegProfiles, setFFmpegProfiles] = useState<FFmpegProfileRef[]>([]);
   const [selectedID, setSelectedID] = useState<number | null>(null);
   const [editor, setEditor] = useState<SeriesEditorState>({ ...emptyEditor });
+  const [newSeriesBouquetName, setNewSeriesBouquetName] = useState("");
   const [tmdbBusy, setTMDBBusy] = useState(false);
   const [tmdbItems, setTMDBItems] = useState<TMDBItem[]>([]);
   const [tmdbSelectedID, setTMDBSelectedID] = useState<number>(0);
@@ -771,6 +772,7 @@ export default function SeriesPage() {
         source_scope: String(meta.source_scope || selectedServers[0] || "main"),
         seasons: Array.isArray(meta.seasons) ? meta.seasons : []
       });
+      setNewSeriesBouquetName("");
       setTMDBItems([]);
       setTMDBSelectedID(0);
       setSelectedID(row.id);
@@ -787,6 +789,7 @@ export default function SeriesPage() {
     if (isResellerViewOnly) return;
     setSelectedID(null);
     setEditor({ ...emptyEditor });
+    setNewSeriesBouquetName("");
     setTMDBItems([]);
     setTMDBSelectedID(0);
     setMode("editor");
@@ -1190,9 +1193,41 @@ export default function SeriesPage() {
       setError(t("seriesPage.errors.seriesNameRequired"));
       return;
     }
-    if (!editor.bouquet_id || Number(editor.bouquet_id) <= 0) {
-      setError(t("seriesPage.errors.selectSeriesBouquet"));
-      return;
+    let bouquetID = Number(editor.bouquet_id || 0);
+    if (!Number.isFinite(bouquetID) || bouquetID <= 0) {
+      const requestedName = String(newSeriesBouquetName || editor.series_name || "").trim();
+      if (!requestedName) {
+        setError(t("seriesPage.errors.selectSeriesBouquet"));
+        return;
+      }
+      const normalizedRequested = requestedName.toLowerCase();
+      const existingBouquet = seriesBouquets.find((item) => String(item.name || "").trim().toLowerCase() === normalizedRequested);
+      if (existingBouquet && Number(existingBouquet.id) > 0) {
+        bouquetID = Number(existingBouquet.id);
+      } else {
+        try {
+          const created = await apiPost<{ bouquet?: Bouquet }>("/api/bouquets", {
+            name: requestedName,
+            url_name: "",
+            content_type: "series",
+            description: "",
+            status: "active"
+          });
+          bouquetID = Number(created?.bouquet?.id || 0);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : t("seriesPage.errors.selectSeriesBouquet"));
+          return;
+        }
+      }
+      if (!Number.isFinite(bouquetID) || bouquetID <= 0) {
+        setError(t("seriesPage.errors.selectSeriesBouquet"));
+        return;
+      }
+      setEditor((prev) => ({ ...prev, bouquet_id: bouquetID }));
+      setBouquets((prev) => {
+        if (prev.some((item) => Number(item.id) === bouquetID)) return prev;
+        return [...prev, { id: bouquetID, name: requestedName, content_type: "series", status: "active" }];
+      });
     }
     if (!editor.series_path_url.trim() && editor.seasons.length <= 0) {
       setError(t("seriesPage.errors.provideSeriesPathOrEpisode"));
@@ -1220,7 +1255,7 @@ export default function SeriesPage() {
     const payload = {
       name: editor.series_name.trim(),
       stream_type: directSource ? "direct_source" : "ts_source",
-      bouquet_id: Number(editor.bouquet_id),
+      bouquet_id: bouquetID,
       status: selectedRow?.status === "DISABLED" ? "disabled" : "active",
       logo_url: editor.poster_url.trim(),
       epg_id: editor.tmdb_id.trim(),
@@ -1606,6 +1641,17 @@ export default function SeriesPage() {
                 ))}
               </select>
             </label>
+            {!editor.bouquet_id ? (
+              <label className="field">
+                <span>{t("bouquets.fields.name")}</span>
+                <input
+                  value={newSeriesBouquetName !== "" ? newSeriesBouquetName : editor.series_name}
+                  onChange={(e) => setNewSeriesBouquetName(e.target.value)}
+                  placeholder={t("seriesPage.fields.seriesName")}
+                />
+                <small className="page-note">{t("bouquets.actions.newBouquet")}</small>
+              </label>
+            ) : null}
           </div>
         ) : null}
 

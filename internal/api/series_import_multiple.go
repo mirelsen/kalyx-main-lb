@@ -246,14 +246,6 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 
 	for _, g := range groupedRows {
 		seriesName := strings.TrimSpace(g.SeriesName)
-		bouquetID, bqErr := s.ensureSeriesBouquetByName(r.Context(), seriesName, bouquetCache)
-		if bqErr != nil {
-			errorRows = append(errorRows, map[string]any{
-				"series_name": seriesName,
-				"error":       bqErr.Error(),
-			})
-			continue
-		}
 
 		sort.SliceStable(g.Rows, func(i, j int) bool {
 			a := g.Rows[i]
@@ -308,6 +300,18 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 					}
 				}
 			}
+		}
+		bouquetName := strings.TrimSpace(streamName)
+		if bouquetName == "" {
+			bouquetName = seriesName
+		}
+		bouquetID, bqErr := s.ensureSeriesBouquetByName(r.Context(), bouquetName, bouquetCache)
+		if bqErr != nil {
+			errorRows = append(errorRows, map[string]any{
+				"series_name": seriesName,
+				"error":       bqErr.Error(),
+			})
+			continue
 		}
 
 		type epPayload struct {
