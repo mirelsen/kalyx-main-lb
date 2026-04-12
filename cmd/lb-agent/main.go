@@ -1109,7 +1109,7 @@ func handleDirectMediaRequestViaNginx(
 				r.UserAgent(),
 			)
 		}
-		if enforceErr == nil && refreshSessionKeepalive != nil {
+		if enforceErr == nil && refreshSessionKeepalive != nil && prefix != "movie" && prefix != "series" {
 			refreshSessionKeepalive(claims, token, clientIP, r.UserAgent())
 		}
 		return enforceErr
