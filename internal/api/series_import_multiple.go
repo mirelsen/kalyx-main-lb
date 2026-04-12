@@ -179,9 +179,10 @@ func (s *Server) handleAdminSeriesEpisodesScanFolder(w http.ResponseWriter, r *h
 		return
 	}
 	var req struct {
-		Scope    string `json:"scope"`
-		RootPath string `json:"root_path"`
-		MaxFiles int    `json:"max_files"`
+		Scope      string `json:"scope"`
+		RootPath   string `json:"root_path"`
+		MaxFiles   int    `json:"max_files"`
+		SeriesName string `json:"series_name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -209,6 +210,10 @@ func (s *Server) handleAdminSeriesEpisodesScanFolder(w http.ResponseWriter, r *h
 		http.Error(w, "failed to scan folder: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	seriesTitle := strings.TrimSpace(req.SeriesName)
+	if seriesTitle == "" {
+		seriesTitle = cleanSeriesNameToken(filepath.Base(rootPath))
+	}
 	items := make([]seriesFolderEpisodeItem, 0, len(videoFiles))
 	for _, filePath := range videoFiles {
 		fileName := strings.TrimSpace(filepath.Base(filePath))
@@ -216,7 +221,7 @@ func (s *Server) handleAdminSeriesEpisodesScanFolder(w http.ResponseWriter, r *h
 		if !ok || seasonNo <= 0 || episodeNo <= 0 {
 			continue
 		}
-		episodeTitle := buildEpisodeTitleFromName(fileName, seasonNo, episodeNo)
+		episodeTitle := buildEpisodeTitleFromSeries(seriesTitle, seasonNo, episodeNo)
 		items = append(items, seriesFolderEpisodeItem{
 			ID:            strconv.Itoa(len(items) + 1),
 			FilePath:      filePath,
@@ -945,6 +950,14 @@ func buildEpisodeTitleFromName(name string, seasonNo int, episodeNo int) string 
 	base = strings.Join(strings.Fields(base), " ")
 	if base == "" {
 		return fmt.Sprintf("Episode %d", episodeNo)
+	}
+	return fmt.Sprintf("%s S%02dE%02d", base, seasonNo, episodeNo)
+}
+
+func buildEpisodeTitleFromSeries(seriesName string, seasonNo int, episodeNo int) string {
+	base := strings.TrimSpace(seriesName)
+	if base == "" {
+		base = "Series"
 	}
 	return fmt.Sprintf("%s S%02dE%02d", base, seasonNo, episodeNo)
 }

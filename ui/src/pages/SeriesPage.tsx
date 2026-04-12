@@ -610,7 +610,8 @@ export default function SeriesPage() {
       setError("");
       const resp = await apiPost<{ scope: string; root_path: string; items: SeriesFolderEpisodeItem[] }>("/api/admin/series/episodes/scan-folder", {
         scope: String(scope || "main"),
-        root_path: String(rootPath || "").trim()
+        root_path: String(rootPath || "").trim(),
+        series_name: String(editor.series_name || "").trim()
       });
       const rows = Array.isArray(resp.items) ? resp.items : [];
       setFolderEpisodesRows(rows.map((row, index) => ({ ...row, id: String(row.id || index + 1), selected: row.selected !== false })));

@@ -13993,9 +13993,38 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to delete stream", http.StatusInternalServerError)
 			return
 		}
+		if normalizeContentType(item.StreamType) == "series" {
+			s.cleanupEmptySeriesBouquet(r.Context(), item.BouquetID)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) cleanupEmptySeriesBouquet(ctx context.Context, bouquetID int64) {
+	if bouquetID <= 0 {
+		return
+	}
+	bouquet, err := s.repo.GetBouquetByID(ctx, bouquetID)
+	if err != nil {
+		return
+	}
+	if normalizeContentType(bouquet.ContentType) != "series" {
+		return
+	}
+	streams, err := s.repo.ListStreams(ctx, true)
+	if err != nil {
+		log.Printf("warning: failed to check series bouquet usage bouquet_id=%d err=%v", bouquetID, err)
+		return
+	}
+	for _, stream := range streams {
+		if stream.BouquetID == bouquetID {
+			return
+		}
+	}
+	if err := s.repo.DeleteBouquet(ctx, bouquetID); err != nil {
+		log.Printf("warning: failed to delete empty series bouquet bouquet_id=%d err=%v", bouquetID, err)
 	}
 }
 
