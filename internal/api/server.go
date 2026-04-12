@@ -18762,9 +18762,11 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		"git pull --ff-only origin main >/dev/null 2>&1 || true; " +
 		"else " +
 		"echo INFO_NO_GIT_REPO=1; " +
+		"if [ -f /root/kalyx-bundle.tar.gz ]; then tar -xzf /root/kalyx-bundle.tar.gz -C \"$repo_dir\" >/dev/null 2>&1 || true; rm -f /root/kalyx-bundle.tar.gz; fi; " +
 		"if [ ! -f \"$repo_dir/scripts/reconcile.sh\" ]; then " +
 		"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
-		"git clone --depth 1 --branch main \"$repo_url\" \"$repo_dir\" >/dev/null 2>&1 || true; " +
+		"rm -rf \"$repo_dir\"; mkdir -p \"$(dirname \"$repo_dir\")\"; " +
+		"git clone --depth 1 --branch main \"$repo_url\" \"$repo_dir\" >/dev/null 2>&1 || { echo ERROR_GIT_CLONE_FAILED=1; exit 1; }; " +
 		"fi; " +
 		"fi; " +
 		"cd \"$repo_dir\"; " +
