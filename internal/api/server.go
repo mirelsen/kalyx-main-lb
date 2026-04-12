@@ -2664,12 +2664,72 @@ func (s *Server) buildTokenizedDirectMediaURL(ctx context.Context, line storage.
 	if normType == "series" {
 		pathPrefix = "series"
 	}
+	if scopedTarget, ok := s.resolveScopedDirectMediaTarget(ctx, streamID, streamType, targets); ok {
+		targets = []storage.DeliveryTarget{scopedTarget}
+	}
 	playURL, err := s.buildPlaybackURLWithTargetPathAndTTL(ctx, line, strconv.FormatInt(streamID, 10), targets, false, userAgent, pathPrefix, s.vodPlaybackJWTTTL())
 	if err != nil {
 		return "", err
 	}
 	out := playlistJWTPrefixedRootURL(playURL, pathPrefix)
 	return rewritePlaylistURLWithPublicBase(out, publicBaseURL), nil
+}
+
+func (s *Server) resolveScopedDirectMediaTarget(ctx context.Context, streamID int64, streamType string, targets []storage.DeliveryTarget) (storage.DeliveryTarget, bool) {
+	if streamID <= 0 || len(targets) == 0 {
+		return storage.DeliveryTarget{}, false
+	}
+	canonicalID := streamID
+	if normalizeContentType(streamType) == "series" {
+		if seriesID, _, _, ok := parseSeriesEpisodeVirtualID(streamID); ok && seriesID > 0 {
+			canonicalID = seriesID
+		}
+	}
+	stream, err := s.repo.GetStreamByID(ctx, canonicalID)
+	if err != nil {
+		return storage.DeliveryTarget{}, false
+	}
+	notes := strings.TrimSpace(stream.Notes)
+	if notes == "" {
+		return storage.DeliveryTarget{}, false
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(notes), &meta); err != nil {
+		return storage.DeliveryTarget{}, false
+	}
+	rawScope := strings.TrimSpace(fmt.Sprintf("%v", meta["source_scope"]))
+	if rawScope == "" || strings.EqualFold(rawScope, "main") {
+		return storage.DeliveryTarget{}, false
+	}
+	scope := strings.ToLower(rawScope)
+	var lbID int64
+	if strings.HasPrefix(scope, "lb:") {
+		parsed, parseErr := parseLBServerID(scope)
+		if parseErr != nil {
+			return storage.DeliveryTarget{}, false
+		}
+		lbID = parsed
+	} else {
+		parsed, resolveErr := s.resolveLBNodeIDByName(ctx, scope)
+		if resolveErr != nil {
+			return storage.DeliveryTarget{}, false
+		}
+		lbID = parsed
+	}
+	node, err := s.repo.GetLBNodeByID(ctx, lbID)
+	if err != nil {
+		return storage.DeliveryTarget{}, false
+	}
+	lbName := strings.TrimSpace(node.Name)
+	if lbName == "" {
+		return storage.DeliveryTarget{}, false
+	}
+	for _, t := range targets {
+		if strings.EqualFold(strings.TrimSpace(t.LBID), lbName) {
+			return t, true
+		}
+	}
+	return storage.DeliveryTarget{}, false
 }
 
 func (s *Server) handleRootPlaybackRedirect(w http.ResponseWriter, r *http.Request) {
