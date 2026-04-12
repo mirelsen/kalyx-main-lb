@@ -466,9 +466,13 @@ func main() {
 			return
 		}
 		_, _, assetPath := extractPlaybackPathParts(originalURI)
+		uriPathLower := strings.ToLower(strings.SplitN(strings.TrimSpace(originalURI), "?", 2)[0])
+		isLiveSegment := strings.HasSuffix(strings.ToLower(strings.TrimSpace(assetPath)), ".ts") &&
+			strings.Contains(uriPathLower, "/live/")
 		assetLower := strings.ToLower(strings.TrimSpace(assetPath))
 		shouldRefreshSession := assetLower == "" ||
 			strings.HasSuffix(assetLower, ".m3u8") ||
+			isLiveSegment ||
 			strings.HasSuffix(assetLower, ".mp4") ||
 			strings.HasSuffix(assetLower, ".mkv") ||
 			assetLower == "film" ||
