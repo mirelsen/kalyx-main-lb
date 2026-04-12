@@ -453,7 +453,6 @@ ${country_guard}
     }
 
     location /movie/ {
-        auth_request /_auth;
         proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
         proxy_buffering off;
@@ -469,7 +468,6 @@ ${country_guard}
     }
 
     location /series/ {
-        auth_request /_auth;
         proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
         proxy_buffering off;
@@ -564,7 +562,6 @@ ${country_guard}
     }
 
     location /movie/ {
-        auth_request /_auth;
         proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
         proxy_buffering off;
@@ -580,7 +577,6 @@ ${country_guard}
     }
 
     location /series/ {
-        auth_request /_auth;
         proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
         proxy_buffering off;
@@ -684,7 +680,6 @@ ${country_guard}
     }
 
     location /movie/ {
-        auth_request /_auth;
         proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
         proxy_buffering off;
@@ -700,7 +695,6 @@ ${country_guard}
     }
 
     location /series/ {
-        auth_request /_auth;
         proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
         proxy_buffering off;
