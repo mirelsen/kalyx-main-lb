@@ -18781,6 +18781,15 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("invalid lb server id"))
 		return
 	}
+	s.appendFFmpegUpdateLog(jobID, "Stopping LB agent before source sync")
+	if _, stopErr := s.runLBSSH(
+		context.Background(),
+		lbID,
+		"bash -lc 'docker stop kalyx-lb-agent >/dev/null 2>&1 || true; docker exec kalyx-lb-agent sh -lc \"pkill -f ffmpeg || true\" >/dev/null 2>&1 || true'",
+		2*time.Minute,
+	); stopErr != nil {
+		s.appendFFmpegUpdateLog(jobID, "Warning: pre-sync stream stop failed: "+stopErr.Error())
+	}
 	node, err := s.repo.GetLBNodeByID(context.Background(), lbID)
 	if err != nil {
 		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("failed to resolve lb node: %w", err))
