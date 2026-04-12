@@ -55,6 +55,11 @@ services:
       - ./data/geoip:/etc/nginx/geoip:ro
       - ./deploy/letsencrypt:/etc/letsencrypt
       - ./deploy/acme:/var/www/certbot
+      # Direct media serving via X-Accel-Redirect needs host media paths in nginx too.
+      - /home:/home:ro
+      - /media:/media:ro
+      - /mnt:/mnt:ro
+      - /srv:/srv:ro
     depends_on:
       - kalyx-lb-agent
       - ffmpeg-placeholder
