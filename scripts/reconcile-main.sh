@@ -452,6 +452,50 @@ ${country_guard}
         proxy_set_header X-Client-Port \$remote_port;
     }
 
+    location /movie/ {
+        auth_request /_auth;
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
+    }
+
+    location /series/ {
+        auth_request /_auth;
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
+    }
+
+    location ^~ /__direct_media__/ {
+        internal;
+        alias /;
+        sendfile on;
+        aio threads;
+        tcp_nopush on;
+        open_file_cache max=1000 inactive=20s;
+        open_file_cache_valid 30s;
+        open_file_cache_min_uses 2;
+        open_file_cache_errors on;
+    }
+
     location /cluster-live/ {
         proxy_pass http://kalyx-lb-agent:8080;
         proxy_http_version 1.1;
@@ -517,6 +561,50 @@ ${country_guard}
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header X-Client-Port \$remote_port;
+    }
+
+    location /movie/ {
+        auth_request /_auth;
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
+    }
+
+    location /series/ {
+        auth_request /_auth;
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
+    }
+
+    location ^~ /__direct_media__/ {
+        internal;
+        alias /;
+        sendfile on;
+        aio threads;
+        tcp_nopush on;
+        open_file_cache max=1000 inactive=20s;
+        open_file_cache_valid 30s;
+        open_file_cache_min_uses 2;
+        open_file_cache_errors on;
     }
 
     location /cluster-live/ {
@@ -593,6 +681,50 @@ ${country_guard}
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location /movie/ {
+        auth_request /_auth;
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
+    }
+
+    location /series/ {
+        auth_request /_auth;
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
+    }
+
+    location ^~ /__direct_media__/ {
+        internal;
+        alias /;
+        sendfile on;
+        aio threads;
+        tcp_nopush on;
+        open_file_cache max=1000 inactive=20s;
+        open_file_cache_valid 30s;
+        open_file_cache_min_uses 2;
+        open_file_cache_errors on;
     }
 
     location /cluster-live/ {
