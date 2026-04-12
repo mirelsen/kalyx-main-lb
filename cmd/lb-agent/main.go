@@ -998,6 +998,10 @@ func extractPlaybackPathParts(uri string) (string, string, string) {
 				}
 				if i+3 < len(parts) {
 					asset = strings.TrimSpace(parts[i+3])
+				} else if strings.HasSuffix(strings.ToLower(strings.TrimSpace(asset)), ".ts") && strings.HasPrefix(streamID, "0") {
+					// Some Xtream clients request HLS segments as /live/{jwt}/00005.ts.
+					// Segment paths do not include stream_id, so rely on JWT claim stream_id.
+					streamID = ""
 				}
 			}
 			return jwtToken, strings.TrimSpace(streamID), strings.TrimSpace(strings.ToLower(asset))
