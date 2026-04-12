@@ -12012,7 +12012,8 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 		return fmt.Errorf("missing provisioning ssh key on main")
 	}
 
-	cctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	// Source bundle upload can be slower on some nodes; keep a generous timeout.
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
 	tmpBundle, err := os.CreateTemp("", "kalyx-lb-sync-*.tar.gz")
@@ -12038,6 +12039,7 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 	scpCmd := exec.CommandContext(
 		cctx,
 		"scp",
+		"-O",
 		"-i", s.provisionSSHKey,
 		"-o", "StrictHostKeyChecking=no",
 		"-P", strconv.Itoa(sshPort),
