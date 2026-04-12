@@ -13993,9 +13993,7 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to delete stream", http.StatusInternalServerError)
 			return
 		}
-		if normalizeContentType(item.StreamType) == "series" {
-			s.cleanupEmptySeriesBouquet(r.Context(), item.BouquetID)
-		}
+		s.cleanupEmptySeriesBouquet(r.Context(), item.BouquetID)
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
