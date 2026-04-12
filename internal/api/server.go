@@ -12045,7 +12045,13 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 		sshTarget+":/root/kalyx-bundle.tar.gz",
 	)
 	if out, err := scpCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("upload source bundle failed: %s", strings.TrimSpace(string(out)))
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		} else if !strings.Contains(strings.ToLower(msg), strings.ToLower(err.Error())) {
+			msg = msg + " | " + err.Error()
+		}
+		return fmt.Errorf("upload source bundle failed: %s", msg)
 	}
 
 	extractCmd := exec.CommandContext(
@@ -18764,9 +18770,10 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		"echo INFO_NO_GIT_REPO=1; " +
 		"if [ -f /root/kalyx-bundle.tar.gz ]; then tar -xzf /root/kalyx-bundle.tar.gz -C \"$repo_dir\" >/dev/null 2>&1 || true; rm -f /root/kalyx-bundle.tar.gz; fi; " +
 		"if [ ! -f \"$repo_dir/scripts/reconcile.sh\" ]; then " +
+		"echo ERROR_SOURCE_BUNDLE_REQUIRED=1; " +
 		"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
-		"rm -rf \"$repo_dir\"; mkdir -p \"$(dirname \"$repo_dir\")\"; " +
-		"git clone --depth 1 --branch main \"$repo_url\" \"$repo_dir\" >/dev/null 2>&1 || { echo ERROR_GIT_CLONE_FAILED=1; exit 1; }; " +
+		"tmp_repo=\"${repo_dir}.clone.$$\"; rm -rf \"$tmp_repo\"; " +
+		"if git clone --depth 1 --branch main \"$repo_url\" \"$tmp_repo\" >/dev/null 2>&1; then rm -rf \"$repo_dir\"; mv \"$tmp_repo\" \"$repo_dir\"; else rm -rf \"$tmp_repo\"; echo ERROR_GIT_CLONE_FAILED=1; exit 1; fi; " +
 		"fi; " +
 		"fi; " +
 		"cd \"$repo_dir\"; " +
