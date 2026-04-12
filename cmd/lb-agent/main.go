@@ -211,13 +211,10 @@ func main() {
 	log.Printf("kalyx-lb-agent started env=%s", cfg.Env)
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	streams := newStreamManager(cfg)
-	sessionTTL := time.Duration(cfg.PlaybackSessionIdleSec) * time.Second
-	// Connection slot profile: short TTL for responsive online/offline.
-	if sessionTTL <= 0 {
-		sessionTTL = 15 * time.Second
-	}
-	sessionTTL = 15 * time.Second
-	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, sessionTTL)
+	// Keep enforcement strict while smoothing UI presence visibility.
+	enforcementTTL := 15 * time.Second
+	presenceTTL := 40 * time.Second
+	authz := edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, enforcementTTL)
 	lineActivity := newLineActivityClient(cfg)
 	sessionManagerURL := resolveSessionManagerURL(cfg)
 	sessionManagerToken := strings.TrimSpace(cfg.SessionManagerToken)
@@ -228,7 +225,7 @@ func main() {
 	sessionClient := sessionmanager.NewClient(sessionManagerURL, sessionManagerToken, sessionManagerTimeout)
 	defer authz.Close()
 	var rejectedSessions atomic.Int64
-	liveSessions := newLiveSessionTracker(sessionTTL, strings.TrimSpace(cfg.LBNodeName))
+	liveSessions := newLiveSessionTracker(presenceTTL, strings.TrimSpace(cfg.LBNodeName))
 	type sessionRefreshEntry struct {
 		ActiveCount  int
 		RefreshUntil time.Time
@@ -325,7 +322,7 @@ func main() {
 			UserAgent:      strings.TrimSpace(userAgent),
 			LBID:           strings.TrimSpace(cfg.LBID),
 			MaxConnections: maxConn,
-			TTL:            sessionTTL,
+			TTL:            enforcementTTL,
 		}
 		go func(sessionKey string) {
 			cctx, cancel := context.WithTimeout(context.Background(), sessionManagerTimeout)
