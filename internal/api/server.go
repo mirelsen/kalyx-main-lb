@@ -2037,10 +2037,15 @@ func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	tokenForTarget := token
-	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, clientIP(r), r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
-		tokenForTarget = leasedToken
-	} else if leaseErr != nil {
-		return false
+	// Keep VOD/SERIES token TTL from the original playback JWT.
+	// Lease tokens are intentionally short-lived for live handoff and can expire
+	// before movie/series playback starts.
+	if pathPrefix != "movie" && pathPrefix != "series" {
+		if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, clientIP(r), r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
+			tokenForTarget = leasedToken
+		} else if leaseErr != nil {
+			return false
+		}
 	}
 	redirectURL := strings.TrimRight(target, "/") + "/" + pathPrefix + "/" + tokenForTarget + "/" + streamID
 	w.Header().Set("Cache-Control", "no-store")
