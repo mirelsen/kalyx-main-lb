@@ -390,6 +390,21 @@ echo "$containers" | while read -r c; do
 done
 `, tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
+	case "lb_stream_monitor":
+		remoteBody := fmt.Sprintf(`
+cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
+n=%d
+containers="$(printf '%%s\n' kalyx-stream-monitor stream-monitor; docker ps -a --format '{{.Names}}' | grep -Ei 'stream-monitor|kalyx-stream-monitor' || true)"
+echo "$containers" | while read -r c; do
+  [ -n "$c" ] || continue
+  docker logs --tail "$n" "$c" 2>&1 || true
+  lp="$(docker inspect -f '{{.LogPath}}' "$c" 2>/dev/null || true)"
+  if [ -n "$lp" ] && [ -f "$lp" ]; then
+    tail -n "$n" "$lp" 2>/dev/null || true
+  fi
+done
+`, tail)
+		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
 	case "lb_nginx":
 		remoteBody := fmt.Sprintf("cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx || true; n=%d; for c in kalyx-lb-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"echo '=== /var/log/nginx/error.log ==='; tail -n $n /var/log/nginx/error.log 2>/dev/null || true; echo; echo '=== /var/log/nginx/access.log ==='; tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done; for c in $(docker ps -a --format '{{.Names}}' | grep -Ei 'nginx' || true); do docker logs --tail \"$n\" \"$c\" 2>&1 || true; done", tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)

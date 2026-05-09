@@ -31,7 +31,7 @@ type LogSettingsResponse = {
   last_cleanup_at?: string;
 };
 
-type SystemLogKind = "lb_ffmpeg" | "lb_agent" | "lb_nginx" | "main_api" | "main_nginx" | "main_db";
+type SystemLogKind = "lb_ffmpeg" | "lb_agent" | "lb_stream_monitor" | "lb_nginx" | "main_api" | "main_nginx" | "main_db";
 
 type ServerNodeItem = {
   id: string;
@@ -516,6 +516,7 @@ export default function LogsPage() {
             <select value={systemKind} onChange={(e) => setSystemKind(e.target.value as SystemLogKind)}>
               <option value="lb_ffmpeg">{t("logs.system.kinds.lbFfmpeg")}</option>
               <option value="lb_agent">{t("logs.system.kinds.lbAgent")}</option>
+              <option value="lb_stream_monitor">{t("logs.system.kinds.lbStreamMonitor")}</option>
               <option value="lb_nginx">{t("logs.system.kinds.lbNginx")}</option>
               <option value="main_api">{t("logs.system.kinds.mainApi")}</option>
               <option value="main_nginx">{t("logs.system.kinds.mainNginx")}</option>
