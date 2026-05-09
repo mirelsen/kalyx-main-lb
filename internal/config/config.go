@@ -55,6 +55,13 @@ type Config struct {
 	UIPort                   string
 	UIWhitelist              string
 	EnableSSL                bool
+	StreamMonitorEnabled     bool
+	StreamMonitorShadowMode  bool
+	StreamMonitorPort        string
+	StreamMonitorWorkers     int
+	StreamMonitorTickSec     int
+	StreamMonitorLBAgentURL  string
+	StreamMonitorTimeoutMS   int
 }
 
 func Load() Config {
@@ -110,6 +117,13 @@ func Load() Config {
 		UIPort:                   getEnv("UI_PORT", "8443"),
 		UIWhitelist:              getEnv("UI_WHITELIST", ""),
 		EnableSSL:                getEnvBool("ENABLE_SSL", false),
+		StreamMonitorEnabled:     getEnvBool("STREAM_MONITOR_ENABLED", true),
+		StreamMonitorShadowMode:  getEnvBool("STREAM_MONITOR_SHADOW_MODE", false),
+		StreamMonitorPort:        getEnv("STREAM_MONITOR_PORT", "8093"),
+		StreamMonitorWorkers:     getEnvInt("STREAM_MONITOR_WORKERS", 16),
+		StreamMonitorTickSec:     getEnvInt("STREAM_MONITOR_TICK_SEC", 5),
+		StreamMonitorLBAgentURL:  getEnv("STREAM_MONITOR_LB_AGENT_URL", "http://kalyx-lb-agent:8080"),
+		StreamMonitorTimeoutMS:   getEnvInt("STREAM_MONITOR_TIMEOUT_MS", 4000),
 	}
 }
 

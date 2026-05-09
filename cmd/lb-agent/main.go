@@ -174,10 +174,11 @@ func (cfg desiredWatchdogConfig) nextBackoffDuration(level int) time.Duration {
 }
 
 type heartbeatDesired struct {
-	Streams  []desiredAutoStartStream
-	Catalog  []desiredAutoStartStream
-	FFmpeg   desiredFFmpegConfig
-	Watchdog desiredWatchdogConfig
+	Streams       []desiredAutoStartStream
+	Catalog       []desiredAutoStartStream
+	FFmpeg        desiredFFmpegConfig
+	StreamMonitor desiredWatchdogConfig
+	Watchdog      desiredWatchdogConfig
 }
 
 type liveSessionEntry struct {
@@ -852,6 +853,26 @@ func main() {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("/internal/streams/watchdog/pass", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !validateInternalToken(r, cfg.InternalAPIToken) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			DryRun bool `json:"dry_run"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+		}
+		stats := streams.RunWatchdogPass(req.DryRun)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(stats)
+	})
 
 	go func() {
 		if err := http.ListenAndServe(":8080", mux); err != nil {
@@ -885,7 +906,7 @@ func main() {
 		log.Printf("lb-agent initial full sync failed: %v", err)
 	} else {
 		streams.SetFFmpegConfig(desired.FFmpeg)
-		streams.SetWatchdogConfig(desired.Watchdog)
+		streams.SetWatchdogConfig(desired.StreamMonitor)
 		streams.SetDesiredCatalog(desired.Catalog)
 		streams.ReconcileDesired(desired.Streams)
 		// Emit a second full heartbeat right after reconcile so MAIN receives
@@ -915,7 +936,7 @@ func main() {
 				continue
 			}
 			streams.SetFFmpegConfig(desired.FFmpeg)
-			streams.SetWatchdogConfig(desired.Watchdog)
+			streams.SetWatchdogConfig(desired.StreamMonitor)
 			streams.SetDesiredCatalog(desired.Catalog)
 			streams.ReconcileDesired(desired.Streams)
 		case <-slotSyncTicker.C:
@@ -1513,10 +1534,10 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 	}
 
 	runtimeRows := []runtimeSnapshot{}
-	watchdogApplyNonce := int64(0)
+	streamMonitorApplyNonce := int64(0)
 	if syncMode != "fast" && streams != nil {
 		runtimeRows = streams.RuntimeSnapshot()
-		watchdogApplyNonce = streams.WatchdogApplyNonce()
+		streamMonitorApplyNonce = streams.WatchdogApplyNonce()
 	}
 	metadata := map[string]any{
 		"source":           "lb-agent",
@@ -1561,7 +1582,8 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		metadata["stream_https_cert_available"] = sslCertAvailable(cfg)
 		metadata["public_domain"] = strings.TrimSpace(cfg.PublicDomain)
 		metadata["enable_ssl"] = cfg.EnableSSL
-		metadata["watchdog_apply_nonce"] = watchdogApplyNonce
+		metadata["stream_monitor_apply_nonce"] = streamMonitorApplyNonce
+		metadata["watchdog_apply_nonce"] = streamMonitorApplyNonce
 		metadata["last_error"] = ""
 		metadata["stream_runtime"] = runtimeRows
 	}
@@ -1604,6 +1626,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			DesiredAutoStartStreams   []desiredAutoStartStream `json:"desired_autostart_streams"`
 			DesiredStreamCatalog      []desiredAutoStartStream `json:"desired_stream_catalog"`
 			DesiredFFmpeg             desiredFFmpegConfig      `json:"desired_ffmpeg"`
+			DesiredStreamMonitor      desiredWatchdogConfig    `json:"desired_stream_monitor"`
 			DesiredWatchdog           desiredWatchdogConfig    `json:"desired_watchdog"`
 		}
 		decodeErr := json.NewDecoder(resp.Body).Decode(&out)
@@ -1612,12 +1635,18 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			lastErr = decodeErr
 			continue
 		}
+		effectiveMonitorCfg := out.DesiredStreamMonitor
+		if effectiveMonitorCfg.ApplyNonce <= 0 {
+			effectiveMonitorCfg = out.DesiredWatchdog
+		}
+		effectiveMonitorCfg = normalizeWatchdogConfig(effectiveMonitorCfg)
 		if len(out.DesiredAutoStartStreams) > 0 {
 			return heartbeatDesired{
-				Streams:  out.DesiredAutoStartStreams,
-				Catalog:  out.DesiredStreamCatalog,
-				FFmpeg:   out.DesiredFFmpeg,
-				Watchdog: normalizeWatchdogConfig(out.DesiredWatchdog),
+				Streams:       out.DesiredAutoStartStreams,
+				Catalog:       out.DesiredStreamCatalog,
+				FFmpeg:        out.DesiredFFmpeg,
+				StreamMonitor: effectiveMonitorCfg,
+				Watchdog:      effectiveMonitorCfg,
 			}, nil
 		}
 		fallback := make([]desiredAutoStartStream, 0, len(out.DesiredAutoStartStreamIDs))
@@ -1629,10 +1658,11 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			fallback = append(fallback, desiredAutoStartStream{ID: id})
 		}
 		return heartbeatDesired{
-			Streams:  fallback,
-			Catalog:  out.DesiredStreamCatalog,
-			FFmpeg:   out.DesiredFFmpeg,
-			Watchdog: normalizeWatchdogConfig(out.DesiredWatchdog),
+			Streams:       fallback,
+			Catalog:       out.DesiredStreamCatalog,
+			FFmpeg:        out.DesiredFFmpeg,
+			StreamMonitor: effectiveMonitorCfg,
+			Watchdog:      effectiveMonitorCfg,
 		}, nil
 	}
 	if lastErr == nil {
@@ -1929,6 +1959,16 @@ type streamManager struct {
 	ffmpegCfg           desiredFFmpegConfig
 	watchdogCfg         desiredWatchdogConfig
 	cfgHash             string
+	lastWatchdogRun     time.Time
+}
+
+type watchdogPassStats struct {
+	DryRun       bool   `json:"dry_run"`
+	Checked      int    `json:"checked"`
+	Recovered    int    `json:"recovered"`
+	WouldRecover int    `json:"would_recover"`
+	Throttled    bool   `json:"throttled"`
+	CheckedAt    string `json:"checked_at"`
 }
 
 type runtimeSnapshot struct {
@@ -2017,8 +2057,16 @@ func newStreamManager(cfg config.Config) *streamManager {
 		watchdogCfg:         defaultWatchdogConfig(),
 	}
 	go m.runStartScheduler()
-	go m.runWatchdog()
+	if !externalStreamMonitorActive(cfg) {
+		go m.runWatchdog()
+	} else {
+		log.Printf("lb-agent: internal watchdog disabled (stream-monitor active)")
+	}
 	return m
+}
+
+func externalStreamMonitorActive(cfg config.Config) bool {
+	return cfg.StreamMonitorEnabled && !cfg.StreamMonitorShadowMode
 }
 
 func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
@@ -2395,7 +2443,15 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 			m.mu.Lock()
 			if current, ok := m.streams[localStreamID]; ok && current != nil && current.cmd == localCmd {
 				if !current.suppressRestart {
-					m.handleFailureLocked(localStreamID, current, time.Now(), tail, dnsResolveErr)
+					if externalStreamMonitorActive(m.cfg) {
+						current.runtimeStatus = "offline"
+						current.lastError = strings.TrimSpace(tail)
+						if current.lastError == "" {
+							current.lastError = err.Error()
+						}
+					} else {
+						m.handleFailureLocked(localStreamID, current, time.Now(), tail, dnsResolveErr)
+					}
 				} else {
 					delete(m.streams, localStreamID)
 				}
@@ -2407,7 +2463,12 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		m.mu.Lock()
 		if current, ok := m.streams[localStreamID]; ok && current != nil && current.cmd == localCmd {
 			if !current.suppressRestart {
-				m.handleFailureLocked(localStreamID, current, time.Now(), "ffmpeg exited", false)
+				if externalStreamMonitorActive(m.cfg) {
+					current.runtimeStatus = "offline"
+					current.lastError = "ffmpeg exited"
+				} else {
+					m.handleFailureLocked(localStreamID, current, time.Now(), "ffmpeg exited", false)
+				}
 			} else {
 				delete(m.streams, localStreamID)
 			}
@@ -2658,66 +2719,97 @@ func (m *streamManager) runStartScheduler() {
 func (m *streamManager) runWatchdog() {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	lastRun := time.Time{}
 	for range ticker.C {
-		now := time.Now()
-		m.mu.Lock()
-		cfg := normalizeWatchdogConfig(m.watchdogCfg)
-		if !lastRun.IsZero() && now.Sub(lastRun) < time.Duration(cfg.CheckEverySec)*time.Second {
-			m.mu.Unlock()
+		_ = m.RunWatchdogPass(false)
+	}
+}
+
+func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	stats := watchdogPassStats{
+		DryRun:    dryRun,
+		CheckedAt: now.UTC().Format(time.RFC3339),
+	}
+	cfg := normalizeWatchdogConfig(m.watchdogCfg)
+	if !m.lastWatchdogRun.IsZero() && now.Sub(m.lastWatchdogRun) < time.Duration(cfg.CheckEverySec)*time.Second {
+		stats.Throttled = true
+		return stats
+	}
+	m.lastWatchdogRun = now
+	staleAfter := time.Duration(cfg.StaleAfterSec) * time.Second
+	startupGrace := time.Duration(cfg.StartupGraceSec) * time.Second
+	for streamID, proc := range m.streams {
+		if proc == nil {
 			continue
 		}
-		lastRun = now
-		staleAfter := time.Duration(cfg.StaleAfterSec) * time.Second
-		startupGrace := time.Duration(cfg.StartupGraceSec) * time.Second
-		for streamID, proc := range m.streams {
-			if proc == nil || proc.cmd == nil || proc.cmd.Process == nil {
-				m.handleFailureLocked(streamID, proc, now, "ffmpeg process missing", false)
-				continue
+		stats.Checked++
+		hasProc := proc.cmd != nil && proc.cmd.Process != nil
+		processExited := hasProc && proc.cmd.ProcessState != nil && proc.cmd.ProcessState.Exited()
+		if !hasProc || processExited {
+			reason := "ffmpeg process missing"
+			if processExited {
+				reason = "ffmpeg process exited"
 			}
-			latestOutput, hasPlaylist, hasSegments := streamOutputState(proc.outDir)
-			age := now.Sub(proc.startedAt)
-			if proc.startedAt.IsZero() {
-				age = startupGrace
+			if dryRun {
+				proc.runtimeStatus = "offline"
+				proc.lastError = reason
+				stats.WouldRecover++
+			} else {
+				m.handleFailureLocked(streamID, proc, now, reason, false)
+				stats.Recovered++
 			}
-			if !latestOutput.IsZero() {
-				proc.lastOutputAt = latestOutput
-			}
-			// Grace period: avoid false restarts while ffmpeg warms up.
-			if age < startupGrace {
-				if !latestOutput.IsZero() {
-					proc.lastOKAt = latestOutput
-					proc.runtimeStatus = "running"
-					proc.lastError = ""
-					proc.sourceFailCount = 0
-					proc.hardFailCount = 0
-					proc.softFailCount = 0
-					proc.exhaustedBackoff = 0
-				}
-				continue
-			}
-			if !hasPlaylist && !hasSegments && latestOutput.IsZero() {
-				m.handleFailureLocked(streamID, proc, now, "watchdog: segment freeze/no output files", false)
-				continue
-			}
-			if latestOutput.IsZero() {
-				m.handleFailureLocked(streamID, proc, now, "watchdog: temporary timeout/output timestamp missing", false)
-				continue
-			}
-			if now.Sub(latestOutput) > staleAfter {
-				m.handleFailureLocked(streamID, proc, now, "watchdog: stale output/segment freeze", false)
-				continue
-			}
-			proc.lastOKAt = latestOutput
-			proc.runtimeStatus = "running"
-			proc.lastError = ""
-			proc.sourceFailCount = 0
-			proc.hardFailCount = 0
-			proc.softFailCount = 0
-			proc.exhaustedBackoff = 0
+			continue
 		}
-		m.mu.Unlock()
+		latestOutput, hasPlaylist, hasSegments := streamOutputState(proc.outDir)
+		age := now.Sub(proc.startedAt)
+		if proc.startedAt.IsZero() {
+			age = startupGrace
+		}
+		if !latestOutput.IsZero() {
+			proc.lastOutputAt = latestOutput
+		}
+		if age < startupGrace {
+			if !latestOutput.IsZero() {
+				proc.lastOKAt = latestOutput
+				proc.runtimeStatus = "running"
+				proc.lastError = ""
+				proc.sourceFailCount = 0
+				proc.hardFailCount = 0
+				proc.softFailCount = 0
+				proc.exhaustedBackoff = 0
+			}
+			continue
+		}
+		failureReason := ""
+		if !hasPlaylist && !hasSegments && latestOutput.IsZero() {
+			failureReason = "watchdog: segment freeze/no output files"
+		} else if latestOutput.IsZero() {
+			failureReason = "watchdog: temporary timeout/output timestamp missing"
+		} else if now.Sub(latestOutput) > staleAfter {
+			failureReason = "watchdog: stale output/segment freeze"
+		}
+		if failureReason != "" {
+			if dryRun {
+				proc.runtimeStatus = "degraded"
+				proc.lastError = failureReason
+				stats.WouldRecover++
+			} else {
+				m.handleFailureLocked(streamID, proc, now, failureReason, false)
+				stats.Recovered++
+			}
+			continue
+		}
+		proc.lastOKAt = latestOutput
+		proc.runtimeStatus = "running"
+		proc.lastError = ""
+		proc.sourceFailCount = 0
+		proc.hardFailCount = 0
+		proc.softFailCount = 0
+		proc.exhaustedBackoff = 0
 	}
+	return stats
 }
 
 func (m *streamManager) dispatchStartQueue() {

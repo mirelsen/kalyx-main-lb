@@ -318,6 +318,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/info-channel/template", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelTemplate)))
 	s.mux.Handle("/api/admin/tools/info-channel/upload-logo", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelUploadLogo)))
 	s.mux.Handle("/api/admin/tools/info-channel/upload-background", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelUploadBackground)))
+	s.mux.Handle("/api/admin/tools/stream-monitor/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorSettings)))
+	s.mux.Handle("/api/admin/tools/stream-monitor/apply-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorApplyAll)))
 	s.mux.Handle("/api/admin/tools/watchdog/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsWatchdogSettings)))
 	s.mux.Handle("/api/admin/tools/watchdog/apply-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsWatchdogApplyAll)))
 	s.mux.Handle("/api/admin/tools/backup/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupBootstrap)))
@@ -3145,6 +3147,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		"desired_autostart_streams":    desiredStreams,
 		"desired_stream_catalog":       desiredCatalog,
 		"desired_ffmpeg":               desiredFFmpeg,
+		"desired_stream_monitor":       s.currentDesiredStreamMonitorConfig(r.Context()),
 		"desired_watchdog":             s.currentDesiredWatchdogConfig(r.Context()),
 	})
 }
@@ -3673,47 +3676,48 @@ func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 type AdminServerItem struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	Role               string `json:"role"`
-	DNS                string `json:"dns"`
-	DNSUI              string `json:"dns_ui,omitempty"`
-	DNSStream          string `json:"dns_stream,omitempty"`
-	DNSActive          string `json:"dns_active,omitempty"`
-	PublicIP           string `json:"public_ip"`
-	Status             string `json:"status"`
-	HeartbeatOnline    bool   `json:"heartbeat_online"`
-	OfflineReason      string `json:"offline_reason,omitempty"`
-	LastError          string `json:"last_error,omitempty"`
-	SSHPort            int    `json:"ssh_port"`
-	StreamHTTPPort     string `json:"stream_http_port"`
-	StreamHTTPSPort    string `json:"stream_https_port"`
-	StreamHTTPEnabled  bool   `json:"stream_http_enabled"`
-	StreamHTTPSEnabled bool   `json:"stream_https_enabled"`
-	CPUCores           int    `json:"cpu_cores"`
-	CPUPercent         string `json:"cpu_percent"`
-	RAMUsedMB          int    `json:"ram_used_mb"`
-	RAMTotalMB         int    `json:"ram_total_mb"`
-	DiskUsedGB         int    `json:"disk_used_gb"`
-	DiskTotalGB        int    `json:"disk_total_gb"`
-	SlotsUsed          int    `json:"slots_used"`
-	SlotsFree          int    `json:"slots_free"`
-	SlotsTotal         int    `json:"slots_total"`
-	NetworkInMbps      string `json:"network_in_mbps"`
-	NetworkOutMbps     string `json:"network_out_mbps"`
-	BandwidthMbps      int    `json:"bandwidth_mbps"`
-	OpenConnections    int    `json:"open_connections"`
-	OpenConnectionsMax int    `json:"open_connections_max"`
-	UsersTotal         int    `json:"users_total"`
-	UsersOnline        int    `json:"users_online"`
-	UsersOffline       int    `json:"users_offline"`
-	UsersAllTotal      int    `json:"users_all_total"`
-	StreamsTotal       int    `json:"streams_total"`
-	StreamsOnline      int    `json:"streams_online"`
-	StreamsOffline     int    `json:"streams_offline"`
-	PingMs             int    `json:"ping_ms"`
-	WatchdogApplyNonce int64  `json:"watchdog_apply_nonce,omitempty"`
-	LastHeartbeatAt    string `json:"last_heartbeat_at,omitempty"`
+	ID                      string `json:"id"`
+	Name                    string `json:"name"`
+	Role                    string `json:"role"`
+	DNS                     string `json:"dns"`
+	DNSUI                   string `json:"dns_ui,omitempty"`
+	DNSStream               string `json:"dns_stream,omitempty"`
+	DNSActive               string `json:"dns_active,omitempty"`
+	PublicIP                string `json:"public_ip"`
+	Status                  string `json:"status"`
+	HeartbeatOnline         bool   `json:"heartbeat_online"`
+	OfflineReason           string `json:"offline_reason,omitempty"`
+	LastError               string `json:"last_error,omitempty"`
+	SSHPort                 int    `json:"ssh_port"`
+	StreamHTTPPort          string `json:"stream_http_port"`
+	StreamHTTPSPort         string `json:"stream_https_port"`
+	StreamHTTPEnabled       bool   `json:"stream_http_enabled"`
+	StreamHTTPSEnabled      bool   `json:"stream_https_enabled"`
+	CPUCores                int    `json:"cpu_cores"`
+	CPUPercent              string `json:"cpu_percent"`
+	RAMUsedMB               int    `json:"ram_used_mb"`
+	RAMTotalMB              int    `json:"ram_total_mb"`
+	DiskUsedGB              int    `json:"disk_used_gb"`
+	DiskTotalGB             int    `json:"disk_total_gb"`
+	SlotsUsed               int    `json:"slots_used"`
+	SlotsFree               int    `json:"slots_free"`
+	SlotsTotal              int    `json:"slots_total"`
+	NetworkInMbps           string `json:"network_in_mbps"`
+	NetworkOutMbps          string `json:"network_out_mbps"`
+	BandwidthMbps           int    `json:"bandwidth_mbps"`
+	OpenConnections         int    `json:"open_connections"`
+	OpenConnectionsMax      int    `json:"open_connections_max"`
+	UsersTotal              int    `json:"users_total"`
+	UsersOnline             int    `json:"users_online"`
+	UsersOffline            int    `json:"users_offline"`
+	UsersAllTotal           int    `json:"users_all_total"`
+	StreamsTotal            int    `json:"streams_total"`
+	StreamsOnline           int    `json:"streams_online"`
+	StreamsOffline          int    `json:"streams_offline"`
+	PingMs                  int    `json:"ping_ms"`
+	StreamMonitorApplyNonce int64  `json:"stream_monitor_apply_nonce,omitempty"`
+	WatchdogApplyNonce      int64  `json:"watchdog_apply_nonce,omitempty"`
+	LastHeartbeatAt         string `json:"last_heartbeat_at,omitempty"`
 }
 
 func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
@@ -3833,42 +3837,43 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 
 	items := []AdminServerItem{
 		{
-			ID:                 "main",
-			Name:               "Main Server",
-			Role:               "MAIN",
-			DNS:                mainDNS,
-			DNSUI:              mainUIDNS,
-			DNSStream:          mainDNS,
-			DNSActive:          mainDNS,
-			PublicIP:           mainIP,
-			Status:             "ONLINE",
-			HeartbeatOnline:    true,
-			SSHPort:            22,
-			StreamHTTPPort:     mainSettings.StreamHTTPPort,
-			StreamHTTPSPort:    mainSettings.StreamHTTPSPort,
-			StreamHTTPEnabled:  mainSettings.StreamHTTPEnabled,
-			StreamHTTPSEnabled: mainSettings.StreamHTTPSEnabled,
-			CPUCores:           mainCores,
-			CPUPercent:         fmt.Sprintf("%.1f%%", mainCPUPercent),
-			RAMUsedMB:          mainRAMUsed,
-			RAMTotalMB:         mainRAMTotal,
-			DiskUsedGB:         mainDiskUsed,
-			DiskTotalGB:        mainDiskTotal,
-			SlotsUsed:          mainSlotsUsed,
-			SlotsFree:          mainSlotsFree,
-			SlotsTotal:         mainSlotsTotal,
-			NetworkInMbps:      fmt.Sprintf("%.1f", mainNetworkIn),
-			NetworkOutMbps:     fmt.Sprintf("%.1f", mainNetworkOut),
-			BandwidthMbps:      mainSettings.BandwidthMbps,
-			OpenConnections:    mainOpenConnections,
-			OpenConnectionsMax: mainConnectionsMax,
-			UsersTotal:         mainUsersTotal,
-			UsersOnline:        mainUsersOnline,
-			UsersOffline:       mainUsersOffline,
-			UsersAllTotal:      mainUsersTotal,
-			PingMs:             mainPingMS,
-			WatchdogApplyNonce: 0,
-			LastHeartbeatAt:    "local",
+			ID:                      "main",
+			Name:                    "Main Server",
+			Role:                    "MAIN",
+			DNS:                     mainDNS,
+			DNSUI:                   mainUIDNS,
+			DNSStream:               mainDNS,
+			DNSActive:               mainDNS,
+			PublicIP:                mainIP,
+			Status:                  "ONLINE",
+			HeartbeatOnline:         true,
+			SSHPort:                 22,
+			StreamHTTPPort:          mainSettings.StreamHTTPPort,
+			StreamHTTPSPort:         mainSettings.StreamHTTPSPort,
+			StreamHTTPEnabled:       mainSettings.StreamHTTPEnabled,
+			StreamHTTPSEnabled:      mainSettings.StreamHTTPSEnabled,
+			CPUCores:                mainCores,
+			CPUPercent:              fmt.Sprintf("%.1f%%", mainCPUPercent),
+			RAMUsedMB:               mainRAMUsed,
+			RAMTotalMB:              mainRAMTotal,
+			DiskUsedGB:              mainDiskUsed,
+			DiskTotalGB:             mainDiskTotal,
+			SlotsUsed:               mainSlotsUsed,
+			SlotsFree:               mainSlotsFree,
+			SlotsTotal:              mainSlotsTotal,
+			NetworkInMbps:           fmt.Sprintf("%.1f", mainNetworkIn),
+			NetworkOutMbps:          fmt.Sprintf("%.1f", mainNetworkOut),
+			BandwidthMbps:           mainSettings.BandwidthMbps,
+			OpenConnections:         mainOpenConnections,
+			OpenConnectionsMax:      mainConnectionsMax,
+			UsersTotal:              mainUsersTotal,
+			UsersOnline:             mainUsersOnline,
+			UsersOffline:            mainUsersOffline,
+			UsersAllTotal:           mainUsersTotal,
+			PingMs:                  mainPingMS,
+			StreamMonitorApplyNonce: 0,
+			WatchdogApplyNonce:      0,
+			LastHeartbeatAt:         "local",
 		},
 	}
 
@@ -3918,43 +3923,44 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		pingTarget := firstNonEmpty(strings.TrimSpace(n.PublicIP), strings.TrimSpace(dns), strings.TrimSpace(n.Name))
 		pingMS := probePingMs(pingTarget)
 		items = append(items, AdminServerItem{
-			ID:                 fmt.Sprintf("lb:%d", n.ID),
-			Name:               n.Name,
-			Role:               "LB",
-			DNS:                dns,
-			DNSActive:          dns,
-			PublicIP:           n.PublicIP,
-			Status:             effectiveStatus,
-			HeartbeatOnline:    heartbeatOnline,
-			OfflineReason:      offlineReason,
-			LastError:          md.LastError,
-			SSHPort:            n.SSHPort,
-			StreamHTTPPort:     firstNonEmpty(md.StreamHTTPPort, "80"),
-			StreamHTTPSPort:    firstNonEmpty(md.StreamHTTPSPort, "443"),
-			StreamHTTPEnabled:  firstNonNilBool(md.StreamHTTPEnabled, true),
-			StreamHTTPSEnabled: firstNonNilBool(md.StreamHTTPSEnabled, true),
-			CPUCores:           md.CPUCores,
-			CPUPercent:         md.CPUPercent,
-			RAMUsedMB:          md.RAMUsedMB,
-			RAMTotalMB:         md.RAMTotalMB,
-			DiskUsedGB:         md.DiskUsedGB,
-			DiskTotalGB:        md.DiskTotalGB,
-			SlotsUsed:          slotsUsed,
-			SlotsFree:          slotsFree,
-			SlotsTotal:         slotsTotal,
-			NetworkInMbps:      fmt.Sprintf("%.1f", md.NetworkInMbps),
-			NetworkOutMbps:     fmt.Sprintf("%.1f", md.NetworkOutMbps),
-			BandwidthMbps:      firstPositive(md.BandwidthMbps, s.cfg.LBBandwidthMbps),
-			OpenConnections:    openConnections,
-			UsersTotal:         usersTotal,
-			UsersOnline:        usersOnline,
-			UsersOffline:       usersOffline,
-			StreamsTotal:       streamCounts.Total,
-			StreamsOnline:      streamCounts.Online,
-			StreamsOffline:     streamCounts.Offline,
-			PingMs:             pingMS,
-			WatchdogApplyNonce: md.WatchdogApplyNonce,
-			LastHeartbeatAt:    n.LastHeartbeatAt,
+			ID:                      fmt.Sprintf("lb:%d", n.ID),
+			Name:                    n.Name,
+			Role:                    "LB",
+			DNS:                     dns,
+			DNSActive:               dns,
+			PublicIP:                n.PublicIP,
+			Status:                  effectiveStatus,
+			HeartbeatOnline:         heartbeatOnline,
+			OfflineReason:           offlineReason,
+			LastError:               md.LastError,
+			SSHPort:                 n.SSHPort,
+			StreamHTTPPort:          firstNonEmpty(md.StreamHTTPPort, "80"),
+			StreamHTTPSPort:         firstNonEmpty(md.StreamHTTPSPort, "443"),
+			StreamHTTPEnabled:       firstNonNilBool(md.StreamHTTPEnabled, true),
+			StreamHTTPSEnabled:      firstNonNilBool(md.StreamHTTPSEnabled, true),
+			CPUCores:                md.CPUCores,
+			CPUPercent:              md.CPUPercent,
+			RAMUsedMB:               md.RAMUsedMB,
+			RAMTotalMB:              md.RAMTotalMB,
+			DiskUsedGB:              md.DiskUsedGB,
+			DiskTotalGB:             md.DiskTotalGB,
+			SlotsUsed:               slotsUsed,
+			SlotsFree:               slotsFree,
+			SlotsTotal:              slotsTotal,
+			NetworkInMbps:           fmt.Sprintf("%.1f", md.NetworkInMbps),
+			NetworkOutMbps:          fmt.Sprintf("%.1f", md.NetworkOutMbps),
+			BandwidthMbps:           firstPositive(md.BandwidthMbps, s.cfg.LBBandwidthMbps),
+			OpenConnections:         openConnections,
+			UsersTotal:              usersTotal,
+			UsersOnline:             usersOnline,
+			UsersOffline:            usersOffline,
+			StreamsTotal:            streamCounts.Total,
+			StreamsOnline:           streamCounts.Online,
+			StreamsOffline:          streamCounts.Offline,
+			PingMs:                  pingMS,
+			StreamMonitorApplyNonce: md.StreamMonitorApplyNonce,
+			WatchdogApplyNonce:      md.WatchdogApplyNonce,
+			LastHeartbeatAt:         n.LastHeartbeatAt,
 		})
 	}
 
@@ -17888,6 +17894,7 @@ type serverMetadata struct {
 	RouteCountries           []string
 	DiskCleanupIntervalHours int
 	DiskCleanupLastRunAt     string
+	StreamMonitorApplyNonce  int64
 	WatchdogApplyNonce       int64
 	LastError                string
 }
@@ -18006,6 +18013,15 @@ func parseServerMetadata(raw string) serverMetadata {
 	}
 	if n, ok := numberFromAny(v["watchdog_apply_nonce"]); ok {
 		out.WatchdogApplyNonce = int64(n)
+	}
+	if n, ok := numberFromAny(v["stream_monitor_apply_nonce"]); ok {
+		out.StreamMonitorApplyNonce = int64(n)
+	}
+	if out.StreamMonitorApplyNonce <= 0 {
+		out.StreamMonitorApplyNonce = out.WatchdogApplyNonce
+	}
+	if out.WatchdogApplyNonce <= 0 {
+		out.WatchdogApplyNonce = out.StreamMonitorApplyNonce
 	}
 	if s, ok := stringFromAny(v["last_error"]); ok {
 		out.LastError = strings.TrimSpace(s)

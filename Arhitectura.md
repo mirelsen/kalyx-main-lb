@@ -281,6 +281,73 @@ Phase 4:
 - geo/asn blocking (optional)
 - streams/bouquets/catalog LIVE/VOD/SERIES/RADIO extindere
 
+14) Faza 3 extinsă - Stream Monitor separat (scalare 800-1200 streamuri/LB)
+
+Obiectiv:
+- Separarea monitorizării streamurilor de `kalyx-lb-agent` pentru a păstra auth/playback stabil chiar în caz de restart storm.
+- `kalyx-lb-agent` devine control-plane light; noul `kalyx-stream-monitor` devine data-plane pentru health/recovery stream.
+
+14.1 Servicii și responsabilități
+- kalyx-lb-agent:
+  - auth_request, validare JWT, max_connections, session keepalive, endpointuri interne playback.
+  - NU rulează loop-ul heavy de watchdog per-stream.
+- kalyx-stream-monitor (nou):
+  - rulează managerul de streamuri ffmpeg.
+  - execută health checks, clasifică erori, decide restart/switch source/degraded/on_demand.
+  - publică metrici runtime stream și evenimente de recovery.
+
+14.2 Contract intern agent <-> monitor
+- Agent -> Monitor:
+  - desired catalog (streamuri active pe nod, config ffmpeg/watchdog, source overrides).
+  - semnale de playback activity per stream (touch / first-hit).
+- Monitor -> Agent:
+  - runtime snapshot per stream (running/restarting/degraded/offline, last_error, viewer_hint).
+  - semnale de decizie (stream blocat temporar, source în cooldown, recommended on_demand).
+- Transport:
+  - HTTP local + Redis cache/event bus (canal intern, never public).
+
+14.3 Model de stare în Redis (naming orientativ)
+- `sm:stream:{id}:state` (running/restarting/degraded/offline)
+- `sm:stream:{id}:health` (error buckets, last_ok, last_fail, fail_streak)
+- `sm:stream:{id}:budget` (restart budget pe fereastră)
+- `sm:stream:{id}:source:{n}:cooldown_until`
+- `sm:events:stream-recovery` (list/stream pentru audit + debug)
+
+14.4 Politici de recovery (anti-storm)
+- Error-aware backoff:
+  - 401/403 => cooldown lung pe sursă (ex. 5-30 min), fără retry agresiv.
+  - timeout/refused => backoff progresiv (10s, 30s, 60s, ... max 300s).
+  - corrupt packet => toleranță mai mare înainte de restart hard.
+- Restart budget per stream:
+  - max N restarturi/fereastră (ex. 8/10 min), apoi stare `degraded` sau auto `on_demand`.
+- Source failover:
+  - comutare pe următoarea sursă eligibilă, cu memorie de cooldown per source.
+
+14.5 Scheduler pentru scară mare
+- Worker pool configurabil (ex. 16-64 workers/LB), shard pe `stream_id`.
+- Cozi separate:
+  - queue health-check
+  - queue restart
+  - queue source-switch
+- Rate limiter per queue pentru a preveni burst simultan pe sute de streamuri.
+
+14.6 Observabilitate nouă
+- Metrici obligatorii:
+  - `kalyx_stream_monitor_loops_ms`
+  - `kalyx_stream_restarts_total{reason=...}`
+  - `kalyx_stream_source_switch_total`
+  - `kalyx_stream_degraded_total`
+  - `kalyx_stream_recovery_queue_depth`
+- UI:
+  - afișare streamuri cu storm/degraded + motiv + cooldown rămas.
+
+14.7 Rollout sigur (fără downtime)
+- Etapa A: shadow mode (`kalyx-stream-monitor` doar citește și loghează decizii, fără acțiuni).
+- Etapa B: canary pe un singur LB (feature flag per node).
+- Etapa C: extindere graduală pe toate LB-urile.
+- Fallback instant:
+  - flag pentru revenire la watchdog-ul existent în `kalyx-lb-agent`.
+
 REGULĂ FINALĂ:
 - Acest fișier descrie DOAR arhitectura, API, DB, security și deploy.
 - UI/Design se descriu într-un fișier separat (DESIGN.md).

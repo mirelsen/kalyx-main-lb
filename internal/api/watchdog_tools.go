@@ -8,9 +8,12 @@ import (
 	"time"
 )
 
-const watchdogSettingsStateKey = "watchdog_settings_v1"
+const (
+	streamMonitorSettingsStateKey  = "stream_monitor_settings_v1"
+	legacyWatchdogSettingsStateKey = "watchdog_settings_v1"
+)
 
-type watchdogSettingsState struct {
+type streamMonitorSettingsState struct {
 	CheckEverySec            int   `json:"check_every_sec"`
 	StaleAfterSec            int   `json:"stale_after_sec"`
 	StartupGraceSec          int   `json:"startup_grace_sec"`
@@ -24,8 +27,8 @@ type watchdogSettingsState struct {
 	ApplyNonce               int64 `json:"apply_nonce"`
 }
 
-func defaultWatchdogSettingsState() watchdogSettingsState {
-	return watchdogSettingsState{
+func defaultStreamMonitorSettingsState() streamMonitorSettingsState {
+	return streamMonitorSettingsState{
 		CheckEverySec:            10,
 		StaleAfterSec:            20,
 		StartupGraceSec:          45,
@@ -40,7 +43,7 @@ func defaultWatchdogSettingsState() watchdogSettingsState {
 	}
 }
 
-func normalizeWatchdogSettingsState(in watchdogSettingsState) watchdogSettingsState {
+func normalizeStreamMonitorSettingsState(in streamMonitorSettingsState) streamMonitorSettingsState {
 	out := in
 	clamp := func(v, minV, maxV, defV int) int {
 		if v <= 0 {
@@ -79,36 +82,46 @@ func normalizeWatchdogSettingsState(in watchdogSettingsState) watchdogSettingsSt
 	return out
 }
 
-func (s *Server) loadWatchdogSettingsState(ctx context.Context) (watchdogSettingsState, error) {
-	raw, err := s.repo.GetRuntimeSecret(ctx, watchdogSettingsStateKey)
+func (s *Server) loadStreamMonitorSettingsState(ctx context.Context) (streamMonitorSettingsState, error) {
+	raw, err := s.repo.GetRuntimeSecret(ctx, streamMonitorSettingsStateKey)
 	if err != nil {
-		return watchdogSettingsState{}, err
+		return streamMonitorSettingsState{}, err
 	}
 	if strings.TrimSpace(raw) == "" {
-		return defaultWatchdogSettingsState(), nil
+		legacyRaw, legacyErr := s.repo.GetRuntimeSecret(ctx, legacyWatchdogSettingsStateKey)
+		if legacyErr == nil && strings.TrimSpace(legacyRaw) != "" {
+			raw = legacyRaw
+		}
 	}
-	var state watchdogSettingsState
+	if strings.TrimSpace(raw) == "" {
+		return defaultStreamMonitorSettingsState(), nil
+	}
+	var state streamMonitorSettingsState
 	if err := json.Unmarshal([]byte(raw), &state); err != nil {
-		return defaultWatchdogSettingsState(), nil
+		return defaultStreamMonitorSettingsState(), nil
 	}
-	return normalizeWatchdogSettingsState(state), nil
+	return normalizeStreamMonitorSettingsState(state), nil
 }
 
-func (s *Server) saveWatchdogSettingsState(ctx context.Context, state watchdogSettingsState) error {
-	state = normalizeWatchdogSettingsState(state)
+func (s *Server) saveStreamMonitorSettingsState(ctx context.Context, state streamMonitorSettingsState) error {
+	state = normalizeStreamMonitorSettingsState(state)
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	return s.repo.UpsertRuntimeSecret(ctx, watchdogSettingsStateKey, string(raw))
+	// Keep legacy key synchronized for mixed-version clusters.
+	if err := s.repo.UpsertRuntimeSecret(ctx, legacyWatchdogSettingsStateKey, string(raw)); err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, streamMonitorSettingsStateKey, string(raw))
 }
 
-func (s *Server) currentDesiredWatchdogConfig(ctx context.Context) map[string]any {
-	state, err := s.loadWatchdogSettingsState(ctx)
+func (s *Server) currentDesiredStreamMonitorConfig(ctx context.Context) map[string]any {
+	state, err := s.loadStreamMonitorSettingsState(ctx)
 	if err != nil {
-		state = defaultWatchdogSettingsState()
+		state = defaultStreamMonitorSettingsState()
 	}
-	state = normalizeWatchdogSettingsState(state)
+	state = normalizeStreamMonitorSettingsState(state)
 	return map[string]any{
 		"check_every_sec":             state.CheckEverySec,
 		"stale_after_sec":             state.StaleAfterSec,
@@ -124,7 +137,11 @@ func (s *Server) currentDesiredWatchdogConfig(ctx context.Context) map[string]an
 	}
 }
 
-func (s *Server) handleAdminToolsWatchdogSettings(w http.ResponseWriter, r *http.Request) {
+func (s *Server) currentDesiredWatchdogConfig(ctx context.Context) map[string]any {
+	return s.currentDesiredStreamMonitorConfig(ctx)
+}
+
+func (s *Server) handleAdminToolsStreamMonitorSettings(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -132,21 +149,21 @@ func (s *Server) handleAdminToolsWatchdogSettings(w http.ResponseWriter, r *http
 	}
 	switch r.Method {
 	case http.MethodGet:
-		state, err := s.loadWatchdogSettingsState(r.Context())
+		state, err := s.loadStreamMonitorSettingsState(r.Context())
 		if err != nil {
-			http.Error(w, "failed to load watchdog settings", http.StatusInternalServerError)
+			http.Error(w, "failed to load stream monitor settings", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, http.StatusOK, normalizeWatchdogSettingsState(state))
+		writeJSON(w, http.StatusOK, normalizeStreamMonitorSettingsState(state))
 	case http.MethodPost:
-		var req watchdogSettingsState
+		var req streamMonitorSettingsState
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
 		req.ApplyNonce = time.Now().UTC().UnixNano()
-		if err := s.saveWatchdogSettingsState(r.Context(), req); err != nil {
-			http.Error(w, "failed to save watchdog settings", http.StatusInternalServerError)
+		if err := s.saveStreamMonitorSettingsState(r.Context(), req); err != nil {
+			http.Error(w, "failed to save stream monitor settings", http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
@@ -155,7 +172,7 @@ func (s *Server) handleAdminToolsWatchdogSettings(w http.ResponseWriter, r *http
 	}
 }
 
-func (s *Server) handleAdminToolsWatchdogApplyAll(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleAdminToolsStreamMonitorApplyAll(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -165,19 +182,28 @@ func (s *Server) handleAdminToolsWatchdogApplyAll(w http.ResponseWriter, r *http
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	state, err := s.loadWatchdogSettingsState(r.Context())
+	state, err := s.loadStreamMonitorSettingsState(r.Context())
 	if err != nil {
-		http.Error(w, "failed to load watchdog settings", http.StatusInternalServerError)
+		http.Error(w, "failed to load stream monitor settings", http.StatusInternalServerError)
 		return
 	}
-	state = normalizeWatchdogSettingsState(state)
+	state = normalizeStreamMonitorSettingsState(state)
 	state.ApplyNonce = time.Now().UTC().UnixNano()
-	if err := s.saveWatchdogSettingsState(r.Context(), state); err != nil {
-		http.Error(w, "failed to apply watchdog settings", http.StatusInternalServerError)
+	if err := s.saveStreamMonitorSettingsState(r.Context(), state); err != nil {
+		http.Error(w, "failed to apply stream monitor settings", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "ok",
 		"apply_nonce": state.ApplyNonce,
 	})
+}
+
+// Legacy aliases kept for backward compatibility with older UI/API clients.
+func (s *Server) handleAdminToolsWatchdogSettings(w http.ResponseWriter, r *http.Request) {
+	s.handleAdminToolsStreamMonitorSettings(w, r)
+}
+
+func (s *Server) handleAdminToolsWatchdogApplyAll(w http.ResponseWriter, r *http.Request) {
+	s.handleAdminToolsStreamMonitorApplyAll(w, r)
 }

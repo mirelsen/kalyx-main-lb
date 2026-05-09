@@ -64,3 +64,24 @@
 - [x] Endpoint admin pentru migration history (`GET /api/admin/migrations`)
 - [x] Installer interactiv RO/EN cu DNS + SSL Let's Encrypt + porturi stream configurabile
 - [x] Installer poate instala automat Docker/Compose când lipsesc (apt-based)
+
+## Faza 3 extinsă - Stream Monitor separat
+
+- [ ] Creează serviciu nou `kalyx-stream-monitor` (Go) în `cmd/stream-monitor`.
+- [ ] Mută logica watchdog/recovery din `kalyx-lb-agent` în `kalyx-stream-monitor`.
+- [ ] Definește contract intern `agent <-> monitor` pentru desired catalog și runtime snapshot.
+- [ ] Adaugă cache/event bus Redis pentru stări stream (`state`, `health`, `restart_budget`, `source_cooldown`).
+- [ ] Implementează `shadow mode` (monitor doar observă și loghează decizii).
+- [ ] Implementează clasificare erori (`403`, timeout/refused, corrupt packet) cu backoff diferențiat.
+- [ ] Adaugă restart budget per stream/fereastră și stare `degraded`.
+- [ ] Adaugă auto-switch `online -> on_demand` pentru streamuri cu storm persistent (feature-flag).
+- [ ] Introdu worker pool + queue-uri separate (health-check / restart / source-switch) cu limitare concurență.
+- [ ] Expune metrici monitor dedicate (`restarts_total`, `degraded_total`, `queue_depth`, `loop_ms`).
+- [ ] Adaugă endpoint intern pentru runtime stream snapshot consumat de MAIN/API.
+- [ ] Actualizează `docker-compose.lb.yml` pentru rulare `kalyx-stream-monitor`.
+- [ ] Adaugă feature flags:
+  - [ ] `STREAM_MONITOR_ENABLED`
+  - [ ] `STREAM_MONITOR_SHADOW_MODE`
+  - [ ] `STREAM_MONITOR_CANARY_LB_IDS`
+- [ ] Canary rollout pe 1 LB, apoi rollout gradual pe toate LB-urile.
+- [ ] Documentează fallback rapid la watchdog legacy din agent.

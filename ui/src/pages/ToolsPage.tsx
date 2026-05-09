@@ -319,7 +319,7 @@ function scoreEPGManualCandidate(cand: EPGMatchCandidate, query: string): number
 export default function ToolsPage() {
   const { t } = useI18n();
   const defaultPrimaryLBSourceTemplate = "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}";
-  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg" | "info_channel" | "watchdog" | "backup">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg" | "info_channel" | "stream_monitor" | "backup">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -554,7 +554,7 @@ export default function ToolsPage() {
   };
 
   const loadWatchdogSettings = async () => {
-    const resp = await apiGet<WatchdogSettingsState>("/api/admin/tools/watchdog/settings");
+    const resp = await apiGet<WatchdogSettingsState>("/api/admin/tools/stream-monitor/settings");
     setWatchdogSettings((prev) => ({
       ...prev,
       check_every_sec: Number(resp.check_every_sec ?? prev.check_every_sec),
@@ -1814,7 +1814,7 @@ export default function ToolsPage() {
     try {
       setBusy(true);
       setError("");
-      await apiPost("/api/admin/tools/watchdog/settings", watchdogSettings);
+      await apiPost("/api/admin/tools/stream-monitor/settings", watchdogSettings);
       await loadWatchdogSettings();
       appendWatchdogApplyLog(t("tools.watchdog.logs.savedOnMain"));
     } catch (err) {
@@ -1842,6 +1842,7 @@ export default function ToolsPage() {
             status?: string;
             heartbeat_online?: boolean;
             last_heartbeat_at?: string;
+            stream_monitor_apply_nonce?: number;
             watchdog_apply_nonce?: number;
           }>;
         }>("/api/admin/servers");
@@ -1852,7 +1853,7 @@ export default function ToolsPage() {
         }
         const appliedLegacy: string[] = [];
         const pending = lbs.filter((row) => {
-          const nonce = Number(row.watchdog_apply_nonce ?? 0);
+          const nonce = Number(row.stream_monitor_apply_nonce ?? row.watchdog_apply_nonce ?? 0);
           if (nonce >= targetNonce) return false;
           const hbRaw = String(row.last_heartbeat_at || "").trim();
           const hbMs = hbRaw ? Date.parse(hbRaw) : Number.NaN;
@@ -1875,7 +1876,7 @@ export default function ToolsPage() {
         }
         if (i === 1 || i % 3 === 0) {
           const preview = pending.slice(0, 5).map((row) => {
-            const nonce = Number(row.watchdog_apply_nonce ?? 0);
+            const nonce = Number(row.stream_monitor_apply_nonce ?? row.watchdog_apply_nonce ?? 0);
             const hb = row.heartbeat_online === false ? ", offline" : "";
             return `${row.name} [nonce=${nonce}${hb}]`;
           });
@@ -1896,7 +1897,7 @@ export default function ToolsPage() {
       setBusy(true);
       setError("");
       const applyRequestedAtMs = Date.now();
-      const resp = await apiPost<{ status?: string; apply_nonce?: number }>("/api/admin/tools/watchdog/apply-all", {});
+      const resp = await apiPost<{ status?: string; apply_nonce?: number }>("/api/admin/tools/stream-monitor/apply-all", {});
       const targetNonce = Number(resp.apply_nonce ?? 0);
       appendWatchdogApplyLog(t("tools.watchdog.logs.applyRequested", { value: targetNonce || 0 }));
       await loadWatchdogSettings();
@@ -2294,7 +2295,7 @@ export default function ToolsPage() {
         <button className={`btn ${activeTab === "info_channel" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("info_channel")}>
           {t("tools.tabs.infoChannel")}
         </button>
-        <button className={`btn ${activeTab === "watchdog" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("watchdog")}>
+        <button className={`btn ${activeTab === "stream_monitor" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("stream_monitor")}>
           {t("tools.tabs.watchdog")}
         </button>
         <button className={`btn ${activeTab === "backup" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("backup")}>
@@ -3274,7 +3275,7 @@ export default function ToolsPage() {
         </section>
       ) : null}
       {activeTab === "info_channel" ? <InfoChannelTool /> : null}
-      {activeTab === "watchdog" ? (
+      {activeTab === "stream_monitor" ? (
         <section className="card">
           <h3 style={{ marginTop: 0 }}>{t("tools.watchdog.title")}</h3>
           {error ? <p className="error-text">{error}</p> : null}
