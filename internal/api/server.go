@@ -12506,7 +12506,7 @@ func (s *Server) cleanupMainDockerLogs(ctx context.Context) (int64, error) {
 func (s *Server) cleanupLBDockerLogs(ctx context.Context, lbID int64) (int64, error) {
 	remoteBody := "cd /root/kalyx && " +
 		"count=0; " +
-		"for svc in kalyx-lb-agent nginx redis ffmpeg-placeholder; do " +
+		"for svc in kalyx-lb-agent kalyx-stream-monitor nginx redis ffmpeg-placeholder; do " +
 		"for cid in $(docker compose -f docker-compose.lb.yml ps -q \"$svc\" 2>/dev/null); do " +
 		"lp=$(docker inspect --format={{.LogPath}} \"$cid\" 2>/dev/null || true); " +
 		"[ -n \"$lp\" ] || continue; " +

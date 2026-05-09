@@ -1558,7 +1558,7 @@ main() {
         compose_run -f docker-compose.lb.yml up -d nginx
       fi
     else
-      compose_run -f docker-compose.lb.yml up -d --build redis kalyx-lb-agent ffmpeg-placeholder
+      compose_run -f docker-compose.lb.yml up -d --build redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
       compose_run -f docker-compose.lb.yml up -d --build --force-recreate nginx
     fi
     ensure_lb_ffmpeg_executable
