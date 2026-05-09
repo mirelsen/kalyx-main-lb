@@ -1893,7 +1893,8 @@ export default function ToolsPage() {
     }
   };
 
-  const monitorWatchdogApplyOnLBs = async (targetNonce: number, applyRequestedAtMs: number) => {
+  const monitorWatchdogApplyOnLBs = async (targetNonce: number, applyRequestedAtMs: number, targetLBID?: string) => {
+    const normalizedTargetLBID = String(targetLBID || "").trim();
     if (!Number.isFinite(targetNonce) || targetNonce <= 0) {
       appendWatchdogApplyLog(t("tools.watchdog.logs.invalidNonce"));
       return;
@@ -1915,9 +1916,12 @@ export default function ToolsPage() {
             watchdog_apply_nonce?: number;
           }>;
         }>("/api/admin/servers");
-        const lbs = Array.isArray(resp.items) ? resp.items.filter((row) => String(row.role || "").toUpperCase() === "LB") : [];
+        let lbs = Array.isArray(resp.items) ? resp.items.filter((row) => String(row.role || "").toUpperCase() === "LB") : [];
+        if (normalizedTargetLBID) {
+          lbs = lbs.filter((row) => String(row.id || "").trim() === normalizedTargetLBID);
+        }
         if (lbs.length <= 0) {
-          appendWatchdogApplyLog(t("tools.watchdog.logs.noLbNodes"));
+          appendWatchdogApplyLog(normalizedTargetLBID ? `LB target not found: ${normalizedTargetLBID}` : t("tools.watchdog.logs.noLbNodes"));
           return;
         }
         const appliedLegacy: string[] = [];
@@ -2046,7 +2050,7 @@ export default function ToolsPage() {
       const targetNonce = Number(resp.apply_nonce ?? 0);
       appendWatchdogApplyLog(`Applied profile ${selectedProfile} to LB ${selectedLB}. nonce=${targetNonce || 0}`);
       if (targetNonce > 0) {
-        await monitorWatchdogApplyOnLBs(targetNonce, applyRequestedAtMs);
+        await monitorWatchdogApplyOnLBs(targetNonce, applyRequestedAtMs, selectedLB);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tools.errors.applyStreamMonitorProfileToLb"));
