@@ -136,6 +136,22 @@ type WatchdogSettingsState = {
   apply_nonce?: number;
 };
 
+type StreamMonitorProfile = {
+  id: string;
+  name: string;
+  description?: string;
+  check_every_sec: number;
+  stale_after_sec: number;
+  startup_grace_sec: number;
+  hard_restarts_before_switch: number;
+  soft_restarts_before_switch: number;
+  source_cooldown_sec: number;
+  backoff_step1_sec: number;
+  backoff_step2_sec: number;
+  backoff_step3_sec: number;
+  backoff_max_sec: number;
+};
+
 type BulkStreamItem = {
   id: number;
   name: string;
@@ -417,6 +433,11 @@ export default function ToolsPage() {
     backoff_step3_sec: 120,
     backoff_max_sec: 300
   });
+  const [streamMonitorProfiles, setStreamMonitorProfiles] = useState<StreamMonitorProfile[]>([]);
+  const [streamMonitorProfileID, setStreamMonitorProfileID] = useState("");
+  const [streamMonitorProfileName, setStreamMonitorProfileName] = useState("");
+  const [streamMonitorProfileDescription, setStreamMonitorProfileDescription] = useState("");
+  const [streamMonitorTargetLBID, setStreamMonitorTargetLBID] = useState("");
   const [watchdogApplyLogs, setWatchdogApplyLogs] = useState<string[]>([]);
   const [backupItems, setBackupItems] = useState<BackupFileItem[]>([]);
   const [backupLBNodes, setBackupLBNodes] = useState<Array<{ id: number; name: string; status: string }>>([]);
@@ -571,6 +592,43 @@ export default function ToolsPage() {
     }));
   };
 
+  const applyStreamMonitorProfileToEditor = (profile: StreamMonitorProfile) => {
+    setWatchdogSettings((prev) => ({
+      ...prev,
+      check_every_sec: Number(profile.check_every_sec ?? prev.check_every_sec),
+      stale_after_sec: Number(profile.stale_after_sec ?? prev.stale_after_sec),
+      startup_grace_sec: Number(profile.startup_grace_sec ?? prev.startup_grace_sec),
+      hard_restarts_before_switch: Number(profile.hard_restarts_before_switch ?? prev.hard_restarts_before_switch),
+      soft_restarts_before_switch: Number(profile.soft_restarts_before_switch ?? prev.soft_restarts_before_switch),
+      source_cooldown_sec: Number(profile.source_cooldown_sec ?? prev.source_cooldown_sec),
+      backoff_step1_sec: Number(profile.backoff_step1_sec ?? prev.backoff_step1_sec),
+      backoff_step2_sec: Number(profile.backoff_step2_sec ?? prev.backoff_step2_sec),
+      backoff_step3_sec: Number(profile.backoff_step3_sec ?? prev.backoff_step3_sec),
+      backoff_max_sec: Number(profile.backoff_max_sec ?? prev.backoff_max_sec)
+    }));
+  };
+
+  const loadStreamMonitorProfiles = async () => {
+    const resp = await apiGet<{ items: StreamMonitorProfile[] }>("/api/admin/tools/stream-monitor/profiles");
+    const items = Array.isArray(resp.items) ? resp.items : [];
+    setStreamMonitorProfiles(items);
+    if (!streamMonitorProfileID && items.length > 0) {
+      const first = String(items[0].id || "").trim();
+      setStreamMonitorProfileID(first);
+      const selected = items.find((x) => String(x.id || "").trim() === first);
+      if (selected) {
+        setStreamMonitorProfileName(String(selected.name || ""));
+        setStreamMonitorProfileDescription(String(selected.description || ""));
+      }
+    } else if (streamMonitorProfileID) {
+      const selected = items.find((x) => String(x.id || "").trim() === streamMonitorProfileID);
+      if (selected) {
+        setStreamMonitorProfileName(String(selected.name || ""));
+        setStreamMonitorProfileDescription(String(selected.description || ""));
+      }
+    }
+  };
+
   const loadStreamToolsBootstrap = async () => {
     const resp = await apiGet<StreamToolsBootstrap>("/api/admin/tools/stream-tools/bootstrap");
     setStreamToolsBouquets(Array.isArray(resp.bouquets) ? resp.bouquets : []);
@@ -598,6 +656,9 @@ export default function ToolsPage() {
     if (!streamToolsTargetLBID && items.length > 0) {
       const firstID = String(items[0].id).replace("lb:", "");
       setStreamToolsTargetLBID(Number(firstID) || "");
+    }
+    if (!streamMonitorTargetLBID && items.length > 0) {
+      setStreamMonitorTargetLBID(String(items[0].id));
     }
   };
 
@@ -651,6 +712,7 @@ export default function ToolsPage() {
           loadBulkStreams(),
           loadEPGBootstrap(),
           loadWatchdogSettings(),
+          loadStreamMonitorProfiles(),
           loadBackupBootstrap()
         ]);
       } catch {
@@ -658,6 +720,13 @@ export default function ToolsPage() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    const selected = streamMonitorProfiles.find((x) => String(x.id || "").trim() === String(streamMonitorProfileID || "").trim());
+    if (!selected) return;
+    setStreamMonitorProfileName(String(selected.name || ""));
+    setStreamMonitorProfileDescription(String(selected.description || ""));
+  }, [streamMonitorProfileID, streamMonitorProfiles]);
 
   const grouped = useMemo(() => {
     const rows = payload?.results ?? [];
@@ -1906,6 +1975,81 @@ export default function ToolsPage() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tools.errors.applyWatchdogAllLb"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onStreamMonitorLoadProfile = () => {
+    const selected = streamMonitorProfiles.find((x) => String(x.id || "").trim() === String(streamMonitorProfileID || "").trim());
+    if (!selected) {
+      setError(t("tools.errors.selectStreamMonitorProfile"));
+      return;
+    }
+    applyStreamMonitorProfileToEditor(selected);
+  };
+
+  const onStreamMonitorSaveProfile = async () => {
+    const name = String(streamMonitorProfileName || "").trim();
+    if (!name) {
+      setError(t("tools.errors.streamMonitorProfileNameRequired"));
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{ profile?: StreamMonitorProfile }>(
+        "/api/admin/tools/stream-monitor/profiles",
+        {
+          id: String(streamMonitorProfileID || "").trim(),
+          name,
+          description: String(streamMonitorProfileDescription || "").trim(),
+          settings: watchdogSettings
+        }
+      );
+      const savedID = String(resp.profile?.id || "").trim();
+      await loadStreamMonitorProfiles();
+      if (savedID) {
+        setStreamMonitorProfileID(savedID);
+      }
+      appendWatchdogApplyLog(`Stream monitor profile saved: ${name}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.saveStreamMonitorProfile"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onStreamMonitorApplyProfileToLB = async () => {
+    const selectedProfile = String(streamMonitorProfileID || "").trim();
+    if (!selectedProfile) {
+      setError(t("tools.errors.selectStreamMonitorProfile"));
+      return;
+    }
+    const selectedLB = String(streamMonitorTargetLBID || "").trim();
+    const numericLBID = Number(selectedLB.replace("lb:", ""));
+    if (!Number.isFinite(numericLBID) || numericLBID <= 0) {
+      setError(t("tools.errors.selectLbForStreamMonitorProfile"));
+      return;
+    }
+    try {
+      setBusy(true);
+      setError("");
+      const applyRequestedAtMs = Date.now();
+      const resp = await apiPost<{ status?: string; apply_nonce?: number }>(
+        "/api/admin/tools/stream-monitor/profiles/apply-lb",
+        {
+          lb_id: numericLBID,
+          profile_id: selectedProfile
+        }
+      );
+      const targetNonce = Number(resp.apply_nonce ?? 0);
+      appendWatchdogApplyLog(`Applied profile ${selectedProfile} to LB ${selectedLB}. nonce=${targetNonce || 0}`);
+      if (targetNonce > 0) {
+        await monitorWatchdogApplyOnLBs(targetNonce, applyRequestedAtMs);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.applyStreamMonitorProfileToLb"));
     } finally {
       setBusy(false);
     }
@@ -3337,6 +3481,49 @@ export default function ToolsPage() {
               <span>{t("tools.watchdog.fields.backoffMaxSec")}</span>
               <input type="number" min={5} max={3600} value={watchdogSettings.backoff_max_sec} onChange={(e) => setWatchdogNumber("backoff_max_sec", Number(e.target.value || 0))} />
             </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 10 }}>
+            <label className="field" style={{ minWidth: 260 }}>
+              <span>{t("tools.watchdog.fields.profile")}</span>
+              <select value={streamMonitorProfileID} onChange={(e) => setStreamMonitorProfileID(e.target.value)} disabled={busy}>
+                <option value="">-</option>
+                {streamMonitorProfiles.map((p) => (
+                  <option key={`sm-profile-${p.id}`} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 240 }}>
+              <span>{t("tools.watchdog.fields.profileName")}</span>
+              <input value={streamMonitorProfileName} onChange={(e) => setStreamMonitorProfileName(e.target.value)} disabled={busy} />
+            </label>
+            <label className="field" style={{ minWidth: 320 }}>
+              <span>{t("tools.watchdog.fields.profileDescription")}</span>
+              <input value={streamMonitorProfileDescription} onChange={(e) => setStreamMonitorProfileDescription(e.target.value)} disabled={busy} />
+            </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <button className="btn btn-secondary" onClick={() => onStreamMonitorLoadProfile()} disabled={busy}>
+              {t("tools.watchdog.actions.loadProfileInEditor")}
+            </button>
+            <button className="btn btn-secondary" onClick={() => void onStreamMonitorSaveProfile()} disabled={busy}>
+              {t("tools.watchdog.actions.saveProfileFromEditor")}
+            </button>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>{t("tools.watchdog.fields.targetLb")}</span>
+              <select value={streamMonitorTargetLBID} onChange={(e) => setStreamMonitorTargetLBID(e.target.value)} disabled={busy}>
+                <option value="">{t("tools.watchdog.fields.selectLb")}</option>
+                {lbNodes.map((node) => (
+                  <option key={`sm-target-lb-${node.id}`} value={node.id}>
+                    {node.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="btn btn-secondary" onClick={() => void onStreamMonitorApplyProfileToLB()} disabled={busy}>
+              {t("tools.watchdog.actions.applyProfileToLb")}
+            </button>
           </div>
           <div className="inline-form" style={{ marginTop: 10 }}>
             <button className="btn btn-primary" onClick={() => void onWatchdogSaveSettings()} disabled={busy}>

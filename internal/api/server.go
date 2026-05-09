@@ -320,6 +320,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/info-channel/upload-background", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelUploadBackground)))
 	s.mux.Handle("/api/admin/tools/stream-monitor/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorSettings)))
 	s.mux.Handle("/api/admin/tools/stream-monitor/apply-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorApplyAll)))
+	s.mux.Handle("/api/admin/tools/stream-monitor/profiles", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorProfiles)))
+	s.mux.Handle("/api/admin/tools/stream-monitor/profiles/apply-lb", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorApplyLBProfile)))
 	s.mux.Handle("/api/admin/tools/watchdog/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsWatchdogSettings)))
 	s.mux.Handle("/api/admin/tools/watchdog/apply-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsWatchdogApplyAll)))
 	s.mux.Handle("/api/admin/tools/backup/bootstrap", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsBackupBootstrap)))
@@ -3147,8 +3149,8 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		"desired_autostart_streams":    desiredStreams,
 		"desired_stream_catalog":       desiredCatalog,
 		"desired_ffmpeg":               desiredFFmpeg,
-		"desired_stream_monitor":       s.currentDesiredStreamMonitorConfig(r.Context()),
-		"desired_watchdog":             s.currentDesiredWatchdogConfig(r.Context()),
+		"desired_stream_monitor":       s.currentDesiredStreamMonitorConfigForLB(r.Context(), currentLBNodeID),
+		"desired_watchdog":             s.currentDesiredWatchdogConfigForLB(r.Context(), currentLBNodeID),
 	})
 }
 
@@ -17895,6 +17897,7 @@ type serverMetadata struct {
 	DiskCleanupIntervalHours int
 	DiskCleanupLastRunAt     string
 	StreamMonitorApplyNonce  int64
+	StreamMonitorProfileID   string
 	WatchdogApplyNonce       int64
 	LastError                string
 }
@@ -18016,6 +18019,9 @@ func parseServerMetadata(raw string) serverMetadata {
 	}
 	if n, ok := numberFromAny(v["stream_monitor_apply_nonce"]); ok {
 		out.StreamMonitorApplyNonce = int64(n)
+	}
+	if s, ok := stringFromAny(v["stream_monitor_profile_id"]); ok {
+		out.StreamMonitorProfileID = strings.TrimSpace(s)
 	}
 	if out.StreamMonitorApplyNonce <= 0 {
 		out.StreamMonitorApplyNonce = out.WatchdogApplyNonce

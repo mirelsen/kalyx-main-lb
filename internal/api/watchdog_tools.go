@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -11,6 +12,7 @@ import (
 const (
 	streamMonitorSettingsStateKey  = "stream_monitor_settings_v1"
 	legacyWatchdogSettingsStateKey = "watchdog_settings_v1"
+	streamMonitorProfilesStateKey  = "stream_monitor_profiles_v1"
 )
 
 type streamMonitorSettingsState struct {
@@ -25,6 +27,26 @@ type streamMonitorSettingsState struct {
 	BackoffStep3Sec          int   `json:"backoff_step3_sec"`
 	BackoffMaxSec            int   `json:"backoff_max_sec"`
 	ApplyNonce               int64 `json:"apply_nonce"`
+}
+
+type streamMonitorProfile struct {
+	ID                       string `json:"id"`
+	Name                     string `json:"name"`
+	Description              string `json:"description,omitempty"`
+	CheckEverySec            int    `json:"check_every_sec"`
+	StaleAfterSec            int    `json:"stale_after_sec"`
+	StartupGraceSec          int    `json:"startup_grace_sec"`
+	HardRestartsBeforeSwitch int    `json:"hard_restarts_before_switch"`
+	SoftRestartsBeforeSwitch int    `json:"soft_restarts_before_switch"`
+	SourceCooldownSec        int    `json:"source_cooldown_sec"`
+	BackoffStep1Sec          int    `json:"backoff_step1_sec"`
+	BackoffStep2Sec          int    `json:"backoff_step2_sec"`
+	BackoffStep3Sec          int    `json:"backoff_step3_sec"`
+	BackoffMaxSec            int    `json:"backoff_max_sec"`
+}
+
+type streamMonitorProfilesState struct {
+	Items []streamMonitorProfile `json:"items"`
 }
 
 func defaultStreamMonitorSettingsState() streamMonitorSettingsState {
@@ -82,6 +104,134 @@ func normalizeStreamMonitorSettingsState(in streamMonitorSettingsState) streamMo
 	return out
 }
 
+func defaultStreamMonitorProfiles() []streamMonitorProfile {
+	return []streamMonitorProfile{
+		{
+			ID:                       "profile_ok",
+			Name:                     "Streamuri OK",
+			Description:              "Profil echilibrat pentru surse stabile.",
+			CheckEverySec:            15,
+			StaleAfterSec:            35,
+			StartupGraceSec:          55,
+			HardRestartsBeforeSwitch: 2,
+			SoftRestartsBeforeSwitch: 5,
+			SourceCooldownSec:        45,
+			BackoffStep1Sec:          25,
+			BackoffStep2Sec:          70,
+			BackoffStep3Sec:          140,
+			BackoffMaxSec:            360,
+		},
+		{
+			ID:                       "profile_less_ok",
+			Name:                     "Streamuri Mai Putin OK",
+			Description:              "Profil default pentru mix de surse cu erori ocazionale.",
+			CheckEverySec:            10,
+			StaleAfterSec:            20,
+			StartupGraceSec:          45,
+			HardRestartsBeforeSwitch: 1,
+			SoftRestartsBeforeSwitch: 3,
+			SourceCooldownSec:        60,
+			BackoffStep1Sec:          20,
+			BackoffStep2Sec:          60,
+			BackoffStep3Sec:          120,
+			BackoffMaxSec:            300,
+		},
+		{
+			ID:                       "profile_problematic",
+			Name:                     "Streamuri Problematice",
+			Description:              "Profil conservator pentru surse care intra frecvent in storm.",
+			CheckEverySec:            20,
+			StaleAfterSec:            55,
+			StartupGraceSec:          75,
+			HardRestartsBeforeSwitch: 1,
+			SoftRestartsBeforeSwitch: 2,
+			SourceCooldownSec:        180,
+			BackoffStep1Sec:          60,
+			BackoffStep2Sec:          180,
+			BackoffStep3Sec:          300,
+			BackoffMaxSec:            900,
+		},
+	}
+}
+
+func normalizeStreamMonitorProfile(in streamMonitorProfile) streamMonitorProfile {
+	settings := normalizeStreamMonitorSettingsState(streamMonitorSettingsState{
+		CheckEverySec:            in.CheckEverySec,
+		StaleAfterSec:            in.StaleAfterSec,
+		StartupGraceSec:          in.StartupGraceSec,
+		HardRestartsBeforeSwitch: in.HardRestartsBeforeSwitch,
+		SoftRestartsBeforeSwitch: in.SoftRestartsBeforeSwitch,
+		SourceCooldownSec:        in.SourceCooldownSec,
+		BackoffStep1Sec:          in.BackoffStep1Sec,
+		BackoffStep2Sec:          in.BackoffStep2Sec,
+		BackoffStep3Sec:          in.BackoffStep3Sec,
+		BackoffMaxSec:            in.BackoffMaxSec,
+		ApplyNonce:               1,
+	})
+	out := in
+	out.ID = strings.TrimSpace(out.ID)
+	out.Name = strings.TrimSpace(out.Name)
+	out.Description = strings.TrimSpace(out.Description)
+	out.CheckEverySec = settings.CheckEverySec
+	out.StaleAfterSec = settings.StaleAfterSec
+	out.StartupGraceSec = settings.StartupGraceSec
+	out.HardRestartsBeforeSwitch = settings.HardRestartsBeforeSwitch
+	out.SoftRestartsBeforeSwitch = settings.SoftRestartsBeforeSwitch
+	out.SourceCooldownSec = settings.SourceCooldownSec
+	out.BackoffStep1Sec = settings.BackoffStep1Sec
+	out.BackoffStep2Sec = settings.BackoffStep2Sec
+	out.BackoffStep3Sec = settings.BackoffStep3Sec
+	out.BackoffMaxSec = settings.BackoffMaxSec
+	return out
+}
+
+func (p streamMonitorProfile) toSettings() streamMonitorSettingsState {
+	return normalizeStreamMonitorSettingsState(streamMonitorSettingsState{
+		CheckEverySec:            p.CheckEverySec,
+		StaleAfterSec:            p.StaleAfterSec,
+		StartupGraceSec:          p.StartupGraceSec,
+		HardRestartsBeforeSwitch: p.HardRestartsBeforeSwitch,
+		SoftRestartsBeforeSwitch: p.SoftRestartsBeforeSwitch,
+		SourceCooldownSec:        p.SourceCooldownSec,
+		BackoffStep1Sec:          p.BackoffStep1Sec,
+		BackoffStep2Sec:          p.BackoffStep2Sec,
+		BackoffStep3Sec:          p.BackoffStep3Sec,
+		BackoffMaxSec:            p.BackoffMaxSec,
+		ApplyNonce:               1,
+	})
+}
+
+func normalizeStreamMonitorProfiles(items []streamMonitorProfile) []streamMonitorProfile {
+	seen := map[string]bool{}
+	out := make([]streamMonitorProfile, 0, len(items)+3)
+	for _, base := range defaultStreamMonitorProfiles() {
+		prof := normalizeStreamMonitorProfile(base)
+		seen[prof.ID] = true
+		out = append(out, prof)
+	}
+	for _, item := range items {
+		prof := normalizeStreamMonitorProfile(item)
+		if prof.ID == "" {
+			continue
+		}
+		if prof.Name == "" {
+			prof.Name = prof.ID
+		}
+		if seen[prof.ID] {
+			for i := range out {
+				if out[i].ID == prof.ID {
+					out[i] = prof
+					break
+				}
+			}
+			continue
+		}
+		seen[prof.ID] = true
+		out = append(out, prof)
+	}
+	return out
+}
+
 func (s *Server) loadStreamMonitorSettingsState(ctx context.Context) (streamMonitorSettingsState, error) {
 	raw, err := s.repo.GetRuntimeSecret(ctx, streamMonitorSettingsStateKey)
 	if err != nil {
@@ -116,10 +266,81 @@ func (s *Server) saveStreamMonitorSettingsState(ctx context.Context, state strea
 	return s.repo.UpsertRuntimeSecret(ctx, streamMonitorSettingsStateKey, string(raw))
 }
 
+func (s *Server) loadStreamMonitorProfilesState(ctx context.Context) (streamMonitorProfilesState, error) {
+	raw, err := s.repo.GetRuntimeSecret(ctx, streamMonitorProfilesStateKey)
+	if err != nil {
+		return streamMonitorProfilesState{}, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return streamMonitorProfilesState{Items: defaultStreamMonitorProfiles()}, nil
+	}
+	var state streamMonitorProfilesState
+	if err := json.Unmarshal([]byte(raw), &state); err != nil {
+		return streamMonitorProfilesState{Items: defaultStreamMonitorProfiles()}, nil
+	}
+	state.Items = normalizeStreamMonitorProfiles(state.Items)
+	return state, nil
+}
+
+func (s *Server) saveStreamMonitorProfilesState(ctx context.Context, state streamMonitorProfilesState) error {
+	state.Items = normalizeStreamMonitorProfiles(state.Items)
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, streamMonitorProfilesStateKey, string(raw))
+}
+
+func (s *Server) resolveLBStreamMonitorProfile(ctx context.Context, lbNodeID int64) (streamMonitorProfile, bool) {
+	if lbNodeID <= 0 {
+		return streamMonitorProfile{}, false
+	}
+	node, err := s.repo.GetLBNodeByID(ctx, lbNodeID)
+	if err != nil {
+		return streamMonitorProfile{}, false
+	}
+	md := parseServerMetadata(node.Metadata)
+	profileID := strings.TrimSpace(md.StreamMonitorProfileID)
+	if profileID == "" {
+		return streamMonitorProfile{}, false
+	}
+	profilesState, err := s.loadStreamMonitorProfilesState(ctx)
+	if err != nil {
+		return streamMonitorProfile{}, false
+	}
+	for _, prof := range profilesState.Items {
+		if strings.EqualFold(strings.TrimSpace(prof.ID), profileID) {
+			return prof, true
+		}
+	}
+	return streamMonitorProfile{}, false
+}
+
 func (s *Server) currentDesiredStreamMonitorConfig(ctx context.Context) map[string]any {
+	return s.currentDesiredStreamMonitorConfigForLB(ctx, 0)
+}
+
+func (s *Server) currentDesiredStreamMonitorConfigForLB(ctx context.Context, lbNodeID int64) map[string]any {
 	state, err := s.loadStreamMonitorSettingsState(ctx)
 	if err != nil {
 		state = defaultStreamMonitorSettingsState()
+	}
+	selectedProfileID := ""
+	selectedProfileName := ""
+	if prof, ok := s.resolveLBStreamMonitorProfile(ctx, lbNodeID); ok {
+		profState := prof.toSettings()
+		state.CheckEverySec = profState.CheckEverySec
+		state.StaleAfterSec = profState.StaleAfterSec
+		state.StartupGraceSec = profState.StartupGraceSec
+		state.HardRestartsBeforeSwitch = profState.HardRestartsBeforeSwitch
+		state.SoftRestartsBeforeSwitch = profState.SoftRestartsBeforeSwitch
+		state.SourceCooldownSec = profState.SourceCooldownSec
+		state.BackoffStep1Sec = profState.BackoffStep1Sec
+		state.BackoffStep2Sec = profState.BackoffStep2Sec
+		state.BackoffStep3Sec = profState.BackoffStep3Sec
+		state.BackoffMaxSec = profState.BackoffMaxSec
+		selectedProfileID = strings.TrimSpace(prof.ID)
+		selectedProfileName = strings.TrimSpace(prof.Name)
 	}
 	state = normalizeStreamMonitorSettingsState(state)
 	return map[string]any{
@@ -134,11 +355,17 @@ func (s *Server) currentDesiredStreamMonitorConfig(ctx context.Context) map[stri
 		"backoff_step3_sec":           state.BackoffStep3Sec,
 		"backoff_max_sec":             state.BackoffMaxSec,
 		"apply_nonce":                 state.ApplyNonce,
+		"profile_id":                  selectedProfileID,
+		"profile_name":                selectedProfileName,
 	}
 }
 
 func (s *Server) currentDesiredWatchdogConfig(ctx context.Context) map[string]any {
-	return s.currentDesiredStreamMonitorConfig(ctx)
+	return s.currentDesiredWatchdogConfigForLB(ctx, 0)
+}
+
+func (s *Server) currentDesiredWatchdogConfigForLB(ctx context.Context, lbNodeID int64) map[string]any {
+	return s.currentDesiredStreamMonitorConfigForLB(ctx, lbNodeID)
 }
 
 func (s *Server) handleAdminToolsStreamMonitorSettings(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +424,160 @@ func (s *Server) handleAdminToolsStreamMonitorApplyAll(w http.ResponseWriter, r 
 		"status":      "ok",
 		"apply_nonce": state.ApplyNonce,
 	})
+}
+
+func (s *Server) handleAdminToolsStreamMonitorProfiles(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		state, err := s.loadStreamMonitorProfilesState(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load stream monitor profiles", http.StatusInternalServerError)
+			return
+		}
+		nodes, _ := s.repo.ListLBNodes(r.Context())
+		assignments := map[string]string{}
+		for _, node := range nodes {
+			md := parseServerMetadata(node.Metadata)
+			if profID := strings.TrimSpace(md.StreamMonitorProfileID); profID != "" {
+				assignments[strings.TrimSpace(node.Name)] = profID
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":                  state.Items,
+			"lb_profile_assignments": assignments,
+		})
+	case http.MethodPost:
+		var req struct {
+			ID          string                     `json:"id"`
+			Name        string                     `json:"name"`
+			Description string                     `json:"description"`
+			Settings    streamMonitorSettingsState `json:"settings"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		req.Name = strings.TrimSpace(req.Name)
+		req.ID = strings.TrimSpace(req.ID)
+		req.Description = strings.TrimSpace(req.Description)
+		if req.Name == "" {
+			http.Error(w, "profile name is required", http.StatusBadRequest)
+			return
+		}
+		if req.ID == "" {
+			req.ID = strings.ToLower(strings.ReplaceAll(req.Name, " ", "_"))
+			req.ID = strings.Trim(req.ID, "_")
+		}
+		if req.ID == "" {
+			req.ID = "profile_" + strconv.FormatInt(time.Now().UTC().Unix(), 10)
+		}
+		state, err := s.loadStreamMonitorProfilesState(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load stream monitor profiles", http.StatusInternalServerError)
+			return
+		}
+		nextProfile := normalizeStreamMonitorProfile(streamMonitorProfile{
+			ID:                       req.ID,
+			Name:                     req.Name,
+			Description:              req.Description,
+			CheckEverySec:            req.Settings.CheckEverySec,
+			StaleAfterSec:            req.Settings.StaleAfterSec,
+			StartupGraceSec:          req.Settings.StartupGraceSec,
+			HardRestartsBeforeSwitch: req.Settings.HardRestartsBeforeSwitch,
+			SoftRestartsBeforeSwitch: req.Settings.SoftRestartsBeforeSwitch,
+			SourceCooldownSec:        req.Settings.SourceCooldownSec,
+			BackoffStep1Sec:          req.Settings.BackoffStep1Sec,
+			BackoffStep2Sec:          req.Settings.BackoffStep2Sec,
+			BackoffStep3Sec:          req.Settings.BackoffStep3Sec,
+			BackoffMaxSec:            req.Settings.BackoffMaxSec,
+		})
+		replaced := false
+		for i := range state.Items {
+			if strings.EqualFold(strings.TrimSpace(state.Items[i].ID), nextProfile.ID) {
+				state.Items[i] = nextProfile
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			state.Items = append(state.Items, nextProfile)
+		}
+		if err := s.saveStreamMonitorProfilesState(r.Context(), state); err != nil {
+			http.Error(w, "failed to save stream monitor profile", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "ok",
+			"profile": nextProfile,
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminToolsStreamMonitorApplyLBProfile(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		LBID      int64  `json:"lb_id"`
+		ProfileID string `json:"profile_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.ProfileID = strings.TrimSpace(req.ProfileID)
+	if req.LBID <= 0 || req.ProfileID == "" {
+		http.Error(w, "lb_id and profile_id are required", http.StatusBadRequest)
+		return
+	}
+	profilesState, err := s.loadStreamMonitorProfilesState(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load stream monitor profiles", http.StatusInternalServerError)
+		return
+	}
+	profileExists := false
+	for _, prof := range profilesState.Items {
+		if strings.EqualFold(strings.TrimSpace(prof.ID), req.ProfileID) {
+			profileExists = true
+			req.ProfileID = strings.TrimSpace(prof.ID)
+			break
+		}
+	}
+	if !profileExists {
+		http.Error(w, "profile not found", http.StatusBadRequest)
+		return
+	}
+	if err := s.repo.MergeLBNodeMetadataByID(r.Context(), req.LBID, map[string]any{
+		"stream_monitor_profile_id": req.ProfileID,
+	}); err != nil {
+		http.Error(w, "failed to update lb stream monitor profile", http.StatusInternalServerError)
+		return
+	}
+	state, err := s.loadStreamMonitorSettingsState(r.Context())
+	if err == nil {
+		state = normalizeStreamMonitorSettingsState(state)
+		state.ApplyNonce = time.Now().UTC().UnixNano()
+		_ = s.saveStreamMonitorSettingsState(r.Context(), state)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":      "ok",
+			"apply_nonce": state.ApplyNonce,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 // Legacy aliases kept for backward compatibility with older UI/API clients.
