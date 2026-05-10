@@ -23,6 +23,7 @@ type Line = {
   notes?: string;
   last_login_at?: string;
   playlist_lock_mode?: "off" | "soft" | "strict" | "isp";
+  restream_profile?: boolean;
 };
 
 type PasswordDialog = {
@@ -61,6 +62,7 @@ export default function UserEditPage() {
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [selectedBouquetIDs, setSelectedBouquetIDs] = useState<number[]>([]);
   const [playlistLockMode, setPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
+  const [restreamProfile, setRestreamProfile] = useState(false);
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -102,6 +104,7 @@ export default function UserEditPage() {
         }
         setNotes(String(found.notes ?? ""));
         setPlaylistLockMode(mode);
+        setRestreamProfile(Boolean(found.restream_profile));
         setAvailableBouquets((bouquetResp.items ?? []).filter((x) => x.status === "active"));
         setSelectedBouquetIDs(lineBouquetResp.bouquet_ids ?? []);
       } catch (err) {
@@ -122,15 +125,16 @@ export default function UserEditPage() {
       setBusy(true);
       setError("");
       const effectivePlaylistLockMode: "off" | "soft" | "strict" | "isp" =
-        ispLockEnabled ? "isp" : playlistLockMode === "isp" ? "off" : playlistLockMode;
+        restreamProfile ? "off" : (ispLockEnabled ? "isp" : playlistLockMode === "isp" ? "off" : playlistLockMode);
       const payload: Record<string, unknown> = {
         username,
         status,
         playlist_lock_mode: effectivePlaylistLockMode,
-        asn_lock_enabled: asnLockEnabled,
-        isp_lock_enabled: ispLockEnabled || effectivePlaylistLockMode === "isp",
-        ua_lock_enabled: uaLockMode !== "unlocked",
-        ua_lock_rebind_pending: uaLockMode === "temp_unlock",
+        asn_lock_enabled: restreamProfile ? false : asnLockEnabled,
+        isp_lock_enabled: restreamProfile ? false : (ispLockEnabled || effectivePlaylistLockMode === "isp"),
+        ua_lock_enabled: restreamProfile ? false : (uaLockMode !== "unlocked"),
+        ua_lock_rebind_pending: restreamProfile ? false : (uaLockMode === "temp_unlock"),
+        restream_profile: restreamProfile,
         notes
       };
       if (canEditMaxConnections) {
@@ -297,6 +301,7 @@ export default function UserEditPage() {
                   <input
                     type="checkbox"
                     checked={asnLockEnabled}
+                    disabled={restreamProfile}
                     onChange={(e) => setASNLockEnabled(e.target.checked)}
                   />{" "}
                   {t("userEdit.actions.lock")}
@@ -311,6 +316,7 @@ export default function UserEditPage() {
                   <input
                     type="checkbox"
                     checked={ispLockEnabled}
+                    disabled={restreamProfile}
                     onChange={(e) => {
                       const next = e.target.checked;
                       setISPLockEnabled(next);
@@ -324,6 +330,26 @@ export default function UserEditPage() {
               <input value={line.first_isp ?? "-"} readOnly />
             </label>
             <label className="field">
+              <span>{t("userEdit.fields.restreamProfile")}</span>
+              <span className="inline-check">
+                <input
+                  type="checkbox"
+                  checked={restreamProfile}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setRestreamProfile(next);
+                    if (next) {
+                      setASNLockEnabled(false);
+                      setISPLockEnabled(false);
+                      setUALockMode("unlocked");
+                      setPlaylistLockMode("off");
+                    }
+                  }}
+                />
+                {t("userEdit.fields.restreamProfileHint")}
+              </span>
+            </label>
+            <label className="field">
               <span>{t("userEdit.fields.lastLogin")}</span>
               <input value={line.last_login_at ?? "-"} readOnly />
             </label>
@@ -333,7 +359,7 @@ export default function UserEditPage() {
             </label>
             <label className="field">
               <span>{t("userEdit.fields.userAgentLock")}</span>
-              <select value={uaLockMode} onChange={(e) => setUALockMode(e.target.value as "locked" | "temp_unlock" | "unlocked")}>
+              <select value={uaLockMode} disabled={restreamProfile} onChange={(e) => setUALockMode(e.target.value as "locked" | "temp_unlock" | "unlocked")}>
                 <option value="locked">{t("userEdit.uaLockMode.locked")}</option>
                 <option value="temp_unlock">{t("userEdit.uaLockMode.tempUnlock")}</option>
                 <option value="unlocked">{t("userEdit.uaLockMode.unlocked")}</option>
@@ -343,6 +369,7 @@ export default function UserEditPage() {
               <span>{t("userEdit.fields.playlistLockMode")}</span>
               <select
                 value={playlistLockMode}
+                disabled={restreamProfile}
                 onChange={(e) => {
                   const nextMode = e.target.value as "off" | "soft" | "strict" | "isp";
                   setPlaylistLockMode(nextMode);

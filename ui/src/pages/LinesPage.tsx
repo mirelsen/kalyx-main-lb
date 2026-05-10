@@ -37,6 +37,7 @@ type Line = {
   notes?: string;
   active_sessions?: number;
   playlist_lock_mode?: "off" | "soft" | "strict" | "isp";
+  restream_profile?: boolean;
   stream_dns_entry_id?: number;
   stream_dns_host?: string;
 };
@@ -181,6 +182,7 @@ export default function LinesPage() {
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([]);
   const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
+  const [newRestreamProfile, setNewRestreamProfile] = useState(false);
   const [streamDNSOptions, setStreamDNSOptions] = useState<StreamDNSOption[]>([]);
   const [newStreamDNSEntryID, setNewStreamDNSEntryID] = useState(0);
   const [openActionId, setOpenActionId] = useState<number | null>(null);
@@ -231,6 +233,7 @@ export default function LinesPage() {
     setNewOwnerResellerID(0);
     setNewBouquetIDs([]);
     setNewPlaylistLockMode("off");
+    setNewRestreamProfile(false);
     setNewStreamDNSEntryID(0);
   };
   const onToggleCreate = () => {
@@ -536,7 +539,8 @@ export default function LinesPage() {
       password,
       max_connections: selectedPackage.maxConnections,
       bouquet_ids: newBouquetIDs,
-      playlist_lock_mode: newPlaylistLockMode
+      playlist_lock_mode: newRestreamProfile ? "off" : newPlaylistLockMode,
+      restream_profile: newRestreamProfile
     };
     if (canSelectStreamDNS && newStreamDNSEntryID > 0) {
       payload.stream_dns_entry_id = newStreamDNSEntryID;
@@ -1101,8 +1105,27 @@ export default function LinesPage() {
                   </select>
                 </label>
                 <label className="field">
+                  <span>{t("lines.create.restreamProfile")}</span>
+                  <span className="inline-check">
+                    <input
+                      type="checkbox"
+                      checked={newRestreamProfile}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setNewRestreamProfile(next);
+                        if (next) setNewPlaylistLockMode("off");
+                      }}
+                    />
+                    {t("lines.create.restreamProfileHint")}
+                  </span>
+                </label>
+                <label className="field">
                   <span>{t("lines.create.playlistLockMode")}</span>
-                  <select value={newPlaylistLockMode} onChange={(e) => setNewPlaylistLockMode(e.target.value as "off" | "soft" | "strict" | "isp")}>
+                  <select
+                    value={newPlaylistLockMode}
+                    disabled={newRestreamProfile}
+                    onChange={(e) => setNewPlaylistLockMode(e.target.value as "off" | "soft" | "strict" | "isp")}
+                  >
                     <option value="off">{t("lines.lockMode.off")}</option>
                     <option value="soft">{t("lines.lockMode.soft")}</option>
                     <option value="strict">{t("lines.lockMode.strict")}</option>

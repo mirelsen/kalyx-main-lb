@@ -1576,14 +1576,16 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	xtreamUser, xtreamPass, xtreamStreamID := extractXtreamCredentialsAndStreamIDFromLivePath(r.URL.Path)
 	if xtreamUser != "" && xtreamPass != "" && xtreamStreamID != "" {
 		ip := clientIP(r)
-		if err := s.enforceGatewayPolicyOnMain(r.Context(), ip, r.URL.Path, r.Method, r.UserAgent()); err != nil {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
 		line, geo, _, err := s.getOrValidateXtreamLine(r.Context(), xtreamUser, xtreamPass, ip, "", r.UserAgent(), "playback:xtream-live-path")
 		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
+		}
+		if !line.RestreamProfile {
+			if err := s.enforceGatewayPolicyOnMain(r.Context(), ip, r.URL.Path, r.Method, r.UserAgent()); err != nil {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
 		}
 		if tpl, ok := s.resolveInfoChannelTemplateForLineStream(r.Context(), line, xtreamStreamID); ok {
 			if err := s.serveInfoChannelPlayback(w, r, line, tpl); err != nil {
@@ -1700,9 +1702,16 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if err := s.enforceGatewayPolicyOnMain(r.Context(), ip, r.URL.Path, r.Method, r.UserAgent()); err != nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	lineForPolicy, lineForPolicyErr := s.repo.GetLineByID(r.Context(), lineID)
+	if lineForPolicyErr != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
+	}
+	if !lineForPolicy.RestreamProfile {
+		if err := s.enforceGatewayPolicyOnMain(r.Context(), ip, r.URL.Path, r.Method, r.UserAgent()); err != nil {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 	}
 	if err := s.enforceLivePlaybackPolicyForLine(r.Context(), lineID, streamID, ip, r.UserAgent()); err != nil {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -7587,6 +7596,44 @@ func (s *Server) parseGatewayTrafficFromOutput(output, source, sourceName string
 	return out
 }
 
+func (s *Server) shouldBypassGatewayForRestreamPath(ctx context.Context, rawPath string) bool {
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" {
+		return false
+	}
+	parsedPath := rawPath
+	if u, err := neturl.ParseRequestURI(rawPath); err == nil {
+		parsedPath = strings.TrimSpace(u.Path)
+	}
+	if key, ok := extractOpaquePlaylistKeyFromPath(parsedPath); ok {
+		if line, err := s.repo.GetLineByPlaylistKey(ctx, key); err == nil && line.RestreamProfile {
+			return true
+		}
+	}
+	jwtToken, _ := extractJWTAndStreamIDFromLivePath(parsedPath)
+	if strings.TrimSpace(jwtToken) == "" {
+		return false
+	}
+	claims, err := security.ValidatePlaybackJWT(jwtToken, s.cfg.JWTSignKey)
+	if err != nil {
+		if errors.Is(err, jwt.ErrTokenExpired) {
+			if expiredClaims, parseErr := parsePlaybackJWTAllowExpired(jwtToken, s.cfg.JWTSignKey); parseErr == nil {
+				claims = expiredClaims
+			} else {
+				return false
+			}
+		} else {
+			return false
+		}
+	}
+	lineID, ok := int64Claim(claims, "line_id")
+	if !ok || lineID <= 0 {
+		return false
+	}
+	line, err := s.repo.GetLineByID(ctx, lineID)
+	return err == nil && line.RestreamProfile
+}
+
 func (s *Server) handleInternalSecurityAuthz(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -7610,6 +7657,10 @@ func (s *Server) handleInternalSecurityAuthz(w http.ResponseWriter, r *http.Requ
 		pathLower == "/xmltv.php" ||
 		(strings.HasPrefix(pathLower, "/") && (strings.HasSuffix(pathLower, ".m3u8") || strings.HasSuffix(pathLower, ".ts")))
 	if !requiresGatewayCheck {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
+		return
+	}
+	if s.shouldBypassGatewayForRestreamPath(r.Context(), path) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
 		return
 	}
@@ -7647,6 +7698,13 @@ func (s *Server) handleInternalSecurityLBAuthz(w http.ResponseWriter, r *http.Re
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if s.shouldBypassGatewayForRestreamPath(r.Context(), req.Path) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"allow":  true,
+			"reason": "restream_profile",
+		})
 		return
 	}
 	decision, err := s.evaluateGatewayAccess(
@@ -14261,6 +14319,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			PackageCode      string     `json:"package_code"`
 			BouquetIDs       []int64    `json:"bouquet_ids"`
 			PlaylistLockMode string     `json:"playlist_lock_mode"`
+			RestreamProfile  bool       `json:"restream_profile"`
 			StreamDNSEntryID *int64     `json:"stream_dns_entry_id"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -14360,6 +14419,9 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		if req.Demo {
 			lineStatus = "DEMO"
 		}
+		if req.RestreamProfile {
+			req.PlaylistLockMode = "off"
+		}
 		cleanBouquetIDs := uniquePositiveInt64(req.BouquetIDs)
 		if len(cleanBouquetIDs) > 0 {
 			for _, bouquetID := range cleanBouquetIDs {
@@ -14388,6 +14450,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			MaxConnections:   req.MaxConnections,
 			Status:           lineStatus,
 			PlaylistLockMode: req.PlaylistLockMode,
+			RestreamProfile:  req.RestreamProfile,
 			StreamDNSEntryID: streamDNSEntryID,
 		}, s.cfg.EncKey)
 		if err != nil {
@@ -14879,6 +14942,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			UALockEnabled       *bool      `json:"ua_lock_enabled"`
 			UALockRebind        *bool      `json:"ua_lock_rebind_pending"`
 			PlaylistLockMode    *string    `json:"playlist_lock_mode"`
+			RestreamProfile     *bool      `json:"restream_profile"`
 			StreamDNSEntryID    *int64     `json:"stream_dns_entry_id"`
 			SetStreamDNSEntryID bool       `json:"set_stream_dns_entry_id"`
 		}
@@ -14931,6 +14995,15 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			}
 			allowedASN = &clean
 		}
+		if req.RestreamProfile != nil && *req.RestreamProfile {
+			off := "off"
+			disabled := false
+			req.PlaylistLockMode = &off
+			req.ISPLockEnabled = &disabled
+			req.ASNLockEnabled = &disabled
+			req.UALockEnabled = &disabled
+			req.UALockRebind = &disabled
+		}
 		streamDNSEntryID, streamDNSErr := s.normalizeLineStreamDNSEntryID(r.Context(), req.StreamDNSEntryID, req.SetStreamDNSEntryID)
 		if streamDNSErr != nil {
 			http.Error(w, streamDNSErr.Error(), http.StatusBadRequest)
@@ -14948,6 +15021,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			UALockEnabled:     req.UALockEnabled,
 			UALockRebind:      req.UALockRebind,
 			PlaylistLockMode:  req.PlaylistLockMode,
+			RestreamProfile:   req.RestreamProfile,
 			StreamDNSEntryID:  streamDNSEntryID,
 			StreamDNSEntrySet: req.SetStreamDNSEntryID,
 		}); err != nil {
@@ -17471,6 +17545,20 @@ func (s *Server) enforceLivePlaybackPolicyForLine(ctx context.Context, lineID in
 	}
 	if line.ExpiresAt != nil && time.Now().After(*line.ExpiresAt) {
 		return fmt.Errorf("line expired")
+	}
+	if line.RestreamProfile {
+		geo := s.lookupGeoIPInfo(strings.TrimSpace(ip))
+		return s.repo.ApplyLineLoginMetadata(
+			ctx,
+			line.ID,
+			strings.TrimSpace(ip),
+			geo.Country,
+			geo.City,
+			geo.ISP,
+			geo.ASN,
+			strings.TrimSpace(streamID),
+			strings.TrimSpace(userAgent),
+		)
 	}
 	geo := s.lookupGeoIPInfo(strings.TrimSpace(ip))
 	lockMode := normalizeLinePlaylistLockMode(line.PlaylistLockMode)
