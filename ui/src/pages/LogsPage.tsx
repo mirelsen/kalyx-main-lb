@@ -49,7 +49,7 @@ export default function LogsPage() {
   const [neverDelete, setNeverDelete] = useState(false);
   const [lbNodes, setLBNodes] = useState<Array<{ id: string; name: string }>>([]);
   const [systemLBID, setSystemLBID] = useState("");
-  const [systemKind, setSystemKind] = useState<SystemLogKind>("lb_ffmpeg");
+  const [systemKind, setSystemKind] = useState<SystemLogKind>("main_api");
   const [systemTail, setSystemTail] = useState(250);
   const [systemErrorsOnly, setSystemErrorsOnly] = useState(true);
   const [systemOutput, setSystemOutput] = useState("");
@@ -515,6 +515,7 @@ export default function LogsPage() {
       {activeTab === "system" ? (
       <section className="card" style={{ marginTop: 12 }}>
         <h3 style={{ marginTop: 0 }}>{t("logs.system.title")}</h3>
+        {error ? <p className="error-text">{error}</p> : null}
         <div className="inline-form">
           <label className="field" style={{ minWidth: 220 }}>
             <span>{t("logs.system.logType")}</span>
