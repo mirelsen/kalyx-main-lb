@@ -17459,7 +17459,7 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 	if timeoutSettings.IdleTimeoutSec > 0 {
 		leaseTTL = time.Duration(timeoutSettings.IdleTimeoutSec) * time.Second
 	}
-	sessionID := s.buildMainSessionID(lineID, clientIP, userAgent)
+	sessionID := s.buildMainSessionID(lineID, clientIP, userAgent, claims)
 	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
 		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
 		defer cancel()
@@ -17505,15 +17505,38 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 	)
 }
 
-func (s *Server) buildMainSessionID(lineID int64, clientIP string, userAgent string) string {
+func (s *Server) buildMainSessionID(lineID int64, clientIP string, userAgent string, claims jwt.MapClaims) string {
 	ip := strings.TrimSpace(clientIP)
 	ua := strings.TrimSpace(strings.ToLower(userAgent))
 	if ua == "" {
 		ua = "-"
 	}
 	uaHash := sha256.Sum256([]byte(ua))
+	seedSource := ""
+	if claims != nil {
+		if sid, _ := claims["session_id"].(string); strings.TrimSpace(sid) != "" {
+			seedSource = "sid:" + strings.TrimSpace(sid)
+		} else if jti, _ := claims["jti"].(string); strings.TrimSpace(jti) != "" {
+			seedSource = "jti:" + strings.TrimSpace(jti)
+		} else if iat, ok := int64Claim(claims, "iat"); ok && iat > 0 {
+			// iat groups all links generated in the same playlist/token batch,
+			// keeping zap smooth while separating distinct login sessions.
+			seedSource = fmt.Sprintf("iat:%d", iat)
+		}
+	}
+	seedHash := ""
+	if seedSource != "" {
+		sum := sha256.Sum256([]byte(seedSource))
+		seedHash = hex.EncodeToString(sum[:6])
+	}
 	if ip == "" {
+		if seedHash != "" {
+			return fmt.Sprintf("line:%d:ua:%s:seed:%s", lineID, hex.EncodeToString(uaHash[:8]), seedHash)
+		}
 		return fmt.Sprintf("line:%d:ua:%s", lineID, hex.EncodeToString(uaHash[:8]))
+	}
+	if seedHash != "" {
+		return fmt.Sprintf("line:%d:ip:%s:ua:%s:seed:%s", lineID, ip, hex.EncodeToString(uaHash[:8]), seedHash)
 	}
 	return fmt.Sprintf("line:%d:ip:%s:ua:%s", lineID, ip, hex.EncodeToString(uaHash[:8]))
 }
