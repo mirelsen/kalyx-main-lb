@@ -366,38 +366,42 @@ func (s *Server) fetchSystemLogs(ctx context.Context, kind string, lbID int64, t
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-containers="$(docker ps -a --format '{{.Names}}' | grep -Ei 'ffmpeg|transcod|(^|-)lb-agent($|-)|(^|-)kalyx-main-agent($|-)' | awk 'NF {print}' | sort -u || true)"
+containers="$(docker ps --format '{{.Names}}' | grep -Ei 'ffmpeg|transcod|(^|-)lb-agent($|-)|(^|-)kalyx-main-agent($|-)' | awk 'NF {print}' | sort -u || true)"
 echo "$containers" | while read -r c; do
   [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
 done
 `, tail)
-		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
+		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 	case "lb_agent":
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-containers="$(docker ps -a --format '{{.Names}}' | grep -Ei '(^|-)lb-agent($|-)|(^|-)kalyx-main-agent($|-)' | awk 'NF {print}' | sort -u || true)"
+containers="$(docker ps --format '{{.Names}}' | grep -Ei '(^|-)lb-agent($|-)|(^|-)kalyx-main-agent($|-)' | awk 'NF {print}' | sort -u || true)"
 echo "$containers" | while read -r c; do
   [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
 done
 `, tail)
-		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
+		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 	case "lb_stream_monitor":
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-containers="$(docker ps -a --format '{{.Names}}' | grep -Ei '(^|-)kalyx-stream-monitor($|-)|(^|-)stream-monitor($|-)' | awk 'NF {print}' | sort -u || true)"
-echo "$containers" | while read -r c; do
-  [ -n "$c" ] || continue
-  docker logs --tail "$n" "$c" 2>&1 || true
-done
+if docker compose -f docker-compose.lb.yml ps --services 2>/dev/null | grep -Fx 'kalyx-stream-monitor' >/dev/null 2>&1; then
+  docker compose -f docker-compose.lb.yml logs --tail "$n" kalyx-stream-monitor 2>&1 || true
+else
+  containers="$(docker ps --format '{{.Names}}' | grep -Ei '(^|-)kalyx-stream-monitor($|-)|(^|-)stream-monitor($|-)' | awk 'NF {print}' | sort -u || true)"
+  echo "$containers" | while read -r c; do
+    [ -n "$c" ] || continue
+    docker logs --tail "$n" "$c" 2>&1 || true
+  done
+fi
 `, tail)
-		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
+		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 	case "lb_nginx":
-		remoteBody := fmt.Sprintf("cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx || true; n=%d; for c in kalyx-lb-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"echo '=== /var/log/nginx/error.log ==='; tail -n $n /var/log/nginx/error.log 2>/dev/null || true; echo; echo '=== /var/log/nginx/access.log ==='; tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done; for c in $(docker ps -a --format '{{.Names}}' | grep -Ei 'nginx' || true); do docker logs --tail \"$n\" \"$c\" 2>&1 || true; done", tail)
-		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
+		remoteBody := fmt.Sprintf("cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx || true; n=%d; for c in kalyx-lb-nginx nginx; do if docker ps --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"echo '=== /var/log/nginx/error.log ==='; tail -n $n /var/log/nginx/error.log 2>/dev/null || true; echo; echo '=== /var/log/nginx/access.log ==='; tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done; for c in $(docker ps --format '{{.Names}}' | grep -Ei 'nginx' || true); do docker logs --tail \"$n\" \"$c\" 2>&1 || true; done", tail)
+		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 	case "main_api":
 		cmd := fmt.Sprintf("cd /app && docker compose -f docker-compose.yml -p kalyx logs --tail=%d kalyx-api 2>&1 || true", tail)
 		return s.runMainLocalApply(ctx, cmd, 20*time.Second)
