@@ -292,18 +292,6 @@ if activeBefore >= maxConn then
 		local active = redis.call("ZCARD", lineKey)
 		return {1, active, sameFpNewest, 1}
 	end
-	-- MAIN admission takeover path: if the existing slot is stale for a while,
-	-- replace it with the new session instead of hard-rejecting.
-	if lbID == "" and takeoverWindowMs ~= nil and takeoverWindowMs > 0 and oldestSID ~= "" and oldestSeen > 0 then
-		if (nowMs - oldestSeen) >= takeoverWindowMs then
-			local replacementSessionID = allocateSessionID()
-			redis.call("DEL", slotKey(oldestSID))
-			redis.call("ZREM", lineKey, oldestSID)
-			writeSlot(replacementSessionID)
-			local active = redis.call("ZCARD", lineKey)
-			return {1, active, replacementSessionID, 1}
-		end
-	end
 	-- At capacity and no reusable slot => strict reject.
 	return {0, activeBefore, "", 0}
 end
