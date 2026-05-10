@@ -368,6 +368,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
 	s.mux.Handle("/api/admin/security/gateway/bans/", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBanByID)))
 	s.mux.Handle("/api/admin/security/user-find", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityUserFind)))
+	s.mux.Handle("/api/admin/security/user-timeout", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityUserTimeout)))
 	s.mux.Handle("/api/admin/users", s.authMiddleware(http.HandlerFunc(s.handleAdminUsers)))
 	s.mux.Handle("/api/admin/users/", s.authMiddleware(http.HandlerFunc(s.handleAdminUserByID)))
 	s.mux.Handle("/api/admin/packages/catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminPackagesCatalog)))
@@ -17454,24 +17455,33 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 		maxConn = 1
 	}
 	leaseTTL := 15 * time.Second
+	timeoutSettings := s.currentUserTimeoutSettingsState(ctx)
+	if timeoutSettings.IdleTimeoutSec > 0 {
+		leaseTTL = time.Duration(timeoutSettings.IdleTimeoutSec) * time.Second
+	}
 	sessionID := s.buildMainSessionID(lineID, clientIP, userAgent)
 	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
 		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
 		defer cancel()
 		res, err := s.sessionClient.OpenOrRefresh(cctx, sessionmanager.OpenOrRefreshInput{
-			LineID:         lineID,
-			StreamID:       strings.TrimSpace(streamID),
-			SessionID:      sessionID,
-			ClientIP:       strings.TrimSpace(clientIP),
-			UserAgent:      strings.TrimSpace(userAgent),
-			LBID:           "",
-			MaxConnections: maxConn,
-			TTL:            leaseTTL,
+			LineID:          lineID,
+			StreamID:        strings.TrimSpace(streamID),
+			SessionID:       sessionID,
+			ClientIP:        strings.TrimSpace(clientIP),
+			UserAgent:       strings.TrimSpace(userAgent),
+			LBID:            "",
+			MaxConnections:  maxConn,
+			TTL:             leaseTTL,
+			AbsoluteTimeout: time.Duration(timeoutSettings.AbsoluteTimeoutMin) * time.Minute,
+			KickoutBlock:    time.Duration(timeoutSettings.KickoutBlockSec) * time.Second,
 		})
 		if err != nil {
 			return "", fmt.Errorf("lease admission unavailable")
 		}
 		if !res.Allowed {
+			if strings.TrimSpace(res.Reason) != "" {
+				return "", errors.New(strings.TrimSpace(res.Reason))
+			}
 			return "", fmt.Errorf("max connections reached")
 		}
 		if strings.TrimSpace(res.SessionID) != "" {

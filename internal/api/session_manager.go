@@ -38,8 +38,9 @@ func (s *Server) handleInternalSessionOpenOrRefresh(w http.ResponseWriter, r *ht
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	ttl := time.Duration(req.TTLSeconds) * time.Second
-	if req.TTLSeconds <= 0 {
+	timeoutSettings := s.currentUserTimeoutSettingsState(r.Context())
+	ttl := time.Duration(timeoutSettings.IdleTimeoutSec) * time.Second
+	if ttl <= 0 {
 		ttl = 15 * time.Second
 	}
 	// Enforce authoritative max_connections from DB to avoid stale JWT claims.
@@ -55,14 +56,16 @@ func (s *Server) handleInternalSessionOpenOrRefresh(w http.ResponseWriter, r *ht
 		}
 	}
 	out, err := s.sessionClient.OpenOrRefresh(r.Context(), sessionmanager.OpenOrRefreshInput{
-		LineID:         req.LineID,
-		StreamID:       strings.TrimSpace(req.StreamID),
-		SessionID:      strings.TrimSpace(req.SessionID),
-		ClientIP:       strings.TrimSpace(req.ClientIP),
-		UserAgent:      strings.TrimSpace(req.UserAgent),
-		LBID:           strings.TrimSpace(req.LBID),
-		MaxConnections: maxConnections,
-		TTL:            ttl,
+		LineID:          req.LineID,
+		StreamID:        strings.TrimSpace(req.StreamID),
+		SessionID:       strings.TrimSpace(req.SessionID),
+		ClientIP:        strings.TrimSpace(req.ClientIP),
+		UserAgent:       strings.TrimSpace(req.UserAgent),
+		LBID:            strings.TrimSpace(req.LBID),
+		MaxConnections:  maxConnections,
+		TTL:             ttl,
+		AbsoluteTimeout: time.Duration(timeoutSettings.AbsoluteTimeoutMin) * time.Minute,
+		KickoutBlock:    time.Duration(timeoutSettings.KickoutBlockSec) * time.Second,
 	})
 	if err != nil {
 		http.Error(w, "failed to open session", http.StatusBadGateway)

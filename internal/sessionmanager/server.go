@@ -59,14 +59,16 @@ func (s *HTTPServer) handleOpenOrRefresh(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		LineID         int64  `json:"line_id"`
-		StreamID       string `json:"stream_id"`
-		SessionID      string `json:"session_id"`
-		ClientIP       string `json:"client_ip"`
-		UserAgent      string `json:"user_agent"`
-		LBID           string `json:"lb_id"`
-		MaxConnections int    `json:"max_connections"`
-		TTLSeconds     int    `json:"ttl_seconds"`
+		LineID                 int64  `json:"line_id"`
+		StreamID               string `json:"stream_id"`
+		SessionID              string `json:"session_id"`
+		ClientIP               string `json:"client_ip"`
+		UserAgent              string `json:"user_agent"`
+		LBID                   string `json:"lb_id"`
+		MaxConnections         int    `json:"max_connections"`
+		TTLSeconds             int    `json:"ttl_seconds"`
+		AbsoluteTimeoutSeconds int    `json:"absolute_timeout_seconds"`
+		KickoutBlockSeconds    int    `json:"kickout_block_seconds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -77,14 +79,16 @@ func (s *HTTPServer) handleOpenOrRefresh(w http.ResponseWriter, r *http.Request)
 		ttl = 15 * time.Second
 	}
 	out, err := s.store.OpenOrRefresh(r.Context(), OpenOrRefreshInput{
-		LineID:         req.LineID,
-		StreamID:       req.StreamID,
-		SessionID:      req.SessionID,
-		ClientIP:       req.ClientIP,
-		UserAgent:      req.UserAgent,
-		LBID:           req.LBID,
-		MaxConnections: req.MaxConnections,
-		TTL:            ttl,
+		LineID:          req.LineID,
+		StreamID:        req.StreamID,
+		SessionID:       req.SessionID,
+		ClientIP:        req.ClientIP,
+		UserAgent:       req.UserAgent,
+		LBID:            req.LBID,
+		MaxConnections:  req.MaxConnections,
+		TTL:             ttl,
+		AbsoluteTimeout: time.Duration(req.AbsoluteTimeoutSeconds) * time.Second,
+		KickoutBlock:    time.Duration(req.KickoutBlockSeconds) * time.Second,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

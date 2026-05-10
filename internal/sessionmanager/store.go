@@ -24,27 +24,32 @@ type SessionRecord struct {
 	UserAgent      string `json:"user_agent"`
 	LBID           string `json:"lb_id"`
 	MaxConnections int    `json:"max_connections"`
+	StartedUnixMs  int64  `json:"started_unix_ms"`
 	LastSeenUnixMs int64  `json:"last_seen_unix_ms"`
 	ExpiresUnixMs  int64  `json:"expires_unix_ms"`
 }
 
 type OpenOrRefreshInput struct {
-	LineID         int64
-	StreamID       string
-	SessionID      string
-	ClientIP       string
-	UserAgent      string
-	LBID           string
-	MaxConnections int
-	TTL            time.Duration
+	LineID          int64
+	StreamID        string
+	SessionID       string
+	ClientIP        string
+	UserAgent       string
+	LBID            string
+	MaxConnections  int
+	TTL             time.Duration
+	AbsoluteTimeout time.Duration
+	KickoutBlock    time.Duration
 }
 
 type OpenOrRefreshResult struct {
-	Allowed     bool   `json:"allowed"`
-	ActiveCount int    `json:"active_count"`
-	LineID      int64  `json:"line_id"`
-	SessionID   string `json:"session_id"`
-	Reused      bool   `json:"reused"`
+	Allowed            bool   `json:"allowed"`
+	ActiveCount        int    `json:"active_count"`
+	LineID             int64  `json:"line_id"`
+	SessionID          string `json:"session_id"`
+	Reused             bool   `json:"reused"`
+	Reason             string `json:"reason,omitempty"`
+	BlockedUntilUnixMs int64  `json:"blocked_until_unix_ms,omitempty"`
 }
 
 type PresenceEntry struct {
@@ -91,6 +96,10 @@ func sessionSeqKey(lineID int64) string {
 	return "sm:line:" + strconv.FormatInt(lineID, 10) + ":session_seq"
 }
 
+func lineBlockKey(lineID int64) string {
+	return "sm:line:" + strconv.FormatInt(lineID, 10) + ":kick_block_until_ms"
+}
+
 func lastSeenKey(lineID int64) string {
 	return "sm:line:" + strconv.FormatInt(lineID, 10) + ":last_seen_ms"
 }
@@ -114,6 +123,9 @@ local lbID = ARGV[11]
 local fingerprint = ARGV[12]
 local zapWindowMs = tonumber(ARGV[13])
 local takeoverWindowMs = tonumber(ARGV[14])
+local absoluteTimeoutMs = tonumber(ARGV[15])
+local kickoutBlockMs = tonumber(ARGV[16])
+local lineBlockKey = ARGV[17]
 
 local function slotKey(sessionID)
 	return slotPrefix .. sessionID
@@ -129,6 +141,10 @@ end
 
 local function writeSlot(sessionID)
 	local key = slotKey(sessionID)
+	local startedUnixMs = redis.call("HGET", key, "started_unix_ms")
+	if startedUnixMs == false or startedUnixMs == nil or tostring(startedUnixMs) == "" then
+		startedUnixMs = tostring(nowMs)
+	end
 	redis.call("HSET", key,
 		"line_id", lineID,
 		"session_id", sessionID,
@@ -137,6 +153,7 @@ local function writeSlot(sessionID)
 		"user_agent", userAgent,
 		"lb_id", lbID,
 		"state", "ACTIVE",
+		"started_unix_ms", tostring(startedUnixMs),
 		"last_seen_unix_ms", tostring(nowMs),
 		"expires_unix_ms", tostring(expMs),
 		"fingerprint", fingerprint
@@ -149,6 +166,15 @@ end
 
 cleanupExpired()
 
+local blockedUntilMs = tonumber(redis.call("GET", lineBlockKey) or "0")
+if blockedUntilMs > nowMs then
+	local activeBlocked = redis.call("ZCARD", lineKey)
+	return {0, activeBlocked, "", 0, "kickout_block", blockedUntilMs}
+end
+if blockedUntilMs > 0 then
+	redis.call("DEL", lineBlockKey)
+end
+
 if candidateSessionID ~= "" and redis.call("EXISTS", candidateKey) == 1 then
 	writeSlot(candidateSessionID)
 	local active = redis.call("ZCARD", lineKey)
@@ -156,6 +182,7 @@ if candidateSessionID ~= "" and redis.call("EXISTS", candidateKey) == 1 then
 end
 
 local reusable = ""
+local absoluteExpired = false
 local sameFpNewest = ""
 local sameFpNewestSeen = 0
 local sameFpCount = 0
@@ -168,6 +195,20 @@ for _, sid in ipairs(ids) do
 	local key = slotKey(sid)
 	local lastSeenRaw = redis.call("HGET", key, "last_seen_unix_ms")
 	local lastSeen = tonumber(lastSeenRaw or "0")
+	local startedRaw = redis.call("HGET", key, "started_unix_ms")
+	local started = tonumber(startedRaw or "0")
+	if started <= 0 then
+		started = lastSeen
+		if started <= 0 then
+			started = nowMs
+		end
+		redis.call("HSET", key, "started_unix_ms", tostring(started))
+	end
+	if absoluteTimeoutMs ~= nil and absoluteTimeoutMs > 0 and (nowMs - started) >= absoluteTimeoutMs then
+		redis.call("DEL", key)
+		redis.call("ZREM", lineKey, sid)
+		absoluteExpired = true
+	else
 	if oldestSID == "" or (lastSeen > 0 and (oldestSeen == 0 or lastSeen < oldestSeen)) then
 		oldestSID = sid
 		oldestSeen = lastSeen
@@ -184,6 +225,17 @@ for _, sid in ipairs(ids) do
 			sameFpInWindow = sid
 		end
 	end
+	end
+end
+
+if absoluteExpired then
+	local blockedUntil = 0
+	if kickoutBlockMs ~= nil and kickoutBlockMs > 0 then
+		blockedUntil = nowMs + kickoutBlockMs
+		redis.call("PSETEX", lineBlockKey, kickoutBlockMs, tostring(blockedUntil))
+	end
+	local activeAfterKickout = redis.call("ZCARD", lineKey)
+	return {0, activeAfterKickout, "", 0, "absolute_timeout", blockedUntil}
 end
 
 -- Self-heal: if duplicate sessions exist for the same fingerprint, keep only
@@ -297,6 +349,7 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 		UserAgent:      strings.TrimSpace(in.UserAgent),
 		LBID:           strings.TrimSpace(in.LBID),
 		MaxConnections: in.MaxConnections,
+		StartedUnixMs:  now.UnixMilli(),
 		LastSeenUnixMs: now.UnixMilli(),
 		ExpiresUnixMs:  exp.UnixMilli(),
 	}
@@ -307,6 +360,14 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 	fingerprint := buildFingerprint(record.ClientIP, record.UserAgent)
 	const zapWindow = 8 * time.Second
 	const takeoverWindow = 10 * time.Second
+	absoluteMs := in.AbsoluteTimeout.Milliseconds()
+	if absoluteMs < 0 {
+		absoluteMs = 0
+	}
+	kickoutMs := in.KickoutBlock.Milliseconds()
+	if kickoutMs < 0 {
+		kickoutMs = 0
+	}
 	args := []any{
 		now.UnixMilli(),
 		exp.UnixMilli(),
@@ -322,6 +383,9 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 		fingerprint,
 		zapWindow.Milliseconds(),
 		takeoverWindow.Milliseconds(),
+		absoluteMs,
+		kickoutMs,
+		lineBlockKey(in.LineID),
 	}
 	cmd := s.rdb.Eval(ctx, openOrRefreshScript, []string{
 		lineZSetKey(in.LineID),
@@ -341,15 +405,28 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 	active := int(toInt64(items[1]))
 	slotID := strings.TrimSpace(fmt.Sprintf("%v", items[2]))
 	reused := toInt64(items[3]) == 1
+	reason := ""
+	if len(items) >= 5 {
+		reason = strings.TrimSpace(fmt.Sprintf("%v", items[4]))
+	}
+	blockedUntilUnixMs := int64(0)
+	if len(items) >= 6 {
+		blockedUntilUnixMs = toInt64(items[5])
+		if blockedUntilUnixMs < 0 {
+			blockedUntilUnixMs = 0
+		}
+	}
 	if active < 0 {
 		active = 0
 	}
 	return OpenOrRefreshResult{
-		Allowed:     allowed,
-		ActiveCount: active,
-		LineID:      in.LineID,
-		SessionID:   slotID,
-		Reused:      reused,
+		Allowed:            allowed,
+		ActiveCount:        active,
+		LineID:             in.LineID,
+		SessionID:          slotID,
+		Reused:             reused,
+		Reason:             reason,
+		BlockedUntilUnixMs: blockedUntilUnixMs,
 	}, nil
 }
 

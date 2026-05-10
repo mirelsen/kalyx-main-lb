@@ -50,14 +50,16 @@ func (c *Client) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (Open
 		ttlSec = 15
 	}
 	payload := map[string]any{
-		"line_id":         in.LineID,
-		"stream_id":       strings.TrimSpace(in.StreamID),
-		"session_id":      strings.TrimSpace(in.SessionID),
-		"client_ip":       strings.TrimSpace(in.ClientIP),
-		"user_agent":      strings.TrimSpace(in.UserAgent),
-		"lb_id":           strings.TrimSpace(in.LBID),
-		"max_connections": in.MaxConnections,
-		"ttl_seconds":     ttlSec,
+		"line_id":                  in.LineID,
+		"stream_id":                strings.TrimSpace(in.StreamID),
+		"session_id":               strings.TrimSpace(in.SessionID),
+		"client_ip":                strings.TrimSpace(in.ClientIP),
+		"user_agent":               strings.TrimSpace(in.UserAgent),
+		"lb_id":                    strings.TrimSpace(in.LBID),
+		"max_connections":          in.MaxConnections,
+		"ttl_seconds":              ttlSec,
+		"absolute_timeout_seconds": int(in.AbsoluteTimeout / time.Second),
+		"kickout_block_seconds":    int(in.KickoutBlock / time.Second),
 	}
 	if err := c.doJSON(ctx, http.MethodPost, "/open-or-refresh", payload, &out); err != nil {
 		return OpenOrRefreshResult{}, err

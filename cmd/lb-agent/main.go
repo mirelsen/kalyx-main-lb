@@ -336,7 +336,11 @@ func main() {
 				return
 			}
 			if !smResult.Allowed {
-				setDeniedSession(sessionKey, lineID, "max connections reached")
+				reason := strings.TrimSpace(smResult.Reason)
+				if reason == "" {
+					reason = "max connections reached"
+				}
+				setDeniedSession(sessionKey, lineID, reason)
 				return
 			}
 			smSessionID := strings.TrimSpace(smResult.SessionID)

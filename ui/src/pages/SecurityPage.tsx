@@ -1,11 +1,11 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import GatewaySecurityPage from "./GatewaySecurityPage";
 import MigrationsPage from "./MigrationsPage";
 import RevocationsPage from "./RevocationsPage";
-import { apiPost } from "../lib/api";
+import { apiGet, apiPost } from "../lib/api";
 import { useI18n } from "../i18n";
 
 type FoundLine = {
@@ -52,14 +52,63 @@ type UserFindResponse = {
   };
 };
 
+type UserTimeoutSettings = {
+  idle_timeout_sec: number;
+  absolute_timeout_min: number;
+  kickout_block_sec: number;
+};
+
 export default function SecurityPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<"gateway" | "migrations" | "revocations" | "user_find">("gateway");
+  const [activeTab, setActiveTab] = useState<"gateway" | "migrations" | "revocations" | "user_find" | "user_timeout">("gateway");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<UserFindResponse | null>(null);
+  const [userTimeoutBusy, setUserTimeoutBusy] = useState(false);
+  const [userTimeoutError, setUserTimeoutError] = useState("");
+  const [userTimeoutSavedAt, setUserTimeoutSavedAt] = useState("");
+  const [idleTimeoutSec, setIdleTimeoutSec] = useState(15);
+  const [absoluteTimeoutMin, setAbsoluteTimeoutMin] = useState(240);
+  const [kickoutBlockSec, setKickoutBlockSec] = useState(60);
+
+  const loadUserTimeoutSettings = async () => {
+    try {
+      setUserTimeoutBusy(true);
+      setUserTimeoutError("");
+      const resp = await apiGet<UserTimeoutSettings>("/api/admin/security/user-timeout");
+      setIdleTimeoutSec(Number(resp.idle_timeout_sec || 15));
+      setAbsoluteTimeoutMin(Number(resp.absolute_timeout_min || 240));
+      setKickoutBlockSec(Number(resp.kickout_block_sec || 60));
+    } catch (err) {
+      setUserTimeoutError(err instanceof Error ? err.message : t("security.userTimeout.errors.load"));
+    } finally {
+      setUserTimeoutBusy(false);
+    }
+  };
+
+  const onSaveUserTimeout = async () => {
+    try {
+      setUserTimeoutBusy(true);
+      setUserTimeoutError("");
+      await apiPost("/api/admin/security/user-timeout", {
+        idle_timeout_sec: Math.max(5, Math.floor(Number(idleTimeoutSec) || 15)),
+        absolute_timeout_min: Math.max(1, Math.floor(Number(absoluteTimeoutMin) || 240)),
+        kickout_block_sec: Math.max(0, Math.floor(Number(kickoutBlockSec) || 0))
+      });
+      setUserTimeoutSavedAt(new Date().toISOString());
+      await loadUserTimeoutSettings();
+    } catch (err) {
+      setUserTimeoutError(err instanceof Error ? err.message : t("security.userTimeout.errors.save"));
+    } finally {
+      setUserTimeoutBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadUserTimeoutSettings();
+  }, []);
 
   const onUserFind = async (e: FormEvent) => {
     e.preventDefault();
@@ -96,6 +145,9 @@ export default function SecurityPage() {
         </button>
         <button className={`btn ${activeTab === "user_find" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("user_find")}>
           {t("security.tabs.userFind")}
+        </button>
+        <button className={`btn ${activeTab === "user_timeout" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("user_timeout")}>
+          {t("security.tabs.userTimeout")}
         </button>
       </FilterBar>
 
@@ -165,6 +217,55 @@ export default function SecurityPage() {
               </div>
             </>
           ) : null}
+        </section>
+      ) : null}
+
+      {activeTab === "user_timeout" ? (
+        <section className="card">
+          <h2>{t("security.userTimeout.title")}</h2>
+          <p className="page-note">{t("security.userTimeout.hint")}</p>
+          <div className="inline-form">
+            <label className="field">
+              <span>{t("security.userTimeout.fields.idleTimeoutSec")}</span>
+              <input
+                type="number"
+                min={5}
+                max={86400}
+                value={idleTimeoutSec}
+                onChange={(e) => setIdleTimeoutSec(Math.max(5, Math.min(86400, Number(e.target.value) || 5)))}
+              />
+            </label>
+            <label className="field">
+              <span>{t("security.userTimeout.fields.absoluteTimeoutMin")}</span>
+              <input
+                type="number"
+                min={1}
+                max={10080}
+                value={absoluteTimeoutMin}
+                onChange={(e) => setAbsoluteTimeoutMin(Math.max(1, Math.min(10080, Number(e.target.value) || 1)))}
+              />
+            </label>
+            <label className="field">
+              <span>{t("security.userTimeout.fields.kickoutBlockSec")}</span>
+              <input
+                type="number"
+                min={0}
+                max={86400}
+                value={kickoutBlockSec}
+                onChange={(e) => setKickoutBlockSec(Math.max(0, Math.min(86400, Number(e.target.value) || 0)))}
+              />
+            </label>
+          </div>
+          <div className="actions">
+            <button className="btn btn-secondary" type="button" onClick={() => void loadUserTimeoutSettings()} disabled={userTimeoutBusy}>
+              {t("common.refresh")}
+            </button>
+            <button className="btn btn-primary" type="button" onClick={() => void onSaveUserTimeout()} disabled={userTimeoutBusy}>
+              {userTimeoutBusy ? t("common.saving") : t("common.save")}
+            </button>
+            {userTimeoutSavedAt ? <span className="page-note">{t("security.userTimeout.savedAt", { value: userTimeoutSavedAt })}</span> : null}
+          </div>
+          {userTimeoutError ? <p className="error-text">{userTimeoutError}</p> : null}
         </section>
       ) : null}
     </>
