@@ -364,7 +364,7 @@ func (s *Server) fetchSystemLogs(ctx context.Context, kind string, lbID int64, t
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-containers="$( (printf '%%s\n' kalyx-lb-agent lb-agent kalyx-main-agent; docker ps -a --format '{{.Names}}' | grep -Ei 'ffmpeg|transcod|lb-agent|kalyx-main-agent' || true) | awk 'NF {print}' | sort -u )"
+containers="$(docker ps -a --format '{{.Names}}' | grep -Ei 'ffmpeg|transcod|(^|-)lb-agent($|-)|(^|-)kalyx-main-agent($|-)' | awk 'NF {print}' | sort -u || true)"
 echo "$containers" | while read -r c; do
   [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
@@ -375,7 +375,7 @@ done
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-containers="$( (printf '%%s\n' kalyx-lb-agent lb-agent kalyx-main-agent; docker ps -a --format '{{.Names}}' | grep -Ei '(^|-)lb-agent($|-)|kalyx-main-agent' || true) | awk 'NF {print}' | sort -u )"
+containers="$(docker ps -a --format '{{.Names}}' | grep -Ei '(^|-)lb-agent($|-)|(^|-)kalyx-main-agent($|-)' | awk 'NF {print}' | sort -u || true)"
 echo "$containers" | while read -r c; do
   [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
@@ -386,7 +386,7 @@ done
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-containers="$( (printf '%%s\n' kalyx-stream-monitor stream-monitor; docker ps -a --format '{{.Names}}' | grep -Ei 'stream-monitor|kalyx-stream-monitor' || true) | awk 'NF {print}' | sort -u )"
+containers="$(docker ps -a --format '{{.Names}}' | grep -Ei '(^|-)kalyx-stream-monitor($|-)|(^|-)stream-monitor($|-)' | awk 'NF {print}' | sort -u || true)"
 echo "$containers" | while read -r c; do
   [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
