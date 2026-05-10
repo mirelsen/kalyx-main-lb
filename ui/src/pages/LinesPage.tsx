@@ -1242,7 +1242,17 @@ export default function LinesPage() {
                       <td>{line.username}</td>
                       <td>
                         <span className={`status ${line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? "status-disabled" : line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
-                          {line.status === "SUSPENDED" ? t("lines.status.disabled") : line.status === "EXPIRED" ? t("lines.status.expired") : line.status === "BANNED" ? t("lines.status.banned") : line.status === "DEMO" ? t("lines.status.demo") : t("lines.status.paid")}
+                          {line.status === "SUSPENDED"
+                            ? t("lines.status.disabled")
+                            : line.status === "EXPIRED"
+                              ? t("lines.status.expired")
+                              : line.status === "BANNED"
+                                ? t("lines.status.banned")
+                                : line.status === "DEMO"
+                                  ? t("lines.status.demo")
+                                  : line.restream_profile
+                                    ? t("lines.status.restream")
+                                    : t("lines.status.paid")}
                         </span>
                       </td>
                       <td>{formatDateTimeUniversal(line.expires_at)}</td>
