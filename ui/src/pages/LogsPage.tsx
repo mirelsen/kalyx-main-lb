@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiGet, apiPost } from "../lib/api";
@@ -53,25 +53,40 @@ export default function LogsPage() {
   const [systemTail, setSystemTail] = useState(250);
   const [systemErrorsOnly, setSystemErrorsOnly] = useState(true);
   const [systemOutput, setSystemOutput] = useState("");
+  const systemFetchInFlightRef = useRef(false);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
+
+  const fetchSystemLogs = async (silent = false) => {
+    if (systemFetchInFlightRef.current) return;
+    if (!silent) setBusy(true);
+    try {
+      systemFetchInFlightRef.current = true;
+      const params = new URLSearchParams();
+      params.set("kind", systemKind);
+      params.set("tail", String(Math.min(5000, Math.max(50, Number(systemTail || 250)))));
+      if (systemKind.startsWith("lb_")) {
+        params.set("lb_id", systemLBID.trim());
+      }
+      if (systemKind === "lb_ffmpeg") {
+        params.set("errors_only", systemErrorsOnly ? "1" : "0");
+      }
+      const resp = await apiGet<{ output: string }>(`/api/admin/logs/system?${params.toString()}`);
+      setSystemOutput(String(resp.output ?? ""));
+      setItems([]);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("logs.errors.loadSystem"));
+    } finally {
+      systemFetchInFlightRef.current = false;
+      if (!silent) setBusy(false);
+    }
+  };
 
   const loadLogs = async (tab: LogScope, silent = false) => {
     if (!silent) setBusy(true);
     try {
       if (tab === "system") {
-        const params = new URLSearchParams();
-        params.set("kind", systemKind);
-        params.set("tail", String(Math.min(5000, Math.max(50, Number(systemTail || 250)))));
-        if (systemKind.startsWith("lb_")) {
-          params.set("lb_id", systemLBID.trim());
-        }
-        if (systemKind === "lb_ffmpeg") {
-          params.set("errors_only", systemErrorsOnly ? "1" : "0");
-        }
-        const resp = await apiGet<{ output: string }>(`/api/admin/logs/system?${params.toString()}`);
-        setSystemOutput(String(resp.output ?? ""));
-        setItems([]);
-        setError("");
+        await fetchSystemLogs(silent);
         return;
       }
       const path =
@@ -136,9 +151,13 @@ export default function LogsPage() {
   useEffect(() => {
     const interval = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
+      if (activeTab === "system") return;
       void loadLogs(activeTab, true);
     }, 10000);
-    const onFocus = () => void loadLogs(activeTab, true);
+    const onFocus = () => {
+      if (activeTab === "system") return;
+      void loadLogs(activeTab, true);
+    };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => {
@@ -214,23 +233,9 @@ export default function LogsPage() {
       return;
     }
     try {
-      setBusy(true);
-      setError("");
-      const params = new URLSearchParams();
-      params.set("kind", systemKind);
-      params.set("tail", String(Math.min(5000, Math.max(50, Number(systemTail || 250)))));
-      if (systemKind.startsWith("lb_")) {
-        params.set("lb_id", systemLBID.trim());
-      }
-      if (systemKind === "lb_ffmpeg") {
-        params.set("errors_only", systemErrorsOnly ? "1" : "0");
-      }
-      const resp = await apiGet<{ output: string }>(`/api/admin/logs/system?${params.toString()}`);
-      setSystemOutput(String(resp.output ?? ""));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("logs.errors.loadSystem"));
-    } finally {
-      setBusy(false);
+      await fetchSystemLogs(false);
+    } catch {
+      // fetchSystemLogs already handles errors.
     }
   };
 

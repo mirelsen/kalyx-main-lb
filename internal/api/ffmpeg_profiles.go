@@ -364,14 +364,10 @@ func (s *Server) fetchSystemLogs(ctx context.Context, kind string, lbID int64, t
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-containers="$(printf '%%s\n' kalyx-lb-agent lb-agent kalyx-main-agent; docker ps -a --format '{{.Names}}' | grep -Ei 'ffmpeg|transcod|lb-agent|kalyx-main-agent' || true)"
+containers="$( (printf '%%s\n' kalyx-lb-agent lb-agent kalyx-main-agent; docker ps -a --format '{{.Names}}' | grep -Ei 'ffmpeg|transcod|lb-agent|kalyx-main-agent' || true) | awk 'NF {print}' | sort -u )"
 echo "$containers" | while read -r c; do
   [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
-  lp="$(docker inspect -f '{{.LogPath}}' "$c" 2>/dev/null || true)"
-  if [ -n "$lp" ] && [ -f "$lp" ]; then
-    tail -n "$n" "$lp" 2>/dev/null || true
-  fi
 done
 `, tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
@@ -379,14 +375,10 @@ done
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-containers="$(printf '%%s\n' kalyx-lb-agent lb-agent kalyx-main-agent; docker ps -a --format '{{.Names}}' | grep -Ei '(^|-)lb-agent($|-)|kalyx-main-agent' || true)"
+containers="$( (printf '%%s\n' kalyx-lb-agent lb-agent kalyx-main-agent; docker ps -a --format '{{.Names}}' | grep -Ei '(^|-)lb-agent($|-)|kalyx-main-agent' || true) | awk 'NF {print}' | sort -u )"
 echo "$containers" | while read -r c; do
   [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
-  lp="$(docker inspect -f '{{.LogPath}}' "$c" 2>/dev/null || true)"
-  if [ -n "$lp" ] && [ -f "$lp" ]; then
-    tail -n "$n" "$lp" 2>/dev/null || true
-  fi
 done
 `, tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
@@ -394,14 +386,10 @@ done
 		remoteBody := fmt.Sprintf(`
 cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
 n=%d
-containers="$(printf '%%s\n' kalyx-stream-monitor stream-monitor; docker ps -a --format '{{.Names}}' | grep -Ei 'stream-monitor|kalyx-stream-monitor' || true)"
+containers="$( (printf '%%s\n' kalyx-stream-monitor stream-monitor; docker ps -a --format '{{.Names}}' | grep -Ei 'stream-monitor|kalyx-stream-monitor' || true) | awk 'NF {print}' | sort -u )"
 echo "$containers" | while read -r c; do
   [ -n "$c" ] || continue
   docker logs --tail "$n" "$c" 2>&1 || true
-  lp="$(docker inspect -f '{{.LogPath}}' "$c" 2>/dev/null || true)"
-  if [ -n "$lp" ] && [ -f "$lp" ]; then
-    tail -n "$n" "$lp" 2>/dev/null || true
-  fi
 done
 `, tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 25*time.Second)
