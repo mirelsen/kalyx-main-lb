@@ -902,8 +902,12 @@ func main() {
 	defer desiredSyncTicker.Stop()
 	slotSyncTicker := time.NewTicker(slotSyncInterval)
 	defer slotSyncTicker.Stop()
+	sessionKeepaliveInterval := 5 * time.Second
+	sessionKeepaliveTicker := time.NewTicker(sessionKeepaliveInterval)
+	defer sessionKeepaliveTicker.Stop()
 	cleanupTicker := time.NewTicker(10 * time.Second)
 	defer cleanupTicker.Stop()
+	socketMissCountBySession := map[string]int{}
 
 	// Send initial full sync immediately to prime desired streams/config.
 	if desired, err := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "full"); err != nil {
@@ -926,6 +930,7 @@ func main() {
 	if err := sendSlotSync(httpClient, cfg, liveSessions, authz, setDeniedSession); err != nil {
 		log.Printf("lb-agent initial slot sync failed: %v", err)
 	}
+	maintainActiveSessionKeepalive(sessionClient, authz, liveSessions, cfg, enforcementTTL, setDeniedSession, socketMissCountBySession)
 
 	for {
 		select {
@@ -947,10 +952,175 @@ func main() {
 			if err := sendSlotSync(httpClient, cfg, liveSessions, authz, setDeniedSession); err != nil {
 				log.Printf("lb-agent slot sync failed: %v", err)
 			}
+		case <-sessionKeepaliveTicker.C:
+			maintainActiveSessionKeepalive(sessionClient, authz, liveSessions, cfg, enforcementTTL, setDeniedSession, socketMissCountBySession)
 		case <-cleanupTicker.C:
 			streams.Cleanup()
 		}
 	}
+}
+
+func maintainActiveSessionKeepalive(
+	sessionClient *sessionmanager.Client,
+	authz *edge.PlaybackAuthorizer,
+	liveSessions *liveSessionTracker,
+	cfg config.Config,
+	leaseTTL time.Duration,
+	deny func(sessionID string, lineID int64, reason string),
+	socketMissCountBySession map[string]int,
+) {
+	if liveSessions == nil {
+		return
+	}
+	if leaseTTL <= 0 {
+		leaseTTL = 15 * time.Second
+	}
+	now := time.Now().UTC()
+	sessions := liveSessions.Snapshot(now)
+	if len(sessions) == 0 {
+		for key := range socketMissCountBySession {
+			delete(socketMissCountBySession, key)
+		}
+		return
+	}
+	establishedIPs, err := readEstablishedClientIPv4Set(map[int]struct{}{
+		80:  {},
+		443: {},
+	})
+	if err != nil {
+		// Non-fatal: fallback to previous behavior if socket inspection fails.
+		return
+	}
+	presentSessions := map[string]bool{}
+	for _, session := range sessions {
+		sessionID := strings.TrimSpace(session.SessionID)
+		if sessionID == "" || session.LineID <= 0 {
+			continue
+		}
+		presentSessions[sessionID] = true
+		clientIP := strings.TrimSpace(session.ClientIP)
+		if clientIP != "" {
+			if !establishedIPs[clientIP] {
+				socketMissCountBySession[sessionID]++
+				if socketMissCountBySession[sessionID] < 3 {
+					continue
+				}
+				delete(socketMissCountBySession, sessionID)
+				liveSessions.Remove(sessionID)
+				if sessionClient != nil && sessionClient.Enabled() {
+					cctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
+					_, _ = sessionClient.CloseSession(cctx, session.LineID, sessionID)
+					cancel()
+				}
+				if authz != nil {
+					cctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+					_ = authz.DropSessionLease(cctx, session.LineID, sessionID)
+					cancel()
+				}
+				continue
+			}
+		}
+		delete(socketMissCountBySession, sessionID)
+		if sessionClient == nil || !sessionClient.Enabled() {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(context.Background(), 1100*time.Millisecond)
+		res, keepErr := sessionClient.OpenOrRefresh(cctx, sessionmanager.OpenOrRefreshInput{
+			LineID:         session.LineID,
+			StreamID:       strings.TrimSpace(session.StreamID),
+			SessionID:      sessionID,
+			ClientIP:       clientIP,
+			UserAgent:      strings.TrimSpace(session.UserAgent),
+			LBID:           strings.TrimSpace(cfg.LBID),
+			MaxConnections: 1, // MAIN enforces authoritative DB max_connections.
+			TTL:            leaseTTL,
+		})
+		cancel()
+		if keepErr != nil {
+			continue
+		}
+		if !res.Allowed {
+			reason := firstNonEmpty(strings.TrimSpace(res.Reason), "max connections reached")
+			if deny != nil {
+				deny(sessionID, session.LineID, reason)
+			}
+			liveSessions.Remove(sessionID)
+		}
+	}
+	for sessionID := range socketMissCountBySession {
+		if !presentSessions[sessionID] {
+			delete(socketMissCountBySession, sessionID)
+		}
+	}
+}
+
+func readEstablishedClientIPv4Set(listenPorts map[int]struct{}) (map[string]bool, error) {
+	out := map[string]bool{}
+	f, err := os.Open("/proc/net/tcp")
+	if err != nil {
+		return out, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	first := true
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if first {
+			first = false
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		if strings.TrimSpace(fields[3]) != "01" { // TCP_ESTABLISHED
+			continue
+		}
+		_, localPort, localErr := parseProcNetTCPEndpoint(strings.TrimSpace(fields[1]))
+		if localErr != nil {
+			continue
+		}
+		if _, ok := listenPorts[localPort]; !ok {
+			continue
+		}
+		remoteIP, _, remoteErr := parseProcNetTCPEndpoint(strings.TrimSpace(fields[2]))
+		if remoteErr != nil || remoteIP == "" {
+			continue
+		}
+		out[remoteIP] = true
+	}
+	if err := sc.Err(); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func parseProcNetTCPEndpoint(raw string) (string, int, error) {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	if len(parts) != 2 {
+		return "", 0, fmt.Errorf("invalid endpoint")
+	}
+	ipHex := strings.TrimSpace(parts[0])
+	portHex := strings.TrimSpace(parts[1])
+	if len(ipHex) != 8 {
+		return "", 0, fmt.Errorf("unsupported ip hex")
+	}
+	port, err := strconv.ParseInt(portHex, 16, 32)
+	if err != nil {
+		return "", 0, err
+	}
+	b0, err0 := strconv.ParseUint(ipHex[0:2], 16, 8)
+	b1, err1 := strconv.ParseUint(ipHex[2:4], 16, 8)
+	b2, err2 := strconv.ParseUint(ipHex[4:6], 16, 8)
+	b3, err3 := strconv.ParseUint(ipHex[6:8], 16, 8)
+	if err0 != nil || err1 != nil || err2 != nil || err3 != nil {
+		return "", 0, fmt.Errorf("invalid ip bytes")
+	}
+	ip := fmt.Sprintf("%d.%d.%d.%d", b3, b2, b1, b0)
+	return ip, int(port), nil
 }
 
 func validatePlaybackJWT(tokenString, signKey string) (jwt.MapClaims, error) {
