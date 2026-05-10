@@ -254,6 +254,63 @@ WHERE id = $1
 	return err
 }
 
+func (r *Repository) ListSecurityLogs(ctx context.Context, limit int) ([]SecurityLog, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id, decision, reason, ip, country, asn, isp, user_agent, path, method, rule_type, rule_id, metadata, created_at
+FROM security_logs
+ORDER BY created_at DESC
+LIMIT $1
+`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]SecurityLog, 0, limit)
+	for rows.Next() {
+		var it SecurityLog
+		var asn sql.NullInt64
+		var ruleID sql.NullInt64
+		if err := rows.Scan(
+			&it.ID,
+			&it.Decision,
+			&it.Reason,
+			&it.IP,
+			&it.Country,
+			&asn,
+			&it.ISP,
+			&it.UserAgent,
+			&it.Path,
+			&it.Method,
+			&it.RuleType,
+			&ruleID,
+			&it.Metadata,
+			&it.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if asn.Valid {
+			v := asn.Int64
+			it.ASN = &v
+		}
+		if ruleID.Valid {
+			v := ruleID.Int64
+			it.RuleID = &v
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 func (r *Repository) InsertSecurityLog(ctx context.Context, in SecurityLog) error {
 	meta := strings.TrimSpace(string(in.Metadata))
 	if meta == "" {

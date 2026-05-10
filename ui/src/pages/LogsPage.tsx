@@ -31,7 +31,7 @@ type LogSettingsResponse = {
   last_cleanup_at?: string;
 };
 
-type SystemLogKind = "lb_ffmpeg" | "lb_agent" | "lb_stream_monitor" | "lb_nginx" | "main_api" | "main_nginx" | "main_db";
+type SystemLogKind = "lb_ffmpeg" | "lb_agent" | "lb_stream_monitor" | "lb_nginx" | "main_api" | "main_nginx" | "main_db" | "main_security";
 
 type ServerNodeItem = {
   id: string;
@@ -526,6 +526,7 @@ export default function LogsPage() {
               <option value="main_api">{t("logs.system.kinds.mainApi")}</option>
               <option value="main_nginx">{t("logs.system.kinds.mainNginx")}</option>
               <option value="main_db">{t("logs.system.kinds.mainDb")}</option>
+              <option value="main_security">{t("logs.system.kinds.mainSecurity")}</option>
             </select>
           </label>
           <label className="field" style={{ minWidth: 220 }}>

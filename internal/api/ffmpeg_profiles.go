@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"kalyx/internal/storage"
 )
 
 const ffmpegProfilesStateKey = "ffmpeg_profiles_state_v1"
@@ -405,9 +407,69 @@ done
 	case "main_db":
 		cmd := fmt.Sprintf("cd /app && docker compose -f docker-compose.yml -p kalyx logs --tail=%d postgres 2>&1 || true", tail)
 		return s.runMainLocalApply(ctx, cmd, 20*time.Second)
+	case "main_security":
+		items, err := s.repo.ListSecurityLogs(ctx, tail)
+		if err != nil {
+			return "", err
+		}
+		return formatSecurityLogsForSystemOutput(items), nil
 	default:
 		return "", fmt.Errorf("unsupported kind")
 	}
+}
+
+func formatSecurityLogsForSystemOutput(items []storage.SecurityLog) string {
+	if len(items) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(items))
+	for _, it := range items {
+		asn := "-"
+		if it.ASN != nil && *it.ASN > 0 {
+			asn = strconv.FormatInt(*it.ASN, 10)
+		}
+		reason := strings.TrimSpace(it.Reason)
+		if reason == "" {
+			reason = "-"
+		}
+		ruleType := strings.TrimSpace(it.RuleType)
+		if ruleType == "" {
+			ruleType = "-"
+		}
+		decision := strings.TrimSpace(it.Decision)
+		if decision == "" {
+			decision = "-"
+		}
+		ip := strings.TrimSpace(it.IP)
+		if ip == "" {
+			ip = "-"
+		}
+		method := strings.TrimSpace(it.Method)
+		if method == "" {
+			method = "-"
+		}
+		path := strings.TrimSpace(it.Path)
+		if path == "" {
+			path = "-"
+		}
+		ua := strings.TrimSpace(it.UserAgent)
+		if ua == "" {
+			ua = "-"
+		}
+		lines = append(lines, fmt.Sprintf(
+			"%s | %s | reason=%s | rule=%s | ip=%s | asn=%s | method=%s | path=%s | ua=%s",
+			it.CreatedAt.UTC().Format(time.RFC3339),
+			decision,
+			reason,
+			ruleType,
+			ip,
+			asn,
+			method,
+			path,
+			ua,
+		))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func filterSystemLogOutput(kind, raw string, ffmpegErrorsOnly bool) string {
