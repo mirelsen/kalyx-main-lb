@@ -183,6 +183,7 @@ export default function LinesPage() {
   const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([]);
   const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
   const [newRestreamProfile, setNewRestreamProfile] = useState(false);
+  const [newRestreamMaxConnections, setNewRestreamMaxConnections] = useState(1);
   const [streamDNSOptions, setStreamDNSOptions] = useState<StreamDNSOption[]>([]);
   const [newStreamDNSEntryID, setNewStreamDNSEntryID] = useState(0);
   const [openActionId, setOpenActionId] = useState<number | null>(null);
@@ -234,6 +235,7 @@ export default function LinesPage() {
     setNewBouquetIDs([]);
     setNewPlaylistLockMode("off");
     setNewRestreamProfile(false);
+    setNewRestreamMaxConnections(1);
     setNewStreamDNSEntryID(0);
   };
   const onToggleCreate = () => {
@@ -537,7 +539,7 @@ export default function LinesPage() {
       owner_reseller_id: newOwnerResellerID,
       username,
       password,
-      max_connections: selectedPackage.maxConnections,
+      max_connections: newRestreamProfile ? Math.max(1, Number(newRestreamMaxConnections || 1)) : selectedPackage.maxConnections,
       bouquet_ids: newBouquetIDs,
       playlist_lock_mode: newRestreamProfile ? "off" : newPlaylistLockMode,
       restream_profile: newRestreamProfile
@@ -795,6 +797,7 @@ export default function LinesPage() {
     void ensureOwnerPackagePrices(ownerUserID, true);
   }, [showCreate, role, newOwnerResellerID, currentUserID]);
   const createPackageOptionsForOwner = getOwnerPackageOptions(createOwnerUserID(), true);
+  const createSelectedPackage = createPackageOptionsForOwner.find((item) => item.code === newPackageCode) ?? createPackageOptionsForOwner[0] ?? null;
   const extendPackageOptionsForOwner = getOwnerPackageOptions(Number(extendLine?.owner_reseller_id ?? 0), false);
   useEffect(() => {
     if (!showCreate) return;
@@ -1104,20 +1107,32 @@ export default function LinesPage() {
                     ))}
                   </select>
                 </label>
+                {role === "ADMIN" ? (
+                  <label className="field">
+                    <span>{t("lines.create.restreamProfile")}</span>
+                    <span className="inline-check">
+                      <input
+                        type="checkbox"
+                        checked={newRestreamProfile}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setNewRestreamProfile(next);
+                          if (next) setNewPlaylistLockMode("off");
+                        }}
+                      />
+                      {t("lines.create.restreamProfileHint")}
+                    </span>
+                  </label>
+                ) : null}
                 <label className="field">
-                  <span>{t("lines.create.restreamProfile")}</span>
-                  <span className="inline-check">
-                    <input
-                      type="checkbox"
-                      checked={newRestreamProfile}
-                      onChange={(e) => {
-                        const next = e.target.checked;
-                        setNewRestreamProfile(next);
-                        if (next) setNewPlaylistLockMode("off");
-                      }}
-                    />
-                    {t("lines.create.restreamProfileHint")}
-                  </span>
+                  <span>{t("lines.create.maxConnections")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={newRestreamProfile ? newRestreamMaxConnections : Math.max(1, Number(createSelectedPackage?.maxConnections ?? 1))}
+                    disabled={!newRestreamProfile}
+                    onChange={(e) => setNewRestreamMaxConnections(Math.max(1, Number(e.target.value || 1)))}
+                  />
                 </label>
                 <label className="field">
                   <span>{t("lines.create.playlistLockMode")}</span>

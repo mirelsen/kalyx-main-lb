@@ -47,6 +47,7 @@ export default function UserEditPage() {
   const role = getRole();
   const canEditMaxConnections = role === "ADMIN";
   const canEditExpirationDate = role === "ADMIN";
+  const canEditRestreamProfile = role === "ADMIN";
 
   const [line, setLine] = useState<Line | null>(null);
   const [username, setUsername] = useState("");
@@ -134,9 +135,11 @@ export default function UserEditPage() {
         isp_lock_enabled: restreamProfile ? false : (ispLockEnabled || effectivePlaylistLockMode === "isp"),
         ua_lock_enabled: restreamProfile ? false : (uaLockMode !== "unlocked"),
         ua_lock_rebind_pending: restreamProfile ? false : (uaLockMode === "temp_unlock"),
-        restream_profile: restreamProfile,
         notes
       };
+      if (canEditRestreamProfile) {
+        payload.restream_profile = restreamProfile;
+      }
       if (canEditMaxConnections) {
         payload.max_connections = maxConnections;
       }
@@ -329,26 +332,28 @@ export default function UserEditPage() {
               </span>
               <input value={line.first_isp ?? "-"} readOnly />
             </label>
-            <label className="field">
-              <span>{t("userEdit.fields.restreamProfile")}</span>
-              <span className="inline-check">
-                <input
-                  type="checkbox"
-                  checked={restreamProfile}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setRestreamProfile(next);
-                    if (next) {
-                      setASNLockEnabled(false);
-                      setISPLockEnabled(false);
-                      setUALockMode("unlocked");
-                      setPlaylistLockMode("off");
-                    }
-                  }}
-                />
-                {t("userEdit.fields.restreamProfileHint")}
-              </span>
-            </label>
+            {canEditRestreamProfile ? (
+              <label className="field">
+                <span>{t("userEdit.fields.restreamProfile")}</span>
+                <span className="inline-check">
+                  <input
+                    type="checkbox"
+                    checked={restreamProfile}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setRestreamProfile(next);
+                      if (next) {
+                        setASNLockEnabled(false);
+                        setISPLockEnabled(false);
+                        setUALockMode("unlocked");
+                        setPlaylistLockMode("off");
+                      }
+                    }}
+                  />
+                  {t("userEdit.fields.restreamProfileHint")}
+                </span>
+              </label>
+            ) : null}
             <label className="field">
               <span>{t("userEdit.fields.lastLogin")}</span>
               <input value={line.last_login_at ?? "-"} readOnly />

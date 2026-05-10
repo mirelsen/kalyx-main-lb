@@ -14343,6 +14343,10 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "expires_at must be in the future", http.StatusBadRequest)
 			return
 		}
+		if req.RestreamProfile && user.Role != RoleAdmin {
+			http.Error(w, "only admin can create restream profile lines", http.StatusForbidden)
+			return
+		}
 		if req.MaxConnections <= 0 {
 			req.MaxConnections = 1
 		}
@@ -14972,6 +14976,10 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.SetStreamDNSEntryID && user.Role != RoleAdmin {
 			http.Error(w, "only admin can set stream_dns_entry_id", http.StatusForbidden)
+			return
+		}
+		if req.RestreamProfile != nil && user.Role != RoleAdmin {
+			http.Error(w, "only admin can modify restream profile", http.StatusForbidden)
 			return
 		}
 		if req.Status != nil {
