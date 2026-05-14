@@ -58,9 +58,10 @@ ssh -V
 
 ---
 
-## 4) Deploy keys GitHub (obligatoriu pentru repo privat)
+## 4) Deploy keys GitHub (obligatoriu pentru MAIN)
 
-Pentru că repo-ul este privat, acest pas este obligatoriu pe orice server nou (MAIN sau LB manual fallback):
+Pentru că repo-ul este privat, acest pas este obligatoriu pe serverul MAIN.
+Pe LB este necesar doar dacă faci instalare/mentenanță manuală direct din Git pe acel LB (fallback).
 
 ```bash
 mkdir -p ~/.ssh && chmod 700 ~/.ssh
@@ -77,6 +78,11 @@ Adaugă cheia în GitHub (pentru începători, pas cu pas):
 6. La key lipește conținutul din `id_ed25519.pub`.
 7. Bifează `Allow write access` (important pentru update flow).
 8. Salvează.
+
+Notă practică:
+- Dacă LB-urile sunt instalate și updatate din UI (flow normal Kalyx), nu trebuie să adaugi deploy key nou pentru fiecare LB.
+- UI face sync de surse/bundle din MAIN către LB prin SSH.
+- Deploy key pe LB devine necesar doar pentru scenarii manuale (ex: `git pull` direct pe LB).
 
 Test pe server (verifică accesul la repo):
 
