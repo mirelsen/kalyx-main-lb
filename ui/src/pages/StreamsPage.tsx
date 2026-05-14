@@ -117,8 +117,10 @@ const defaultSettings: StreamSettings = {
 };
 
 function getStreamRuntimeState(row: Pick<StreamListItem, "runtime_status" | "running" | "on_demand">): Exclude<RuntimeFilterValue, "all"> {
-  const running = String(row.runtime_status || "").toLowerCase() === "running" || Boolean(row.running);
+  const runtime = String(row.runtime_status || "").toLowerCase();
+  const running = runtime === "running" || Boolean(row.running);
   if (running) return "online";
+  if (runtime === "on_demand_forced") return "on_demand";
   if (Boolean(row.on_demand)) return "on_demand";
   return "offline";
 }

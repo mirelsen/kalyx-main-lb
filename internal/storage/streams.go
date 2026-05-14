@@ -146,6 +146,7 @@ LEFT JOIN LATERAL (
             WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'running') THEN 'running'
             WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'restarting') THEN 'restarting'
             WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'switching_source') THEN 'switching_source'
+            WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'on_demand_forced') THEN 'on_demand_forced'
             ELSE 'offline'
         END AS runtime_status,
         COALESCE(SUM(sr.viewer_count), 0)::int AS viewers,
@@ -958,6 +959,7 @@ WITH runtime_state AS (
 			WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'running') THEN 'running'
 			WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'restarting') THEN 'restarting'
 			WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'switching_source') THEN 'switching_source'
+			WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'on_demand_forced') THEN 'on_demand_forced'
 			ELSE 'offline'
 		END AS runtime_status
 	FROM stream_runtime sr
@@ -968,6 +970,7 @@ per_stream AS (
 		sn.stream_id,
 		CASE
 			WHEN COALESCE(rt.running, FALSE) = TRUE OR LOWER(COALESCE(rt.runtime_status, '')) = 'running' THEN 'online'
+			WHEN LOWER(COALESCE(rt.runtime_status, '')) = 'on_demand_forced' THEN 'on_demand'
 			WHEN COALESCE(ss.on_demand, FALSE) = TRUE THEN 'on_demand'
 			ELSE 'offline'
 		END AS runtime_state
