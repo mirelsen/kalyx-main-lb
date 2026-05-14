@@ -33,7 +33,53 @@ Pe scurt: MAIN controlează, LB livrează streamurile.
 
 ---
 
-## 3) Instalare MAIN nou (pas-cu-pas)
+## 3) Pregătire server nou-nouț (obligatoriu)
+
+Dacă serverul MAIN este proaspăt instalat și nu are uneltele de bază, rulează întâi:
+
+```bash
+sudo apt update
+sudo apt install -y git curl ca-certificates openssh-client
+```
+
+Dacă ești deja root (`sudo -i`), poți rula fără `sudo`:
+
+```bash
+apt update
+apt install -y git curl ca-certificates openssh-client
+```
+
+Verificare rapidă:
+
+```bash
+git --version
+ssh -V
+```
+
+---
+
+## 4) SSH GitHub (obligatoriu pentru repo privat)
+
+Pentru că repo-ul este privat, acest pas este obligatoriu pe orice server nou (MAIN sau LB manual fallback):
+
+```bash
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+ssh-keygen -t ed25519 -C "kalyx@$(hostname)" -f ~/.ssh/id_ed25519 -N ""
+cat ~/.ssh/id_ed25519.pub
+```
+
+Adaugă cheia în GitHub:
+- `Settings -> SSH and GPG keys -> New SSH key`
+
+Test:
+
+```bash
+ssh -T git@github.com
+```
+
+---
+
+## 5) Instalare MAIN nou (pas-cu-pas)
 
 ### Pasul 1 - Login pe server și clone
 
@@ -44,7 +90,7 @@ git clone git@github.com:mirelsen/kalyx.git
 cd kalyx
 ```
 
-Repo-ul este privat: dacă SSH nu este configurat pe server, urmează întâi secțiunea „SSH GitHub (obligatoriu pentru repo privat)”.
+Repo-ul este privat: dacă SSH nu este configurat pe server, urmează întâi secțiunea `4) SSH GitHub`.
 
 ### Pasul 2 - Rulează installerul interactiv
 
@@ -76,7 +122,7 @@ Trebuie să vezi containerele `Up` și `healthz` cu status `ok`.
 
 ---
 
-## 4) Instalare LB nou (RECOMANDAT: din UI)
+## 6) Instalare LB nou (RECOMANDAT: din UI)
 
 Metoda recomandată este direct din UI MAIN (nu manual pe server).
 
@@ -123,7 +169,7 @@ Dacă ai nevoie de recovery manual, poți folosi `scripts/install.sh` în mod `L
 
 ---
 
-## 5) Conectare și validare LB în panel
+## 7) Conectare și validare LB în panel
 
 După ce jobul de deploy LB s-a terminat:
 - intră în UI MAIN (`Infrastructure/Servers` sau secțiunea de noduri LB)
@@ -136,7 +182,7 @@ Dacă nu apare:
 
 ---
 
-## 6) Update ulterior (MAIN / LB)
+## 8) Update ulterior (MAIN / LB)
 
 ### Update MAIN
 
@@ -159,7 +205,7 @@ cd /root/kalyx && git pull --ff-only origin main && bash scripts/reconcile.sh
 
 ---
 
-## 7) Comenzi rapide de diagnostic
+## 9) Comenzi rapide de diagnostic
 
 ### MAIN
 
@@ -180,28 +226,7 @@ docker compose -f docker-compose.lb.yml logs --tail=100 kalyx-stream-monitor
 
 ---
 
-## 8) SSH GitHub (obligatoriu pentru repo privat)
-
-Pentru că repo-ul este privat, acest pas este obligatoriu pe orice server nou (MAIN sau LB manual fallback):
-
-```bash
-mkdir -p ~/.ssh && chmod 700 ~/.ssh
-ssh-keygen -t ed25519 -C "kalyx@$(hostname)" -f ~/.ssh/id_ed25519 -N ""
-cat ~/.ssh/id_ed25519.pub
-```
-
-Adaugă cheia în GitHub:
-- `Settings -> SSH and GPG keys -> New SSH key`
-
-Test:
-
-```bash
-ssh -T git@github.com
-```
-
----
-
-## 9) Structură proiect
+## 10) Structură proiect
 
 - `cmd/api` - API public + endpointuri compatibilitate
 - `cmd/worker` - worker
@@ -216,7 +241,7 @@ ssh -T git@github.com
 
 ---
 
-## 10) Notă de securitate
+## 11) Notă de securitate
 
 - Nu publica niciodată fișierul `.env`.
 - Nu expune `DB_PASSWORD`, `JWT_SIGN_KEY`, `INTERNAL_API_TOKEN`.
