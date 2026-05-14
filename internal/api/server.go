@@ -5815,14 +5815,19 @@ func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request)
 		heartbeatTargets := s.computeLBMainHeartbeatTargets(r.Context())
 		upsertBody := "set -e; cd /app; f=.env; " +
 			"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-			"upsert MAIN_UI_DNS ${UI_DNS}; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
+			"upsert MAIN_UI_DNS ${UI_DNS}"
 		uiDNSQuoted := shellSingleQuote(value)
-		cmd := "bash -lc " + shellSingleQuote("UI_DNS="+uiDNSQuoted+"; "+upsertBody)
-		go func(selectedUIDNS string, applyCmd string) {
-			if _, runErr := s.runMainLocalApply(context.Background(), applyCmd, 6*time.Minute); runErr != nil {
-				log.Printf("warning: failed to apply main ui dns=%q: %v", selectedUIDNS, runErr)
+		applyCmd := "bash -lc " + shellSingleQuote("UI_DNS="+uiDNSQuoted+"; "+upsertBody)
+		if _, runErr := s.runMainLocalApply(r.Context(), applyCmd, 45*time.Second); runErr != nil {
+			http.Error(w, "failed to apply ui dns on main: "+runErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		go func(selectedUIDNS string) {
+			reconcileCmd := "bash -lc " + shellSingleQuote("set -e; cd /app; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh")
+			if _, runErr := s.runMainLocalApply(context.Background(), reconcileCmd, 6*time.Minute); runErr != nil {
+				log.Printf("warning: failed to reconcile after main ui dns=%q: %v", selectedUIDNS, runErr)
 			}
-		}(value, cmd)
+		}(value)
 		go s.propagateMainHeartbeatTargetsToAllLBs(heartbeatTargets)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":    "ok",
