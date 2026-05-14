@@ -76,48 +76,32 @@ Trebuie să vezi containerele `Up` și `healthz` cu status `ok`.
 
 ---
 
-## 4) Instalare LB nou (pas-cu-pas)
+## 4) Instalare LB nou (RECOMANDAT: din UI)
 
-> IMPORTANT: LB trebuie să folosească aceleași secrete ca MAIN pentru `JWT_SIGN_KEY` și `INTERNAL_API_TOKEN`.
+Metoda recomandată este direct din UI MAIN (nu manual pe server).
 
-### Pasul 1 - Pregătește valorile din MAIN
+### Ce îți trebuie pentru un LB nou
 
-Pe serverul MAIN:
+- IP public LB
+- acces SSH pe LB
+- user SSH (de regulă `root`)
+- **parola de root folosită prima dată** (exact cum ai menționat)
+- port SSH (de regulă `22`)
+- domeniu LB (ex: `lb1.exemplu.com`) dacă vrei SSL Let's Encrypt
 
-```bash
-cd /root/kalyx
-grep -E "^(JWT_SIGN_KEY|INTERNAL_API_TOKEN)=" .env
-```
+### Pași în UI
 
-Păstrează valorile (le vei introduce pe LB).
+1. Intră în MAIN UI la secțiunea de infrastructură/noduri LB.
+2. Adaugă serverul LB cu datele SSH:
+   - host/IP
+   - user (`root`)
+   - parola
+   - port SSH
+3. Completează datele de LB (nume nod, LB ID, domeniu public, SSL dacă dorești).
+4. Pornește jobul de update/deploy LB din UI.
+5. Așteaptă finalizarea jobului și verifică status `ONLINE`.
 
-Ai nevoie și de URL heartbeat către MAIN:
-- exemplu: `https://panel.exemplu.com:8443/api/internal/nodes/heartbeat`
-
-### Pasul 2 - Instalează LB
-
-Pe serverul LB:
-
-```bash
-sudo -i
-cd /root
-git clone https://github.com/mirelsen/kalyx.git
-cd kalyx
-chmod +x scripts/install.sh
-./scripts/install.sh
-```
-
-La întrebări:
-- alege `LB`
-- `LB_NODE_NAME`: ex `LB-1`
-- `LB_PUBLIC_IP`: IP-ul public al LB-ului
-- `LB_ID`: ID unic (ex `lb-1` sau ce folosești în panel)
-- `PUBLIC_DOMAIN`: DNS-ul LB (ex `lb1.exemplu.com`)
-- `MAIN_HEARTBEAT_URL`: URL-ul MAIN heartbeat
-- `JWT_SIGN_KEY`: **același** ca pe MAIN
-- `INTERNAL_API_TOKEN`: **același** ca pe MAIN
-
-### Pasul 3 - Verificare LB
+### Verificare rapidă după deploy LB (opțional, pe serverul LB)
 
 ```bash
 cd /root/kalyx
@@ -127,11 +111,21 @@ curl -s http://localhost:8093/healthz
 
 Trebuie să vezi containerele `Up` și `stream-monitor` healthy.
 
+### Notă importantă
+
+- Da, în flow-ul UI ai nevoie practic de credentialele SSH (parola root la primul setup).
+- După primul deploy, update-urile uzuale de LB le poți porni direct din UI, fără instalare manuală.
+- `JWT_SIGN_KEY` și `INTERNAL_API_TOKEN` sunt gestionate de flow-ul de update LB din UI (nu trebuie introduse manual dacă folosești metoda UI).
+
+### Fallback: instalare LB manuală (doar dacă UI nu e disponibil)
+
+Dacă ai nevoie de recovery manual, poți folosi `scripts/install.sh` în mod `LB` (vezi `DEPLOY.md`).
+
 ---
 
-## 5) Conectare LB în panel
+## 5) Conectare și validare LB în panel
 
-După ce LB este pornit:
+După ce jobul de deploy LB s-a terminat:
 - intră în UI MAIN (`Infrastructure/Servers` sau secțiunea de noduri LB)
 - verifică că LB apare `ONLINE` pe heartbeat
 
@@ -150,13 +144,18 @@ Dacă nu apare:
 cd /root/kalyx && git pull --ff-only origin main && bash scripts/reconcile.sh
 ```
 
-### Update LB manual
+### Update LB (recomandat din UI)
+
+- folosește același flow de update LB din UI
+- urmărește logul jobului până la `UPDATE_OK`
+
+### Update LB manual (fallback)
 
 ```bash
 cd /root/kalyx && git pull --ff-only origin main && bash scripts/reconcile.sh
 ```
 
-sau din UI, dacă folosești joburile de update pe LB.
+În practică, pentru operare normală folosește update din UI.
 
 ---
 
