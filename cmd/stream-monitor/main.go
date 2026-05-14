@@ -28,6 +28,8 @@ type monitorState struct {
 	recoveredTotal       atomic.Int64
 	wouldRecoverTotal    atomic.Int64
 	throttledTotal       atomic.Int64
+	forcedOnDemandTotal  atomic.Int64
+	releasedForcedTotal  atomic.Int64
 	lastPassCheckedUnix  atomic.Int64
 	lastPassStatusCode   atomic.Int64
 	lastPassErrorMessage atomic.Value
@@ -76,21 +78,23 @@ func main() {
 	mux.HandleFunc("/internal/stream-monitor/state", func(w http.ResponseWriter, r *http.Request) {
 		uptime := time.Since(state.startedAt).Round(time.Second).String()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"enabled":                      cfg.StreamMonitorEnabled,
-			"shadow_mode":                  cfg.StreamMonitorShadowMode,
-			"workers":                      workers,
-			"tick_sec":                     tickSec,
-			"tick_count":                   state.tickCount.Load(),
-			"last_tick_unix":               state.lastTickUnix.Load(),
-			"watchdog_pass_ok_total":       state.passOKCount.Load(),
-			"watchdog_pass_error_total":    state.passErrorCount.Load(),
-			"watchdog_recovered_total":     state.recoveredTotal.Load(),
-			"watchdog_would_recover_total": state.wouldRecoverTotal.Load(),
-			"watchdog_throttled_total":     state.throttledTotal.Load(),
-			"last_pass_checked_unix":       state.lastPassCheckedUnix.Load(),
-			"last_pass_status_code":        state.lastPassStatusCode.Load(),
-			"last_pass_error":              strings.TrimSpace(valueToString(state.lastPassErrorMessage.Load())),
-			"uptime":                       uptime,
+			"enabled":                         cfg.StreamMonitorEnabled,
+			"shadow_mode":                     cfg.StreamMonitorShadowMode,
+			"workers":                         workers,
+			"tick_sec":                        tickSec,
+			"tick_count":                      state.tickCount.Load(),
+			"last_tick_unix":                  state.lastTickUnix.Load(),
+			"watchdog_pass_ok_total":          state.passOKCount.Load(),
+			"watchdog_pass_error_total":       state.passErrorCount.Load(),
+			"watchdog_recovered_total":        state.recoveredTotal.Load(),
+			"watchdog_would_recover_total":    state.wouldRecoverTotal.Load(),
+			"watchdog_throttled_total":        state.throttledTotal.Load(),
+			"watchdog_forced_on_demand_total": state.forcedOnDemandTotal.Load(),
+			"watchdog_released_forced_total":  state.releasedForcedTotal.Load(),
+			"last_pass_checked_unix":          state.lastPassCheckedUnix.Load(),
+			"last_pass_status_code":           state.lastPassStatusCode.Load(),
+			"last_pass_error":                 strings.TrimSpace(valueToString(state.lastPassErrorMessage.Load())),
+			"uptime":                          uptime,
 		})
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +134,12 @@ func main() {
 			"# HELP kalyx_stream_monitor_throttled_total Throttled watchdog passes due to check interval.",
 			"# TYPE kalyx_stream_monitor_throttled_total counter",
 			"kalyx_stream_monitor_throttled_total " + strconv.FormatInt(state.throttledTotal.Load(), 10),
+			"# HELP kalyx_stream_monitor_forced_on_demand_total Streams forced to on-demand by toxic detector.",
+			"# TYPE kalyx_stream_monitor_forced_on_demand_total counter",
+			"kalyx_stream_monitor_forced_on_demand_total " + strconv.FormatInt(state.forcedOnDemandTotal.Load(), 10),
+			"# HELP kalyx_stream_monitor_released_forced_total Streams released from toxic forced on-demand cooldown.",
+			"# TYPE kalyx_stream_monitor_released_forced_total counter",
+			"kalyx_stream_monitor_released_forced_total " + strconv.FormatInt(state.releasedForcedTotal.Load(), 10),
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = w.Write([]byte(strings.Join(lines, "\n") + "\n"))
@@ -165,12 +175,14 @@ func main() {
 }
 
 type watchdogPassResponse struct {
-	DryRun       bool   `json:"dry_run"`
-	Checked      int    `json:"checked"`
-	Recovered    int    `json:"recovered"`
-	WouldRecover int    `json:"would_recover"`
-	Throttled    bool   `json:"throttled"`
-	CheckedAt    string `json:"checked_at"`
+	DryRun         bool   `json:"dry_run"`
+	Checked        int    `json:"checked"`
+	Recovered      int    `json:"recovered"`
+	WouldRecover   int    `json:"would_recover"`
+	ForcedOnDemand int    `json:"forced_on_demand"`
+	ReleasedForced int    `json:"released_forced_on_demand"`
+	Throttled      bool   `json:"throttled"`
+	CheckedAt      string `json:"checked_at"`
 }
 
 func runMonitorLoop(state *monitorState, tick time.Duration, cfg config.Config, client *http.Client) {
@@ -202,15 +214,23 @@ func runMonitorLoop(state *monitorState, tick time.Duration, cfg config.Config, 
 		if resp.WouldRecover > 0 {
 			state.wouldRecoverTotal.Add(int64(resp.WouldRecover))
 		}
+		if resp.ForcedOnDemand > 0 {
+			state.forcedOnDemandTotal.Add(int64(resp.ForcedOnDemand))
+		}
+		if resp.ReleasedForced > 0 {
+			state.releasedForcedTotal.Add(int64(resp.ReleasedForced))
+		}
 		if resp.Throttled {
 			state.throttledTotal.Add(1)
 		}
-		if resp.Recovered > 0 || resp.WouldRecover > 0 || state.tickCount.Load()%12 == 0 {
+		if resp.Recovered > 0 || resp.WouldRecover > 0 || resp.ForcedOnDemand > 0 || state.tickCount.Load()%12 == 0 {
 			log.Printf(
-				"stream-monitor: watchdog pass ok checked=%d recovered=%d would_recover=%d throttled=%t dry_run=%t",
+				"stream-monitor: watchdog pass ok checked=%d recovered=%d would_recover=%d forced_on_demand=%d released_forced=%d throttled=%t dry_run=%t",
 				resp.Checked,
 				resp.Recovered,
 				resp.WouldRecover,
+				resp.ForcedOnDemand,
+				resp.ReleasedForced,
 				resp.Throttled,
 				resp.DryRun,
 			)

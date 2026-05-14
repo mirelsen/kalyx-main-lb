@@ -133,6 +133,11 @@ type WatchdogSettingsState = {
   backoff_step2_sec: number;
   backoff_step3_sec: number;
   backoff_max_sec: number;
+  toxic_auto_on_demand_enabled: boolean;
+  toxic_error_threshold: number;
+  toxic_window_sec: number;
+  toxic_cooldown_sec: number;
+  toxic_error_needles: string;
   apply_nonce?: number;
 };
 
@@ -150,6 +155,11 @@ type StreamMonitorProfile = {
   backoff_step2_sec: number;
   backoff_step3_sec: number;
   backoff_max_sec: number;
+  toxic_auto_on_demand_enabled: boolean;
+  toxic_error_threshold: number;
+  toxic_window_sec: number;
+  toxic_cooldown_sec: number;
+  toxic_error_needles: string;
 };
 
 type BulkStreamItem = {
@@ -431,7 +441,12 @@ export default function ToolsPage() {
     backoff_step1_sec: 20,
     backoff_step2_sec: 60,
     backoff_step3_sec: 120,
-    backoff_max_sec: 300
+    backoff_max_sec: 300,
+    toxic_auto_on_demand_enabled: true,
+    toxic_error_threshold: 6,
+    toxic_window_sec: 180,
+    toxic_cooldown_sec: 300,
+    toxic_error_needles: "http 404,404 not found,http 403,403 forbidden,could not write header,dimensions not set,invalid argument,missing stream_source_template"
   });
   const [streamMonitorProfiles, setStreamMonitorProfiles] = useState<StreamMonitorProfile[]>([]);
   const [streamMonitorProfileID, setStreamMonitorProfileID] = useState("");
@@ -588,6 +603,11 @@ export default function ToolsPage() {
       backoff_step2_sec: Number(resp.backoff_step2_sec ?? prev.backoff_step2_sec),
       backoff_step3_sec: Number(resp.backoff_step3_sec ?? prev.backoff_step3_sec),
       backoff_max_sec: Number(resp.backoff_max_sec ?? prev.backoff_max_sec),
+      toxic_auto_on_demand_enabled: Boolean(resp.toxic_auto_on_demand_enabled ?? prev.toxic_auto_on_demand_enabled),
+      toxic_error_threshold: Number(resp.toxic_error_threshold ?? prev.toxic_error_threshold),
+      toxic_window_sec: Number(resp.toxic_window_sec ?? prev.toxic_window_sec),
+      toxic_cooldown_sec: Number(resp.toxic_cooldown_sec ?? prev.toxic_cooldown_sec),
+      toxic_error_needles: String(resp.toxic_error_needles ?? prev.toxic_error_needles ?? ""),
       apply_nonce: Number(resp.apply_nonce ?? 0)
     }));
   };
@@ -604,7 +624,12 @@ export default function ToolsPage() {
       backoff_step1_sec: Number(profile.backoff_step1_sec ?? prev.backoff_step1_sec),
       backoff_step2_sec: Number(profile.backoff_step2_sec ?? prev.backoff_step2_sec),
       backoff_step3_sec: Number(profile.backoff_step3_sec ?? prev.backoff_step3_sec),
-      backoff_max_sec: Number(profile.backoff_max_sec ?? prev.backoff_max_sec)
+      backoff_max_sec: Number(profile.backoff_max_sec ?? prev.backoff_max_sec),
+      toxic_auto_on_demand_enabled: Boolean(profile.toxic_auto_on_demand_enabled ?? prev.toxic_auto_on_demand_enabled),
+      toxic_error_threshold: Number(profile.toxic_error_threshold ?? prev.toxic_error_threshold),
+      toxic_window_sec: Number(profile.toxic_window_sec ?? prev.toxic_window_sec),
+      toxic_cooldown_sec: Number(profile.toxic_cooldown_sec ?? prev.toxic_cooldown_sec),
+      toxic_error_needles: String(profile.toxic_error_needles ?? prev.toxic_error_needles ?? "")
     }));
   };
 
@@ -1873,7 +1898,10 @@ export default function ToolsPage() {
       | "backoff_step1_sec"
       | "backoff_step2_sec"
       | "backoff_step3_sec"
-      | "backoff_max_sec",
+      | "backoff_max_sec"
+      | "toxic_error_threshold"
+      | "toxic_window_sec"
+      | "toxic_cooldown_sec",
     value: number
   ) => {
     setWatchdogSettings((prev) => ({ ...prev, [key]: Math.max(0, Number(value || 0)) }));
@@ -3484,6 +3512,38 @@ export default function ToolsPage() {
             <label className="field" style={{ minWidth: 160 }}>
               <span>{t("tools.watchdog.fields.backoffMaxSec")}</span>
               <input type="number" min={5} max={3600} value={watchdogSettings.backoff_max_sec} onChange={(e) => setWatchdogNumber("backoff_max_sec", Number(e.target.value || 0))} />
+            </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 240 }}>
+              <span>{t("tools.watchdog.fields.toxicAutoOnDemandEnabled")}</span>
+              <input
+                type="checkbox"
+                checked={watchdogSettings.toxic_auto_on_demand_enabled}
+                onChange={(e) => setWatchdogSettings((prev) => ({ ...prev, toxic_auto_on_demand_enabled: e.target.checked }))}
+              />
+            </label>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>{t("tools.watchdog.fields.toxicErrorThreshold")}</span>
+              <input type="number" min={2} max={100} value={watchdogSettings.toxic_error_threshold} onChange={(e) => setWatchdogNumber("toxic_error_threshold", Number(e.target.value || 0))} />
+            </label>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>{t("tools.watchdog.fields.toxicWindowSec")}</span>
+              <input type="number" min={30} max={3600} value={watchdogSettings.toxic_window_sec} onChange={(e) => setWatchdogNumber("toxic_window_sec", Number(e.target.value || 0))} />
+            </label>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>{t("tools.watchdog.fields.toxicCooldownSec")}</span>
+              <input type="number" min={30} max={21600} value={watchdogSettings.toxic_cooldown_sec} onChange={(e) => setWatchdogNumber("toxic_cooldown_sec", Number(e.target.value || 0))} />
+            </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 760 }}>
+              <span>{t("tools.watchdog.fields.toxicErrorNeedles")}</span>
+              <input
+                value={watchdogSettings.toxic_error_needles}
+                onChange={(e) => setWatchdogSettings((prev) => ({ ...prev, toxic_error_needles: e.target.value }))}
+                placeholder="http 404,404 not found,http 403,invalid argument"
+              />
             </label>
           </div>
           <div className="inline-form" style={{ marginTop: 10 }}>

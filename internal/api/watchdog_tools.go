@@ -16,17 +16,22 @@ const (
 )
 
 type streamMonitorSettingsState struct {
-	CheckEverySec            int   `json:"check_every_sec"`
-	StaleAfterSec            int   `json:"stale_after_sec"`
-	StartupGraceSec          int   `json:"startup_grace_sec"`
-	HardRestartsBeforeSwitch int   `json:"hard_restarts_before_switch"`
-	SoftRestartsBeforeSwitch int   `json:"soft_restarts_before_switch"`
-	SourceCooldownSec        int   `json:"source_cooldown_sec"`
-	BackoffStep1Sec          int   `json:"backoff_step1_sec"`
-	BackoffStep2Sec          int   `json:"backoff_step2_sec"`
-	BackoffStep3Sec          int   `json:"backoff_step3_sec"`
-	BackoffMaxSec            int   `json:"backoff_max_sec"`
-	ApplyNonce               int64 `json:"apply_nonce"`
+	CheckEverySec            int    `json:"check_every_sec"`
+	StaleAfterSec            int    `json:"stale_after_sec"`
+	StartupGraceSec          int    `json:"startup_grace_sec"`
+	HardRestartsBeforeSwitch int    `json:"hard_restarts_before_switch"`
+	SoftRestartsBeforeSwitch int    `json:"soft_restarts_before_switch"`
+	SourceCooldownSec        int    `json:"source_cooldown_sec"`
+	BackoffStep1Sec          int    `json:"backoff_step1_sec"`
+	BackoffStep2Sec          int    `json:"backoff_step2_sec"`
+	BackoffStep3Sec          int    `json:"backoff_step3_sec"`
+	BackoffMaxSec            int    `json:"backoff_max_sec"`
+	ToxicAutoOnDemandEnabled bool   `json:"toxic_auto_on_demand_enabled"`
+	ToxicErrorThreshold      int    `json:"toxic_error_threshold"`
+	ToxicWindowSec           int    `json:"toxic_window_sec"`
+	ToxicCooldownSec         int    `json:"toxic_cooldown_sec"`
+	ToxicErrorNeedles        string `json:"toxic_error_needles"`
+	ApplyNonce               int64  `json:"apply_nonce"`
 }
 
 type streamMonitorProfile struct {
@@ -43,6 +48,11 @@ type streamMonitorProfile struct {
 	BackoffStep2Sec          int    `json:"backoff_step2_sec"`
 	BackoffStep3Sec          int    `json:"backoff_step3_sec"`
 	BackoffMaxSec            int    `json:"backoff_max_sec"`
+	ToxicAutoOnDemandEnabled bool   `json:"toxic_auto_on_demand_enabled"`
+	ToxicErrorThreshold      int    `json:"toxic_error_threshold"`
+	ToxicWindowSec           int    `json:"toxic_window_sec"`
+	ToxicCooldownSec         int    `json:"toxic_cooldown_sec"`
+	ToxicErrorNeedles        string `json:"toxic_error_needles"`
 }
 
 type streamMonitorProfilesState struct {
@@ -61,6 +71,11 @@ func defaultStreamMonitorSettingsState() streamMonitorSettingsState {
 		BackoffStep2Sec:          60,
 		BackoffStep3Sec:          120,
 		BackoffMaxSec:            300,
+		ToxicAutoOnDemandEnabled: true,
+		ToxicErrorThreshold:      6,
+		ToxicWindowSec:           180,
+		ToxicCooldownSec:         300,
+		ToxicErrorNeedles:        "http 404,404 not found,http 403,403 forbidden,could not write header,dimensions not set,invalid argument,missing stream_source_template",
 		ApplyNonce:               time.Now().UTC().UnixNano(),
 	}
 }
@@ -89,6 +104,13 @@ func normalizeStreamMonitorSettingsState(in streamMonitorSettingsState) streamMo
 	out.BackoffStep2Sec = clamp(out.BackoffStep2Sec, 1, 1200, 60)
 	out.BackoffStep3Sec = clamp(out.BackoffStep3Sec, 1, 1800, 120)
 	out.BackoffMaxSec = clamp(out.BackoffMaxSec, 5, 3600, 300)
+	out.ToxicErrorThreshold = clamp(out.ToxicErrorThreshold, 2, 100, 6)
+	out.ToxicWindowSec = clamp(out.ToxicWindowSec, 30, 3600, 180)
+	out.ToxicCooldownSec = clamp(out.ToxicCooldownSec, 30, 21600, 300)
+	out.ToxicErrorNeedles = strings.TrimSpace(out.ToxicErrorNeedles)
+	if out.ToxicErrorNeedles == "" {
+		out.ToxicErrorNeedles = defaultStreamMonitorSettingsState().ToxicErrorNeedles
+	}
 	if out.BackoffStep2Sec < out.BackoffStep1Sec {
 		out.BackoffStep2Sec = out.BackoffStep1Sec
 	}
@@ -120,6 +142,11 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			BackoffStep2Sec:          45,
 			BackoffStep3Sec:          90,
 			BackoffMaxSec:            180,
+			ToxicAutoOnDemandEnabled: true,
+			ToxicErrorThreshold:      10,
+			ToxicWindowSec:           300,
+			ToxicCooldownSec:         180,
+			ToxicErrorNeedles:        defaultStreamMonitorSettingsState().ToxicErrorNeedles,
 		},
 		{
 			ID:                       "profile_less_ok",
@@ -135,6 +162,11 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			BackoffStep2Sec:          90,
 			BackoffStep3Sec:          180,
 			BackoffMaxSec:            420,
+			ToxicAutoOnDemandEnabled: true,
+			ToxicErrorThreshold:      6,
+			ToxicWindowSec:           180,
+			ToxicCooldownSec:         300,
+			ToxicErrorNeedles:        defaultStreamMonitorSettingsState().ToxicErrorNeedles,
 		},
 		{
 			ID:                       "profile_problematic",
@@ -150,6 +182,11 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			BackoffStep2Sec:          300,
 			BackoffStep3Sec:          600,
 			BackoffMaxSec:            1800,
+			ToxicAutoOnDemandEnabled: true,
+			ToxicErrorThreshold:      4,
+			ToxicWindowSec:           120,
+			ToxicCooldownSec:         600,
+			ToxicErrorNeedles:        defaultStreamMonitorSettingsState().ToxicErrorNeedles,
 		},
 	}
 }
@@ -166,6 +203,11 @@ func normalizeStreamMonitorProfile(in streamMonitorProfile) streamMonitorProfile
 		BackoffStep2Sec:          in.BackoffStep2Sec,
 		BackoffStep3Sec:          in.BackoffStep3Sec,
 		BackoffMaxSec:            in.BackoffMaxSec,
+		ToxicAutoOnDemandEnabled: in.ToxicAutoOnDemandEnabled,
+		ToxicErrorThreshold:      in.ToxicErrorThreshold,
+		ToxicWindowSec:           in.ToxicWindowSec,
+		ToxicCooldownSec:         in.ToxicCooldownSec,
+		ToxicErrorNeedles:        in.ToxicErrorNeedles,
 		ApplyNonce:               1,
 	})
 	out := in
@@ -182,6 +224,11 @@ func normalizeStreamMonitorProfile(in streamMonitorProfile) streamMonitorProfile
 	out.BackoffStep2Sec = settings.BackoffStep2Sec
 	out.BackoffStep3Sec = settings.BackoffStep3Sec
 	out.BackoffMaxSec = settings.BackoffMaxSec
+	out.ToxicAutoOnDemandEnabled = settings.ToxicAutoOnDemandEnabled
+	out.ToxicErrorThreshold = settings.ToxicErrorThreshold
+	out.ToxicWindowSec = settings.ToxicWindowSec
+	out.ToxicCooldownSec = settings.ToxicCooldownSec
+	out.ToxicErrorNeedles = settings.ToxicErrorNeedles
 	return out
 }
 
@@ -197,6 +244,11 @@ func (p streamMonitorProfile) toSettings() streamMonitorSettingsState {
 		BackoffStep2Sec:          p.BackoffStep2Sec,
 		BackoffStep3Sec:          p.BackoffStep3Sec,
 		BackoffMaxSec:            p.BackoffMaxSec,
+		ToxicAutoOnDemandEnabled: p.ToxicAutoOnDemandEnabled,
+		ToxicErrorThreshold:      p.ToxicErrorThreshold,
+		ToxicWindowSec:           p.ToxicWindowSec,
+		ToxicCooldownSec:         p.ToxicCooldownSec,
+		ToxicErrorNeedles:        p.ToxicErrorNeedles,
 		ApplyNonce:               1,
 	})
 }
@@ -339,24 +391,34 @@ func (s *Server) currentDesiredStreamMonitorConfigForLB(ctx context.Context, lbN
 		state.BackoffStep2Sec = profState.BackoffStep2Sec
 		state.BackoffStep3Sec = profState.BackoffStep3Sec
 		state.BackoffMaxSec = profState.BackoffMaxSec
+		state.ToxicAutoOnDemandEnabled = profState.ToxicAutoOnDemandEnabled
+		state.ToxicErrorThreshold = profState.ToxicErrorThreshold
+		state.ToxicWindowSec = profState.ToxicWindowSec
+		state.ToxicCooldownSec = profState.ToxicCooldownSec
+		state.ToxicErrorNeedles = profState.ToxicErrorNeedles
 		selectedProfileID = strings.TrimSpace(prof.ID)
 		selectedProfileName = strings.TrimSpace(prof.Name)
 	}
 	state = normalizeStreamMonitorSettingsState(state)
 	return map[string]any{
-		"check_every_sec":             state.CheckEverySec,
-		"stale_after_sec":             state.StaleAfterSec,
-		"startup_grace_sec":           state.StartupGraceSec,
-		"hard_restarts_before_switch": state.HardRestartsBeforeSwitch,
-		"soft_restarts_before_switch": state.SoftRestartsBeforeSwitch,
-		"source_cooldown_sec":         state.SourceCooldownSec,
-		"backoff_step1_sec":           state.BackoffStep1Sec,
-		"backoff_step2_sec":           state.BackoffStep2Sec,
-		"backoff_step3_sec":           state.BackoffStep3Sec,
-		"backoff_max_sec":             state.BackoffMaxSec,
-		"apply_nonce":                 state.ApplyNonce,
-		"profile_id":                  selectedProfileID,
-		"profile_name":                selectedProfileName,
+		"check_every_sec":              state.CheckEverySec,
+		"stale_after_sec":              state.StaleAfterSec,
+		"startup_grace_sec":            state.StartupGraceSec,
+		"hard_restarts_before_switch":  state.HardRestartsBeforeSwitch,
+		"soft_restarts_before_switch":  state.SoftRestartsBeforeSwitch,
+		"source_cooldown_sec":          state.SourceCooldownSec,
+		"backoff_step1_sec":            state.BackoffStep1Sec,
+		"backoff_step2_sec":            state.BackoffStep2Sec,
+		"backoff_step3_sec":            state.BackoffStep3Sec,
+		"backoff_max_sec":              state.BackoffMaxSec,
+		"toxic_auto_on_demand_enabled": state.ToxicAutoOnDemandEnabled,
+		"toxic_error_threshold":        state.ToxicErrorThreshold,
+		"toxic_window_sec":             state.ToxicWindowSec,
+		"toxic_cooldown_sec":           state.ToxicCooldownSec,
+		"toxic_error_needles":          state.ToxicErrorNeedles,
+		"apply_nonce":                  state.ApplyNonce,
+		"profile_id":                   selectedProfileID,
+		"profile_name":                 selectedProfileName,
 	}
 }
 
@@ -495,6 +557,11 @@ func (s *Server) handleAdminToolsStreamMonitorProfiles(w http.ResponseWriter, r 
 			BackoffStep2Sec:          req.Settings.BackoffStep2Sec,
 			BackoffStep3Sec:          req.Settings.BackoffStep3Sec,
 			BackoffMaxSec:            req.Settings.BackoffMaxSec,
+			ToxicAutoOnDemandEnabled: req.Settings.ToxicAutoOnDemandEnabled,
+			ToxicErrorThreshold:      req.Settings.ToxicErrorThreshold,
+			ToxicWindowSec:           req.Settings.ToxicWindowSec,
+			ToxicCooldownSec:         req.Settings.ToxicCooldownSec,
+			ToxicErrorNeedles:        req.Settings.ToxicErrorNeedles,
 		})
 		replaced := false
 		for i := range state.Items {

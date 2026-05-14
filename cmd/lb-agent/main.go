@@ -79,17 +79,22 @@ type desiredFFmpegConfig struct {
 }
 
 type desiredWatchdogConfig struct {
-	CheckEverySec            int   `json:"check_every_sec"`
-	StaleAfterSec            int   `json:"stale_after_sec"`
-	StartupGraceSec          int   `json:"startup_grace_sec"`
-	HardRestartsBeforeSwitch int   `json:"hard_restarts_before_switch"`
-	SoftRestartsBeforeSwitch int   `json:"soft_restarts_before_switch"`
-	SourceCooldownSec        int   `json:"source_cooldown_sec"`
-	BackoffStep1Sec          int   `json:"backoff_step1_sec"`
-	BackoffStep2Sec          int   `json:"backoff_step2_sec"`
-	BackoffStep3Sec          int   `json:"backoff_step3_sec"`
-	BackoffMaxSec            int   `json:"backoff_max_sec"`
-	ApplyNonce               int64 `json:"apply_nonce"`
+	CheckEverySec            int    `json:"check_every_sec"`
+	StaleAfterSec            int    `json:"stale_after_sec"`
+	StartupGraceSec          int    `json:"startup_grace_sec"`
+	HardRestartsBeforeSwitch int    `json:"hard_restarts_before_switch"`
+	SoftRestartsBeforeSwitch int    `json:"soft_restarts_before_switch"`
+	SourceCooldownSec        int    `json:"source_cooldown_sec"`
+	BackoffStep1Sec          int    `json:"backoff_step1_sec"`
+	BackoffStep2Sec          int    `json:"backoff_step2_sec"`
+	BackoffStep3Sec          int    `json:"backoff_step3_sec"`
+	BackoffMaxSec            int    `json:"backoff_max_sec"`
+	ToxicAutoOnDemandEnabled bool   `json:"toxic_auto_on_demand_enabled"`
+	ToxicErrorThreshold      int    `json:"toxic_error_threshold"`
+	ToxicWindowSec           int    `json:"toxic_window_sec"`
+	ToxicCooldownSec         int    `json:"toxic_cooldown_sec"`
+	ToxicErrorNeedles        string `json:"toxic_error_needles"`
+	ApplyNonce               int64  `json:"apply_nonce"`
 }
 
 func defaultWatchdogConfig() desiredWatchdogConfig {
@@ -104,6 +109,11 @@ func defaultWatchdogConfig() desiredWatchdogConfig {
 		BackoffStep2Sec:          60,
 		BackoffStep3Sec:          120,
 		BackoffMaxSec:            300,
+		ToxicAutoOnDemandEnabled: true,
+		ToxicErrorThreshold:      6,
+		ToxicWindowSec:           180,
+		ToxicCooldownSec:         300,
+		ToxicErrorNeedles:        "http 404,404 not found,http 403,403 forbidden,could not write header,dimensions not set,invalid argument,missing stream_source_template",
 		ApplyNonce:               0,
 	}
 }
@@ -155,6 +165,55 @@ func normalizeWatchdogConfig(in desiredWatchdogConfig) desiredWatchdogConfig {
 	}
 	if out.BackoffMaxSec < out.BackoffStep3Sec {
 		out.BackoffMaxSec = out.BackoffStep3Sec
+	}
+	if out.ToxicErrorThreshold <= 0 {
+		out.ToxicErrorThreshold = 6
+	}
+	if out.ToxicErrorThreshold < 2 {
+		out.ToxicErrorThreshold = 2
+	}
+	if out.ToxicErrorThreshold > 100 {
+		out.ToxicErrorThreshold = 100
+	}
+	if out.ToxicWindowSec <= 0 {
+		out.ToxicWindowSec = 180
+	}
+	if out.ToxicWindowSec < 30 {
+		out.ToxicWindowSec = 30
+	}
+	if out.ToxicWindowSec > 3600 {
+		out.ToxicWindowSec = 3600
+	}
+	if out.ToxicCooldownSec <= 0 {
+		out.ToxicCooldownSec = 300
+	}
+	if out.ToxicCooldownSec < 30 {
+		out.ToxicCooldownSec = 30
+	}
+	if out.ToxicCooldownSec > 21600 {
+		out.ToxicCooldownSec = 21600
+	}
+	if strings.TrimSpace(out.ToxicErrorNeedles) == "" {
+		out.ToxicErrorNeedles = defaultWatchdogConfig().ToxicErrorNeedles
+	}
+	return out
+}
+
+func (cfg desiredWatchdogConfig) toxicNeedles() []string {
+	raw := strings.TrimSpace(cfg.ToxicErrorNeedles)
+	if raw == "" {
+		raw = defaultWatchdogConfig().ToxicErrorNeedles
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '|'
+	})
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		item := strings.ToLower(strings.TrimSpace(part))
+		if item == "" {
+			continue
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -2134,27 +2193,38 @@ type streamManager struct {
 	watchdogCfg         desiredWatchdogConfig
 	cfgHash             string
 	lastWatchdogRun     time.Time
+	forcedOnDemandUntil map[string]time.Time
+	forcedOnDemandCause map[string]string
+	toxicCounters       map[string]toxicFailureCounter
 }
 
 type watchdogPassStats struct {
-	DryRun       bool   `json:"dry_run"`
-	Checked      int    `json:"checked"`
-	Recovered    int    `json:"recovered"`
-	WouldRecover int    `json:"would_recover"`
-	Throttled    bool   `json:"throttled"`
-	CheckedAt    string `json:"checked_at"`
+	DryRun         bool   `json:"dry_run"`
+	Checked        int    `json:"checked"`
+	Recovered      int    `json:"recovered"`
+	WouldRecover   int    `json:"would_recover"`
+	ForcedOnDemand int    `json:"forced_on_demand"`
+	ReleasedForced int    `json:"released_forced_on_demand"`
+	Throttled      bool   `json:"throttled"`
+	CheckedAt      string `json:"checked_at"`
+}
+
+type toxicFailureCounter struct {
+	WindowStart time.Time
+	Count       int
 }
 
 type runtimeSnapshot struct {
-	StreamID        string `json:"stream_id"`
-	CurrentSourceID int64  `json:"current_source_id"`
-	RuntimeStatus   string `json:"runtime_status"`
-	LastOKAt        string `json:"last_ok_at,omitempty"`
-	LastOutputAt    string `json:"last_output_at,omitempty"`
-	RestartCount    int    `json:"restart_count"`
-	SourceFailCount int    `json:"source_fail_count"`
-	LastError       string `json:"last_error,omitempty"`
-	LastSwitchAt    string `json:"last_switch_at,omitempty"`
+	StreamID            string `json:"stream_id"`
+	CurrentSourceID     int64  `json:"current_source_id"`
+	RuntimeStatus       string `json:"runtime_status"`
+	LastOKAt            string `json:"last_ok_at,omitempty"`
+	LastOutputAt        string `json:"last_output_at,omitempty"`
+	RestartCount        int    `json:"restart_count"`
+	SourceFailCount     int    `json:"source_fail_count"`
+	LastError           string `json:"last_error,omitempty"`
+	LastSwitchAt        string `json:"last_switch_at,omitempty"`
+	ForcedOnDemandUntil string `json:"forced_on_demand_until,omitempty"`
 }
 
 type streamProc struct {
@@ -2229,6 +2299,9 @@ func newStreamManager(cfg config.Config) *streamManager {
 		hostNextStart:       map[string]time.Time{},
 		startSchedulerWake:  make(chan struct{}, 1),
 		watchdogCfg:         defaultWatchdogConfig(),
+		forcedOnDemandUntil: map[string]time.Time{},
+		forcedOnDemandCause: map[string]string{},
+		toxicCounters:       map[string]toxicFailureCounter{},
 	}
 	go m.runStartScheduler()
 	if !externalStreamMonitorActive(cfg) {
@@ -2276,6 +2349,7 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now()
 	desiredSet := map[string]bool{}
 	catalogSet := map[string]bool{}
 	for key := range m.desiredMeta {
@@ -2291,6 +2365,32 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		nextDesiredMeta[key] = item
 		sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
 		proc, exists := m.streams[key]
+		if until, _, forced := m.forcedOnDemandStatusLocked(key, now); forced {
+			if exists && proc != nil && proc.auto {
+				req := m.startRequestFromProc(proc, until)
+				req.auto = true
+				m.stopFFmpegProcess(key, proc, "toxic_forced_on_demand")
+				delete(m.streams, key)
+				m.enqueueStartLocked(req)
+			}
+			if !exists {
+				sourceURL, sourceID, sourceIdx := pickDesiredSource(sources, 0)
+				m.enqueueStartLocked(startRequest{
+					streamID:        key,
+					source:          sourceURL,
+					userAgent:       strings.TrimSpace(item.UserAgent),
+					httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
+					customHeaders:   item.CustomHeaders,
+					ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
+					auto:            true,
+					readyAt:         until,
+					sourceOptions:   sources,
+					sourceIndex:     sourceIdx,
+					currentSourceID: sourceID,
+				})
+			}
+			continue
+		}
 		if exists {
 			proc.auto = true
 			proc.sourceOptions = sources
@@ -2451,6 +2551,10 @@ func (m *streamManager) RuntimeSnapshot() []runtimeSnapshot {
 			SourceFailCount: proc.sourceFailCount,
 			LastError:       strings.TrimSpace(proc.lastError),
 		}
+		if until, _, forced := m.forcedOnDemandStatusLocked(streamID, now); forced {
+			snap.RuntimeStatus = "on_demand_forced"
+			snap.ForcedOnDemandUntil = until.UTC().Format(time.RFC3339)
+		}
 		if !proc.lastOKAt.IsZero() {
 			snap.LastOKAt = proc.lastOKAt.UTC().Format(time.RFC3339)
 		}
@@ -2480,12 +2584,95 @@ func (m *streamManager) RuntimeSnapshot() []runtimeSnapshot {
 			RestartCount:    req.restartCount,
 			SourceFailCount: req.sourceFailCount,
 		}
+		if until, _, forced := m.forcedOnDemandStatusLocked(streamID, now); forced {
+			snap.RuntimeStatus = "on_demand_forced"
+			snap.ForcedOnDemandUntil = until.UTC().Format(time.RFC3339)
+		}
 		if !req.lastSwitchAt.IsZero() {
 			snap.LastSwitchAt = req.lastSwitchAt.UTC().Format(time.RFC3339)
 		}
 		out = append(out, snap)
 	}
 	return out
+}
+
+func (m *streamManager) applyToxicPolicyLocked(streamID string, now time.Time, lastError string) (bool, time.Time, string) {
+	streamID = strings.TrimSpace(streamID)
+	if streamID == "" {
+		return false, time.Time{}, ""
+	}
+	cfg := normalizeWatchdogConfig(m.watchdogCfg)
+	if !cfg.ToxicAutoOnDemandEnabled {
+		return false, time.Time{}, ""
+	}
+	if until, reason, forced := m.forcedOnDemandStatusLocked(streamID, now); forced {
+		return true, until, firstNonEmpty(reason, "toxic stream forced on-demand")
+	}
+	lowerErr := strings.ToLower(strings.TrimSpace(lastError))
+	if lowerErr == "" {
+		return false, time.Time{}, ""
+	}
+	matched := false
+	for _, needle := range cfg.toxicNeedles() {
+		if strings.Contains(lowerErr, needle) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return false, time.Time{}, ""
+	}
+	window := time.Duration(cfg.ToxicWindowSec) * time.Second
+	cooldown := time.Duration(cfg.ToxicCooldownSec) * time.Second
+	counter := m.toxicCounters[streamID]
+	if counter.WindowStart.IsZero() || now.Sub(counter.WindowStart) > window {
+		counter.WindowStart = now
+		counter.Count = 0
+	}
+	counter.Count++
+	if counter.Count < cfg.ToxicErrorThreshold {
+		m.toxicCounters[streamID] = counter
+		return false, time.Time{}, ""
+	}
+	until := now.Add(cooldown)
+	reason := fmt.Sprintf("toxic stream auto on-demand (%d errors/%ds): %s", counter.Count, cfg.ToxicWindowSec, strings.TrimSpace(lastError))
+	m.forcedOnDemandUntil[streamID] = until
+	m.forcedOnDemandCause[streamID] = reason
+	delete(m.toxicCounters, streamID)
+	log.Printf("stream toxic quarantine stream_id=%s until=%s reason=%s", streamID, until.UTC().Format(time.RFC3339), reason)
+	return true, until, reason
+}
+
+func (m *streamManager) forcedOnDemandStatusLocked(streamID string, now time.Time) (time.Time, string, bool) {
+	streamID = strings.TrimSpace(streamID)
+	if streamID == "" {
+		return time.Time{}, "", false
+	}
+	until, ok := m.forcedOnDemandUntil[streamID]
+	if !ok || until.IsZero() {
+		return time.Time{}, "", false
+	}
+	if now.Before(until) {
+		return until, strings.TrimSpace(m.forcedOnDemandCause[streamID]), true
+	}
+	delete(m.forcedOnDemandUntil, streamID)
+	delete(m.forcedOnDemandCause, streamID)
+	delete(m.toxicCounters, streamID)
+	return time.Time{}, "", false
+}
+
+func (m *streamManager) releaseExpiredForcedOnDemandLocked(now time.Time) int {
+	released := 0
+	for streamID, until := range m.forcedOnDemandUntil {
+		if until.IsZero() || now.Before(until) {
+			continue
+		}
+		delete(m.forcedOnDemandUntil, streamID)
+		delete(m.forcedOnDemandCause, streamID)
+		delete(m.toxicCounters, streamID)
+		released++
+	}
+	return released
 }
 
 func (m *streamManager) SetFFmpegConfig(cfg desiredFFmpegConfig) {
@@ -2907,6 +3094,7 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 		CheckedAt: now.UTC().Format(time.RFC3339),
 	}
 	cfg := normalizeWatchdogConfig(m.watchdogCfg)
+	stats.ReleasedForced = m.releaseExpiredForcedOnDemandLocked(now)
 	if !m.lastWatchdogRun.IsZero() && now.Sub(m.lastWatchdogRun) < time.Duration(cfg.CheckEverySec)*time.Second {
 		stats.Throttled = true
 		return stats
@@ -2922,16 +3110,21 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 		hasProc := proc.cmd != nil && proc.cmd.Process != nil
 		processExited := hasProc && proc.cmd.ProcessState != nil && proc.cmd.ProcessState.Exited()
 		if !hasProc || processExited {
-			reason := "ffmpeg process missing"
-			if processExited {
-				reason = "ffmpeg process exited"
+			reason := strings.TrimSpace(proc.lastError)
+			if reason == "" {
+				reason = "ffmpeg process missing"
+				if processExited {
+					reason = "ffmpeg process exited"
+				}
 			}
 			if dryRun {
 				proc.runtimeStatus = "offline"
 				proc.lastError = reason
 				stats.WouldRecover++
 			} else {
-				m.handleFailureLocked(streamID, proc, now, reason, false)
+				if m.handleFailureLocked(streamID, proc, now, reason, false) {
+					stats.ForcedOnDemand++
+				}
 				stats.Recovered++
 			}
 			continue
@@ -2970,7 +3163,9 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 				proc.lastError = failureReason
 				stats.WouldRecover++
 			} else {
-				m.handleFailureLocked(streamID, proc, now, failureReason, false)
+				if m.handleFailureLocked(streamID, proc, now, failureReason, false) {
+					stats.ForcedOnDemand++
+				}
 				stats.Recovered++
 			}
 			continue
@@ -3001,6 +3196,15 @@ func (m *streamManager) dispatchStartQueue() {
 		}
 		if m.startingStreams[streamID] {
 			continue
+		}
+		if req.auto {
+			if until, _, forced := m.forcedOnDemandStatusLocked(streamID, now); forced {
+				if req.readyAt.Before(until) {
+					req.readyAt = until
+					m.pendingStarts[streamID] = req
+				}
+				continue
+			}
 		}
 		if until, ok := m.restartBlockedUntil[streamID]; ok && now.Before(until) {
 			req.readyAt = until
@@ -3042,14 +3246,21 @@ func (m *streamManager) dispatchStartQueue() {
 	go m.startQueuedStream(selected.req)
 }
 
-func (m *streamManager) handleFailureLocked(streamID string, proc *streamProc, now time.Time, lastError string, dnsFallback bool) {
+func (m *streamManager) handleFailureLocked(streamID string, proc *streamProc, now time.Time, lastError string, dnsFallback bool) bool {
 	if proc == nil {
-		return
+		return false
 	}
 	proc.lastError = strings.TrimSpace(lastError)
 	req := m.startRequestFromProc(proc, now.Add(4*time.Second))
 	req.dnsFallback = req.dnsFallback || dnsFallback
 	status := m.applyFailurePolicyLocked(&req, now, lastError, dnsFallback)
+	wasForced := false
+	if toxicForced, until, reason := m.applyToxicPolicyLocked(streamID, now, lastError); toxicForced {
+		status = "on_demand_forced"
+		req.readyAt = until
+		proc.lastError = reason
+		wasForced = true
+	}
 	proc.runtimeStatus = status
 
 	m.stopFFmpegProcess(streamID, proc, "watchdog_recovery")
@@ -3058,6 +3269,7 @@ func (m *streamManager) handleFailureLocked(streamID string, proc *streamProc, n
 	if req.auto {
 		m.enqueueStartLocked(req)
 	}
+	return wasForced
 }
 
 func (m *streamManager) startQueuedStream(req startRequest) {
@@ -3078,6 +3290,9 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 		log.Printf("stream start failed stream_id=%s err=%v", req.streamID, err)
 		now := time.Now()
 		_ = m.applyFailurePolicyLocked(&req, now, err.Error(), false)
+		if forced, until, _ := m.applyToxicPolicyLocked(req.streamID, now, err.Error()); forced {
+			req.readyAt = until
+		}
 		blockUntil := req.readyAt
 		m.restartBlockedUntil[req.streamID] = blockUntil
 		if req.auto {
