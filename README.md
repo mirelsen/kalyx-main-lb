@@ -58,7 +58,7 @@ ssh -V
 
 ---
 
-## 4) SSH GitHub (obligatoriu pentru repo privat)
+## 4) Deploy keys GitHub (obligatoriu pentru repo privat)
 
 Pentru că repo-ul este privat, acest pas este obligatoriu pe orice server nou (MAIN sau LB manual fallback):
 
@@ -68,13 +68,21 @@ ssh-keygen -t ed25519 -C "kalyx@$(hostname)" -f ~/.ssh/id_ed25519 -N ""
 cat ~/.ssh/id_ed25519.pub
 ```
 
-Adaugă cheia în GitHub:
-- `Settings -> SSH and GPG keys -> New SSH key`
+Adaugă cheia în GitHub (pentru începători, pas cu pas):
+1. Intră în repository-ul privat din GitHub.
+2. Mergi la `Settings`.
+3. În meniul din stânga: `Security -> Deploy keys`.
+4. Click `Add deploy key`.
+5. La titlu pune ceva clar, de exemplu: `main-server-1` sau `lb-server-1`.
+6. La key lipește conținutul din `id_ed25519.pub`.
+7. Bifează `Allow write access` (important pentru update flow).
+8. Salvează.
 
-Test:
+Test pe server (verifică accesul la repo):
 
 ```bash
-ssh -T git@github.com
+ssh -T git@github.com || true
+git ls-remote git@github.com:mirelsen/kalyx.git
 ```
 
 ---
@@ -90,7 +98,7 @@ git clone git@github.com:mirelsen/kalyx.git
 cd kalyx
 ```
 
-Repo-ul este privat: dacă SSH nu este configurat pe server, urmează întâi secțiunea `4) SSH GitHub`.
+Repo-ul este privat: dacă SSH nu este configurat pe server, urmează întâi secțiunea `4) Deploy keys GitHub`.
 
 ### Pasul 2 - Rulează installerul interactiv
 
