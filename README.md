@@ -40,11 +40,11 @@ Pe scurt: MAIN controlează, LB livrează streamurile.
 ```bash
 sudo -i
 cd /root
-git clone https://github.com/mirelsen/kalyx.git
+git clone git@github.com:mirelsen/kalyx.git
 cd kalyx
 ```
 
-Dacă repo-ul este privat și clone-ul nu merge, vezi secțiunea „SSH GitHub (repo privat)” de mai jos.
+Repo-ul este privat: dacă SSH nu este configurat pe server, urmează întâi secțiunea „SSH GitHub (obligatoriu pentru repo privat)”.
 
 ### Pasul 2 - Rulează installerul interactiv
 
@@ -180,9 +180,9 @@ docker compose -f docker-compose.lb.yml logs --tail=100 kalyx-stream-monitor
 
 ---
 
-## 8) SSH GitHub (repo privat)
+## 8) SSH GitHub (obligatoriu pentru repo privat)
 
-Dacă repo-ul e privat:
+Pentru că repo-ul este privat, acest pas este obligatoriu pe orice server nou (MAIN sau LB manual fallback):
 
 ```bash
 mkdir -p ~/.ssh && chmod 700 ~/.ssh
