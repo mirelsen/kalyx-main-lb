@@ -2394,8 +2394,14 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		if exists {
 			proc.auto = true
 			proc.sourceOptions = sources
-			nextSourceURL, nextSourceID, nextSourceIdx := pickDesiredSource(sources, 0)
+			preferredIdx := 0
+			if idx, ok := findDesiredSourceIndex(sources, proc.currentSourceID, strings.TrimSpace(proc.source), proc.sourceIndex); ok {
+				preferredIdx = idx
+			}
+			nextSourceURL, nextSourceID, nextSourceIdx := pickDesiredSource(sources, preferredIdx)
 			nextSourceURL = strings.TrimSpace(nextSourceURL)
+			proc.sourceIndex = nextSourceIdx
+			proc.currentSourceID = nextSourceID
 			if nextSourceURL != "" && !strings.EqualFold(strings.TrimSpace(proc.source), nextSourceURL) {
 				// Apply desired source changes immediately for already-running streams.
 				// Needed when a stream is reassigned to a different per-LB input.
@@ -3674,6 +3680,31 @@ func pickDesiredSource(sources []desiredStreamSource, preferredIndex int) (strin
 	}
 	src := sources[preferredIndex]
 	return strings.TrimSpace(src.SourceURL), src.ID, preferredIndex
+}
+
+func findDesiredSourceIndex(sources []desiredStreamSource, currentSourceID int64, currentSourceURL string, currentSourceIndex int) (int, bool) {
+	if len(sources) == 0 {
+		return 0, false
+	}
+	if currentSourceID > 0 {
+		for i, src := range sources {
+			if src.ID == currentSourceID && strings.TrimSpace(src.SourceURL) != "" {
+				return i, true
+			}
+		}
+	}
+	currentSourceURL = strings.TrimSpace(currentSourceURL)
+	if currentSourceURL != "" {
+		for i, src := range sources {
+			if strings.EqualFold(strings.TrimSpace(src.SourceURL), currentSourceURL) {
+				return i, true
+			}
+		}
+	}
+	if currentSourceIndex >= 0 && currentSourceIndex < len(sources) && strings.TrimSpace(sources[currentSourceIndex].SourceURL) != "" {
+		return currentSourceIndex, true
+	}
+	return 0, false
 }
 
 func detectLastOutputTime(outDir string) time.Time {
