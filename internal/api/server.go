@@ -7584,6 +7584,35 @@ func isGatewayStreamPath(path string) bool {
 	return false
 }
 
+func isGatewayKnownControlPlaneTraffic(path string, userAgent string) bool {
+	pathLower := strings.ToLower(strings.TrimSpace(path))
+	uaLower := strings.ToLower(strings.TrimSpace(userAgent))
+	if pathLower != "" {
+		if strings.HasPrefix(pathLower, "/api/internal/nodes/heartbeat") ||
+			strings.HasPrefix(pathLower, "/api/internal/sessions/") ||
+			strings.HasPrefix(pathLower, "/internal/line-sessions") ||
+			strings.HasPrefix(pathLower, "/internal/live-sessions") ||
+			strings.HasPrefix(pathLower, "/internal/streams/watchdog/pass") {
+			return true
+		}
+	}
+	if uaLower == "" {
+		return false
+	}
+	knownPrefixes := []string{
+		"kalyx-lb-agent",
+		"kalyx-stream-monitor",
+		"kalyx-main-agent",
+		"kalyx-agent",
+	}
+	for _, prefix := range knownPrefixes {
+		if strings.HasPrefix(uaLower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseGatewayAccessLogLine(line, source, sourceName string) (gatewayTrafficRowInternal, bool) {
 	line = normalizeGatewayLogLine(line)
 	m := gatewayAccessLogLineRe.FindStringSubmatch(line)
@@ -8493,7 +8522,7 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 	items := make([]gatewayTrafficRow, 0, limit)
 	for _, wrapped := range rows {
 		row := wrapped.row
-		if onlySuspicious && row.IsStreamPath {
+		if onlySuspicious && (row.IsStreamPath || isGatewayKnownControlPlaneTraffic(row.Path, row.UserAgent)) {
 			continue
 		}
 		if hideKnownIPs {
