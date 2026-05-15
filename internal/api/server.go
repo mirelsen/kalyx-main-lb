@@ -19219,7 +19219,7 @@ func (s *Server) runProvisionLB(jobID string, host string, sshPort int, newSSHPo
 	if err := run(
 		"activate key auth",
 		"sshpass", "-p", rootPassword, "ssh", "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
-		"cat /tmp/kalyx_main.pub >> /root/.ssh/authorized_keys && sort -u /root/.ssh/authorized_keys -o /root/.ssh/authorized_keys && rm -f /tmp/kalyx_main.pub",
+		"printf '\\n' >> /root/.ssh/authorized_keys && cat /tmp/kalyx_main.pub >> /root/.ssh/authorized_keys && sed -i 's/\\r$//' /root/.ssh/authorized_keys && awk 'NF && !seen[$0]++' /root/.ssh/authorized_keys > /root/.ssh/authorized_keys.tmp && mv /root/.ssh/authorized_keys.tmp /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && rm -f /tmp/kalyx_main.pub",
 	); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
@@ -19444,7 +19444,7 @@ func (s *Server) runProvisionProxy(jobID string, host string, sshPort int, newSS
 	if err := run(
 		"activate key auth",
 		"sshpass", "-p", rootPassword, "ssh", "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget,
-		"cat /tmp/kalyx_main.pub >> /root/.ssh/authorized_keys && sort -u /root/.ssh/authorized_keys -o /root/.ssh/authorized_keys && rm -f /tmp/kalyx_main.pub",
+		"printf '\\n' >> /root/.ssh/authorized_keys && cat /tmp/kalyx_main.pub >> /root/.ssh/authorized_keys && sed -i 's/\\r$//' /root/.ssh/authorized_keys && awk 'NF && !seen[$0]++' /root/.ssh/authorized_keys > /root/.ssh/authorized_keys.tmp && mv /root/.ssh/authorized_keys.tmp /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && rm -f /tmp/kalyx_main.pub",
 	); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
