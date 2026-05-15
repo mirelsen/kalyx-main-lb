@@ -86,6 +86,7 @@ type Server struct {
 	slotSyncMu        sync.Mutex
 	lbSlotSnapshots   map[string]map[string]slotSyncSnapshotEntry
 	statusMonitor     *monitor.Engine
+	userMonitor       *monitor.UserPresenceEngine
 	sessionClient     *sessionmanager.Client
 	epgMu             sync.Mutex
 	epgRunning        map[int64]bool
@@ -235,6 +236,42 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		},
 	)
 	go s.statusMonitor.Run(context.Background())
+	s.userMonitor = monitor.NewUserPresenceEngine(
+		monitor.UserPresenceConfig{
+			PollInterval:   3 * time.Second,
+			RequestTimeout: time.Duration(cfg.SessionManagerTimeoutMS) * time.Millisecond,
+			MaxSnapshotAge: 15 * time.Second,
+			OfflineGrace:   18 * time.Second,
+		},
+		func(ctx context.Context) ([]int64, error) {
+			lines, err := s.repo.ListLines(ctx, nil, 0)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]int64, 0, len(lines))
+			now := time.Now().UTC()
+			for _, line := range lines {
+				status := strings.ToUpper(strings.TrimSpace(line.Status))
+				if status != "ACTIVE" && status != "DEMO" {
+					continue
+				}
+				if line.ExpiresAt != nil && line.ExpiresAt.UTC().Before(now) {
+					continue
+				}
+				if line.ID > 0 {
+					out = append(out, line.ID)
+				}
+			}
+			return out, nil
+		},
+		func(ctx context.Context, lineIDs []int64) (map[int64][]sessionmanager.ConnectionSlot, error) {
+			if s.sessionClient == nil || !s.sessionClient.Enabled() {
+				return map[int64][]sessionmanager.ConnectionSlot{}, fmt.Errorf("session manager disabled")
+			}
+			return s.sessionClient.Slots(ctx, lineIDs)
+		},
+	)
+	go s.userMonitor.Run(context.Background())
 	return s
 }
 
@@ -12874,7 +12911,7 @@ func (s *Server) getLBActiveSessionsByLineCached(ctx context.Context) (map[int64
 			return snapshot, nil
 		}
 	}
-	return map[int64]int{}, nil
+	return map[int64]int{}, fmt.Errorf("lb monitor snapshot unavailable")
 }
 
 func (s *Server) getActiveViewerCountsByStreamCached(ctx context.Context) (map[int64]int, error) {
@@ -14193,6 +14230,21 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				for i := range lines {
 					lines[i].ActiveSessions = counts[lines[i].ID]
 					lines[i].ActiveSlotCount = lines[i].ActiveSessions
+				}
+			}
+		}
+		if presenceByLine, ok := s.fetchUserMonitorSnapshot(); ok {
+			for i := range lines {
+				presence, exists := presenceByLine[lines[i].ID]
+				if !exists {
+					continue
+				}
+				if presence.ActiveCount >= 0 {
+					lines[i].ActiveSessions = presence.ActiveCount
+					lines[i].ActiveSlotCount = presence.ActiveCount
+				}
+				if presence.CurrentStreamID > 0 {
+					lines[i].LastChannel = strconv.FormatInt(presence.CurrentStreamID, 10)
 				}
 			}
 		}

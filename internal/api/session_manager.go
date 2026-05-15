@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"kalyx/internal/monitor"
 	"kalyx/internal/sessionmanager"
 )
 
@@ -146,6 +147,21 @@ func (s *Server) fetchSessionCounts(ctx context.Context, lineIDs []int64) (map[i
 	if len(lineIDs) == 0 {
 		return map[int64]int{}, nil
 	}
+	if snapshot, ok := s.fetchUserMonitorSnapshot(); ok {
+		out := map[int64]int{}
+		for _, lineID := range lineIDs {
+			if lineID <= 0 {
+				continue
+			}
+			item := snapshot[lineID]
+			count := item.ActiveCount
+			if count < 0 {
+				count = 0
+			}
+			out[lineID] = count
+		}
+		return out, nil
+	}
 	legacy, legacyErr := s.getLBActiveSessionsByLineCached(ctx)
 	if legacyErr == nil {
 		out := map[int64]int{}
@@ -174,6 +190,13 @@ func (s *Server) fetchSessionCounts(ctx context.Context, lineIDs []int64) (map[i
 	}
 
 	return map[int64]int{}, legacyErr
+}
+
+func (s *Server) fetchUserMonitorSnapshot() (map[int64]monitor.UserPresence, bool) {
+	if s.userMonitor == nil {
+		return nil, false
+	}
+	return s.userMonitor.SnapshotWithAge(20 * time.Second)
 }
 
 func (s *Server) fetchSessionPresence(ctx context.Context, lineIDs []int64) (map[int64]sessionmanager.PresenceEntry, error) {
