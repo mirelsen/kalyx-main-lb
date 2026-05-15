@@ -132,9 +132,14 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 		CreateBouquetName     string `json:"create_bouquet_name"`
 		Status                string `json:"status"`
 		StreamType            string `json:"stream_type"`
-		Mode                  string `json:"mode"` // online | on_demand | direct_source
+		Mode                  string `json:"mode"`                // online | on_demand | direct_source
+		FFmpegProfileMode     string `json:"ffmpeg_profile_mode"` // nochange | global | specific
 		FFmpegProfileID       string `json:"ffmpeg_profile_id"`
 		ActivateProfileGlobal bool   `json:"activate_profile_globally"`
+		DeliveryMode          string `json:"delivery_mode"`        // nochange | direct | hls | pts | ts
+		OnDemandMode          string `json:"on_demand_mode"`       // nochange | enable | disable
+		UseCacheMode          string `json:"use_cache_mode"`       // nochange | enable | disable
+		RestartOnFailMode     string `json:"restart_on_fail_mode"` // nochange | enable | disable
 		TargetLBID            int64  `json:"target_lb_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -201,6 +206,74 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 	errorRows := make([]map[string]any, 0)
 
 	ffmpegProfileID := strings.TrimSpace(req.FFmpegProfileID)
+	ffmpegProfileMode := strings.ToLower(strings.TrimSpace(req.FFmpegProfileMode))
+	if ffmpegProfileMode == "" {
+		if ffmpegProfileID != "" {
+			// Backward compatibility: old payload sent only ffmpeg_profile_id.
+			ffmpegProfileMode = "specific"
+		} else {
+			ffmpegProfileMode = "nochange"
+		}
+	}
+	if ffmpegProfileMode != "nochange" && ffmpegProfileMode != "global" && ffmpegProfileMode != "specific" {
+		http.Error(w, "invalid ffmpeg_profile_mode", http.StatusBadRequest)
+		return
+	}
+	if ffmpegProfileMode == "specific" && ffmpegProfileID == "" {
+		http.Error(w, "ffmpeg_profile_id is required when ffmpeg_profile_mode is specific", http.StatusBadRequest)
+		return
+	}
+	deliveryModeRaw := strings.ToLower(strings.TrimSpace(req.DeliveryMode))
+	if deliveryModeRaw == "" {
+		deliveryModeRaw = "nochange"
+	}
+	if deliveryModeRaw != "nochange" && normalizeDeliveryMode(deliveryModeRaw) == "" {
+		http.Error(w, "invalid delivery_mode", http.StatusBadRequest)
+		return
+	}
+	onDemandMode := strings.ToLower(strings.TrimSpace(req.OnDemandMode))
+	if onDemandMode == "" {
+		onDemandMode = "nochange"
+	}
+	if onDemandMode != "nochange" && onDemandMode != "enable" && onDemandMode != "disable" {
+		http.Error(w, "invalid on_demand_mode", http.StatusBadRequest)
+		return
+	}
+	useCacheMode := strings.ToLower(strings.TrimSpace(req.UseCacheMode))
+	if useCacheMode == "" {
+		useCacheMode = "nochange"
+	}
+	if useCacheMode != "nochange" && useCacheMode != "enable" && useCacheMode != "disable" {
+		http.Error(w, "invalid use_cache_mode", http.StatusBadRequest)
+		return
+	}
+	restartOnFailMode := strings.ToLower(strings.TrimSpace(req.RestartOnFailMode))
+	if restartOnFailMode == "" {
+		restartOnFailMode = "nochange"
+	}
+	if restartOnFailMode != "nochange" && restartOnFailMode != "enable" && restartOnFailMode != "disable" {
+		http.Error(w, "invalid restart_on_fail_mode", http.StatusBadRequest)
+		return
+	}
+	if (ffmpegProfileMode == "specific" || (req.ActivateProfileGlobal && ffmpegProfileID != "")) && ffmpegProfileID != "" {
+		state, err := s.loadFFmpegProfilesState(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load ffmpeg profiles", http.StatusInternalServerError)
+			return
+		}
+		found := false
+		for _, p := range state.Profiles {
+			if strings.TrimSpace(p.ID) == ffmpegProfileID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			http.Error(w, "ffmpeg profile not found", http.StatusBadRequest)
+			return
+		}
+	}
+	settingsModesTouched := ffmpegProfileMode != "nochange" || deliveryModeRaw != "nochange" || onDemandMode != "nochange" || useCacheMode != "nochange" || restartOnFailMode != "nochange"
 	for _, row := range req.Items {
 		if !row.Selected {
 			continue
@@ -266,6 +339,17 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 					continue
 				}
 			}
+			if settingsModesTouched {
+				if err := s.applyImportModesToStreamSettings(r.Context(), targetStreamID, ffmpegProfileMode, ffmpegProfileID, deliveryModeRaw, onDemandMode, useCacheMode, restartOnFailMode); err != nil {
+					errorRows = append(errorRows, map[string]any{
+						"name":             name,
+						"source_url":       sourceURL,
+						"target_stream_id": targetStreamID,
+						"error":            err.Error(),
+					})
+					continue
+				}
+			}
 			updatedCount++
 			continue
 		}
@@ -279,6 +363,17 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 						"error":            err.Error(),
 					})
 					continue
+				}
+				if settingsModesTouched {
+					if err := s.applyImportModesToStreamSettings(r.Context(), existingOnLBID, ffmpegProfileMode, ffmpegProfileID, deliveryModeRaw, onDemandMode, useCacheMode, restartOnFailMode); err != nil {
+						errorRows = append(errorRows, map[string]any{
+							"name":             name,
+							"source_url":       sourceURL,
+							"target_stream_id": existingOnLBID,
+							"error":            err.Error(),
+						})
+						continue
+					}
 				}
 				updatedCount++
 				continue
@@ -294,7 +389,12 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 			Status:          status,
 			StreamType:      streamType,
 			Mode:            mode,
+			FFmpegMode:      ffmpegProfileMode,
 			FFmpegProfileID: ffmpegProfileID,
+			DeliveryMode:    deliveryModeRaw,
+			OnDemandMode:    onDemandMode,
+			UseCacheMode:    useCacheMode,
+			RestartMode:     restartOnFailMode,
 			PrimaryNodeID:   targetLBID,
 		}, &createdCount, &updatedCount)
 		if err != nil {
@@ -326,7 +426,12 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 		"skipped":                 skippedCount,
 		"errors":                  len(errorRows),
 		"activate_profile_global": req.ActivateProfileGlobal,
+		"ffmpeg_profile_mode":     ffmpegProfileMode,
 		"ffmpeg_profile_id":       ffmpegProfileID,
+		"delivery_mode":           deliveryModeRaw,
+		"on_demand_mode":          onDemandMode,
+		"use_cache_mode":          useCacheMode,
+		"restart_on_fail_mode":    restartOnFailMode,
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -654,7 +759,12 @@ type importStreamInput struct {
 	Status          string
 	StreamType      string
 	Mode            string
+	FFmpegMode      string
 	FFmpegProfileID string
+	DeliveryMode    string
+	OnDemandMode    string
+	UseCacheMode    string
+	RestartMode     string
 	PrimaryNodeID   int64
 }
 
@@ -734,6 +844,9 @@ func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInp
 		}
 		*updatedCount = *updatedCount + 1
 	}
+	if err := applyImportModesToSettings(&settings, in.FFmpegMode, strings.TrimSpace(in.FFmpegProfileID), in.DeliveryMode, in.OnDemandMode, in.UseCacheMode, in.RestartMode); err != nil {
+		return err
+	}
 
 	sources, err := normalizeStreamSourcesPayload([]storage.StreamSource{
 		{
@@ -766,6 +879,80 @@ func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInp
 	}
 	_, _ = s.reconcileStreamRuntime(ctx, streamID, false)
 	return nil
+}
+
+func applyImportModesToSettings(settings *storage.StreamSettings, ffmpegMode string, ffmpegProfileID string, deliveryMode string, onDemandMode string, useCacheMode string, restartMode string) error {
+	if settings == nil {
+		return fmt.Errorf("missing stream settings")
+	}
+	switch strings.ToLower(strings.TrimSpace(ffmpegMode)) {
+	case "", "nochange":
+	case "global":
+		settings.FFmpegProfileID = ""
+	case "specific":
+		if strings.TrimSpace(ffmpegProfileID) == "" {
+			return fmt.Errorf("ffmpeg_profile_id is required when ffmpeg_profile_mode is specific")
+		}
+		settings.FFmpegProfileID = strings.TrimSpace(ffmpegProfileID)
+	default:
+		return fmt.Errorf("invalid ffmpeg_profile_mode")
+	}
+	deliveryRaw := strings.ToLower(strings.TrimSpace(deliveryMode))
+	if deliveryRaw != "" && deliveryRaw != "nochange" {
+		normalized := normalizeDeliveryMode(deliveryRaw)
+		if normalized == "" {
+			return fmt.Errorf("invalid delivery_mode")
+		}
+		settings.DeliveryMode = normalized
+	}
+	switch strings.ToLower(strings.TrimSpace(onDemandMode)) {
+	case "", "nochange":
+	case "enable":
+		settings.OnDemand = true
+	case "disable":
+		settings.OnDemand = false
+	default:
+		return fmt.Errorf("invalid on_demand_mode")
+	}
+	switch strings.ToLower(strings.TrimSpace(useCacheMode)) {
+	case "", "nochange":
+	case "enable":
+		settings.UseCache = true
+	case "disable":
+		settings.UseCache = false
+	default:
+		return fmt.Errorf("invalid use_cache_mode")
+	}
+	switch strings.ToLower(strings.TrimSpace(restartMode)) {
+	case "", "nochange":
+	case "enable":
+		settings.RestartOnFail = true
+	case "disable":
+		settings.RestartOnFail = false
+	default:
+		return fmt.Errorf("invalid restart_on_fail_mode")
+	}
+	return nil
+}
+
+func (s *Server) applyImportModesToStreamSettings(ctx context.Context, streamID int64, ffmpegMode string, ffmpegProfileID string, deliveryMode string, onDemandMode string, useCacheMode string, restartMode string) error {
+	if streamID <= 0 {
+		return fmt.Errorf("invalid stream id")
+	}
+	settings, err := s.repo.GetStreamSettings(ctx, streamID)
+	if err != nil {
+		if ensureErr := s.repo.EnsureDefaultStreamSettings(ctx, streamID); ensureErr != nil {
+			return ensureErr
+		}
+		settings, err = s.repo.GetStreamSettings(ctx, streamID)
+		if err != nil {
+			return err
+		}
+	}
+	if err := applyImportModesToSettings(&settings, ffmpegMode, ffmpegProfileID, deliveryMode, onDemandMode, useCacheMode, restartMode); err != nil {
+		return err
+	}
+	return s.repo.UpsertStreamSettings(ctx, settings)
 }
 
 func (s *Server) streamHasEnabledLBNode(ctx context.Context, streamID int64, lbNodeID int64) (bool, error) {

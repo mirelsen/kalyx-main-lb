@@ -381,8 +381,13 @@ export default function ToolsPage() {
   const [streamToolsType, setStreamToolsType] = useState<"live" | "radio" | "direct_source" | "ts_source">("live");
   const [streamToolsMode, setStreamToolsMode] = useState<"online" | "on_demand" | "direct_source">("on_demand");
   const [streamToolsTargetLBID, setStreamToolsTargetLBID] = useState<number | "">("");
+  const [streamToolsFFmpegMode, setStreamToolsFFmpegMode] = useState<"nochange" | "global" | "specific">("global");
   const [streamToolsFFmpegProfileID, setStreamToolsFFmpegProfileID] = useState("");
   const [streamToolsActivateGlobal, setStreamToolsActivateGlobal] = useState(false);
+  const [streamToolsDeliveryMode, setStreamToolsDeliveryMode] = useState<"nochange" | "direct" | "hls" | "pts" | "ts">("nochange");
+  const [streamToolsOnDemandMode, setStreamToolsOnDemandMode] = useState<"nochange" | "enable" | "disable">("nochange");
+  const [streamToolsUseCacheMode, setStreamToolsUseCacheMode] = useState<"nochange" | "enable" | "disable">("nochange");
+  const [streamToolsRestartOnFailMode, setStreamToolsRestartOnFailMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [streamToolsImportSummary, setStreamToolsImportSummary] = useState<{ created: number; updated: number; skipped: number; errors: Array<{ name?: string; error?: string }> } | null>(null);
   const [bulkStreams, setBulkStreams] = useState<BulkStreamItem[]>([]);
   const [bulkBouquetFilter, setBulkBouquetFilter] = useState<number | "all">("all");
@@ -1748,6 +1753,10 @@ export default function ToolsPage() {
       setError(t("tools.errors.selectTargetLb"));
       return;
     }
+    if (streamToolsFFmpegMode === "specific" && !streamToolsFFmpegProfileID) {
+      setError(t("tools.errors.selectFFmpegProfile"));
+      return;
+    }
     if (!(await showConfirmDialog(t("tools.confirm.importSelectedStreams")))) return;
     try {
       setBusy(true);
@@ -1762,8 +1771,13 @@ export default function ToolsPage() {
           stream_type: streamToolsType,
           mode: streamToolsMode,
           target_lb_id: Number(streamToolsTargetLBID || 0),
+          ffmpeg_profile_mode: streamToolsFFmpegMode,
           ffmpeg_profile_id: streamToolsFFmpegProfileID,
-          activate_profile_globally: streamToolsActivateGlobal
+          activate_profile_globally: streamToolsActivateGlobal,
+          delivery_mode: streamToolsDeliveryMode,
+          on_demand_mode: streamToolsOnDemandMode,
+          use_cache_mode: streamToolsUseCacheMode,
+          restart_on_fail_mode: streamToolsRestartOnFailMode
         }
       );
       setStreamToolsImportSummary(resp);
@@ -2908,12 +2922,56 @@ export default function ToolsPage() {
               </select>
             </label>
             <label className="field" style={{ minWidth: 260 }}>
-              <span>{t("tools.streamTools.fields.ffmpegProfileLive")}</span>
-              <select value={streamToolsFFmpegProfileID} onChange={(e) => setStreamToolsFFmpegProfileID(e.target.value)}>
-                <option value="">{t("tools.streamTools.placeholders.useActiveProfile")}</option>
+              <span>{t("tools.bulk.fields.ffmpegProfileMode")}</span>
+              <select value={streamToolsFFmpegMode} onChange={(e) => setStreamToolsFFmpegMode(e.target.value as "nochange" | "global" | "specific")}>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="global">{t("tools.bulk.options.useGlobalProfile")}</option>
+                <option value="specific">{t("tools.bulk.options.setSpecificProfile")}</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 260 }}>
+              <span>{t("tools.bulk.fields.specificProfile")}</span>
+              <select value={streamToolsFFmpegProfileID} onChange={(e) => setStreamToolsFFmpegProfileID(e.target.value)} disabled={streamToolsFFmpegMode !== "specific"}>
+                <option value="">{t("tools.bulk.placeholders.selectProfile")}</option>
                 {(ffmpegState?.profiles ?? []).map((p) => (
                   <option key={`st-ff-${p.id}`} value={p.id}>{p.name}</option>
                 ))}
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>{t("tools.bulk.fields.deliveryMode")}</span>
+              <select value={streamToolsDeliveryMode} onChange={(e) => setStreamToolsDeliveryMode(e.target.value as "nochange" | "direct" | "hls" | "pts" | "ts")}>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="direct">direct</option>
+                <option value="hls">hls</option>
+                <option value="pts">pts</option>
+                <option value="ts">ts</option>
+              </select>
+            </label>
+          </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>{t("tools.bulk.fields.onDemand")}</span>
+              <select value={streamToolsOnDemandMode} onChange={(e) => setStreamToolsOnDemandMode(e.target.value as "nochange" | "enable" | "disable")}>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="enable">{t("common.enable")}</option>
+                <option value="disable">{t("common.disable")}</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>{t("tools.bulk.fields.useCache")}</span>
+              <select value={streamToolsUseCacheMode} onChange={(e) => setStreamToolsUseCacheMode(e.target.value as "nochange" | "enable" | "disable")}>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="enable">{t("common.enable")}</option>
+                <option value="disable">{t("common.disable")}</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>{t("tools.bulk.fields.restartOnFail")}</span>
+              <select value={streamToolsRestartOnFailMode} onChange={(e) => setStreamToolsRestartOnFailMode(e.target.value as "nochange" | "enable" | "disable")}>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="enable">{t("common.enable")}</option>
+                <option value="disable">{t("common.disable")}</option>
               </select>
             </label>
             <label className="field">
