@@ -364,6 +364,9 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 			if hasConflictingQualityTiers(nameNorm, candidateNorm) {
 				continue
 			}
+			if hasConflictingNameExpansion(nameNorm, candidateNorm) {
+				continue
+			}
 			score := scoreStreamNameMatch(nameNorm, candidateNorm)
 			candidateEPGNorm := normalizeMatchName(st.EPGID)
 			if epgNorm != "" && candidateEPGNorm != "" {
@@ -598,6 +601,42 @@ func hasConflictingQualityTiers(sourceNorm string, candidateNorm string) bool {
 	return sourceTier != candidateTier
 }
 
+func hasConflictingNameExpansion(sourceNorm string, candidateNorm string) bool {
+	if sourceNorm == "" || candidateNorm == "" || sourceNorm == candidateNorm {
+		return false
+	}
+	left := strings.Fields(removeQualityTokens(sourceNorm))
+	right := strings.Fields(removeQualityTokens(candidateNorm))
+	if len(left) == 0 || len(right) == 0 || len(left) == len(right) {
+		return false
+	}
+	shorter := left
+	longer := right
+	if len(left) > len(right) {
+		shorter = right
+		longer = left
+	}
+	// If one normalized name is just an expansion of the other with extra suffix/prefix words,
+	// treat as a different channel variant (e.g. "LIVE MIREASA" vs "LIVE MIREASA PLUS").
+	if isTokenSubsequence(shorter, longer) {
+		return true
+	}
+	return false
+}
+
+func isTokenSubsequence(needle []string, haystack []string) bool {
+	if len(needle) == 0 || len(needle) >= len(haystack) {
+		return false
+	}
+	i := 0
+	for _, tok := range haystack {
+		if i < len(needle) && tok == needle[i] {
+			i++
+		}
+	}
+	return i == len(needle)
+}
+
 func (s *Server) addSourceToExistingStream(ctx context.Context, streamID int64, sourceURL string) error {
 	sourceURL = strings.TrimSpace(sourceURL)
 	if streamID <= 0 || sourceURL == "" {
@@ -799,6 +838,9 @@ func (s *Server) findBestMatchingStreamOnLB(ctx context.Context, bouquetID int64
 			continue
 		}
 		if hasConflictingQualityTiers(nameNorm, candidateNorm) {
+			continue
+		}
+		if hasConflictingNameExpansion(nameNorm, candidateNorm) {
 			continue
 		}
 		score := scoreStreamNameMatch(nameNorm, candidateNorm)
