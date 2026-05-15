@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"kalyx/internal/storage"
 )
@@ -26,6 +28,29 @@ var xtreamSymbolFallback = map[rune]string{
 	0x26A0: "[!]",    // ⚠
 	0x1F525: "[HOT]", // 🔥
 	0x1F4A5: "[BOOM]", // 💥
+}
+
+var xtreamUnicodeTokenPattern = regexp.MustCompile(`(?i)\[u\+([0-9a-f]{4,6})\]`)
+
+func decodeUnicodeCodepointTokens(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return v
+	}
+	return xtreamUnicodeTokenPattern.ReplaceAllStringFunc(v, func(token string) string {
+		match := xtreamUnicodeTokenPattern.FindStringSubmatch(token)
+		if len(match) != 2 {
+			return token
+		}
+		code, err := strconv.ParseInt(match[1], 16, 32)
+		if err != nil || code <= 0 {
+			return token
+		}
+		r := rune(code)
+		if !utf8.ValidRune(r) {
+			return token
+		}
+		return string(r)
+	})
 }
 
 type xtreamCategory struct {
@@ -139,7 +164,7 @@ func normalizeXtreamType(v string) string {
 }
 
 func xtreamDisplayText(v string) string {
-	in := strings.TrimSpace(v)
+	in := strings.TrimSpace(decodeUnicodeCodepointTokens(v))
 	if in == "" {
 		return ""
 	}
@@ -164,8 +189,8 @@ func xtreamDisplayText(v string) string {
 		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
 			continue
 		}
-		// Keep letters/numbers/punctuation as-is to preserve names and diacritics.
-		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsPunct(r) || unicode.IsSpace(r) {
+		// Keep all printable graphic runes (letters, punctuation, symbols, emoji) as-is.
+		if unicode.IsSpace(r) || unicode.IsGraphic(r) {
 			if unicode.IsSpace(r) {
 				if lastSpace {
 					continue
@@ -178,14 +203,8 @@ func xtreamDisplayText(v string) string {
 			}
 			continue
 		}
-		// For unknown symbols, keep information lossless in a legacy-safe token.
-		token := fmt.Sprintf("[U+%04X]", r)
-		if !lastSpace && b.Len() > 0 {
-			b.WriteByte(' ')
-		}
-		b.WriteString(token)
-		b.WriteByte(' ')
-		lastSpace = true
+		// Skip non-graphic runes.
+		continue
 	}
 	return strings.TrimSpace(b.String())
 }
