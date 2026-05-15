@@ -361,6 +361,9 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 			if hasConflictingNumericTokens(nameNorm, candidateNorm) {
 				continue
 			}
+			if hasConflictingQualityTiers(nameNorm, candidateNorm) {
+				continue
+			}
 			score := scoreStreamNameMatch(nameNorm, candidateNorm)
 			candidateEPGNorm := normalizeMatchName(st.EPGID)
 			if epgNorm != "" && candidateEPGNorm != "" {
@@ -577,6 +580,24 @@ func hasConflictingNumericTokens(sourceNorm string, candidateNorm string) bool {
 	return false
 }
 
+func hasConflictingQualityTiers(sourceNorm string, candidateNorm string) bool {
+	if sourceNorm == "" || candidateNorm == "" {
+		return false
+	}
+	if sourceNorm == candidateNorm {
+		return false
+	}
+	sourceTier := detectQualityTier(sourceNorm)
+	candidateTier := detectQualityTier(candidateNorm)
+	if sourceTier == "" && candidateTier == "" {
+		return false
+	}
+	if sourceTier == "" || candidateTier == "" {
+		return true
+	}
+	return sourceTier != candidateTier
+}
+
 func (s *Server) addSourceToExistingStream(ctx context.Context, streamID int64, sourceURL string) error {
 	sourceURL = strings.TrimSpace(sourceURL)
 	if streamID <= 0 || sourceURL == "" {
@@ -775,6 +796,9 @@ func (s *Server) findBestMatchingStreamOnLB(ctx context.Context, bouquetID int64
 		}
 		candidateNorm := normalizeMatchName(st.Name)
 		if hasConflictingNumericTokens(nameNorm, candidateNorm) {
+			continue
+		}
+		if hasConflictingQualityTiers(nameNorm, candidateNorm) {
 			continue
 		}
 		score := scoreStreamNameMatch(nameNorm, candidateNorm)
