@@ -15,6 +15,11 @@ import (
 	"kalyx/internal/storage"
 )
 
+const (
+	smartPreviewMatchMinScore = 86
+	smartLBMatchMinScore      = 92
+)
+
 type streamToolsPreviewItem struct {
 	ID                string `json:"id"`
 	Name              string `json:"name"`
@@ -265,7 +270,7 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 			continue
 		}
 		if mode != "direct_source" && targetLBID > 0 {
-			if existingOnLBID, findErr := s.findBestMatchingStreamOnLB(r.Context(), bouquetID, targetLBID, name); findErr == nil && existingOnLBID > 0 {
+			if existingOnLBID, findErr := s.findBestMatchingStreamOnLB(r.Context(), bouquetID, targetLBID, name, strings.TrimSpace(row.EPGID)); findErr == nil && existingOnLBID > 0 {
 				if err := s.addSourceToExistingStream(r.Context(), existingOnLBID, sourceURL); err != nil {
 					errorRows = append(errorRows, map[string]any{
 						"name":             name,
@@ -346,13 +351,28 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 			items[i].ImportMode = "new"
 			continue
 		}
+		epgNorm := normalizeMatchName(items[i].EPGID)
 		bestID := int64(0)
 		bestName := ""
 		bestNameNorm := ""
 		bestScore := 0
 		for _, st := range candidates {
 			candidateNorm := normalizeMatchName(st.Name)
+			if hasConflictingNumericTokens(nameNorm, candidateNorm) {
+				continue
+			}
 			score := scoreStreamNameMatch(nameNorm, candidateNorm)
+			candidateEPGNorm := normalizeMatchName(st.EPGID)
+			if epgNorm != "" && candidateEPGNorm != "" {
+				if epgNorm != candidateEPGNorm {
+					continue
+				}
+				// Matching EPG IDs is a strong signal this is the same channel.
+				score += 18
+				if score > 100 {
+					score = 100
+				}
+			}
 			if score > bestScore || (score == bestScore && score > 0 && isBetterNameMatch(nameNorm, candidateNorm, bestNameNorm)) {
 				bestScore = score
 				bestID = st.ID
@@ -360,7 +380,7 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 				bestNameNorm = candidateNorm
 			}
 		}
-		if bestID > 0 && bestScore >= 75 {
+		if bestID > 0 && bestScore >= smartPreviewMatchMinScore {
 			items[i].MatchedStreamID = bestID
 			items[i].MatchedStreamName = bestName
 			items[i].MatchScore = bestScore
@@ -518,6 +538,43 @@ func isQualityFamilyClose(sourceTier string, candidateTier string) bool {
 	default:
 		return false
 	}
+}
+
+func extractNumericTokens(normName string) map[string]bool {
+	out := map[string]bool{}
+	for _, t := range strings.Fields(normName) {
+		if t == "" {
+			continue
+		}
+		isDigits := true
+		for _, r := range t {
+			if r < '0' || r > '9' {
+				isDigits = false
+				break
+			}
+		}
+		if isDigits {
+			out[t] = true
+		}
+	}
+	return out
+}
+
+func hasConflictingNumericTokens(sourceNorm string, candidateNorm string) bool {
+	sourceNums := extractNumericTokens(sourceNorm)
+	candidateNums := extractNumericTokens(candidateNorm)
+	if len(sourceNums) == 0 || len(candidateNums) == 0 {
+		return false
+	}
+	if len(sourceNums) != len(candidateNums) {
+		return true
+	}
+	for token := range sourceNums {
+		if !candidateNums[token] {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) addSourceToExistingStream(ctx context.Context, streamID int64, sourceURL string) error {
@@ -692,7 +749,7 @@ func (s *Server) ensureStreamAssignedToLB(ctx context.Context, streamID int64, l
 	return s.repo.ReplaceStreamNodes(ctx, streamID, nodes)
 }
 
-func (s *Server) findBestMatchingStreamOnLB(ctx context.Context, bouquetID int64, lbNodeID int64, streamName string) (int64, error) {
+func (s *Server) findBestMatchingStreamOnLB(ctx context.Context, bouquetID int64, lbNodeID int64, streamName string, streamEPGID string) (int64, error) {
 	if bouquetID <= 0 || lbNodeID <= 0 {
 		return 0, nil
 	}
@@ -700,6 +757,7 @@ func (s *Server) findBestMatchingStreamOnLB(ctx context.Context, bouquetID int64
 	if nameNorm == "" {
 		return 0, nil
 	}
+	epgNorm := normalizeMatchName(streamEPGID)
 	streams, err := s.repo.ListStreams(ctx, true)
 	if err != nil {
 		return 0, err
@@ -716,14 +774,27 @@ func (s *Server) findBestMatchingStreamOnLB(ctx context.Context, bouquetID int64
 			continue
 		}
 		candidateNorm := normalizeMatchName(st.Name)
+		if hasConflictingNumericTokens(nameNorm, candidateNorm) {
+			continue
+		}
 		score := scoreStreamNameMatch(nameNorm, candidateNorm)
+		candidateEPGNorm := normalizeMatchName(st.EPGID)
+		if epgNorm != "" && candidateEPGNorm != "" {
+			if epgNorm != candidateEPGNorm {
+				continue
+			}
+			score += 18
+			if score > 100 {
+				score = 100
+			}
+		}
 		if score > bestScore || (score == bestScore && score > 0 && isBetterNameMatch(nameNorm, candidateNorm, bestNameNorm)) {
 			bestID = st.ID
 			bestScore = score
 			bestNameNorm = candidateNorm
 		}
 	}
-	if bestID > 0 && bestScore >= 75 {
+	if bestID > 0 && bestScore >= smartLBMatchMinScore {
 		return bestID, nil
 	}
 	return 0, nil
