@@ -67,9 +67,10 @@ func defaultFFmpegProfileOptions() []ffmpegProfileOption {
 		{ID: "segment_format", Label: "-segment_format mpegts", Arg: "-segment_format", Value: "mpegts", Enabled: true, Phase: "post_input"},
 		{ID: "segment_time", Label: "-segment_time 10", Arg: "-segment_time", Value: "10", Enabled: true, Phase: "post_input"},
 		{ID: "segment_list_size", Label: "-segment_list_size 6", Arg: "-segment_list_size", Value: "6", Enabled: true, Phase: "post_input"},
+		{ID: "segment_wrap", Label: "-segment_wrap 24", Arg: "-segment_wrap", Value: "24", Enabled: true, Phase: "post_input"},
 		{ID: "segment_format_options", Label: "-segment_format_options ...", Arg: "-segment_format_options", Value: "mpegts_flags=+initial_discontinuity:mpegts_copyts=1", Enabled: true, Phase: "post_input"},
 		{ID: "segment_list_type", Label: "-segment_list_type m3u8", Arg: "-segment_list_type", Value: "m3u8", Enabled: true, Phase: "post_input"},
-		{ID: "segment_list_flags", Label: "-segment_list_flags +live+delete", Arg: "-segment_list_flags", Value: "+live+delete", Enabled: true, Phase: "post_input"},
+		{ID: "segment_list_flags", Label: "-segment_list_flags live", Arg: "-segment_list_flags", Value: "live", Enabled: true, Phase: "post_input"},
 		{ID: "segment_list", Label: "-segment_list {segment_list}", Arg: "-segment_list", Value: "{segment_list}", Enabled: true, Phase: "post_input"},
 		{ID: "segment_pattern", Label: "{segment_pattern}", Arg: "", Value: "{segment_pattern}", Enabled: true, Phase: "post_input"},
 	}

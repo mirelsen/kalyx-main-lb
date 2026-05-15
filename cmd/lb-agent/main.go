@@ -2935,6 +2935,8 @@ func buildFFmpegPostInputArgs(cfg desiredFFmpegConfig, listFile string, segmentP
 	}
 	out := []string{}
 	outputPattern := segmentPattern
+	muxFormat := "segment"
+	hasSegmentWrap := false
 	for _, opt := range options {
 		if !opt.Enabled || strings.TrimSpace(opt.Phase) != "post_input" {
 			continue
@@ -2945,6 +2947,12 @@ func buildFFmpegPostInputArgs(cfg desiredFFmpegConfig, listFile string, segmentP
 		val = strings.ReplaceAll(val, "{segment_pattern}", segmentPattern)
 		if strings.TrimSpace(opt.ID) == "segment_list_flags" {
 			val = normalizeSegmentListFlags(val)
+		}
+		if strings.EqualFold(arg, "-f") && strings.TrimSpace(val) != "" {
+			muxFormat = strings.ToLower(strings.TrimSpace(val))
+		}
+		if strings.EqualFold(arg, "-segment_wrap") {
+			hasSegmentWrap = true
 		}
 		// Keep output file argument LAST, otherwise ffmpeg reports:
 		// "Trailing options were found on the commandline."
@@ -2963,6 +2971,11 @@ func buildFFmpegPostInputArgs(cfg desiredFFmpegConfig, listFile string, segmentP
 	}
 	if strings.TrimSpace(outputPattern) == "" {
 		outputPattern = segmentPattern
+	}
+	if muxFormat == "segment" && !hasSegmentWrap {
+		// Segment muxer keeps writing new files forever unless wrap is set.
+		// Keep a bounded ring of segment files to prevent disk fill.
+		out = append(out, "-segment_wrap", "24")
 	}
 	out = append(out, outputPattern)
 	return out
@@ -3021,6 +3034,7 @@ func defaultFFmpegProfileOptions() []ffmpegProfileOption {
 		{ID: "segment_format", Arg: "-segment_format", Value: "mpegts", Enabled: true, Phase: "post_input"},
 		{ID: "segment_time", Arg: "-segment_time", Value: "10", Enabled: true, Phase: "post_input"},
 		{ID: "segment_list_size", Arg: "-segment_list_size", Value: "6", Enabled: true, Phase: "post_input"},
+		{ID: "segment_wrap", Arg: "-segment_wrap", Value: "24", Enabled: true, Phase: "post_input"},
 		{ID: "segment_format_options", Arg: "-segment_format_options", Value: "mpegts_flags=+initial_discontinuity:mpegts_copyts=1", Enabled: true, Phase: "post_input"},
 		{ID: "segment_list_type", Arg: "-segment_list_type", Value: "m3u8", Enabled: true, Phase: "post_input"},
 		{ID: "segment_list_flags", Arg: "-segment_list_flags", Value: "live", Enabled: true, Phase: "post_input"},
