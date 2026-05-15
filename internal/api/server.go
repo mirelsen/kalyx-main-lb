@@ -276,6 +276,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/streams", s.authMiddleware(http.HandlerFunc(s.handleStreams)))
 	s.mux.Handle("/api/streams/", s.authMiddleware(http.HandlerFunc(s.handleStreamByID)))
 	s.mux.Handle("/api/admin/streams/bulk", s.authMiddleware(http.HandlerFunc(s.handleAdminStreamsBulk)))
+	s.mux.Handle("/api/admin/streams/reorder", s.authMiddleware(http.HandlerFunc(s.handleAdminStreamsReorder)))
 	s.mux.Handle("/api/bouquets", s.authMiddleware(http.HandlerFunc(s.handleBouquets)))
 	s.mux.Handle("/api/bouquets/", s.authMiddleware(http.HandlerFunc(s.handleBouquetByID)))
 	s.mux.Handle("/api/admin/revocations", s.authMiddleware(http.HandlerFunc(s.handleAdminRevocations)))
@@ -13600,6 +13601,50 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleAdminStreamsReorder(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		StreamIDs []int64 `json:"stream_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	orderedIDs := make([]int64, 0, len(req.StreamIDs))
+	seen := map[int64]bool{}
+	for _, id := range req.StreamIDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		orderedIDs = append(orderedIDs, id)
+	}
+	if len(orderedIDs) == 0 {
+		http.Error(w, "stream_ids is required", http.StatusBadRequest)
+		return
+	}
+	if err := s.repo.ReorderStreams(r.Context(), orderedIDs); err != nil {
+		http.Error(w, "failed to reorder streams", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"updated": len(orderedIDs),
+	})
 }
 
 func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {

@@ -16,6 +16,7 @@ type Stream struct {
 	StreamType string    `json:"stream_type"`
 	BouquetID  int64     `json:"bouquet_id"`
 	Bouquet    string    `json:"bouquet_name,omitempty"`
+	ListOrder  int       `json:"list_order"`
 	Status     string    `json:"status"`
 	LogoURL    string    `json:"logo_url"`
 	EPGID      string    `json:"epg_id"`
@@ -126,7 +127,7 @@ type StreamListItem struct {
 
 func (r *Repository) ListStreams(ctx context.Context, includeDisabled bool) ([]StreamListItem, error) {
 	query := `
-SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at,
+SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), COALESCE(s.list_order, 0), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at,
        COALESCE(st.delivery_mode, 'direct') AS delivery_mode,
        COALESCE(st.ffmpeg_profile_id, '') AS ffmpeg_profile_id,
        COALESCE(st.on_demand, FALSE) AS on_demand,
@@ -164,7 +165,7 @@ LEFT JOIN LATERAL (
 	if !includeDisabled {
 		query += " WHERE s.status = 'active'"
 	}
-	query += " ORDER BY s.id DESC"
+	query += " ORDER BY COALESCE(s.list_order, 0) ASC, s.id DESC"
 
 	rows, err := r.db.QueryContext(ctx, query)
 	if err != nil {
@@ -182,6 +183,7 @@ LEFT JOIN LATERAL (
 			&item.StreamType,
 			&item.BouquetID,
 			&item.Bouquet,
+			&item.ListOrder,
 			&item.Status,
 			&item.LogoURL,
 			&item.EPGID,
@@ -212,11 +214,11 @@ LEFT JOIN LATERAL (
 func (r *Repository) CreateStream(ctx context.Context, in Stream) (Stream, error) {
 	var out Stream
 	err := r.db.QueryRowContext(ctx, `
-INSERT INTO streams (name, stream_type, bouquet_id, status, logo_url, epg_id, notes, created_at, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,NOW(),NOW())
-RETURNING id, name, stream_type, bouquet_id, status, logo_url, epg_id, notes, created_at, updated_at
+INSERT INTO streams (name, stream_type, bouquet_id, list_order, status, logo_url, epg_id, notes, created_at, updated_at)
+VALUES ($1,$2,$3,(SELECT COALESCE(MAX(list_order), 0) + 1 FROM streams),$4,$5,$6,$7,NOW(),NOW())
+RETURNING id, name, stream_type, bouquet_id, COALESCE(list_order, 0), status, logo_url, epg_id, notes, created_at, updated_at
 `, in.Name, in.StreamType, in.BouquetID, in.Status, in.LogoURL, in.EPGID, in.Notes).Scan(
-		&out.ID, &out.Name, &out.StreamType, &out.BouquetID, &out.Status, &out.LogoURL, &out.EPGID, &out.Notes, &out.CreatedAt, &out.UpdatedAt,
+		&out.ID, &out.Name, &out.StreamType, &out.BouquetID, &out.ListOrder, &out.Status, &out.LogoURL, &out.EPGID, &out.Notes, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		return Stream{}, err
@@ -227,12 +229,12 @@ RETURNING id, name, stream_type, bouquet_id, status, logo_url, epg_id, notes, cr
 func (r *Repository) GetStreamByID(ctx context.Context, id int64) (Stream, error) {
 	var out Stream
 	err := r.db.QueryRowContext(ctx, `
-SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at
+SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), COALESCE(s.list_order, 0), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at
 FROM streams s
 JOIN bouquets b ON b.id = s.bouquet_id
 WHERE s.id = $1
 `, id).Scan(
-		&out.ID, &out.Name, &out.StreamType, &out.BouquetID, &out.Bouquet, &out.Status, &out.LogoURL, &out.EPGID, &out.Notes, &out.CreatedAt, &out.UpdatedAt,
+		&out.ID, &out.Name, &out.StreamType, &out.BouquetID, &out.Bouquet, &out.ListOrder, &out.Status, &out.LogoURL, &out.EPGID, &out.Notes, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		return Stream{}, err
@@ -247,7 +249,7 @@ func (r *Repository) GetStreamByExactSourceURL(ctx context.Context, sourceURL st
 	}
 	var out Stream
 	err := r.db.QueryRowContext(ctx, `
-SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at
+SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), COALESCE(s.list_order, 0), s.status, s.logo_url, s.epg_id, s.notes, s.created_at, s.updated_at
 FROM stream_sources ss
 JOIN streams s ON s.id = ss.stream_id
 JOIN bouquets b ON b.id = s.bouquet_id
@@ -255,7 +257,7 @@ WHERE TRIM(ss.source_url) = $1
 ORDER BY s.updated_at DESC, s.id DESC
 LIMIT 1
 `, sourceURL).Scan(
-		&out.ID, &out.Name, &out.StreamType, &out.BouquetID, &out.Bouquet, &out.Status, &out.LogoURL, &out.EPGID, &out.Notes, &out.CreatedAt, &out.UpdatedAt,
+		&out.ID, &out.Name, &out.StreamType, &out.BouquetID, &out.Bouquet, &out.ListOrder, &out.Status, &out.LogoURL, &out.EPGID, &out.Notes, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		return Stream{}, err
@@ -306,6 +308,31 @@ RETURNING id
 func (r *Repository) DeleteStream(ctx context.Context, id int64) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM streams WHERE id = $1`, id)
 	return err
+}
+
+func (r *Repository) ReorderStreams(ctx context.Context, orderedIDs []int64) error {
+	if len(orderedIDs) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for i, id := range orderedIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE streams
+SET list_order = $2,
+    updated_at = NOW()
+WHERE id = $1
+`, id, i+1); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) ReplaceStreamSources(ctx context.Context, streamID int64, sources []StreamSource) error {

@@ -388,6 +388,7 @@ export default function ToolsPage() {
   const [bulkBouquetFilter, setBulkBouquetFilter] = useState<number | "all">("all");
   const [bulkSearch, setBulkSearch] = useState("");
   const [bulkSelectedIDs, setBulkSelectedIDs] = useState<number[]>([]);
+  const [bulkDragStreamID, setBulkDragStreamID] = useState<number | null>(null);
   const [bulkFilterLBID, setBulkFilterLBID] = useState<number | "all">("all");
   const [bulkFFmpegMode, setBulkFFmpegMode] = useState<"nochange" | "global" | "specific">("global");
   const [bulkFFmpegProfileID, setBulkFFmpegProfileID] = useState("");
@@ -806,6 +807,10 @@ export default function ToolsPage() {
       return [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status].join(" ").toLowerCase().includes(q);
     });
   }, [bulkStreams, bulkBouquetFilter, bulkFilterLBID, bulkSearch]);
+  const canReorderBulkStreams = useMemo(
+    () => bulkBouquetFilter === "all" && bulkFilterLBID === "all" && bulkSearch.trim() === "",
+    [bulkBouquetFilter, bulkFilterLBID, bulkSearch]
+  );
   const ffmpegProfileNameByID = useMemo(() => {
     const map = new Map<string, string>();
     for (const p of ffmpegState?.profiles ?? []) {
@@ -2272,6 +2277,37 @@ export default function ToolsPage() {
     });
   };
 
+  const persistBulkOrder = async (orderedRows: BulkStreamItem[]) => {
+    await apiPost("/api/admin/streams/reorder", {
+      stream_ids: orderedRows.map((row) => row.id)
+    });
+  };
+
+  const onBulkDropOnRow = async (targetStreamID: number) => {
+    if (!canReorderBulkStreams || bulkDragStreamID == null || bulkDragStreamID === targetStreamID) {
+      setBulkDragStreamID(null);
+      return;
+    }
+    const current = [...bulkStreams];
+    const fromIndex = current.findIndex((row) => row.id === bulkDragStreamID);
+    const toIndex = current.findIndex((row) => row.id === targetStreamID);
+    if (fromIndex < 0 || toIndex < 0) {
+      setBulkDragStreamID(null);
+      return;
+    }
+    const next = [...current];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    setBulkStreams(next);
+    setBulkDragStreamID(null);
+    try {
+      await persistBulkOrder(next);
+    } catch (err) {
+      setBulkStreams(current);
+      setError(err instanceof Error ? err.message : t("tools.errors.applyBulkUpdate"));
+    }
+  };
+
   const onBulkApply = async () => {
     if (bulkSelectedIDs.length <= 0) {
       setError(t("tools.errors.selectAtLeastOneStream"));
@@ -3115,6 +3151,11 @@ export default function ToolsPage() {
             </button>
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
+            <p className="page-note" style={{ margin: "0 0 8px 0" }}>
+              {canReorderBulkStreams
+                ? "Trage de simbolul ↕ pentru a rearanja ordinea canalelor."
+                : "Rearanjarea drag-and-drop este disponibilă doar fără filtre/căutare."}
+            </p>
             <table className="table">
               <thead>
                 <tr>
@@ -3127,11 +3168,22 @@ export default function ToolsPage() {
                   <th>{t("tools.bulk.columns.ffmpegProfile")}</th>
                   <th>{t("tools.bulk.columns.status")}</th>
                   <th>{t("tools.bulk.columns.sources")}</th>
+                  <th>↕</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredBulkStreams.map((row) => (
-                  <tr key={`bulk-stream-${row.id}`}>
+                  <tr
+                    key={`bulk-stream-${row.id}`}
+                    onDragOver={(e) => {
+                      if (!canReorderBulkStreams) return;
+                      e.preventDefault();
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      void onBulkDropOnRow(row.id);
+                    }}
+                  >
                     <td>
                       <input
                         type="checkbox"
@@ -3151,11 +3203,28 @@ export default function ToolsPage() {
                     </td>
                     <td>{row.status}</td>
                     <td>{row.source_count}</td>
+                    <td style={{ textAlign: "center" }}>
+                      <span
+                        role="button"
+                        aria-label="Reorder stream"
+                        title={canReorderBulkStreams ? "Drag pentru rearanjare" : "Dezactivează filtrele pentru rearanjare"}
+                        draggable={canReorderBulkStreams && !busy}
+                        onDragStart={() => setBulkDragStreamID(row.id)}
+                        onDragEnd={() => setBulkDragStreamID(null)}
+                        style={{
+                          cursor: canReorderBulkStreams ? "grab" : "not-allowed",
+                          opacity: canReorderBulkStreams ? 1 : 0.4,
+                          userSelect: "none"
+                        }}
+                      >
+                        ↕
+                      </span>
+                    </td>
                   </tr>
                 ))}
                 {filteredBulkStreams.length <= 0 ? (
                   <tr>
-                    <td colSpan={9} className="muted-row">
+                    <td colSpan={10} className="muted-row">
                       {t("tools.bulk.empty.noStreamsForFilters")}
                     </td>
                   </tr>
