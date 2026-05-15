@@ -312,6 +312,11 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
   };
 
   const hasAnyVisibleStreams = useMemo(() => visibleStreams.length > 0, [visibleStreams]);
+  const streamListIndexByID = useMemo(() => {
+    const out = new Map<number, number>();
+    filteredStreams.forEach((row, idx) => out.set(row.id, idx + 1));
+    return out;
+  }, [filteredStreams]);
 
   const noDataMessage = useMemo(() => {
     if (!hasAnyVisibleStreams) return t("streams.empty.noneConfigured");
@@ -1143,9 +1148,13 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
           </label>
         </div>
         <div className="table-wrap">
+          <p className="page-note" style={{ margin: "0 0 8px 0" }}>
+            {`Afișate: ${filteredStreams.length} / Total: ${visibleStreams.length}`}
+          </p>
           <table className="table">
             <thead>
               <tr>
+                <th>#</th>
                 <th style={{ cursor: "pointer" }} onClick={() => toggleSort("id")}>{`${t("streams.table.id")} ${sortArrow("id")}`}</th>
                 <th style={{ cursor: "pointer" }} onClick={() => toggleSort("name")}>{`${t("streams.table.name")} ${sortArrow("name")}`}</th>
                 <th style={{ cursor: "pointer" }} onClick={() => toggleSort("stream_type")}>{`${t("streams.table.type")} ${sortArrow("stream_type")}`}</th>
@@ -1162,6 +1171,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                 filteredStreams.map((row) => (
                   <Fragment key={row.id}>
                   <tr key={row.id}>
+                    <td>{streamListIndexByID.get(row.id) ?? "-"}</td>
                     <td>{row.id}</td>
                     <td>{row.name}</td>
                     <td>{row.stream_type.toUpperCase()}</td>
@@ -1206,7 +1216,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                   </tr>
                   {!isResellerViewOnly && selectedStreamID === row.id ? (
                     <tr key={`inline-editor-${row.id}`}>
-                      <td colSpan={9}>
+                      <td colSpan={10}>
                         <section className="card" style={{ margin: 0 }}>
                           <div className="actions" style={{ marginBottom: 10, flexWrap: "wrap" }}>
                             {editorActions}
@@ -1589,7 +1599,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                 ))
               ) : (
                 <tr>
-                  <td colSpan={isResellerViewOnly ? 4 : 9}>{noDataMessage}</td>
+                  <td colSpan={isResellerViewOnly ? 5 : 10}>{noDataMessage}</td>
                 </tr>
               )}
             </tbody>
