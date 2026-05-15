@@ -17,6 +17,7 @@ import (
 var xtreamSymbolFallback = map[rune]string{
 	0x2605: "⭐",      // ★ -> colored star style
 	0x2B50: "⭐",      // ⭐
+	0x26BD: "⚽",      // ⚽ soccer ball
 	0x2728: "✦",      // ✨
 	0x2713: "[OK]",   // ✓
 	0x2714: "[OK]",   // ✔
