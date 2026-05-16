@@ -25,6 +25,7 @@ services:
       - ./deploy/letsencrypt:/etc/letsencrypt:ro
       # Host VOD libraries exposed read-only inside ffmpeg runtime container.
       - /home:/home:ro
+      - /home2:/home2:ro
       - /media:/media:ro
       - /mnt:/mnt:ro
       - /srv:/srv:ro
@@ -75,6 +76,7 @@ services:
       - ./deploy/acme:/var/www/certbot
       # Direct media serving via X-Accel-Redirect needs host media paths in nginx too.
       - /home:/home:ro
+      - /home2:/home2:ro
       - /media:/media:ro
       - /mnt:/mnt:ro
       - /srv:/srv:ro
