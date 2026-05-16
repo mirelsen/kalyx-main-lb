@@ -99,6 +99,7 @@ export default function NodesPage() {
   const [error, setError] = useState("");
   const [busyServerID, setBusyServerID] = useState("");
   const [busyRebootServerID, setBusyRebootServerID] = useState("");
+  const [busyRestartContainersServerID, setBusyRestartContainersServerID] = useState("");
   const [busyDeleteServerID, setBusyDeleteServerID] = useState("");
   const [showAddLB, setShowAddLB] = useState(false);
   const [lbHost, setLBHost] = useState("");
@@ -319,6 +320,36 @@ export default function NodesPage() {
     }
   };
 
+  const onRestartContainers = async (serverID: string, serverName: string) => {
+    const ok = await showConfirmDialog(
+      `Restart Kalyx containers on "${serverName}" now?\n\nThis will restart only Kalyx containers on this node, without OS reboot and without update.`
+    );
+    if (!ok) return;
+    try {
+      setBusyRestartContainersServerID(serverID);
+      appendActionLog(`Start container restart for ${serverName} (${serverID})`);
+      const resp = await apiPost<{ status?: string; mode?: string; message?: string; command?: string; executed_command?: string; output?: string }>(
+        "/api/admin/servers/restart-containers",
+        { server_id: serverID }
+      );
+      if (resp.message) {
+        appendActionLog(resp.message);
+      }
+      const executed = resp.executed_command || resp.command;
+      if (executed) {
+        appendActionLog(`$ ${executed}`);
+      }
+      if (resp.output) {
+        appendActionLog(resp.output);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("nodes.errors.restartContainers");
+      appendActionLog(`ERROR: ${msg}`);
+    } finally {
+      setBusyRestartContainersServerID("");
+    }
+  };
+
   return (
     <>
       <PageHeader
@@ -463,6 +494,13 @@ export default function NodesPage() {
                       disabled={busyServerID === node.id}
                     >
                       {t("common.update")}
+                    </button>
+                    <button
+                      className="btn btn-secondary"
+                      onClick={() => void onRestartContainers(node.id, node.name)}
+                      disabled={busyRestartContainersServerID === node.id}
+                    >
+                      {t("common.restartContainers")}
                     </button>
                     <button
                       className="btn btn-secondary"
