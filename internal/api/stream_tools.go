@@ -724,7 +724,15 @@ func hasConflictingNameExpansion(sourceNorm string, candidateNorm string) bool {
 	// If one normalized name is just an expansion of the other with extra suffix/prefix words,
 	// treat as a different channel variant (e.g. "LIVE MIREASA" vs "LIVE MIREASA PLUS").
 	if isTokenSubsequence(shorter, longer) {
-		return true
+		extra := diffTokenMultiset(longer, shorter)
+		// Ignore common region/market tags often appended in playlists,
+		// e.g. "ANTENA 1 FHD" vs "ANTENA 1 FHD ROMANIA".
+		for _, tok := range extra {
+			if !isNameExpansionNoiseToken(tok) {
+				return true
+			}
+		}
+		return false
 	}
 	return false
 }
@@ -740,6 +748,51 @@ func isTokenSubsequence(needle []string, haystack []string) bool {
 		}
 	}
 	return i == len(needle)
+}
+
+func diffTokenMultiset(full []string, subset []string) []string {
+	if len(full) == 0 {
+		return nil
+	}
+	counts := map[string]int{}
+	for _, tok := range subset {
+		t := strings.TrimSpace(tok)
+		if t == "" {
+			continue
+		}
+		counts[t]++
+	}
+	out := make([]string, 0, len(full))
+	for _, tok := range full {
+		t := strings.TrimSpace(tok)
+		if t == "" {
+			continue
+		}
+		if counts[t] > 0 {
+			counts[t]--
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func isNameExpansionNoiseToken(token string) bool {
+	t := strings.TrimSpace(strings.ToLower(token))
+	if t == "" {
+		return true
+	}
+	noise := map[string]bool{
+		"ro": true, "rom": true, "romania": true, "md": true, "moldova": true,
+		"bg": true, "bulgaria": true, "rs": true, "serbia": true, "hr": true, "croatia": true,
+		"hu": true, "hungary": true, "cz": true, "czech": true, "sk": true, "slovakia": true,
+		"pl": true, "poland": true, "de": true, "germany": true, "at": true, "austria": true,
+		"ch": true, "swiss": true, "fr": true, "france": true, "it": true, "italy": true,
+		"es": true, "spain": true, "pt": true, "portugal": true, "uk": true, "us": true, "usa": true,
+		"eu": true, "europe": true, "world": true, "global": true,
+		"tv": true, "channel": true,
+	}
+	return noise[t]
 }
 
 func (s *Server) addSourceToExistingStream(ctx context.Context, streamID int64, sourceURL string) error {
