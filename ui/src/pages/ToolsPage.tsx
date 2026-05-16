@@ -1756,6 +1756,7 @@ export default function ToolsPage() {
     });
     return rows.map((row) => ({ id: row.id, name: row.name, bouquet: row.bouquet_name }));
   }, [bulkStreams, streamToolsBouquetID]);
+  const showBouquetInTargetLabel = Number(streamToolsBouquetID || 0) <= 0;
 
   const onStreamToolsImport = async () => {
     if (!streamToolsItems.length) {
@@ -2882,7 +2883,9 @@ export default function ToolsPage() {
                       >
                         <option value={0}>{t("tools.streamTools.placeholders.selectStream")}</option>
                         {streamToolsTargetOptions.map((opt) => (
-                          <option key={`st-target-${opt.id}`} value={opt.id}>{`${opt.name} [${opt.bouquet}]`}</option>
+                          <option key={`st-target-${opt.id}`} value={opt.id}>
+                            {showBouquetInTargetLabel ? `${opt.name} [${opt.bouquet}]` : opt.name}
+                          </option>
                         ))}
                       </select>
                     </td>
