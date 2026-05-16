@@ -3811,6 +3811,59 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	if counts, countsErr := s.fetchSessionCounts(r.Context(), lineIDs); countsErr == nil {
 		sessionCounts = counts
 	}
+	slotsByLine := map[int64][]sessionmanager.ConnectionSlot{}
+	slotsLoaded := false
+	if slots, slotsErr := s.fetchSessionSlots(r.Context(), lineIDs); slotsErr == nil {
+		slotsByLine = slots
+		slotsLoaded = true
+	}
+	lbOpenConnectionsByID := map[int64]int{}
+	lbUsersOnlineByID := map[int64]int{}
+	if slotsLoaded && len(nodes) > 0 {
+		lbLookup := map[string]int64{}
+		for _, node := range nodes {
+			if node.ID <= 0 {
+				continue
+			}
+			idKey := strconv.FormatInt(node.ID, 10)
+			lbLookup[idKey] = node.ID
+			nameKey := strings.ToLower(strings.TrimSpace(node.Name))
+			if nameKey != "" {
+				lbLookup[nameKey] = node.ID
+			}
+		}
+		for lineID, slots := range slotsByLine {
+			if lineID <= 0 || len(slots) == 0 {
+				continue
+			}
+			seenLineOnLB := map[int64]struct{}{}
+			for _, slot := range slots {
+				rawLBID := strings.TrimSpace(slot.LBID)
+				if rawLBID == "" {
+					continue
+				}
+				resolvedLBID := int64(0)
+				if parsed, parseErr := strconv.ParseInt(rawLBID, 10, 64); parseErr == nil && parsed > 0 {
+					if mapped, ok := lbLookup[strconv.FormatInt(parsed, 10)]; ok && mapped > 0 {
+						resolvedLBID = mapped
+					}
+				}
+				if resolvedLBID <= 0 {
+					if mapped, ok := lbLookup[strings.ToLower(rawLBID)]; ok && mapped > 0 {
+						resolvedLBID = mapped
+					}
+				}
+				if resolvedLBID <= 0 {
+					continue
+				}
+				lbOpenConnectionsByID[resolvedLBID]++
+				seenLineOnLB[resolvedLBID] = struct{}{}
+			}
+			for lbNodeID := range seenLineOnLB {
+				lbUsersOnlineByID[lbNodeID]++
+			}
+		}
+	}
 	mainOpenConnections := 0
 	mainUsersOnline := 0
 	for _, line := range allLines {
@@ -3958,10 +4011,16 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		}
 		usersTotal := firstPositive(md.UsersTotal, slotsTotal)
 		usersOnline := firstPositive(md.UsersOnline, 0)
+		if slotsLoaded {
+			usersOnline = lbUsersOnlineByID[n.ID]
+		}
 		if usersOnline <= 0 && slotsUsed > 0 {
 			usersOnline = slotsUsed
 		}
 		openConnections := firstPositive(md.OpenConnections, slotsUsed)
+		if slotsLoaded {
+			openConnections = lbOpenConnectionsByID[n.ID]
+		}
 		usersOffline := usersTotal - usersOnline
 		if usersOffline < 0 {
 			usersOffline = 0
