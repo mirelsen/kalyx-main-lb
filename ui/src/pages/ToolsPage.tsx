@@ -169,6 +169,9 @@ type BulkStreamItem = {
   bouquet_id: number;
   bouquet_name: string;
   status: string;
+  on_demand?: boolean;
+  running?: boolean;
+  runtime_status?: string;
   delivery_mode?: string;
   ffmpeg_profile_id?: string;
   source_count: number;
@@ -395,6 +398,7 @@ export default function ToolsPage() {
   const [bulkSelectedIDs, setBulkSelectedIDs] = useState<number[]>([]);
   const [bulkDragStreamID, setBulkDragStreamID] = useState<number | null>(null);
   const [bulkFilterLBID, setBulkFilterLBID] = useState<number | "all">("all");
+  const [bulkRuntimeFilter, setBulkRuntimeFilter] = useState<"all" | "online" | "offline" | "on_demand">("all");
   const [bulkFFmpegMode, setBulkFFmpegMode] = useState<"nochange" | "global" | "specific">("global");
   const [bulkFFmpegProfileID, setBulkFFmpegProfileID] = useState("");
   const [bulkDeliveryMode, setBulkDeliveryMode] = useState<"nochange" | "direct" | "hls" | "pts" | "ts">("nochange");
@@ -800,6 +804,17 @@ export default function ToolsPage() {
       [row.name, row.source_url, row.group_title, row.epg_id].join(" ").toLowerCase().includes(q)
     );
   }, [streamToolsItems, streamToolsSearch]);
+  const getBulkRuntimeState = (row: Pick<BulkStreamItem, "runtime_status" | "running" | "on_demand">): "online" | "on_demand" | "offline" => {
+    const runtime = String(row.runtime_status || "").toLowerCase();
+    if (runtime === "running" || runtime === "restarting" || runtime === "switching_source") return "online";
+    if (runtime === "on_demand_forced") return "on_demand";
+    return row.on_demand ? "on_demand" : "offline";
+  };
+  const bulkRuntimeLabel = (state: "online" | "on_demand" | "offline") => {
+    if (state === "online") return t("dashboard.lb.online");
+    if (state === "on_demand") return t("tools.streamTools.values.onDemand");
+    return t("dashboard.lb.offline");
+  };
   const filteredBulkStreams = useMemo(() => {
     const q = bulkSearch.trim().toLowerCase();
     return bulkStreams.filter((row) => {
@@ -808,13 +823,15 @@ export default function ToolsPage() {
         const hasLB = (row.stream_nodes ?? []).some((node) => Number(node.node_id || 0) === bulkFilterLBID && node.is_enabled);
         if (!hasLB) return false;
       }
+      const runtimeState = getBulkRuntimeState(row);
+      if (bulkRuntimeFilter !== "all" && runtimeState !== bulkRuntimeFilter) return false;
       if (!q) return true;
-      return [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status].join(" ").toLowerCase().includes(q);
+      return [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status, runtimeState].join(" ").toLowerCase().includes(q);
     });
-  }, [bulkStreams, bulkBouquetFilter, bulkFilterLBID, bulkSearch]);
+  }, [bulkStreams, bulkBouquetFilter, bulkFilterLBID, bulkRuntimeFilter, bulkSearch]);
   const canReorderBulkStreams = useMemo(
-    () => bulkBouquetFilter === "all" && bulkFilterLBID === "all" && bulkSearch.trim() === "",
-    [bulkBouquetFilter, bulkFilterLBID, bulkSearch]
+    () => bulkBouquetFilter === "all" && bulkFilterLBID === "all" && bulkRuntimeFilter === "all" && bulkSearch.trim() === "",
+    [bulkBouquetFilter, bulkFilterLBID, bulkRuntimeFilter, bulkSearch]
   );
   const ffmpegProfileNameByID = useMemo(() => {
     const map = new Map<string, string>();
@@ -3027,6 +3044,15 @@ export default function ToolsPage() {
                 ))}
               </select>
             </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>{t("tools.bulk.fields.runtimeState")}</span>
+              <select value={bulkRuntimeFilter} onChange={(e) => setBulkRuntimeFilter(e.target.value as "all" | "online" | "offline" | "on_demand")}>
+                <option value="all">{t("tools.bulk.filters.allRuntimeStates")}</option>
+                <option value="online">{t("dashboard.lb.online")}</option>
+                <option value="offline">{t("dashboard.lb.offline")}</option>
+                <option value="on_demand">{t("tools.streamTools.values.onDemand")}</option>
+              </select>
+            </label>
             <button className="btn btn-secondary" onClick={() => onBulkSelectVisible(true)} disabled={busy || filteredBulkStreams.length <= 0}>
               {t("tools.bulk.actions.selectVisible")}
             </button>
@@ -3259,7 +3285,7 @@ export default function ToolsPage() {
                         ? ffmpegProfileNameByID.get(row.ffmpeg_profile_id) || row.ffmpeg_profile_id
                         : `${t("tools.bulk.labels.global")} (${ffmpegProfileNameByID.get(String(ffmpegState?.active_profile_id ?? "")) || String(ffmpegState?.active_profile_id ?? "-")})`}
                     </td>
-                    <td>{row.status}</td>
+                    <td>{bulkRuntimeLabel(getBulkRuntimeState(row))}</td>
                     <td>{row.source_count}</td>
                     <td style={{ textAlign: "center" }}>
                       <span
