@@ -460,6 +460,7 @@ func normalizeMatchName(raw string) string {
 	)
 	lower = replacer.Replace(lower)
 	// Canonicalize common broadcaster aliases before token scoring.
+	lower = regexp.MustCompile(`(?i)\bpro\s*tv\b`).ReplaceAllString(lower, " protv ")
 	lower = regexp.MustCompile(`(?i)\bpro\s*7\b`).ReplaceAllString(lower, " prosieben ")
 	lower = regexp.MustCompile(`(?i)\bpro\s*sieben\b`).ReplaceAllString(lower, " prosieben ")
 	lower = regexp.MustCompile(`(?i)\bsat\s*1\b`).ReplaceAllString(lower, " sat1 ")
