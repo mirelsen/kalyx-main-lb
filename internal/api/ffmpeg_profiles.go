@@ -375,8 +375,21 @@ run_with_timeout() {
     "$@" || true
   fi
 }
-# ffmpeg runtime logs are emitted by lb-agent; keep this collector minimal.
-run_with_timeout 15s docker compose -f docker-compose.lb.yml logs --tail "$n" kalyx-lb-agent 2>&1
+fallback_json_logs() {
+  c="$1"
+  cid="$(docker inspect -f '{{.Id}}' "$c" 2>/dev/null || true)"
+  [ -n "$cid" ] || return 1
+  f="/var/lib/docker/containers/$cid/$cid-json.log"
+  [ -f "$f" ] || return 1
+  run_with_timeout 10s tail -n "$n" "$f" 2>&1
+}
+# ffmpeg runtime logs are emitted by lb-agent; fallback to docker json log file if Docker API hangs.
+out="$(run_with_timeout 15s docker compose -f docker-compose.lb.yml logs --tail "$n" kalyx-lb-agent 2>&1)"
+if [ -n "$(printf '%%s' "$out" | tr -d '[:space:]')" ]; then
+  printf '%%s\n' "$out"
+else
+  fallback_json_logs "kalyx-lb-agent" || true
+fi
 `, tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 	case "lb_agent":
@@ -391,7 +404,20 @@ run_with_timeout() {
     "$@" || true
   fi
 }
-run_with_timeout 15s docker compose -f docker-compose.lb.yml logs --tail "$n" kalyx-lb-agent 2>&1
+fallback_json_logs() {
+  c="$1"
+  cid="$(docker inspect -f '{{.Id}}' "$c" 2>/dev/null || true)"
+  [ -n "$cid" ] || return 1
+  f="/var/lib/docker/containers/$cid/$cid-json.log"
+  [ -f "$f" ] || return 1
+  run_with_timeout 10s tail -n "$n" "$f" 2>&1
+}
+out="$(run_with_timeout 15s docker compose -f docker-compose.lb.yml logs --tail "$n" kalyx-lb-agent 2>&1)"
+if [ -n "$(printf '%%s' "$out" | tr -d '[:space:]')" ]; then
+  printf '%%s\n' "$out"
+else
+  fallback_json_logs "kalyx-lb-agent" || true
+fi
 `, tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 	case "lb_stream_monitor":
@@ -406,19 +432,54 @@ run_with_timeout() {
     "$@" || true
   fi
 }
+fallback_json_logs() {
+  c="$1"
+  cid="$(docker inspect -f '{{.Id}}' "$c" 2>/dev/null || true)"
+  [ -n "$cid" ] || return 1
+  f="/var/lib/docker/containers/$cid/$cid-json.log"
+  [ -f "$f" ] || return 1
+  run_with_timeout 10s tail -n "$n" "$f" 2>&1
+}
 if docker compose -f docker-compose.lb.yml ps --services 2>/dev/null | grep -Fx 'kalyx-stream-monitor' >/dev/null 2>&1; then
-  run_with_timeout 15s docker compose -f docker-compose.lb.yml logs --tail "$n" kalyx-stream-monitor 2>&1
+  out="$(run_with_timeout 15s docker compose -f docker-compose.lb.yml logs --tail "$n" kalyx-stream-monitor 2>&1)"
+  if [ -n "$(printf '%%s' "$out" | tr -d '[:space:]')" ]; then
+    printf '%%s\n' "$out"
+  else
+    fallback_json_logs "kalyx-stream-monitor" || true
+  fi
 else
-  containers="$(docker ps --format '{{.Names}}' | grep -Ei '(^|-)kalyx-stream-monitor($|-)|(^|-)stream-monitor($|-)' | head -n 1 || true)"
-  echo "$containers" | while read -r c; do
-    [ -n "$c" ] || continue
-    run_with_timeout 10s docker logs --tail "$n" "$c" 2>&1
-  done
+  fallback_json_logs "kalyx-stream-monitor" || true
 fi
 `, tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 	case "lb_nginx":
-		remoteBody := fmt.Sprintf("cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx || true; n=%d; if command -v timeout >/dev/null 2>&1; then timeout 15s docker compose -f docker-compose.lb.yml logs --tail \"$n\" nginx 2>&1 || true; else docker compose -f docker-compose.lb.yml logs --tail \"$n\" nginx 2>&1 || true; fi", tail)
+		remoteBody := fmt.Sprintf(`
+cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx || true
+n=%d
+run_with_timeout() {
+  secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@" || true
+  else
+    "$@" || true
+  fi
+}
+fallback_json_logs() {
+  c="$1"
+  cid="$(docker inspect -f '{{.Id}}' "$c" 2>/dev/null || true)"
+  [ -n "$cid" ] || return 1
+  f="/var/lib/docker/containers/$cid/$cid-json.log"
+  [ -f "$f" ] || return 1
+  run_with_timeout 10s tail -n "$n" "$f" 2>&1
+}
+out="$(run_with_timeout 15s docker compose -f docker-compose.lb.yml logs --tail "$n" nginx 2>&1)"
+if [ -n "$(printf '%%s' "$out" | tr -d '[:space:]')" ]; then
+  printf '%%s\n' "$out"
+else
+  fallback_json_logs "kalyx-lb-nginx" || true
+fi
+docker exec kalyx-lb-nginx sh -lc "echo '=== /var/log/nginx/error.log ==='; tail -n $n /var/log/nginx/error.log 2>/dev/null || true; echo; echo '=== /var/log/nginx/access.log ==='; tail -n $n /var/log/nginx/access.log 2>/dev/null || true" 2>/dev/null || true
+`, tail)
 		return s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 	case "main_api":
 		cmd := fmt.Sprintf("cd /app && docker compose -f docker-compose.yml -p kalyx logs --tail=%d kalyx-api 2>&1 || true", tail)
