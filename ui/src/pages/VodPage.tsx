@@ -453,6 +453,7 @@ const TMDB_LANGUAGE_OPTIONS = [
 
 const FILE_BROWSER_LOCATIONS = [
   { path: "/home", label: "/home" },
+  { path: "/home2", label: "/home2" },
   { path: "/mnt", label: "/mnt" },
   { path: "/media", label: "/media" }
 ];

@@ -265,6 +265,7 @@ const TMDB_LANGUAGE_OPTIONS = [
 ];
 const FILE_BROWSER_LOCATIONS = [
   { path: "/home", label: "/home" },
+  { path: "/home2", label: "/home2" },
   { path: "/mnt", label: "/mnt" },
   { path: "/media", label: "/media" }
 ];
@@ -570,7 +571,7 @@ export default function SeriesPage() {
   const updateEditor = (patch: Partial<SeriesEditorState>) => setEditor((prev) => ({ ...prev, ...patch }));
 
   const normalizeBrowsePath = (raw?: string): string => {
-    const roots = ["/home", "/media", "/mnt"];
+    const roots = ["/home", "/home2", "/media", "/mnt"];
     const input = String(raw || "").trim();
     if (!input) return roots[0];
     const path = input.startsWith("/") ? input : `/${input}`;
