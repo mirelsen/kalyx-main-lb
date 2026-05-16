@@ -13,7 +13,16 @@ type DeliveryMode = "direct" | "hls" | "pts" | "ts";
 type SourceType = "http" | "https" | "udp" | "rtmp" | "rtp" | "ts";
 type NodeRole = "primary" | "backup" | "cascade";
 type StreamTab = "overview" | "sources" | "delivery" | "nodes" | "runtime";
-type StreamSortKey = "id" | "name" | "stream_type" | "bouquet_name" | "status" | "source_count" | "runtime_status" | "runtime_viewer_count";
+type StreamSortKey =
+  | "id"
+  | "name"
+  | "stream_type"
+  | "bouquet_name"
+  | "status"
+  | "source_count"
+  | "runtime_status"
+  | "runtime_uptime"
+  | "runtime_viewer_count";
 type SortDirection = "asc" | "desc";
 type RuntimeFilterValue = "all" | "online" | "on_demand" | "offline";
 
@@ -30,6 +39,7 @@ type StreamListItem = {
   on_demand?: boolean;
   runtime_viewer_count: number;
   runtime_last_seen_at?: string;
+  runtime_last_start_at?: string;
   runtime_last_error?: string;
   stream_nodes?: Array<{ node_id: number; role: string; is_enabled: boolean }>;
 };
@@ -214,6 +224,29 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     }
     return <span style={{ color: "#ef4444", fontWeight: 700 }}>{t("streams.offline")}</span>;
   };
+  const getRuntimeUptimeSeconds = (row: StreamListItem) => {
+    const state = getStreamRuntimeState(row);
+    if (state !== "online") return 0;
+    const raw = String(row.runtime_last_start_at || "").trim();
+    if (!raw) return 0;
+    const startedAt = new Date(raw);
+    if (Number.isNaN(startedAt.getTime())) return 0;
+    const diffSec = Math.floor((Date.now() - startedAt.getTime()) / 1000);
+    if (!Number.isFinite(diffSec) || diffSec < 0) return 0;
+    return diffSec;
+  };
+  const formatRuntimeUptime = (row: StreamListItem) => {
+    const diffSec = getRuntimeUptimeSeconds(row);
+    if (diffSec <= 0) return "-";
+    const days = Math.floor(diffSec / 86400);
+    const hours = Math.floor((diffSec % 86400) / 3600);
+    const minutes = Math.floor((diffSec % 3600) / 60);
+    const seconds = diffSec % 60;
+    if (days > 0) return `${days}d ${hours}h ${minutes}m`;
+    if (hours > 0) return `${hours}h ${minutes}m`;
+    if (minutes > 0) return `${minutes}m ${seconds}s`;
+    return `${seconds}s`;
+  };
   const isDirectBypassMode = streamType === "direct_source" || settings.delivery_mode === "direct";
 
   const filteredBouquets = useMemo(() => {
@@ -264,6 +297,8 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     const sorted = [...rows].sort((a, b) => {
       const runtimeA = String(a.runtime_status || (a.running ? "running" : "offline")).toLowerCase();
       const runtimeB = String(b.runtime_status || (b.running ? "running" : "offline")).toLowerCase();
+      const uptimeA = getRuntimeUptimeSeconds(a);
+      const uptimeB = getRuntimeUptimeSeconds(b);
       const values: Record<StreamSortKey, number | string> = {
         id: a.id,
         name: a.name,
@@ -272,6 +307,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
         status: a.status,
         source_count: a.source_count,
         runtime_status: runtimeA,
+        runtime_uptime: uptimeA,
         runtime_viewer_count: a.runtime_viewer_count
       };
       const compareValues: Record<StreamSortKey, number | string> = {
@@ -282,6 +318,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
         status: b.status,
         source_count: b.source_count,
         runtime_status: runtimeB,
+        runtime_uptime: uptimeB,
         runtime_viewer_count: b.runtime_viewer_count
       };
       const left = values[sortKey];
@@ -1162,6 +1199,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                 {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("status")}>{`${t("streams.table.status")} ${sortArrow("status")}`}</th> : null}
                 {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("source_count")}>{`${t("streams.table.sources")} ${sortArrow("source_count")}`}</th> : null}
                 {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_status")}>{`${t("streams.table.runtime")} ${sortArrow("runtime_status")}`}</th> : null}
+                {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_uptime")}>{`${t("streams.table.onlineFor")} ${sortArrow("runtime_uptime")}`}</th> : null}
                 {!isResellerViewOnly ? <th style={{ cursor: "pointer" }} onClick={() => toggleSort("runtime_viewer_count")}>{`${t("streams.table.viewers")} ${sortArrow("runtime_viewer_count")}`}</th> : null}
                 {!isResellerViewOnly ? <th>{t("streams.table.actions")}</th> : null}
               </tr>
@@ -1179,6 +1217,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                     {!isResellerViewOnly ? <td>{row.status}</td> : null}
                     {!isResellerViewOnly ? <td>{row.source_count}</td> : null}
                     {!isResellerViewOnly ? <td>{renderRuntimeBadge(row)}</td> : null}
+                    {!isResellerViewOnly ? <td>{formatRuntimeUptime(row)}</td> : null}
                     {!isResellerViewOnly ? (
                       <td>
                         {row.runtime_viewer_count > 0 ? (
@@ -1216,7 +1255,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                   </tr>
                   {!isResellerViewOnly && selectedStreamID === row.id ? (
                     <tr key={`inline-editor-${row.id}`}>
-                      <td colSpan={10}>
+                      <td colSpan={11}>
                         <section className="card" style={{ margin: 0 }}>
                           <div className="actions" style={{ marginBottom: 10, flexWrap: "wrap" }}>
                             {editorActions}
@@ -1599,7 +1638,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                 ))
               ) : (
                 <tr>
-                  <td colSpan={isResellerViewOnly ? 5 : 10}>{noDataMessage}</td>
+                  <td colSpan={isResellerViewOnly ? 5 : 11}>{noDataMessage}</td>
                 </tr>
               )}
             </tbody>

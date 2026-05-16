@@ -114,15 +114,16 @@ type StreamRuntimeInput struct {
 
 type StreamListItem struct {
 	Stream
-	DeliveryMode    string     `json:"delivery_mode"`
-	FFmpegProfileID string     `json:"ffmpeg_profile_id,omitempty"`
-	OnDemand        bool       `json:"on_demand"`
-	SourceCount     int        `json:"source_count"`
-	Running         bool       `json:"running"`
-	RuntimeStatus   string     `json:"runtime_status,omitempty"`
-	RuntimeViewers  int        `json:"runtime_viewer_count"`
-	RuntimeLastSeen *time.Time `json:"runtime_last_seen_at,omitempty"`
-	RuntimeError    string     `json:"runtime_last_error,omitempty"`
+	DeliveryMode     string     `json:"delivery_mode"`
+	FFmpegProfileID  string     `json:"ffmpeg_profile_id,omitempty"`
+	OnDemand         bool       `json:"on_demand"`
+	SourceCount      int        `json:"source_count"`
+	Running          bool       `json:"running"`
+	RuntimeStatus    string     `json:"runtime_status,omitempty"`
+	RuntimeViewers   int        `json:"runtime_viewer_count"`
+	RuntimeLastSeen  *time.Time `json:"runtime_last_seen_at,omitempty"`
+	RuntimeLastStart *time.Time `json:"runtime_last_start_at,omitempty"`
+	RuntimeError     string     `json:"runtime_last_error,omitempty"`
 }
 
 func (r *Repository) ListStreams(ctx context.Context, includeDisabled bool) ([]StreamListItem, error) {
@@ -136,6 +137,7 @@ SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), COALESCE
        COALESCE(rt.runtime_status, 'offline') AS runtime_status,
        COALESCE(rt.viewers, 0),
        rt.last_seen_at,
+       rt.last_start_at,
        COALESCE(rt.last_error, '')
 FROM streams s
 JOIN bouquets b ON b.id = s.bouquet_id
@@ -152,6 +154,7 @@ LEFT JOIN LATERAL (
         END AS runtime_status,
         COALESCE(SUM(sr.viewer_count), 0)::int AS viewers,
         MAX(sr.last_seen_at) AS last_seen_at,
+        MAX(sr.last_start_at) AS last_start_at,
         (
             ARRAY_REMOVE(
                 ARRAY_AGG(NULLIF(TRIM(sr.last_error), '') ORDER BY sr.updated_at DESC),
@@ -177,6 +180,7 @@ LEFT JOIN LATERAL (
 	for rows.Next() {
 		var item StreamListItem
 		var lastSeen sql.NullTime
+		var lastStart sql.NullTime
 		if err := rows.Scan(
 			&item.ID,
 			&item.Name,
@@ -198,6 +202,7 @@ LEFT JOIN LATERAL (
 			&item.RuntimeStatus,
 			&item.RuntimeViewers,
 			&lastSeen,
+			&lastStart,
 			&item.RuntimeError,
 		); err != nil {
 			return nil, err
@@ -205,6 +210,10 @@ LEFT JOIN LATERAL (
 		if lastSeen.Valid {
 			t := lastSeen.Time
 			item.RuntimeLastSeen = &t
+		}
+		if lastStart.Valid {
+			t := lastStart.Time
+			item.RuntimeLastStart = &t
 		}
 		out = append(out, item)
 	}
@@ -966,10 +975,10 @@ ORDER BY s.id ASC
 }
 
 type LBStreamRuntimeCounts struct {
-	Total   int `json:"total"`
-	Online  int `json:"online"`
+	Total    int `json:"total"`
+	Online   int `json:"online"`
 	OnDemand int `json:"on_demand"`
-	Offline int `json:"offline"`
+	Offline  int `json:"offline"`
 }
 
 func (r *Repository) GetLBStreamRuntimeCounts(ctx context.Context, nodeID int64) (LBStreamRuntimeCounts, error) {
