@@ -767,6 +767,19 @@ func isNameExpansionNoiseToken(token string) bool {
 	if t == "" {
 		return true
 	}
+	allDigits := true
+	n := 0
+	for _, r := range t {
+		if r < '0' || r > '9' {
+			allDigits = false
+			break
+		}
+		n = n*10 + int(r-'0')
+	}
+	// Treat pure technical numerics as noise (e.g. 720/1080/1280/1920/2160).
+	if allDigits && n >= 100 {
+		return true
+	}
 	noise := map[string]bool{
 		"ro": true, "rom": true, "romania": true, "md": true, "moldova": true,
 		"bg": true, "bulgaria": true, "rs": true, "serbia": true, "hr": true, "croatia": true,
