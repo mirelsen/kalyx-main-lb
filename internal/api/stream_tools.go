@@ -472,13 +472,12 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 			score := scoreStreamNameMatch(nameNorm, candidateNorm)
 			candidateEPGNorm := normalizeMatchName(st.EPGID)
 			if epgNorm != "" && candidateEPGNorm != "" {
-				if epgNorm != candidateEPGNorm {
-					continue
-				}
-				// Matching EPG IDs is a strong signal this is the same channel.
-				score += 18
-				if score > 100 {
-					score = 100
+				if epgNorm == candidateEPGNorm {
+					// Matching EPG IDs is a strong signal this is the same channel.
+					score += 18
+					if score > 100 {
+						score = 100
+					}
 				}
 			}
 			if score > bestScore || (score == bestScore && score > 0 && isBetterNameMatch(nameNorm, candidateNorm, bestNameNorm)) {
@@ -1081,12 +1080,11 @@ func (s *Server) findBestMatchingStreamOnLB(ctx context.Context, bouquetID int64
 		score := scoreStreamNameMatch(nameNorm, candidateNorm)
 		candidateEPGNorm := normalizeMatchName(st.EPGID)
 		if epgNorm != "" && candidateEPGNorm != "" {
-			if epgNorm != candidateEPGNorm {
-				continue
-			}
-			score += 18
-			if score > 100 {
-				score = 100
+			if epgNorm == candidateEPGNorm {
+				score += 18
+				if score > 100 {
+					score = 100
+				}
 			}
 		}
 		if score > bestScore || (score == bestScore && score > 0 && isBetterNameMatch(nameNorm, candidateNorm, bestNameNorm)) {
