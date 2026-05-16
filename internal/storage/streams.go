@@ -823,8 +823,17 @@ ON CONFLICT (stream_id, node_id) DO UPDATE SET
             THEN COALESCE(EXCLUDED.last_switch_at, NOW())
         ELSE COALESCE(EXCLUDED.last_switch_at, stream_runtime.last_switch_at)
     END,
-    last_start_at = CASE WHEN EXCLUDED.is_running THEN NOW() ELSE stream_runtime.last_start_at END,
-    last_stop_at = CASE WHEN EXCLUDED.is_running THEN stream_runtime.last_stop_at ELSE NOW() END,
+    last_start_at = CASE
+        WHEN EXCLUDED.is_running
+             AND (COALESCE(stream_runtime.is_running, FALSE) = FALSE OR stream_runtime.last_start_at IS NULL)
+            THEN NOW()
+        ELSE stream_runtime.last_start_at
+    END,
+    last_stop_at = CASE
+        WHEN EXCLUDED.is_running THEN stream_runtime.last_stop_at
+        WHEN COALESCE(stream_runtime.is_running, FALSE) = TRUE THEN NOW()
+        ELSE stream_runtime.last_stop_at
+    END,
     last_error = EXCLUDED.last_error,
     last_seen_at = EXCLUDED.last_seen_at,
     updated_at = NOW()
