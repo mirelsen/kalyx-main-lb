@@ -326,8 +326,8 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 		return
 	}
 	var req struct {
-		SourceID           int64 `json:"source_id"`
-		BouquetID          int64 `json:"bouquet_id"`
+		SourceID            int64 `json:"source_id"`
+		BouquetID           int64 `json:"bouquet_id"`
 		IncludeUnmappedOnly bool  `json:"include_unmapped_only"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -338,7 +338,7 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 		http.Error(w, "invalid source_id or bouquet_id", http.StatusBadRequest)
 		return
 	}
-	channels, err := s.repo.ListEPGChannelsBySource(r.Context(), req.SourceID)
+	channels, err := s.listEPGChannelsForMatchSource(r.Context(), req.SourceID)
 	if err != nil {
 		http.Error(w, "failed to list epg channels", http.StatusInternalServerError)
 		return
@@ -690,7 +690,7 @@ func (s *Server) handleAdminToolsEPGMatchApply(w http.ResponseWriter, r *http.Re
 		http.Error(w, "invalid source_id", http.StatusBadRequest)
 		return
 	}
-	channels, err := s.repo.ListEPGChannelsBySource(r.Context(), req.SourceID)
+	channels, err := s.listEPGChannelsForMatchSource(r.Context(), req.SourceID)
 	if err != nil {
 		http.Error(w, "failed to read epg channels", http.StatusInternalServerError)
 		return
@@ -720,6 +720,34 @@ func (s *Server) handleAdminToolsEPGMatchApply(w http.ResponseWriter, r *http.Re
 		"updated":   updated,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"updated": updated})
+}
+
+func (s *Server) listEPGChannelsForMatchSource(ctx context.Context, sourceID int64) ([]storage.EPGChannel, error) {
+	// source_id=0 means "all imported sources" in the Smart Matching UI.
+	if sourceID > 0 {
+		return s.repo.ListEPGChannelsBySource(ctx, sourceID)
+	}
+	sources, err := s.repo.ListEPGSources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all := make([]storage.EPGChannel, 0, 2048)
+	seenTVG := map[string]bool{}
+	for _, src := range sources {
+		channels, chErr := s.repo.ListEPGChannelsBySource(ctx, src.ID)
+		if chErr != nil {
+			return nil, chErr
+		}
+		for _, ch := range channels {
+			tvgID := strings.TrimSpace(ch.TVGID)
+			if tvgID == "" || seenTVG[tvgID] {
+				continue
+			}
+			seenTVG[tvgID] = true
+			all = append(all, ch)
+		}
+	}
+	return all, nil
 }
 
 func (s *Server) runEPGImportScheduler() {
