@@ -176,7 +176,14 @@ func (e *UserPresenceEngine) refreshOnce(parent context.Context) {
 			if !ok || !prevItem.Online {
 				continue
 			}
-			if now.Sub(prev.CollectedAt) > e.cfg.OfflineGrace {
+			lastSeen := prevItem.LastSeenUnixMs
+			if lastSeen <= 0 {
+				lastSeen = prev.CollectedAt.UnixMilli()
+			}
+			if lastSeen <= 0 {
+				continue
+			}
+			if now.UnixMilli()-lastSeen > e.cfg.OfflineGrace.Milliseconds() {
 				continue
 			}
 			// Smooth transient drops to avoid ONLINE/OFFLINE flapping in UI.
