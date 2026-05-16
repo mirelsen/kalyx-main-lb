@@ -466,6 +466,10 @@ func normalizeMatchName(raw string) string {
 	lower = regexp.MustCompile(`(?i)\bsat\s*1\b`).ReplaceAllString(lower, " sat1 ")
 	lower = regexp.MustCompile(`(?i)\bkabel\s*1\b`).ReplaceAllString(lower, " kabel1 ")
 	lower = regexp.MustCompile(`(?i)\brtl\s*2\b`).ReplaceAllString(lower, " rtl2 ")
+	// Drop common technical/presentation noise from channel names.
+	lower = regexp.MustCompile(`(?i)\b\d{3,4}\s*x\s*\d{3,4}\b`).ReplaceAllString(lower, " ")
+	lower = regexp.MustCompile(`(?i)\b(hevc|h265|x265|x264|h264|hdr|dv|dolby|fps)\b`).ReplaceAllString(lower, " ")
+	lower = regexp.MustCompile(`(?i)\b(uhd|fhd|fullhd|hd|sd|4k|2160p|1080p|720p|576p|480p)\b`).ReplaceAllString(lower, " ")
 	var b strings.Builder
 	space := false
 	for _, r := range lower {

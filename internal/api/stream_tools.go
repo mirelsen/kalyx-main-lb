@@ -466,9 +466,6 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 			if hasConflictingNumericTokens(nameNorm, candidateNorm) {
 				continue
 			}
-			if hasConflictingQualityTiers(nameNorm, candidateNorm) {
-				continue
-			}
 			if hasConflictingNameExpansion(nameNorm, candidateNorm) {
 				continue
 			}
@@ -573,16 +570,9 @@ func scoreStreamNameMatch(sourceNorm string, candidateNorm string) int {
 	if sourceCore != "" && candidateCore != "" && sourceCore == candidateCore {
 		base += 12
 	}
-	if sourceTier != "" {
-		if candidateTier == "" {
-			base -= 22
-		} else if sourceTier == candidateTier {
-			base += 22
-		} else if isQualityFamilyClose(sourceTier, candidateTier) {
-			base += 14
-		} else {
-			base -= 10
-		}
+	// Quality markers are often noisy in playlist names; keep only a mild preference.
+	if sourceTier != "" && candidateTier != "" && sourceTier == candidateTier {
+		base += 4
 	}
 	if base < 0 {
 		return 0
@@ -665,6 +655,14 @@ func extractNumericTokens(normName string) map[string]bool {
 			}
 		}
 		if isDigits {
+			n := 0
+			for _, r := range t {
+				n = n*10 + int(r-'0')
+			}
+			// Ignore large technical numbers (resolution/bitrate-style).
+			if n >= 100 {
+				continue
+			}
 			out[t] = true
 		}
 	}
@@ -689,21 +687,8 @@ func hasConflictingNumericTokens(sourceNorm string, candidateNorm string) bool {
 }
 
 func hasConflictingQualityTiers(sourceNorm string, candidateNorm string) bool {
-	if sourceNorm == "" || candidateNorm == "" {
-		return false
-	}
-	if sourceNorm == candidateNorm {
-		return false
-	}
-	sourceTier := detectQualityTier(sourceNorm)
-	candidateTier := detectQualityTier(candidateNorm)
-	if sourceTier == "" && candidateTier == "" {
-		return false
-	}
-	if sourceTier == "" || candidateTier == "" {
-		return true
-	}
-	return sourceTier != candidateTier
+	// Quality differences (HD/FHD/UHD) should not block smart matching.
+	return false
 }
 
 func hasConflictingNameExpansion(sourceNorm string, candidateNorm string) bool {
@@ -1075,9 +1060,6 @@ func (s *Server) findBestMatchingStreamOnLB(ctx context.Context, bouquetID int64
 		}
 		candidateNorm := normalizeMatchName(st.Name)
 		if hasConflictingNumericTokens(nameNorm, candidateNorm) {
-			continue
-		}
-		if hasConflictingQualityTiers(nameNorm, candidateNorm) {
 			continue
 		}
 		if hasConflictingNameExpansion(nameNorm, candidateNorm) {
