@@ -466,6 +466,9 @@ func applySmartStreamMatches(items []streamToolsPreviewItem, streams []storage.S
 			if hasConflictingNumericTokens(nameNorm, candidateNorm) {
 				continue
 			}
+			if hasConflictingQualityTiers(items[i].Name, st.Name) {
+				continue
+			}
 			if hasConflictingNameExpansion(nameNorm, candidateNorm) {
 				continue
 			}
@@ -686,8 +689,50 @@ func hasConflictingNumericTokens(sourceNorm string, candidateNorm string) bool {
 }
 
 func hasConflictingQualityTiers(sourceNorm string, candidateNorm string) bool {
-	// Quality differences (HD/FHD/UHD) should not block smart matching.
-	return false
+	sourceTier := detectQualityTierRaw(sourceNorm)
+	candidateTier := detectQualityTierRaw(candidateNorm)
+	if sourceTier == "" && candidateTier == "" {
+		return false
+	}
+	// Keep channel variants separated by quality tier:
+	// FHD<->FHD, 4K/UHD<->4K/UHD, etc.
+	if sourceTier == "" || candidateTier == "" {
+		return true
+	}
+	return sourceTier != candidateTier
+}
+
+func detectQualityTierRaw(rawName string) string {
+	norm := strings.ToLower(strings.TrimSpace(rawName))
+	if norm == "" {
+		return ""
+	}
+	replacer := strings.NewReplacer(
+		"ă", "a", "â", "a", "î", "i", "ș", "s", "ş", "s", "ț", "t", "ţ", "t",
+		"á", "a", "à", "a", "ä", "a", "ã", "a", "å", "a",
+		"é", "e", "è", "e", "ë", "e",
+		"í", "i", "ì", "i", "ï", "i",
+		"ó", "o", "ò", "o", "ö", "o", "õ", "o",
+		"ú", "u", "ù", "u", "ü", "u",
+	)
+	norm = replacer.Replace(norm)
+	norm = strings.Join(strings.Fields(norm), " ")
+	hasWord := func(word string) bool {
+		return strings.Contains(" "+norm+" ", " "+word+" ")
+	}
+	if hasWord("uhd") || hasWord("4k") || hasWord("2160p") {
+		return "uhd"
+	}
+	if hasWord("fhd") || hasWord("fullhd") || hasWord("1080p") {
+		return "fhd"
+	}
+	if hasWord("hd") || hasWord("720p") {
+		return "hd"
+	}
+	if hasWord("sd") || hasWord("576p") || hasWord("480p") {
+		return "sd"
+	}
+	return ""
 }
 
 func hasConflictingNameExpansion(sourceNorm string, candidateNorm string) bool {
@@ -1072,6 +1117,9 @@ func (s *Server) findBestMatchingStreamOnLB(ctx context.Context, bouquetID int64
 		}
 		candidateNorm := normalizeMatchName(st.Name)
 		if hasConflictingNumericTokens(nameNorm, candidateNorm) {
+			continue
+		}
+		if hasConflictingQualityTiers(streamName, st.Name) {
 			continue
 		}
 		if hasConflictingNameExpansion(nameNorm, candidateNorm) {
