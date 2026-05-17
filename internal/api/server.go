@@ -14715,6 +14715,11 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to create line", http.StatusInternalServerError)
 			return
 		}
+		cleanBouquetIDs, err = s.withMandatoryVODSeriesBouquets(r.Context(), cleanBouquetIDs)
+		if err != nil {
+			http.Error(w, "failed to load mandatory vod/series bouquets", http.StatusInternalServerError)
+			return
+		}
 		if err := s.repo.ReplaceLineBouquets(r.Context(), line.ID, cleanBouquetIDs); err != nil {
 			http.Error(w, "failed to assign bouquets", http.StatusInternalServerError)
 			return
@@ -15170,6 +15175,11 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			cleanIDs, err = s.withMandatoryVODSeriesBouquets(r.Context(), cleanIDs)
+			if err != nil {
+				http.Error(w, "failed to load mandatory vod/series bouquets", http.StatusInternalServerError)
+				return
+			}
 			if err := s.repo.ReplaceLineBouquets(r.Context(), lineID, cleanIDs); err != nil {
 				http.Error(w, "failed to assign line bouquets", http.StatusInternalServerError)
 				return
@@ -15398,6 +15408,12 @@ func (s *Server) handleBouquets(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to create bouquet", http.StatusInternalServerError)
 			return
 		}
+		if isMandatoryVODSeriesBouquet(created) {
+			if err := s.repo.AddBouquetsToAllLines(r.Context(), []int64{created.ID}); err != nil {
+				http.Error(w, "failed to auto-assign bouquet to all clients", http.StatusInternalServerError)
+				return
+			}
+		}
 		writeJSON(w, http.StatusCreated, map[string]any{"bouquet": created})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -15485,6 +15501,12 @@ func (s *Server) handleBouquetByID(w http.ResponseWriter, r *http.Request) {
 		if err := s.repo.UpdateBouquet(r.Context(), normalized); err != nil {
 			http.Error(w, "failed to update bouquet", http.StatusInternalServerError)
 			return
+		}
+		if isMandatoryVODSeriesBouquet(normalized) {
+			if err := s.repo.AddBouquetsToAllLines(r.Context(), []int64{normalized.ID}); err != nil {
+				http.Error(w, "failed to auto-assign bouquet to all clients", http.StatusInternalServerError)
+				return
+			}
 		}
 		if !strings.EqualFold(strings.TrimSpace(item.Status), strings.TrimSpace(normalized.Status)) {
 			updatedStreamIDs, streamStatusErr := s.repo.UpdateStreamsStatusByBouquet(r.Context(), id, normalized.Status)
@@ -15580,6 +15602,25 @@ func canAccessBouquet(user RequestUser, bouquet storage.Bouquet) bool {
 
 func canModifyBouquet(user RequestUser) bool {
 	return isAdmin(user)
+}
+
+func isMandatoryVODSeriesBouquet(b storage.Bouquet) bool {
+	contentType := strings.ToLower(strings.TrimSpace(b.ContentType))
+	if contentType != "vod" && contentType != "series" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(b.Status), "active")
+}
+
+func (s *Server) withMandatoryVODSeriesBouquets(ctx context.Context, bouquetIDs []int64) ([]int64, error) {
+	mandatory, err := s.repo.ListActiveVODSeriesBouquetIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	merged := make([]int64, 0, len(bouquetIDs)+len(mandatory))
+	merged = append(merged, bouquetIDs...)
+	merged = append(merged, mandatory...)
+	return uniquePositiveInt64(merged), nil
 }
 
 func normalizeBouquetPayload(name, urlName, contentType, description, status string) (storage.Bouquet, error) {

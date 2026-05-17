@@ -187,3 +187,51 @@ ON CONFLICT (line_id, bouquet_id) DO NOTHING
 	}
 	return tx.Commit()
 }
+
+func (r *Repository) ListActiveVODSeriesBouquetIDs(ctx context.Context) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id
+FROM bouquets
+WHERE status = 'active'
+  AND content_type IN ('vod', 'series')
+ORDER BY id ASC
+`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) AddBouquetsToAllLines(ctx context.Context, bouquetIDs []int64) error {
+	clean := make([]int64, 0, len(bouquetIDs))
+	seen := map[int64]bool{}
+	for _, id := range bouquetIDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		clean = append(clean, id)
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO line_bouquets (line_id, bouquet_id)
+SELECT l.id, bq.id
+FROM lines l
+CROSS JOIN UNNEST($1::bigint[]) AS bq(id)
+ON CONFLICT (line_id, bouquet_id) DO NOTHING
+`, pqInt64Array(clean))
+	return err
+}

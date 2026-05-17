@@ -25,21 +25,21 @@ type seriesImportTMDBCandidate struct {
 }
 
 type seriesImportPreviewItem struct {
-	ID              string                     `json:"id"`
-	SeriesName      string                     `json:"series_name"`
-	SeriesPath      string                     `json:"series_path"`
-	SeasonNumber    int                        `json:"season_number"`
-	EpisodeNumber   int                        `json:"episode_number"`
-	EpisodeTitle    string                     `json:"episode_title"`
-	FileName        string                     `json:"file_name"`
-	FilePath        string                     `json:"file_path"`
-	InferredTitle   string                     `json:"inferred_title"`
-	InferredYear    int                        `json:"inferred_year"`
-	Selected        bool                       `json:"selected"`
-	SelectedTMDBID  int64                      `json:"selected_tmdb_id"`
+	ID              string                      `json:"id"`
+	SeriesName      string                      `json:"series_name"`
+	SeriesPath      string                      `json:"series_path"`
+	SeasonNumber    int                         `json:"season_number"`
+	EpisodeNumber   int                         `json:"episode_number"`
+	EpisodeTitle    string                      `json:"episode_title"`
+	FileName        string                      `json:"file_name"`
+	FilePath        string                      `json:"file_path"`
+	InferredTitle   string                      `json:"inferred_title"`
+	InferredYear    int                         `json:"inferred_year"`
+	Selected        bool                        `json:"selected"`
+	SelectedTMDBID  int64                       `json:"selected_tmdb_id"`
 	Candidates      []seriesImportTMDBCandidate `json:"candidates"`
-	BestTitle       string                     `json:"best_title,omitempty"`
-	BestReleaseDate string                     `json:"best_release_date,omitempty"`
+	BestTitle       string                      `json:"best_title,omitempty"`
+	BestReleaseDate string                      `json:"best_release_date,omitempty"`
 }
 
 type seriesFolderEpisodeItem struct {
@@ -913,6 +913,11 @@ func (s *Server) ensureSeriesBouquetByName(ctx context.Context, name string, cac
 	if err != nil {
 		return 0, err
 	}
+	if isMandatoryVODSeriesBouquet(created) {
+		if err := s.repo.AddBouquetsToAllLines(ctx, []int64{created.ID}); err != nil {
+			return 0, err
+		}
+	}
 	cache[key] = created.ID
 	return created.ID, nil
 }
@@ -961,4 +966,3 @@ func buildEpisodeTitleFromSeries(seriesName string, seasonNo int, episodeNo int)
 	}
 	return fmt.Sprintf("%s S%02dE%02d", base, seasonNo, episodeNo)
 }
-
