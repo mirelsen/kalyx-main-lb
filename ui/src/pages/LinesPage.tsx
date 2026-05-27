@@ -54,6 +54,7 @@ type ManagedUser = {
 type Bouquet = {
   id: number;
   name: string;
+  content_type: "live" | "vod" | "series" | "radio" | string;
   status: "active" | "disabled";
 };
 
@@ -181,6 +182,8 @@ export default function LinesPage() {
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([]);
+  const [newSuperMovies, setNewSuperMovies] = useState(true);
+  const [newSuperShows, setNewSuperShows] = useState(true);
   const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
   const [newRestreamProfile, setNewRestreamProfile] = useState(false);
   const [newRestreamMaxConnections, setNewRestreamMaxConnections] = useState(1);
@@ -233,6 +236,8 @@ export default function LinesPage() {
     setNewPackageCode("demo_24h");
     setNewOwnerResellerID(0);
     setNewBouquetIDs([]);
+    setNewSuperMovies(true);
+    setNewSuperShows(true);
     setNewPlaylistLockMode("off");
     setNewRestreamProfile(false);
     setNewRestreamMaxConnections(1);
@@ -541,6 +546,8 @@ export default function LinesPage() {
       password,
       max_connections: newRestreamProfile ? Math.max(1, Number(newRestreamMaxConnections || 1)) : selectedPackage.maxConnections,
       bouquet_ids: newBouquetIDs,
+      super_movies: newSuperMovies,
+      super_shows: newSuperShows,
       playlist_lock_mode: newRestreamProfile ? "off" : newPlaylistLockMode,
       restream_profile: newRestreamProfile
     };
@@ -1100,12 +1107,28 @@ export default function LinesPage() {
                       setNewBouquetIDs(ids);
                     }}
                   >
-                    {availableBouquets.map((bq) => (
+                    {availableBouquets
+                      .filter((bq) => !["vod", "series"].includes(String(bq.content_type || "").toLowerCase()))
+                      .map((bq) => (
                       <option key={`line-create-bq-${bq.id}`} value={bq.id}>
                         {`${bq.name} (#${bq.id})`}
                       </option>
                     ))}
                   </select>
+                </label>
+                <label className="field">
+                  <span>{t("lines.create.superMovies")}</span>
+                  <span className="inline-check">
+                    <input type="checkbox" checked={newSuperMovies} onChange={(e) => setNewSuperMovies(e.target.checked)} />
+                    {t("lines.create.superMoviesHint")}
+                  </span>
+                </label>
+                <label className="field">
+                  <span>{t("lines.create.superShows")}</span>
+                  <span className="inline-check">
+                    <input type="checkbox" checked={newSuperShows} onChange={(e) => setNewSuperShows(e.target.checked)} />
+                    {t("lines.create.superShowsHint")}
+                  </span>
                 </label>
                 {role === "ADMIN" ? (
                   <label className="field">

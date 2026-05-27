@@ -36,6 +36,7 @@ type PasswordDialog = {
 type Bouquet = {
   id: number;
   name: string;
+  content_type: "live" | "vod" | "series" | "radio" | string;
   status: "active" | "disabled";
 };
 
@@ -62,6 +63,8 @@ export default function UserEditPage() {
   const [notes, setNotes] = useState("");
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [selectedBouquetIDs, setSelectedBouquetIDs] = useState<number[]>([]);
+  const [superMovies, setSuperMovies] = useState(true);
+  const [superShows, setSuperShows] = useState(true);
   const [playlistLockMode, setPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
   const [restreamProfile, setRestreamProfile] = useState(false);
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
@@ -79,7 +82,7 @@ export default function UserEditPage() {
         const [resp, bouquetResp, lineBouquetResp] = await Promise.all([
           apiGet<{ items: Line[] }>("/api/lines"),
           apiGet<{ items: Bouquet[] }>("/api/bouquets"),
-          apiGet<{ bouquet_ids: number[] }>(`/api/lines/${userId}/bouquets`)
+          apiGet<{ bouquet_ids: number[]; super_bouquets?: { movies?: boolean; shows?: boolean } }>(`/api/lines/${userId}/bouquets`)
         ]);
         if (!mounted) return;
         const found = (resp.items ?? []).find((x) => x.id === userId) ?? null;
@@ -106,8 +109,16 @@ export default function UserEditPage() {
         setNotes(String(found.notes ?? ""));
         setPlaylistLockMode(mode);
         setRestreamProfile(Boolean(found.restream_profile));
-        setAvailableBouquets((bouquetResp.items ?? []).filter((x) => x.status === "active"));
-        setSelectedBouquetIDs(lineBouquetResp.bouquet_ids ?? []);
+        const activeBouquets = (bouquetResp.items ?? []).filter((x) => x.status === "active");
+        setAvailableBouquets(activeBouquets);
+        const manualAllowed = new Set(
+          activeBouquets
+            .filter((x) => !["vod", "series"].includes(String(x.content_type || "").toLowerCase()))
+            .map((x) => x.id)
+        );
+        setSelectedBouquetIDs((lineBouquetResp.bouquet_ids ?? []).filter((id) => manualAllowed.has(id)));
+        setSuperMovies(lineBouquetResp.super_bouquets?.movies !== false);
+        setSuperShows(lineBouquetResp.super_bouquets?.shows !== false);
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : t("userEdit.errors.load"));
@@ -147,7 +158,11 @@ export default function UserEditPage() {
         payload.expires_at = `${expiresAt}T00:00:00Z`;
       }
       await apiPatch(`/api/lines/${line.id}`, payload);
-      await apiPost(`/api/lines/${line.id}/bouquets`, { bouquet_ids: selectedBouquetIDs });
+      await apiPost(`/api/lines/${line.id}/bouquets`, {
+        bouquet_ids: selectedBouquetIDs,
+        super_movies: superMovies,
+        super_shows: superShows
+      });
       navigate("/lines");
     } catch (err) {
       setError(err instanceof Error ? err.message : t("userEdit.errors.save"));
@@ -407,12 +422,28 @@ export default function UserEditPage() {
                   setSelectedBouquetIDs(ids);
                 }}
               >
-                {availableBouquets.map((bq) => (
+                {availableBouquets
+                  .filter((bq) => !["vod", "series"].includes(String(bq.content_type || "").toLowerCase()))
+                  .map((bq) => (
                   <option key={`line-edit-bq-${bq.id}`} value={bq.id}>
                     {`${bq.name} (#${bq.id})`}
                   </option>
                 ))}
               </select>
+            </label>
+            <label className="field">
+              <span>{t("userEdit.fields.superMovies")}</span>
+              <span className="inline-check">
+                <input type="checkbox" checked={superMovies} onChange={(e) => setSuperMovies(e.target.checked)} />
+                {t("userEdit.fields.superMoviesHint")}
+              </span>
+            </label>
+            <label className="field">
+              <span>{t("userEdit.fields.superShows")}</span>
+              <span className="inline-check">
+                <input type="checkbox" checked={superShows} onChange={(e) => setSuperShows(e.target.checked)} />
+                {t("userEdit.fields.superShowsHint")}
+              </span>
             </label>
 
             <div className="actions" style={{ alignSelf: "end" }}>

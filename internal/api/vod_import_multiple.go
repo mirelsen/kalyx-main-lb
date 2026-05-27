@@ -752,10 +752,8 @@ func (s *Server) ensureVODBouquetByName(ctx context.Context, name string, cache 
 	if err != nil {
 		return 0, err
 	}
-	if isMandatoryVODSeriesBouquet(created) {
-		if err := s.repo.AddBouquetsToAllLines(ctx, []int64{created.ID}); err != nil {
-			return 0, err
-		}
+	if err := s.propagateSuperBouquetToLines(ctx, created); err != nil {
+		return 0, err
 	}
 	cache[key] = created.ID
 	return created.ID, nil

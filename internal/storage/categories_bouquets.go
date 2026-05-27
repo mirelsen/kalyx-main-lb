@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -22,6 +23,11 @@ type BouquetItem struct {
 	BouquetID   int64  `json:"bouquet_id"`
 	ContentType string `json:"content_type"`
 	ContentID   int64  `json:"content_id"`
+}
+
+type LineSuperBouquets struct {
+	MoviesEnabled bool `json:"movies_enabled"`
+	ShowsEnabled  bool `json:"shows_enabled"`
 }
 
 func (r *Repository) ListBouquets(ctx context.Context, includeDisabled bool, contentType string) ([]Bouquet, error) {
@@ -213,25 +219,92 @@ ORDER BY id ASC
 	return out, rows.Err()
 }
 
-func (r *Repository) AddBouquetsToAllLines(ctx context.Context, bouquetIDs []int64) error {
-	clean := make([]int64, 0, len(bouquetIDs))
-	seen := map[int64]bool{}
-	for _, id := range bouquetIDs {
-		if id <= 0 || seen[id] {
-			continue
-		}
-		seen[id] = true
-		clean = append(clean, id)
+func (r *Repository) ListActiveBouquetIDsByType(ctx context.Context, contentType string) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id
+FROM bouquets
+WHERE status = 'active'
+  AND content_type = $1
+ORDER BY id ASC
+`, contentType)
+	if err != nil {
+		return nil, err
 	}
-	if len(clean) == 0 {
+	defer rows.Close()
+	out := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) GetLineSuperBouquets(ctx context.Context, lineID int64) (LineSuperBouquets, error) {
+	var out LineSuperBouquets
+	err := r.db.QueryRowContext(ctx, `
+SELECT movies_enabled, shows_enabled
+FROM line_super_bouquets
+WHERE line_id = $1
+`, lineID).Scan(&out.MoviesEnabled, &out.ShowsEnabled)
+	if err == nil {
+		return out, nil
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return LineSuperBouquets{}, err
+	}
+
+	// Fallback for legacy rows not yet configured in line_super_bouquets.
+	err = r.db.QueryRowContext(ctx, `
+SELECT
+    COALESCE(BOOL_OR(b.content_type = 'vod' AND b.status = 'active'), FALSE) AS movies_enabled,
+    COALESCE(BOOL_OR(b.content_type = 'series' AND b.status = 'active'), FALSE) AS shows_enabled
+FROM line_bouquets lb
+JOIN bouquets b ON b.id = lb.bouquet_id
+WHERE lb.line_id = $1
+`, lineID).Scan(&out.MoviesEnabled, &out.ShowsEnabled)
+	if err != nil {
+		return LineSuperBouquets{}, err
+	}
+	return out, nil
+}
+
+func (r *Repository) UpsertLineSuperBouquets(ctx context.Context, lineID int64, super LineSuperBouquets) error {
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO line_super_bouquets (line_id, movies_enabled, shows_enabled, created_at, updated_at)
+VALUES ($1, $2, $3, NOW(), NOW())
+ON CONFLICT (line_id) DO UPDATE
+SET movies_enabled = EXCLUDED.movies_enabled,
+    shows_enabled = EXCLUDED.shows_enabled,
+    updated_at = NOW()
+`, lineID, super.MoviesEnabled, super.ShowsEnabled)
+	return err
+}
+
+func (r *Repository) AddBouquetToLinesBySuperType(ctx context.Context, bouquetID int64, superType string) error {
+	if bouquetID <= 0 {
 		return nil
+	}
+	switch superType {
+	case "movies":
+	case "shows":
+	default:
+		return fmt.Errorf("invalid superType")
 	}
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO line_bouquets (line_id, bouquet_id)
-SELECT l.id, bq.id
-FROM lines l
-CROSS JOIN UNNEST($1::bigint[]) AS bq(id)
+SELECT lsb.line_id, $1
+FROM line_super_bouquets lsb
+WHERE CASE
+    WHEN $2 = 'movies' THEN lsb.movies_enabled
+    WHEN $2 = 'shows' THEN lsb.shows_enabled
+    ELSE FALSE
+END
 ON CONFLICT (line_id, bouquet_id) DO NOTHING
-`, pqInt64Array(clean))
+`, bouquetID, superType)
 	return err
 }

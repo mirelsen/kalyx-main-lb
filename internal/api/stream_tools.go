@@ -179,11 +179,9 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 			http.Error(w, "failed to create bouquet", http.StatusInternalServerError)
 			return
 		}
-		if isMandatoryVODSeriesBouquet(created) {
-			if err := s.repo.AddBouquetsToAllLines(r.Context(), []int64{created.ID}); err != nil {
-				http.Error(w, "failed to auto-assign bouquet to all clients", http.StatusInternalServerError)
-				return
-			}
+		if err := s.propagateSuperBouquetToLines(r.Context(), created); err != nil {
+			http.Error(w, "failed to auto-assign bouquet to super clients", http.StatusInternalServerError)
+			return
 		}
 		bouquetID = created.ID
 	}
