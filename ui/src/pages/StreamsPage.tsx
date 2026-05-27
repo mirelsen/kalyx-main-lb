@@ -263,7 +263,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     if (lockedStreamType === "radio") {
       return bouquets.filter((b) => b.content_type === "radio");
     }
-    return bouquets.filter((b) => b.content_type === "live" || b.content_type === "radio");
+    return bouquets;
   }, [bouquets, lockedStreamType]);
 
   const filteredStreams = useMemo(() => {
