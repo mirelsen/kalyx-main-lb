@@ -13,6 +13,7 @@ type Bouquet = {
   name: string;
   url_name: string;
   content_type: ContentType;
+  list_order?: number;
   description: string;
   status: EntityStatus;
 };
@@ -30,22 +31,27 @@ export default function BouquetsPage() {
   const { t } = useI18n();
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const [searchParams] = useSearchParams();
-  const requestedContentType = useMemo<ContentType>(() => {
+  const requestedFilterType = useMemo<"all" | ContentType>(() => {
     const raw = String(searchParams.get("content_type") || "").toLowerCase();
     if (raw === "radio" || raw === "vod" || raw === "series" || raw === "live") {
       return raw;
     }
-    return "live";
+    return "all";
   }, [searchParams]);
+  const requestedEditorType = useMemo<ContentType>(() => {
+    return requestedFilterType === "all" ? "live" : requestedFilterType;
+  }, [requestedFilterType]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
+  const [typeFilter, setTypeFilter] = useState<"all" | ContentType>(requestedFilterType);
+  const [reorderDirty, setReorderDirty] = useState(false);
   const [streamCountByBouquet, setStreamCountByBouquet] = useState<Record<number, number>>({});
   const [selectedBouquetID, setSelectedBouquetID] = useState<number | null>(null);
 
   const [name, setName] = useState("");
   const [urlName, setURLName] = useState("");
-  const [contentType, setContentType] = useState<ContentType>(requestedContentType);
+  const [contentType, setContentType] = useState<ContentType>(requestedEditorType);
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<EntityStatus>("active");
   const [items, setItems] = useState<BouquetItem[]>([]);
@@ -64,6 +70,7 @@ export default function BouquetsPage() {
         apiGet<{ items: StreamRef[] }>("/api/streams?include_disabled=1")
       ]);
       setBouquets(Array.isArray(bouquetResp.items) ? bouquetResp.items : []);
+      setReorderDirty(false);
       const counts: Record<number, number> = {};
       for (const row of Array.isArray(streamResp.items) ? streamResp.items : []) {
         const bid = Number(row.bouquet_id || 0);
@@ -106,7 +113,7 @@ export default function BouquetsPage() {
     setSelectedBouquetID(null);
     setName("");
     setURLName("");
-    setContentType(requestedContentType);
+    setContentType(requestedEditorType);
     setDescription("");
     setStatus("active");
     setItems([]);
@@ -114,9 +121,50 @@ export default function BouquetsPage() {
 
   useEffect(() => {
     if (!selectedBouquetID) {
-      setContentType(requestedContentType);
+      setContentType(requestedEditorType);
     }
-  }, [requestedContentType, selectedBouquetID]);
+  }, [requestedEditorType, selectedBouquetID]);
+
+  useEffect(() => {
+    setTypeFilter(requestedFilterType);
+  }, [requestedFilterType]);
+
+  const visibleBouquets = useMemo(() => {
+    if (typeFilter === "all") return bouquets;
+    return bouquets.filter((item) => item.content_type === typeFilter);
+  }, [bouquets, typeFilter]);
+
+  const moveBouquet = (bouquetID: number, direction: -1 | 1) => {
+    setBouquets((prev) => {
+      const fromIdx = prev.findIndex((x) => x.id === bouquetID);
+      if (fromIdx < 0) return prev;
+      let toIdx = fromIdx + direction;
+      while (toIdx >= 0 && toIdx < prev.length && typeFilter !== "all" && prev[toIdx].content_type !== typeFilter) {
+        toIdx += direction;
+      }
+      if (toIdx < 0 || toIdx >= prev.length || toIdx === fromIdx) return prev;
+      const next = [...prev];
+      const tmp = next[fromIdx];
+      next[fromIdx] = next[toIdx];
+      next[toIdx] = tmp;
+      return next;
+    });
+    setReorderDirty(true);
+  };
+
+  const saveBouquetOrder = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      await apiPost("/api/admin/bouquets/reorder", { bouquet_ids: bouquets.map((b) => b.id) });
+      setReorderDirty(false);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("bouquets.errors.saveOrder"));
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const saveBouquet = async () => {
     try {
@@ -200,11 +248,24 @@ export default function BouquetsPage() {
 
       <section className="card">
         <div className="actions" style={{ marginBottom: 10 }}>
+          <label className="field" style={{ marginBottom: 0 }}>
+            <span>{t("bouquets.filters.type")}</span>
+            <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as "all" | ContentType)} disabled={loading}>
+              <option value="all">{t("bouquets.filters.allTypes")}</option>
+              <option value="live">LIVE</option>
+              <option value="vod">VOD</option>
+              <option value="series">SERIES</option>
+              <option value="radio">RADIO</option>
+            </select>
+          </label>
           <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>
             {t("common.refresh")}
           </button>
           <button className="btn btn-secondary" type="button" onClick={resetEditor} disabled={loading}>
             {t("bouquets.actions.newBouquet")}
+          </button>
+          <button className="btn btn-primary" type="button" onClick={() => void saveBouquetOrder()} disabled={loading || !reorderDirty}>
+            {t("bouquets.actions.saveOrder")}
           </button>
         </div>
         <div className="table-wrap">
@@ -219,8 +280,8 @@ export default function BouquetsPage() {
               </tr>
             </thead>
             <tbody>
-              {bouquets.length ? (
-                bouquets.map((item) => (
+              {visibleBouquets.length ? (
+                visibleBouquets.map((item, idx) => (
                   <tr key={item.id}>
                     <td>{item.id}</td>
                     <td>{item.name}</td>
@@ -228,6 +289,12 @@ export default function BouquetsPage() {
                     <td>{item.status}</td>
                     <td>
                       <div className="actions">
+                        <button className="btn btn-secondary" type="button" onClick={() => moveBouquet(item.id, -1)} disabled={loading || idx === 0}>
+                          {t("bouquets.actions.moveUp")}
+                        </button>
+                        <button className="btn btn-secondary" type="button" onClick={() => moveBouquet(item.id, 1)} disabled={loading || idx === visibleBouquets.length - 1}>
+                          {t("bouquets.actions.moveDown")}
+                        </button>
                         <button className="btn btn-secondary" type="button" onClick={() => void loadBouquetDetails(item.id)} disabled={loading}>
                           {t("common.open")}
                         </button>

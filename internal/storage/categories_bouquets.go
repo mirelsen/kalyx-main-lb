@@ -12,6 +12,7 @@ type Bouquet struct {
 	Name        string    `json:"name"`
 	URLName     string    `json:"url_name"`
 	ContentType string    `json:"content_type"`
+	ListOrder   int       `json:"list_order"`
 	Description string    `json:"description"`
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -32,7 +33,7 @@ type LineSuperBouquets struct {
 
 func (r *Repository) ListBouquets(ctx context.Context, includeDisabled bool, contentType string) ([]Bouquet, error) {
 	query := `
-SELECT id, name, url_name, content_type, description, status, created_at, updated_at
+SELECT id, name, url_name, content_type, COALESCE(list_order, 0), description, status, created_at, updated_at
 FROM bouquets
 WHERE 1=1
 `
@@ -44,7 +45,7 @@ WHERE 1=1
 	if !includeDisabled {
 		query += " AND status = 'active'"
 	}
-	query += " ORDER BY content_type ASC, id DESC"
+	query += " ORDER BY COALESCE(list_order, 0) ASC, id ASC"
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -53,7 +54,7 @@ WHERE 1=1
 	out := []Bouquet{}
 	for rows.Next() {
 		var item Bouquet
-		if err := rows.Scan(&item.ID, &item.Name, &item.URLName, &item.ContentType, &item.Description, &item.Status, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.URLName, &item.ContentType, &item.ListOrder, &item.Description, &item.Status, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -64,11 +65,11 @@ WHERE 1=1
 func (r *Repository) CreateBouquet(ctx context.Context, item Bouquet) (Bouquet, error) {
 	var out Bouquet
 	err := r.db.QueryRowContext(ctx, `
-INSERT INTO bouquets (name, url_name, content_type, description, status, created_at, updated_at)
-VALUES ($1,$2,$3,$4,$5,NOW(),NOW())
-RETURNING id, name, url_name, content_type, description, status, created_at, updated_at
+INSERT INTO bouquets (name, url_name, content_type, list_order, description, status, created_at, updated_at)
+VALUES ($1,$2,$3,(SELECT COALESCE(MAX(list_order), 0) + 1 FROM bouquets),$4,$5,NOW(),NOW())
+RETURNING id, name, url_name, content_type, COALESCE(list_order, 0), description, status, created_at, updated_at
 `, item.Name, item.URLName, item.ContentType, item.Description, item.Status).Scan(
-		&out.ID, &out.Name, &out.URLName, &out.ContentType, &out.Description, &out.Status, &out.CreatedAt, &out.UpdatedAt,
+		&out.ID, &out.Name, &out.URLName, &out.ContentType, &out.ListOrder, &out.Description, &out.Status, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		return Bouquet{}, err
@@ -79,10 +80,10 @@ RETURNING id, name, url_name, content_type, description, status, created_at, upd
 func (r *Repository) GetBouquetByID(ctx context.Context, id int64) (Bouquet, error) {
 	var out Bouquet
 	err := r.db.QueryRowContext(ctx, `
-SELECT id, name, url_name, content_type, description, status, created_at, updated_at
+SELECT id, name, url_name, content_type, COALESCE(list_order, 0), description, status, created_at, updated_at
 FROM bouquets
 WHERE id = $1
-`, id).Scan(&out.ID, &out.Name, &out.URLName, &out.ContentType, &out.Description, &out.Status, &out.CreatedAt, &out.UpdatedAt)
+`, id).Scan(&out.ID, &out.Name, &out.URLName, &out.ContentType, &out.ListOrder, &out.Description, &out.Status, &out.CreatedAt, &out.UpdatedAt)
 	if err != nil {
 		return Bouquet{}, err
 	}
@@ -101,6 +102,31 @@ SET name = $2,
 WHERE id = $1
 `, item.ID, item.Name, item.URLName, item.ContentType, item.Description, item.Status)
 	return err
+}
+
+func (r *Repository) ReorderBouquets(ctx context.Context, orderedIDs []int64) error {
+	if len(orderedIDs) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for i, id := range orderedIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE bouquets
+SET list_order = $2,
+    updated_at = NOW()
+WHERE id = $1
+`, id, i+1); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) DeleteBouquet(ctx context.Context, id int64) error {
