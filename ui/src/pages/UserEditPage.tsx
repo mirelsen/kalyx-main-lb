@@ -40,6 +40,9 @@ type Bouquet = {
   status: "active" | "disabled";
 };
 
+const SUPER_MOVIES_OPTION_ID = -101;
+const SUPER_SERIES_OPTION_ID = -102;
+
 export default function UserEditPage() {
   const { t } = useI18n();
   const params = useParams();
@@ -63,8 +66,6 @@ export default function UserEditPage() {
   const [notes, setNotes] = useState("");
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [selectedBouquetIDs, setSelectedBouquetIDs] = useState<number[]>([]);
-  const [superMovies, setSuperMovies] = useState(true);
-  const [superShows, setSuperShows] = useState(true);
   const [playlistLockMode, setPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
   const [restreamProfile, setRestreamProfile] = useState(false);
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
@@ -116,9 +117,10 @@ export default function UserEditPage() {
             .filter((x) => !["vod", "series"].includes(String(x.content_type || "").toLowerCase()))
             .map((x) => x.id)
         );
-        setSelectedBouquetIDs((lineBouquetResp.bouquet_ids ?? []).filter((id) => manualAllowed.has(id)));
-        setSuperMovies(lineBouquetResp.super_bouquets?.movies !== false);
-        setSuperShows(lineBouquetResp.super_bouquets?.shows !== false);
+        const selected = (lineBouquetResp.bouquet_ids ?? []).filter((id) => manualAllowed.has(id));
+        if (lineBouquetResp.super_bouquets?.movies !== false) selected.push(SUPER_MOVIES_OPTION_ID);
+        if (lineBouquetResp.super_bouquets?.shows !== false) selected.push(SUPER_SERIES_OPTION_ID);
+        setSelectedBouquetIDs(selected);
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : t("userEdit.errors.load"));
@@ -158,8 +160,11 @@ export default function UserEditPage() {
         payload.expires_at = `${expiresAt}T00:00:00Z`;
       }
       await apiPatch(`/api/lines/${line.id}`, payload);
+      const superMovies = selectedBouquetIDs.includes(SUPER_MOVIES_OPTION_ID);
+      const superShows = selectedBouquetIDs.includes(SUPER_SERIES_OPTION_ID);
+      const manualBouquetIDs = selectedBouquetIDs.filter((id) => id > 0);
       await apiPost(`/api/lines/${line.id}/bouquets`, {
-        bouquet_ids: selectedBouquetIDs,
+        bouquet_ids: manualBouquetIDs,
         super_movies: superMovies,
         super_shows: superShows
       });
@@ -418,10 +423,12 @@ export default function UserEditPage() {
                 onChange={(e) => {
                   const ids = Array.from(e.target.selectedOptions)
                     .map((opt) => Number(opt.value))
-                    .filter((v) => Number.isFinite(v) && v > 0);
+                    .filter((v) => Number.isFinite(v) && v !== 0);
                   setSelectedBouquetIDs(ids);
                 }}
               >
+                <option value={SUPER_MOVIES_OPTION_ID}>Movies</option>
+                <option value={SUPER_SERIES_OPTION_ID}>Series</option>
                 {availableBouquets
                   .filter((bq) => !["vod", "series"].includes(String(bq.content_type || "").toLowerCase()))
                   .map((bq) => (
@@ -430,20 +437,6 @@ export default function UserEditPage() {
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="field">
-              <span>{t("userEdit.fields.superMovies")}</span>
-              <span className="inline-check">
-                <input type="checkbox" checked={superMovies} onChange={(e) => setSuperMovies(e.target.checked)} />
-                {t("userEdit.fields.superMoviesHint")}
-              </span>
-            </label>
-            <label className="field">
-              <span>{t("userEdit.fields.superShows")}</span>
-              <span className="inline-check">
-                <input type="checkbox" checked={superShows} onChange={(e) => setSuperShows(e.target.checked)} />
-                {t("userEdit.fields.superShowsHint")}
-              </span>
             </label>
 
             <div className="actions" style={{ alignSelf: "end" }}>

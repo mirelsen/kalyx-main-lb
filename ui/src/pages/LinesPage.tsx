@@ -117,6 +117,9 @@ type StreamDNSDialog = {
   streamDNSEntryID: number;
 };
 
+const SUPER_MOVIES_OPTION_ID = -101;
+const SUPER_SERIES_OPTION_ID = -102;
+
 type OwnerPackageOption = {
   code: string;
   label: string;
@@ -181,9 +184,7 @@ export default function LinesPage() {
   const [newPackageCode, setNewPackageCode] = useState<CreatePackageCode>("demo_24h");
   const [newOwnerResellerID, setNewOwnerResellerID] = useState(0);
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
-  const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([]);
-  const [newSuperMovies, setNewSuperMovies] = useState(true);
-  const [newSuperShows, setNewSuperShows] = useState(true);
+  const [newBouquetIDs, setNewBouquetIDs] = useState<number[]>([SUPER_MOVIES_OPTION_ID, SUPER_SERIES_OPTION_ID]);
   const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
   const [newRestreamProfile, setNewRestreamProfile] = useState(false);
   const [newRestreamMaxConnections, setNewRestreamMaxConnections] = useState(1);
@@ -235,9 +236,7 @@ export default function LinesPage() {
     setNewPassword("");
     setNewPackageCode("demo_24h");
     setNewOwnerResellerID(0);
-    setNewBouquetIDs([]);
-    setNewSuperMovies(true);
-    setNewSuperShows(true);
+    setNewBouquetIDs([SUPER_MOVIES_OPTION_ID, SUPER_SERIES_OPTION_ID]);
     setNewPlaylistLockMode("off");
     setNewRestreamProfile(false);
     setNewRestreamMaxConnections(1);
@@ -540,14 +539,17 @@ export default function LinesPage() {
       setError(t("lines.errors.createLine"));
       return;
     }
+    const superMovies = newBouquetIDs.includes(SUPER_MOVIES_OPTION_ID);
+    const superShows = newBouquetIDs.includes(SUPER_SERIES_OPTION_ID);
+    const manualBouquetIDs = newBouquetIDs.filter((id) => id > 0);
     const payload: Record<string, unknown> = {
       owner_reseller_id: newOwnerResellerID,
       username,
       password,
       max_connections: newRestreamProfile ? Math.max(1, Number(newRestreamMaxConnections || 1)) : selectedPackage.maxConnections,
-      bouquet_ids: newBouquetIDs,
-      super_movies: newSuperMovies,
-      super_shows: newSuperShows,
+      bouquet_ids: manualBouquetIDs,
+      super_movies: superMovies,
+      super_shows: superShows,
       playlist_lock_mode: newRestreamProfile ? "off" : newPlaylistLockMode,
       restream_profile: newRestreamProfile
     };
@@ -1103,10 +1105,12 @@ export default function LinesPage() {
                     onChange={(e) => {
                       const ids = Array.from(e.target.selectedOptions)
                         .map((opt) => Number(opt.value))
-                        .filter((v) => Number.isFinite(v) && v > 0);
+                        .filter((v) => Number.isFinite(v) && v !== 0);
                       setNewBouquetIDs(ids);
                     }}
                   >
+                    <option value={SUPER_MOVIES_OPTION_ID}>Movies</option>
+                    <option value={SUPER_SERIES_OPTION_ID}>Series</option>
                     {availableBouquets
                       .filter((bq) => !["vod", "series"].includes(String(bq.content_type || "").toLowerCase()))
                       .map((bq) => (
@@ -1115,20 +1119,6 @@ export default function LinesPage() {
                       </option>
                     ))}
                   </select>
-                </label>
-                <label className="field">
-                  <span>{t("lines.create.superMovies")}</span>
-                  <span className="inline-check">
-                    <input type="checkbox" checked={newSuperMovies} onChange={(e) => setNewSuperMovies(e.target.checked)} />
-                    {t("lines.create.superMoviesHint")}
-                  </span>
-                </label>
-                <label className="field">
-                  <span>{t("lines.create.superShows")}</span>
-                  <span className="inline-check">
-                    <input type="checkbox" checked={newSuperShows} onChange={(e) => setNewSuperShows(e.target.checked)} />
-                    {t("lines.create.superShowsHint")}
-                  </span>
                 </label>
                 {role === "ADMIN" ? (
                   <label className="field">
