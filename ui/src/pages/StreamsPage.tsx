@@ -405,6 +405,10 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
   }, [lockedStreamType]);
 
   useEffect(() => {
+    if (isResellerViewOnly) {
+      setRuntimeFilter("all");
+      return;
+    }
     const params = new URLSearchParams(location.search);
     const stateParam = String(params.get("state") || "").trim().toLowerCase();
     if (stateParam === "online" || stateParam === "on_demand" || stateParam === "offline") {
@@ -412,7 +416,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       return;
     }
     setRuntimeFilter("all");
-  }, [location.search]);
+  }, [location.search, isResellerViewOnly]);
 
   useEffect(() => {
     if (isDirectBypassMode && activeTab === "nodes") {
@@ -729,18 +733,22 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
             <div className="kpi-label">{t("streams.kpi.total")}</div>
             <div className="kpi-value">{streamKpis.total}</div>
           </article>
-          <article className="card kpi-card">
-            <div className="kpi-label">{t("streams.kpi.online")}</div>
-            <div className="kpi-value">{streamKpis.online}</div>
-          </article>
-          <article className="card kpi-card">
-            <div className="kpi-label">{t("streams.kpi.onDemand")}</div>
-            <div className="kpi-value">{streamKpis.onDemand}</div>
-          </article>
-          <article className="card kpi-card">
-            <div className="kpi-label">{t("streams.kpi.offline")}</div>
-            <div className="kpi-value">{streamKpis.offline}</div>
-          </article>
+          {!isResellerViewOnly ? (
+            <>
+              <article className="card kpi-card">
+                <div className="kpi-label">{t("streams.kpi.online")}</div>
+                <div className="kpi-value">{streamKpis.online}</div>
+              </article>
+              <article className="card kpi-card">
+                <div className="kpi-label">{t("streams.kpi.onDemand")}</div>
+                <div className="kpi-value">{streamKpis.onDemand}</div>
+              </article>
+              <article className="card kpi-card">
+                <div className="kpi-label">{t("streams.kpi.offline")}</div>
+                <div className="kpi-value">{streamKpis.offline}</div>
+              </article>
+            </>
+          ) : null}
         </div>
       </section>
       <FilterBar>
@@ -1150,15 +1158,17 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
               placeholder={t("streams.filters.searchPlaceholder")}
             />
           </label>
-          <label className="field" style={{ minWidth: 180, maxWidth: 240 }}>
-            <span>{t("streams.filters.runtimeFilter")}</span>
-            <select value={runtimeFilter} onChange={(e) => setRuntimeFilter(e.target.value as RuntimeFilterValue)}>
-              <option value="all">{t("streams.filters.allRuntime")}</option>
-              <option value="online">{t("streams.filters.runtimeOnline")}</option>
-              <option value="on_demand">{t("streams.filters.runtimeOnDemand")}</option>
-              <option value="offline">{t("streams.filters.runtimeOffline")}</option>
-            </select>
-          </label>
+          {!isResellerViewOnly ? (
+            <label className="field" style={{ minWidth: 180, maxWidth: 240 }}>
+              <span>{t("streams.filters.runtimeFilter")}</span>
+              <select value={runtimeFilter} onChange={(e) => setRuntimeFilter(e.target.value as RuntimeFilterValue)}>
+                <option value="all">{t("streams.filters.allRuntime")}</option>
+                <option value="online">{t("streams.filters.runtimeOnline")}</option>
+                <option value="on_demand">{t("streams.filters.runtimeOnDemand")}</option>
+                <option value="offline">{t("streams.filters.runtimeOffline")}</option>
+              </select>
+            </label>
+          ) : null}
           {!isResellerViewOnly ? (
             <label className="field" style={{ minWidth: 190, maxWidth: 260 }}>
               <span>{t("streams.filters.lbFilter")}</span>
