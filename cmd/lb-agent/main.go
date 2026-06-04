@@ -2122,15 +2122,55 @@ func readMemInfoMB() (used int, total int) {
 }
 
 func readDiskInfoGB(path string) (used int, total int) {
+	// Aggregate all real block devices so LB nodes with multiple data disks
+	// (e.g. "/" + "/home2") report combined capacity in Dashboard/Nodes.
+	out, err := exec.Command("df", "-kP").Output()
+	if err == nil {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(lines) >= 2 {
+			seenFS := map[string]struct{}{}
+			totalKB := 0
+			usedKB := 0
+			for _, line := range lines[1:] {
+				fields := strings.Fields(line)
+				if len(fields) < 6 {
+					continue
+				}
+				filesystem := strings.TrimSpace(fields[0])
+				if !strings.HasPrefix(filesystem, "/dev/") {
+					continue
+				}
+				if strings.HasPrefix(filesystem, "/dev/loop") || strings.HasPrefix(filesystem, "/dev/ram") {
+					continue
+				}
+				if _, exists := seenFS[filesystem]; exists {
+					continue
+				}
+				fsTotalKB, totalErr := strconv.Atoi(fields[1])
+				fsUsedKB, usedErr := strconv.Atoi(fields[2])
+				if totalErr != nil || usedErr != nil || fsTotalKB <= 0 {
+					continue
+				}
+				seenFS[filesystem] = struct{}{}
+				totalKB += fsTotalKB
+				usedKB += fsUsedKB
+			}
+			if totalKB > 0 {
+				return usedKB / (1024 * 1024), totalKB / (1024 * 1024)
+			}
+		}
+	}
+
+	// Fallback: keep legacy single-mount behavior when aggregate parsing fails.
 	target := strings.TrimSpace(path)
 	if target == "" {
 		target = "/"
 	}
-	out, err := exec.Command("df", "-k", target).Output()
-	if err != nil {
+	singleOut, singleErr := exec.Command("df", "-k", target).Output()
+	if singleErr != nil {
 		return 0, 0
 	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	lines := strings.Split(strings.TrimSpace(string(singleOut)), "\n")
 	if len(lines) < 2 {
 		return 0, 0
 	}
