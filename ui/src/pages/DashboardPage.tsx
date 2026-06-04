@@ -357,9 +357,11 @@ export default function DashboardPage() {
     let moviesTotal = 0;
     let seriesTotal = 0;
     let radioTotal = 0;
+    let liveChannelsTotal = 0;
     let episodesTotal = 0;
     for (const item of streams) {
       const contentType = bouquetTypeByID.get(Number(item.bouquet_id || 0));
+      if (contentType === "live") liveChannelsTotal += 1;
       if (contentType === "vod") moviesTotal += 1;
       if (contentType === "series") {
         seriesTotal += 1;
@@ -383,7 +385,7 @@ export default function DashboardPage() {
         { label: t("dashboard.kpi.openConnections"), value: String(openConnections), to: "/lines?session=ONLINE" },
         { label: t("dashboard.kpi.onlineUsers"), value: String(onlineLines), to: "/lines?session=ONLINE" },
         { label: t("dashboard.kpi.lines"), value: String(lines.length), hint: t("dashboard.hint.demo", { count: demoLines }), to: "/lines" },
-        { label: t("dashboard.kpi.channels"), value: String(streams.length), to: "/streams" },
+        { label: t("dashboard.kpi.channels"), value: String(liveChannelsTotal), to: "/streams" },
         { label: t("dashboard.kpi.movies"), value: String(moviesTotal), to: "/vod" },
         { label: t("dashboard.kpi.series"), value: String(seriesTotal), to: "/series" },
         { label: t("dashboard.kpi.episodes"), value: String(episodesTotal), to: "/series" },
@@ -405,7 +407,7 @@ export default function DashboardPage() {
       { label: t("dashboard.kpi.bandwidthInput"), value: `${Math.round(totalBandwidthIn * 100) / 100} Mbps`, to: "/infrastructure/servers" },
       { label: t("dashboard.kpi.bandwidthOutput"), value: `${Math.round(totalBandwidthOut * 100) / 100} Mbps`, to: "/infrastructure/servers" },
       { label: t("dashboard.kpi.lines"), value: String(lines.length), hint: t("dashboard.hint.demo", { count: demoLines }), to: "/lines" },
-      { label: t("dashboard.kpi.channels"), value: String(streams.length), to: "/streams" },
+      { label: t("dashboard.kpi.channels"), value: String(liveChannelsTotal), to: "/streams" },
       { label: t("dashboard.kpi.movies"), value: String(moviesTotal), to: "/vod" },
       { label: t("dashboard.kpi.series"), value: String(seriesTotal), to: "/series" },
       { label: t("dashboard.kpi.episodes"), value: String(episodesTotal), to: "/series" },
