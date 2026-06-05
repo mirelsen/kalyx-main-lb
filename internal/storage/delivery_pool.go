@@ -121,6 +121,29 @@ WHERE id = $1
 	return out, nil
 }
 
+func (r *Repository) GetActiveIPv4IPPoolIPByLBNodeID(ctx context.Context, lbNodeID int64) (string, error) {
+	if lbNodeID <= 0 {
+		return "", nil
+	}
+	var ip string
+	err := r.db.QueryRowContext(ctx, `
+SELECT host(ip)
+FROM ip_pool_entries
+WHERE lb_node_id = $1
+  AND state = 'ACTIVE'
+  AND family(ip) = 4
+ORDER BY updated_at DESC, id DESC
+LIMIT 1
+`, lbNodeID).Scan(&ip)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(ip), nil
+}
+
 func (r *Repository) CreateIPPoolEntry(ctx context.Context, in UpsertIPPoolInput) (IPPoolEntry, error) {
 	if strings.TrimSpace(in.Label) == "" || strings.TrimSpace(in.IP) == "" {
 		return IPPoolEntry{}, fmt.Errorf("label and ip are required")

@@ -2917,6 +2917,11 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			currentLBNodeID = node.ID
 		}
 	}
+	if currentLBNodeID > 0 {
+		if syncErr := s.syncLBPublicIPFromActivePoolByLBNodeID(r.Context(), currentLBNodeID); syncErr != nil {
+			log.Printf("warning: failed to sync lb public ip from active pool lb_node_id=%d err=%v", currentLBNodeID, syncErr)
+		}
+	}
 	if currentLBNodeID > 0 && syncMode != "fast" {
 		if rawRuntime, ok := metadataMap["stream_runtime"]; ok {
 			type runtimeHeartbeatRow struct {
@@ -11103,6 +11108,21 @@ func (s *Server) syncLBPublicIPFromActiveIPPoolEntry(ctx context.Context, entryI
 		return nil
 	}
 	return s.repo.SetLBNodePublicIPByID(ctx, *item.LBNodeID, ip)
+}
+
+func (s *Server) syncLBPublicIPFromActivePoolByLBNodeID(ctx context.Context, lbNodeID int64) error {
+	if lbNodeID <= 0 {
+		return nil
+	}
+	ip, err := s.repo.GetActiveIPv4IPPoolIPByLBNodeID(ctx, lbNodeID)
+	if err != nil {
+		return err
+	}
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return nil
+	}
+	return s.repo.SetLBNodePublicIPByID(ctx, lbNodeID, ip)
 }
 
 func (s *Server) handleAdminSettingsMain(w http.ResponseWriter, r *http.Request) {
