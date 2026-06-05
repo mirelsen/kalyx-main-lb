@@ -10791,21 +10791,31 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 		http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
 		return
 	}
-	for _, n := range nodes {
-		id := fmt.Sprintf("lb:%d", n.ID)
-		ips, ipSources, ipErr := s.discoverIPsFromLB(r.Context(), n.ID)
-		item := SystemIPDiscoveryItem{
-			ServerID:  id,
-			Name:      n.Name,
-			Role:      "LB",
-			IPs:       ensureStringSlice(ips),
-			IPSources: ipSources,
-		}
-		if ipErr != nil {
-			item.Error = ipErr.Error()
-		}
-		out = append(out, item)
+	lbItems := make([]SystemIPDiscoveryItem, len(nodes))
+	var wg sync.WaitGroup
+	for idx, node := range nodes {
+		wg.Add(1)
+		go func(i int, n storage.LBNode) {
+			defer wg.Done()
+			id := fmt.Sprintf("lb:%d", n.ID)
+			nodeCtx, cancel := context.WithTimeout(r.Context(), 24*time.Second)
+			defer cancel()
+			ips, ipSources, ipErr := s.discoverIPsFromLB(nodeCtx, n.ID)
+			item := SystemIPDiscoveryItem{
+				ServerID:  id,
+				Name:      n.Name,
+				Role:      "LB",
+				IPs:       ensureStringSlice(ips),
+				IPSources: ipSources,
+			}
+			if ipErr != nil {
+				item.Error = ipErr.Error()
+			}
+			lbItems[i] = item
+		}(idx, node)
 	}
+	wg.Wait()
+	out = append(out, lbItems...)
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
@@ -11905,21 +11915,32 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 }
 
 func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, map[string]string, error) {
-	netplanCmd := "bash -lc 'for f in /etc/netplan/*.yaml /etc/netplan/*.yml; do [ -f \"$f\" ] && cat \"$f\"; done'"
-	netplanOut, netplanErr := s.runLBSSH(ctx, lbID, netplanCmd, 20*time.Second)
-	netplanIPs := extractIPsFromNetplan(netplanOut)
-
-	runtime4Cmd := "bash -lc 'ip -o -4 addr show scope global 2>/dev/null'"
-	runtime4Out, runtime4Err := s.runLBSSH(ctx, lbID, runtime4Cmd, 15*time.Second)
-	runtime6Cmd := "bash -lc 'ip -o -6 addr show scope global 2>/dev/null'"
-	runtime6Out, runtime6Err := s.runLBSSH(ctx, lbID, runtime6Cmd, 15*time.Second)
-	route6Cmd := "bash -lc 'ip -6 route 2>/dev/null'"
-	route6Out, _ := s.runLBSSH(ctx, lbID, route6Cmd, 15*time.Second)
-	runtimeIPs := mergeUniqueSortedIP(
-		extractIPsFromIPAddrOutput(runtime4Out+"\n"+runtime6Out),
-		extractIPsFromRouteOutput(route6Out),
+	const splitMarker = "__KALYX_NETPLAN_RUNTIME_SPLIT__"
+	remoteBody := strings.TrimSpace(
+		"for f in /etc/netplan/*.yaml /etc/netplan/*.yml; do [ -f \"$f\" ] && cat \"$f\"; done; " +
+			"echo " + splitMarker + "; " +
+			"ip -o -4 addr show scope global 2>/dev/null; " +
+			"ip -o -6 addr show scope global 2>/dev/null; " +
+			"ip -6 route 2>/dev/null",
 	)
+	combinedOut, combinedErr := s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 20*time.Second)
 
+	netplanRaw := combinedOut
+	runtimeRaw := combinedOut
+	if strings.Contains(combinedOut, splitMarker) {
+		parts := strings.SplitN(combinedOut, splitMarker, 2)
+		netplanRaw = strings.TrimSpace(parts[0])
+		if len(parts) > 1 {
+			runtimeRaw = strings.TrimSpace(parts[1])
+		} else {
+			runtimeRaw = ""
+		}
+	}
+	netplanIPs := extractIPsFromNetplan(netplanRaw)
+	runtimeIPs := mergeUniqueSortedIP(
+		extractIPsFromIPAddrOutput(runtimeRaw),
+		extractIPsFromRouteOutput(runtimeRaw),
+	)
 	merged := mergeUniqueSortedIP(netplanIPs, runtimeIPs)
 	sources := map[string]string{}
 	for _, ip := range netplanIPs {
@@ -11933,14 +11954,8 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, m
 	if len(merged) > 0 {
 		return merged, sources, nil
 	}
-	if netplanErr != nil && runtime4Err != nil && runtime6Err != nil {
-		return []string{}, sources, fmt.Errorf("failed netplan and runtime ip discovery")
-	}
-	if netplanErr != nil {
-		return []string{}, sources, fmt.Errorf("failed netplan ip discovery")
-	}
-	if runtime4Err != nil && runtime6Err != nil {
-		return []string{}, sources, fmt.Errorf("failed runtime ip discovery")
+	if combinedErr != nil {
+		return []string{}, sources, fmt.Errorf("failed lb ip discovery")
 	}
 	return []string{}, sources, nil
 }

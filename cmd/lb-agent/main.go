@@ -1820,10 +1820,22 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		metadata["last_error"] = ""
 		metadata["stream_runtime"] = runtimeRows
 	}
+	reportedPublicIP := strings.TrimSpace(cfg.LBPublicIP)
+	if detectedIP := detectRuntimePrimaryIPv4(); detectedIP != "" {
+		metadata["detected_public_ip"] = detectedIP
+		if reportedPublicIP == "" || !sameIPAddress(reportedPublicIP, detectedIP) {
+			reportedPublicIP = detectedIP
+			metadata["public_ip_source"] = "runtime"
+		} else {
+			metadata["public_ip_source"] = "config"
+		}
+	} else if reportedPublicIP != "" {
+		metadata["public_ip_source"] = "config"
+	}
 	payload := map[string]any{
 		"lb_id":          strings.TrimSpace(cfg.LBID),
 		"name":           cfg.LBNodeName,
-		"public_ip":      cfg.LBPublicIP,
+		"public_ip":      reportedPublicIP,
 		"status":         "ONLINE",
 		"capacity_score": capacityScore,
 		"metadata":       metadata,
@@ -2074,6 +2086,54 @@ func readNetworkIOBytes() (rxTotal uint64, txTotal uint64) {
 		txTotal += txBytes
 	}
 	return rxTotal, txTotal
+}
+
+func detectRuntimePrimaryIPv4() string {
+	out, err := exec.Command("bash", "-lc", "ip -o -4 route get 1.1.1.1 2>/dev/null || true; ip -o -4 addr show scope global 2>/dev/null || true").Output()
+	if err != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(string(out))
+	if raw == "" {
+		return ""
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		for idx := 0; idx < len(fields)-1; idx++ {
+			if fields[idx] != "src" {
+				continue
+			}
+			candidate := strings.TrimSpace(fields[idx+1])
+			ip := net.ParseIP(candidate)
+			if ip != nil && ip.To4() != nil {
+				return ip.String()
+			}
+		}
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		for idx := 0; idx < len(fields)-1; idx++ {
+			if fields[idx] != "inet" {
+				continue
+			}
+			cidr := strings.TrimSpace(fields[idx+1])
+			candidate := strings.TrimSpace(strings.SplitN(cidr, "/", 2)[0])
+			ip := net.ParseIP(candidate)
+			if ip != nil && ip.To4() != nil {
+				return ip.String()
+			}
+		}
+	}
+	return ""
+}
+
+func sameIPAddress(a, b string) bool {
+	ipA := net.ParseIP(strings.TrimSpace(a))
+	ipB := net.ParseIP(strings.TrimSpace(b))
+	if ipA == nil || ipB == nil {
+		return strings.TrimSpace(a) == strings.TrimSpace(b)
+	}
+	return ipA.Equal(ipB)
 }
 
 func readLoadAverage1() float64 {
