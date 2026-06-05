@@ -40,8 +40,8 @@ export default function IPPoolPage() {
   const [importBusy, setImportBusy] = useState(false);
   const [rotateToken, setRotateToken] = useState("");
   const [rotateTokenBusy, setRotateTokenBusy] = useState(false);
-  const [testTarget, setTestTarget] = useState("main");
-  const [testIP, setTestIP] = useState("");
+  const [manualTarget, setManualTarget] = useState("main");
+  const [manualIP, setManualIP] = useState("");
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   async function loadEntries(options?: { silent?: boolean }) {
@@ -107,7 +107,7 @@ export default function IPPoolPage() {
   }, []);
 
   useEffect(() => {
-    setTestIP("");
+    setManualIP("");
   }, [activeFamily]);
 
   const filtered = useMemo(() => {
@@ -247,13 +247,13 @@ export default function IPPoolPage() {
     }
   };
 
-  const onAddTestIP = async () => {
-    const ip = testIP.trim();
+  const onAddManualIP = async () => {
+    const ip = manualIP.trim();
     if (!ip) return;
 
     let lbNodeID: number | undefined;
-    if (testTarget.startsWith("lb:")) {
-      const parsed = Number(testTarget.replace("lb:", "").trim());
+    if (manualTarget.startsWith("lb:")) {
+      const parsed = Number(manualTarget.replace("lb:", "").trim());
       if (Number.isFinite(parsed) && parsed > 0) {
         lbNodeID = parsed;
       }
@@ -263,18 +263,18 @@ export default function IPPoolPage() {
       setBusy(true);
       setError("");
       const scope = lbNodeID ? `lb-${lbNodeID}` : "main";
-      const label = `test-${scope}-${ip.replace(/[^0-9a-zA-Z]+/g, "-")}`;
+      const label = `manual-${scope}-${ip.replace(/[^0-9a-zA-Z]+/g, "-")}`;
       await apiPost("/api/admin/ip-pool", {
         label,
         ip,
         lb_node_id: lbNodeID,
-        state: "DISABLED",
+        state: "ACTIVE",
         weight: 1
       });
-      setTestIP("");
+      setManualIP("");
       await loadEntries();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("ipPool.errors.addTestIp"));
+      setError(err instanceof Error ? err.message : t("ipPool.errors.addManualIp"));
     } finally {
       setBusy(false);
     }
@@ -304,22 +304,22 @@ export default function IPPoolPage() {
         <div className="row-between">
           <h3>{t("ipPool.discoveryTitle")}</h3>
           <div className="inline-actions">
-            <select value={testTarget} onChange={(e) => setTestTarget(e.target.value)} disabled={busy || discoverBusy || importBusy}>
-              <option value="main">{t("ipPool.testTargetMain")}</option>
+            <select value={manualTarget} onChange={(e) => setManualTarget(e.target.value)} disabled={busy || discoverBusy || importBusy}>
+              <option value="main">{t("ipPool.manualTargetMain")}</option>
               {lbTargets.map((lb) => (
                 <option key={lb.server_id} value={lb.server_id}>
-                  {t("ipPool.testTarget", { name: lb.name })}
+                  {t("ipPool.manualTarget", { name: lb.name })}
                 </option>
               ))}
             </select>
             <input
-              placeholder={activeFamily === "ipv6" ? "Test IPv6 (ex: 2001:db8::10)" : "Test IPv4 (ex: 203.0.113.10)"}
-              value={testIP}
-              onChange={(e) => setTestIP(e.target.value)}
+              placeholder={activeFamily === "ipv6" ? "IPv6 manual (ex: 2001:db8::10)" : "IPv4 manual (ex: 203.0.113.10)"}
+              value={manualIP}
+              onChange={(e) => setManualIP(e.target.value)}
               disabled={busy || discoverBusy || importBusy}
             />
-            <button className="btn btn-secondary" onClick={() => void onAddTestIP()} disabled={busy || discoverBusy || importBusy || !testIP.trim()}>
-              {t("ipPool.actions.addTestIp")}
+            <button className="btn btn-secondary" onClick={() => void onAddManualIP()} disabled={busy || discoverBusy || importBusy || !manualIP.trim()}>
+              {t("ipPool.actions.addManualIp")}
             </button>
             <button className="btn btn-secondary" onClick={() => void loadSystemIPs()} disabled={discoverBusy || importBusy}>
               {t("ipPool.actions.refresh")}
