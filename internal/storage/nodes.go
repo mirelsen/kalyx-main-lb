@@ -216,6 +216,25 @@ WHERE id = $1
 	return nil
 }
 
+func (r *Repository) SetLBNodePublicIPByID(ctx context.Context, id int64, publicIP string) error {
+	if id <= 0 {
+		return fmt.Errorf("invalid lb node id")
+	}
+	publicIP = strings.TrimSpace(publicIP)
+	if publicIP == "" {
+		return fmt.Errorf("public ip is required")
+	}
+	_, err := r.db.ExecContext(ctx, `
+UPDATE lb_nodes
+SET public_ip = NULLIF($2, '')::inet
+WHERE id = $1
+`, id, publicIP)
+	if err != nil {
+		return fmt.Errorf("set lb public ip: %w", err)
+	}
+	return nil
+}
+
 func (r *Repository) DeleteLBNodeByID(ctx context.Context, id int64) error {
 	if id <= 0 {
 		return fmt.Errorf("invalid lb node id")

@@ -10735,6 +10735,10 @@ func (s *Server) handleAdminIPPool(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
 			if actErr := s.repo.ActivateIPPoolEntryUnique(r.Context(), item.ID); actErr == nil {
 				item.State = "ACTIVE"
+				if syncErr := s.syncLBPublicIPFromActiveIPPoolEntry(r.Context(), item.ID); syncErr != nil {
+					http.Error(w, "failed to sync lb ip from active ip pool entry", http.StatusInternalServerError)
+					return
+				}
 			}
 		}
 		writeJSON(w, http.StatusCreated, item)
@@ -10923,6 +10927,10 @@ func (s *Server) handleAdminIPPoolImportSystem(w http.ResponseWriter, r *http.Re
 			if strings.EqualFold(req.State, "ACTIVE") {
 				// Ensure exactly one ACTIVE IP per node+family.
 				_ = s.repo.ActivateIPPoolEntryUnique(r.Context(), createdItem.ID)
+				if syncErr := s.syncLBPublicIPFromActiveIPPoolEntry(r.Context(), createdItem.ID); syncErr != nil {
+					http.Error(w, "failed to sync lb ip from active ip pool entry", http.StatusInternalServerError)
+					return
+				}
 			}
 			existingKeys[key] = true
 			created++
@@ -11034,6 +11042,10 @@ func (s *Server) handleAdminIPPoolByID(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "failed to activate ip pool entry", http.StatusInternalServerError)
 				return
 			}
+			if syncErr := s.syncLBPublicIPFromActiveIPPoolEntry(r.Context(), id); syncErr != nil {
+				http.Error(w, "failed to sync lb ip from active ip pool entry", http.StatusInternalServerError)
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
 			return
 		}
@@ -11063,8 +11075,34 @@ func (s *Server) handleAdminIPPoolByID(w http.ResponseWriter, r *http.Request) {
 	}
 	if normalizedState == "ACTIVE" {
 		_ = s.repo.ActivateIPPoolEntryUnique(r.Context(), id)
+		if syncErr := s.syncLBPublicIPFromActiveIPPoolEntry(r.Context(), id); syncErr != nil {
+			http.Error(w, "failed to sync lb ip from active ip pool entry", http.StatusInternalServerError)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
+}
+
+func (s *Server) syncLBPublicIPFromActiveIPPoolEntry(ctx context.Context, entryID int64) error {
+	if entryID <= 0 {
+		return nil
+	}
+	item, err := s.repo.GetIPPoolEntryByID(ctx, entryID)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
+		return nil
+	}
+	if item.LBNodeID == nil || *item.LBNodeID <= 0 {
+		return nil
+	}
+	ip := strings.TrimSpace(item.IP)
+	parsed := net.ParseIP(ip)
+	if parsed == nil || parsed.To4() == nil {
+		return nil
+	}
+	return s.repo.SetLBNodePublicIPByID(ctx, *item.LBNodeID, ip)
 }
 
 func (s *Server) handleAdminSettingsMain(w http.ResponseWriter, r *http.Request) {

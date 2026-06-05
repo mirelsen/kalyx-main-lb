@@ -85,6 +85,42 @@ ORDER BY id DESC
 	return out, rows.Err()
 }
 
+func (r *Repository) GetIPPoolEntryByID(ctx context.Context, id int64) (IPPoolEntry, error) {
+	var out IPPoolEntry
+	var lbNodeID sql.NullInt64
+	var cooldown sql.NullTime
+	err := r.db.QueryRowContext(ctx, `
+SELECT id, label, host(ip), CASE WHEN family(ip)=6 THEN 'ipv6' ELSE 'ipv4' END, port, lb_node_id, weight, state, cooldown_until, metadata::text, created_at, updated_at
+FROM ip_pool_entries
+WHERE id = $1
+`, id).Scan(
+		&out.ID,
+		&out.Label,
+		&out.IP,
+		&out.Family,
+		&out.Port,
+		&lbNodeID,
+		&out.Weight,
+		&out.State,
+		&cooldown,
+		&out.Metadata,
+		&out.CreatedAt,
+		&out.UpdatedAt,
+	)
+	if err != nil {
+		return IPPoolEntry{}, err
+	}
+	if lbNodeID.Valid {
+		v := lbNodeID.Int64
+		out.LBNodeID = &v
+	}
+	if cooldown.Valid {
+		t := cooldown.Time
+		out.CooldownUntil = &t
+	}
+	return out, nil
+}
+
 func (r *Repository) CreateIPPoolEntry(ctx context.Context, in UpsertIPPoolInput) (IPPoolEntry, error) {
 	if strings.TrimSpace(in.Label) == "" || strings.TrimSpace(in.IP) == "" {
 		return IPPoolEntry{}, fmt.Errorf("label and ip are required")
