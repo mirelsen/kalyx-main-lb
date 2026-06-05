@@ -11992,10 +11992,44 @@ func (s *Server) discoverIPsFromLB(ctx context.Context, lbID int64) ([]string, m
 	if len(merged) > 0 {
 		return merged, sources, nil
 	}
+	fallbackPoolIPs := s.listActiveLBPoolIPs(ctx, lbID)
+	if len(fallbackPoolIPs) > 0 {
+		for _, ip := range fallbackPoolIPs {
+			if _, ok := sources[ip]; !ok {
+				sources[ip] = "pool_active"
+			}
+		}
+		return mergeUniqueSortedIP(fallbackPoolIPs), sources, nil
+	}
 	if combinedErr != nil {
 		return []string{}, sources, fmt.Errorf("failed lb ip discovery")
 	}
 	return []string{}, sources, nil
+}
+
+func (s *Server) listActiveLBPoolIPs(ctx context.Context, lbID int64) []string {
+	if lbID <= 0 {
+		return []string{}
+	}
+	items, err := s.repo.ListIPPoolEntries(ctx)
+	if err != nil {
+		return []string{}
+	}
+	ips := make([]string, 0, 4)
+	for _, item := range items {
+		if item.LBNodeID == nil || *item.LBNodeID != lbID {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
+			continue
+		}
+		ip := strings.TrimSpace(item.IP)
+		if net.ParseIP(ip) == nil {
+			continue
+		}
+		ips = append(ips, ip)
+	}
+	return mergeUniqueSortedIP(ips)
 }
 
 func (s *Server) discoverIPsFromNetplanLocal(mainDomain string) ([]string, map[string]string, error) {

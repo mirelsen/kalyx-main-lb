@@ -436,7 +436,7 @@ export default function IPPoolPage() {
                       </td>
                       <td>{t("ipPool.main")}</td>
                       <td className="actions">
-                      <button className="btn btn-secondary" onClick={() => void onSetState(entry, "ACTIVE")} disabled={busy || String(entry.state).toUpperCase() === "ACTIVE"}>
+                      <button className="btn btn-secondary" onClick={() => void onSetState(entry, "ACTIVE")} disabled={busy}>
                         {t("ipPool.actions.enable")}
                       </button>
                       <button className="btn btn-secondary" onClick={() => void onSetState(entry, "DISABLED")} disabled={busy || String(entry.state).toUpperCase() === "DISABLED"}>
@@ -506,7 +506,7 @@ export default function IPPoolPage() {
                           </td>
                           <td>{group.name}</td>
                           <td className="actions">
-                            <button className="btn btn-secondary" onClick={() => void onSetState(entry, "ACTIVE")} disabled={busy || String(entry.state).toUpperCase() === "ACTIVE"}>
+                            <button className="btn btn-secondary" onClick={() => void onSetState(entry, "ACTIVE")} disabled={busy}>
                               {t("ipPool.actions.enable")}
                             </button>
                             <button className="btn btn-secondary" onClick={() => void onSetState(entry, "DISABLED")} disabled={busy || String(entry.state).toUpperCase() === "DISABLED"}>
