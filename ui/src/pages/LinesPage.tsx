@@ -299,24 +299,27 @@ export default function LinesPage() {
     const resp = await apiGet<{ price: number }>(path);
     setLinePrice(Number(resp.price ?? 1));
   };
+  const mapActiveCatalogRows = (items: PackageCatalogItem[]): PackageCredit[] => {
+    return (items ?? [])
+      .filter((item) => item.active !== false)
+      .map((item) => ({
+        package_code: String(item.package_code || "").trim(),
+        package_name: String(item.package_name || "").trim(),
+        default_credits: Number(item.default_credits ?? 0),
+        duration_hours: Math.max(0, Number(item.duration_hours ?? 0) || 0),
+        max_connections: Math.max(1, Number(item.max_connections ?? 1) || 1),
+        connection_increment: Math.max(0, Number(item.connection_increment ?? 0) || 0),
+        allow_create: item.allow_create !== false,
+        allow_extend: item.allow_extend !== false,
+        sort_order: Math.max(1, Number(item.sort_order ?? 1000) || 1000)
+      }))
+      .filter((item) => item.package_code !== "");
+  };
   const loadAdminPackageCatalog = async () => {
     if (role !== "ADMIN") return;
     try {
       const resp = await apiGet<{ items: PackageCatalogItem[] }>("/api/admin/packages/catalog");
-      const rows = (resp.items ?? [])
-        .filter((item) => item.active !== false)
-        .map((item) => ({
-          package_code: String(item.package_code || "").trim(),
-          package_name: String(item.package_name || "").trim(),
-          default_credits: Number(item.default_credits ?? 0),
-          duration_hours: Math.max(0, Number(item.duration_hours ?? 0) || 0),
-          max_connections: Math.max(1, Number(item.max_connections ?? 1) || 1),
-          connection_increment: Math.max(0, Number(item.connection_increment ?? 0) || 0),
-          allow_create: item.allow_create !== false,
-          allow_extend: item.allow_extend !== false,
-          sort_order: Math.max(1, Number(item.sort_order ?? 1000) || 1000)
-        }))
-        .filter((item) => item.package_code !== "");
+      const rows = mapActiveCatalogRows(resp.items ?? []);
       setAdminPackageCatalog(rows);
       setPackageRowsByOwner((old) => ({ ...old, 0: rows }));
     } catch {
@@ -694,20 +697,7 @@ export default function LinesPage() {
       }
       try {
         const resp = await apiGet<{ items: PackageCatalogItem[] }>("/api/admin/packages/catalog");
-        const rows = (resp.items ?? [])
-          .filter((item) => item.active !== false)
-          .map((item) => ({
-            package_code: String(item.package_code || "").trim(),
-            package_name: String(item.package_name || "").trim(),
-            default_credits: Number(item.default_credits ?? 1),
-            duration_hours: Math.max(0, Number(item.duration_hours ?? 0) || 0),
-            max_connections: Math.max(1, Number(item.max_connections ?? 1) || 1),
-            connection_increment: Math.max(0, Number(item.connection_increment ?? 0) || 0),
-            allow_create: item.allow_create !== false,
-            allow_extend: item.allow_extend !== false,
-            sort_order: Math.max(1, Number(item.sort_order ?? 1000) || 1000)
-          }))
-          .filter((item) => item.package_code !== "");
+        const rows = mapActiveCatalogRows(resp.items ?? []);
         setPackageRowsByOwner((old) => ({ ...old, 0: rows }));
         setAdminPackageCatalog(rows);
         return;
@@ -727,7 +717,28 @@ export default function LinesPage() {
       });
       setPackagePricesByOwner((old) => ({ ...old, [ownerUserID]: priceMap }));
       setPackageRowsByOwner((old) => ({ ...old, [ownerUserID]: rows }));
+      if (role === "ADMIN" && rows.length === 0) {
+        const fallbackRows = packageRowsByOwner[0] ?? adminPackageCatalog;
+        if (fallbackRows.length > 0) {
+          setPackageRowsByOwner((old) => ({ ...old, [ownerUserID]: fallbackRows }));
+          return;
+        }
+        try {
+          const catalogResp = await apiGet<{ items: PackageCatalogItem[] }>("/api/admin/packages/catalog");
+          const catalogRows = mapActiveCatalogRows(catalogResp.items ?? []);
+          setAdminPackageCatalog(catalogRows);
+          setPackageRowsByOwner((old) => ({ ...old, 0: catalogRows, [ownerUserID]: catalogRows }));
+        } catch {
+          // keep silent behavior
+        }
+      }
     } catch {
+      if (role === "ADMIN") {
+        const fallbackRows = packageRowsByOwner[0] ?? adminPackageCatalog;
+        if (fallbackRows.length > 0) {
+          setPackageRowsByOwner((old) => ({ ...old, [ownerUserID]: fallbackRows }));
+        }
+      }
       // Silent fallback: extend still works even if prices cannot be shown.
     }
   };
