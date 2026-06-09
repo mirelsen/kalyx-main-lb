@@ -724,12 +724,26 @@ func inferSeriesEpisodeFromPath(rootPath, filePath string) (seriesName, seriesPa
 			seriesPath = normalizeAnyAbsolutePath(filepath.Dir(file))
 		}
 	}
-	seasonNo = 1
+	seasonNo = 0
 	for _, d := range dirs {
 		if n := extractSeasonNumber(d); n > 0 {
 			seasonNo = n
 			break
 		}
+	}
+	if seasonNo <= 0 {
+		if m := regexp.MustCompile(`(?i)\bs([0-9]{1,2})\s*e([0-9]{1,3})\b`).FindStringSubmatch(fileName); len(m) >= 3 {
+			if parsedSeason, convErr := strconv.Atoi(m[1]); convErr == nil && parsedSeason > 0 {
+				seasonNo = parsedSeason
+			}
+		} else if m := regexp.MustCompile(`(?i)\b([0-9]{1,2})x([0-9]{1,3})\b`).FindStringSubmatch(fileName); len(m) >= 3 {
+			if parsedSeason, convErr := strconv.Atoi(m[1]); convErr == nil && parsedSeason > 0 {
+				seasonNo = parsedSeason
+			}
+		}
+	}
+	if seasonNo <= 0 {
+		seasonNo = 1
 	}
 	episodeNo = extractEpisodeNumber(fileName)
 	if seasonNo > 0 && episodeNo > 0 {
@@ -783,6 +797,7 @@ func extractSeasonNumber(v string) int {
 	for _, re := range []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\bseason[\s._-]*([0-9]{1,2})\b`),
 		regexp.MustCompile(`(?i)\bsezon[\s._-]*([0-9]{1,2})\b`),
+		regexp.MustCompile(`(?i)\bsez[\s._-]*([0-9]{1,2})\b`),
 		regexp.MustCompile(`(?i)\bs[\s._-]*([0-9]{1,2})\b`),
 	} {
 		if m := re.FindStringSubmatch(s); len(m) >= 2 {
