@@ -626,15 +626,35 @@ func inferSeriesEpisodeFromPath(rootPath, filePath string) (seriesName, seriesPa
 	if len(parts) > 1 {
 		dirs = parts[:len(parts)-1]
 	}
+	rootBase := cleanSeriesNameToken(filepath.Base(root))
+	rootBaseLooksSeries := rootBase != "" && !looksLikeSeasonFolder(rootBase)
 	if len(dirs) > 0 {
-		seriesName = cleanSeriesNameToken(dirs[0])
-		seriesPath = normalizeAnyAbsolutePath(root + "/" + dirs[0])
+		firstDir := cleanSeriesNameToken(dirs[0])
+		firstDirLooksSeason := looksLikeSeasonFolder(firstDir)
+		if rootBaseLooksSeries && firstDirLooksSeason {
+			// When selected root is already the show folder (e.g. /home2/1923),
+			// keep series name from root instead of season subfolder.
+			seriesName = rootBase
+			seriesPath = root
+		} else {
+			seriesName = firstDir
+			seriesPath = normalizeAnyAbsolutePath(root + "/" + dirs[0])
+		}
+	}
+	if seriesName == "" {
+		if rootBaseLooksSeries {
+			seriesName = rootBase
+		}
 	}
 	if seriesName == "" {
 		seriesName = cleanSeriesNameToken(strings.TrimSuffix(fileName, filepath.Ext(fileName)))
 	}
 	if seriesPath == "" {
-		seriesPath = normalizeAnyAbsolutePath(filepath.Dir(file))
+		if rootBaseLooksSeries {
+			seriesPath = root
+		} else {
+			seriesPath = normalizeAnyAbsolutePath(filepath.Dir(file))
+		}
 	}
 	seasonNo = 1
 	for _, d := range dirs {
@@ -663,6 +683,19 @@ func inferSeriesEpisodeFromPath(rootPath, filePath string) (seriesName, seriesPa
 		}
 	}
 	return strings.TrimSpace(seriesName), strings.TrimSpace(seriesPath), seasonNo, episodeNo, strings.TrimSpace(episodeTitle)
+}
+
+func looksLikeSeasonFolder(v string) bool {
+	s := strings.ToLower(strings.TrimSpace(v))
+	if s == "" {
+		return false
+	}
+	if extractSeasonNumber(s) > 0 {
+		return true
+	}
+	return regexp.MustCompile(`(?i)^season[\s._-]*[0-9]{1,2}$`).MatchString(s) ||
+		regexp.MustCompile(`(?i)^sezon[\s._-]*[0-9]{1,2}$`).MatchString(s) ||
+		regexp.MustCompile(`(?i)^s[\s._-]*[0-9]{1,2}$`).MatchString(s)
 }
 
 func cleanSeriesNameToken(v string) string {

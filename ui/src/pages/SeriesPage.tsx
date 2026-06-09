@@ -1001,6 +1001,11 @@ export default function SeriesPage() {
     setImportRows((old) => old.map((row) => ({ ...row, selected })));
   };
 
+  const toggleImportSelectAllFiltered = (selected: boolean) => {
+    const ids = new Set(filteredImportRows.map((row) => row.id));
+    setImportRows((old) => old.map((row) => (ids.has(row.id) ? { ...row, selected } : row)));
+  };
+
   const toggleImportRow = (id: string, selected: boolean) => {
     setImportRows((old) => old.map((row) => (row.id === id ? { ...row, selected } : row)));
   };
@@ -2110,7 +2115,15 @@ export default function SeriesPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>{t("seriesPage.columns.select")}</th>
+                <th>
+                  <input
+                    type="checkbox"
+                    checked={filteredImportRows.length > 0 && filteredImportRows.every((row) => Boolean(row.selected))}
+                    onChange={(e) => toggleImportSelectAllFiltered(e.target.checked)}
+                    disabled={importBusy || filteredImportRows.length <= 0}
+                    title={t("seriesPage.columns.select")}
+                  />
+                </th>
                 <th>{t("seriesPage.columns.series")}</th>
                 <th>{t("seriesPage.columns.season")}</th>
                 <th>{t("seriesPage.columns.episode")}</th>
@@ -2303,7 +2316,7 @@ export default function SeriesPage() {
                 ))}
               </div>
               {fileBrowserError ? <p className="error-text">{fileBrowserError}</p> : null}
-              <div className="table-wrap">
+              <div className="table-wrap" style={{ maxHeight: "52vh", overflowY: "auto" }}>
                 <table className="table">
                   <thead>
                     <tr>
