@@ -87,8 +87,8 @@ func (s *Server) handleAdminSeriesImportMultipleScan(w http.ResponseWriter, r *h
 	if maxFiles <= 0 {
 		maxFiles = 2500
 	}
-	if maxFiles > 10000 {
-		maxFiles = 10000
+	if maxFiles > 20000 {
+		maxFiles = 20000
 	}
 	lang := strings.TrimSpace(req.Language)
 	if lang == "" {
@@ -413,6 +413,7 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 			path   string
 		}
 		seasonsEpisodes := map[int][]epPayload{}
+		seenEpisodeKeys := map[string]struct{}{}
 		firstPath := ""
 		autoCounterBySeason := map[int]int{}
 		for _, row := range g.Rows {
@@ -436,6 +437,11 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 			if title == "" {
 				title = fmt.Sprintf("Episode %d", epNo)
 			}
+			episodeKey := fmt.Sprintf("%d|%d|%s", seasonNo, epNo, strings.ToLower(filePath))
+			if _, exists := seenEpisodeKeys[episodeKey]; exists {
+				continue
+			}
+			seenEpisodeKeys[episodeKey] = struct{}{}
 			seasonsEpisodes[seasonNo] = append(seasonsEpisodes[seasonNo], epPayload{
 				season: seasonNo,
 				epNo:   epNo,
@@ -446,6 +452,71 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 		if firstPath == "" {
 			skippedCount++
 			continue
+		}
+
+		streamKey := strings.ToLower(strings.TrimSpace(streamName)) + "|" + strconv.FormatInt(bouquetID, 10)
+		existing := existingByKey[streamKey]
+		if existing.ID > 0 {
+			var oldMeta map[string]any
+			if json.Unmarshal([]byte(strings.TrimSpace(existing.Notes)), &oldMeta) == nil {
+				if rawSeasons, ok := oldMeta["seasons"].([]any); ok {
+					toInt := func(v any) int {
+						switch n := v.(type) {
+						case float64:
+							return int(n)
+						case int:
+							return n
+						case int64:
+							return int(n)
+						case json.Number:
+							parsed, _ := n.Int64()
+							return int(parsed)
+						case string:
+							parsed, _ := strconv.Atoi(strings.TrimSpace(n))
+							return parsed
+						default:
+							return 0
+						}
+					}
+					for _, seasonAny := range rawSeasons {
+						seasonMap, ok := seasonAny.(map[string]any)
+						if !ok {
+							continue
+						}
+						seasonNo := toInt(seasonMap["season_number"])
+						if seasonNo <= 0 {
+							continue
+						}
+						rawEpisodes, _ := seasonMap["episodes"].([]any)
+						for _, epAny := range rawEpisodes {
+							epMap, ok := epAny.(map[string]any)
+							if !ok {
+								continue
+							}
+							epNo := toInt(epMap["episode_number"])
+							path := normalizeAnyAbsolutePath(strings.TrimSpace(fmt.Sprint(epMap["source_url"])))
+							if epNo <= 0 || path == "" {
+								continue
+							}
+							title := strings.TrimSpace(fmt.Sprint(epMap["title"]))
+							if title == "" {
+								title = fmt.Sprintf("Episode %d", epNo)
+							}
+							episodeKey := fmt.Sprintf("%d|%d|%s", seasonNo, epNo, strings.ToLower(path))
+							if _, exists := seenEpisodeKeys[episodeKey]; exists {
+								continue
+							}
+							seenEpisodeKeys[episodeKey] = struct{}{}
+							seasonsEpisodes[seasonNo] = append(seasonsEpisodes[seasonNo], epPayload{
+								season: seasonNo,
+								epNo:   epNo,
+								title:  title,
+								path:   path,
+							})
+						}
+					}
+				}
+			}
 		}
 
 		seasonKeys := make([]int, 0, len(seasonsEpisodes))
@@ -488,9 +559,6 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 		meta["seasons"] = seasonsOut
 		rawNotes, _ := json.Marshal(meta)
 		notes := string(rawNotes)
-
-		streamKey := strings.ToLower(strings.TrimSpace(streamName)) + "|" + strconv.FormatInt(bouquetID, 10)
-		existing := existingByKey[streamKey]
 		if existing.ID > 0 {
 			existing.Name = streamName
 			existing.BouquetID = bouquetID

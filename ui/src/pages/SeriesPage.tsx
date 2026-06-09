@@ -986,7 +986,7 @@ export default function SeriesPage() {
         scope: String(importScope || "main"),
         root_path: String(importRootPath || "").trim(),
         language: String(importLanguage || "en-US"),
-        max_files: 5000
+        max_files: 20000
       });
       setImportRows(Array.isArray(resp.items) ? resp.items : []);
       setImportManualSearchByRow({});
