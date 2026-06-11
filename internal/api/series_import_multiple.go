@@ -28,6 +28,12 @@ type seriesImportPreviewItem struct {
 	ID              string                      `json:"id"`
 	SeriesName      string                      `json:"series_name"`
 	SeriesPath      string                      `json:"series_path"`
+	SeasonCount     int                         `json:"season_count"`
+	EpisodeCount    int                         `json:"episode_count"`
+	NewEpisodeCount int                         `json:"new_episode_count"`
+	Importable      bool                        `json:"importable"`
+	ImportReason    string                      `json:"import_reason,omitempty"`
+	Episodes        []seriesImportEpisodeItem   `json:"episodes,omitempty"`
 	SeasonNumber    int                         `json:"season_number"`
 	EpisodeNumber   int                         `json:"episode_number"`
 	EpisodeTitle    string                      `json:"episode_title"`
@@ -40,6 +46,16 @@ type seriesImportPreviewItem struct {
 	Candidates      []seriesImportTMDBCandidate `json:"candidates"`
 	BestTitle       string                      `json:"best_title,omitempty"`
 	BestReleaseDate string                      `json:"best_release_date,omitempty"`
+}
+
+type seriesImportEpisodeItem struct {
+	ID              string `json:"id"`
+	FilePath        string `json:"file_path"`
+	FileName        string `json:"file_name"`
+	SeasonNumber    int    `json:"season_number"`
+	EpisodeNumber   int    `json:"episode_number"`
+	EpisodeTitle    string `json:"episode_title"`
+	AlreadyImported bool   `json:"already_imported"`
 }
 
 type seriesFolderEpisodeItem struct {
@@ -117,19 +133,89 @@ func (s *Server) handleAdminSeriesImportMultipleScan(w http.ResponseWriter, r *h
 		tmdbKey = strings.TrimSpace(cfg.APIKey)
 	}
 
-	items := make([]seriesImportPreviewItem, 0, len(videoFiles))
+	allStreams, _ := s.repo.ListStreams(r.Context(), true)
+	existingEpisodePaths := collectExistingSeriesEpisodePaths(allStreams)
+
+	type groupedSeries struct {
+		SeriesName   string
+		SeriesPath   string
+		InferredTitle string
+		InferredYear int
+		Episodes     []seriesImportEpisodeItem
+	}
+	grouped := map[string]*groupedSeries{}
 	seenSeriesTMDB := map[string][]seriesImportTMDBCandidate{}
-	for i, filePath := range videoFiles {
+
+	for _, filePath := range videoFiles {
 		seriesName, seriesPath, seasonNo, episodeNo, episodeTitle := inferSeriesEpisodeFromPath(rootPath, filePath)
+		if seriesName == "" {
+			seriesName = cleanSeriesNameToken(filepath.Base(filepath.Dir(filePath)))
+		}
+		if seriesPath == "" {
+			seriesPath = normalizeAnyAbsolutePath(filepath.Dir(filePath))
+		}
 		inferredTitle, inferredYear := inferMovieTitleYearFromPath(seriesName)
-		if inferredTitle == "" {
+		if strings.TrimSpace(inferredTitle) == "" {
 			inferredTitle = strings.TrimSpace(seriesName)
 		}
+		if inferredTitle == strconv.Itoa(inferredYear) {
+			// Titles like "1923"/"1883" are not release years.
+			inferredYear = 0
+		}
 		key := strings.ToLower(strings.TrimSpace(seriesPath))
-		cands := seenSeriesTMDB[key]
-		if cands == nil && tmdbKey != "" && strings.TrimSpace(inferredTitle) != "" {
-			cands = s.searchTMDBSeriesCandidatesForImport(r.Context(), tmdbKey, inferredTitle, inferredYear, lang, req.IncludeAdult)
-			seenSeriesTMDB[key] = cands
+		g := grouped[key]
+		if g == nil {
+			g = &groupedSeries{
+				SeriesName:   strings.TrimSpace(seriesName),
+				SeriesPath:   strings.TrimSpace(seriesPath),
+				InferredTitle: strings.TrimSpace(inferredTitle),
+				InferredYear: inferredYear,
+				Episodes:     make([]seriesImportEpisodeItem, 0, 8),
+			}
+			grouped[key] = g
+		}
+		pathKey := strings.ToLower(normalizeAnyAbsolutePath(filePath))
+		_, alreadyImported := existingEpisodePaths[pathKey]
+		g.Episodes = append(g.Episodes, seriesImportEpisodeItem{
+			ID:              strconv.Itoa(len(g.Episodes) + 1),
+			FilePath:        filePath,
+			FileName:        strings.TrimSpace(filepath.Base(filePath)),
+			SeasonNumber:    seasonNo,
+			EpisodeNumber:   episodeNo,
+			EpisodeTitle:    episodeTitle,
+			AlreadyImported: alreadyImported,
+		})
+	}
+
+	items := make([]seriesImportPreviewItem, 0, len(grouped))
+	for _, g := range grouped {
+		sort.SliceStable(g.Episodes, func(i, j int) bool {
+			a := g.Episodes[i]
+			b := g.Episodes[j]
+			if a.SeasonNumber != b.SeasonNumber {
+				return a.SeasonNumber < b.SeasonNumber
+			}
+			if a.EpisodeNumber != b.EpisodeNumber {
+				return a.EpisodeNumber < b.EpisodeNumber
+			}
+			return strings.ToLower(a.FilePath) < strings.ToLower(b.FilePath)
+		})
+
+		seasonSet := map[int]struct{}{}
+		newCount := 0
+		for _, ep := range g.Episodes {
+			if ep.SeasonNumber > 0 {
+				seasonSet[ep.SeasonNumber] = struct{}{}
+			}
+			if !ep.AlreadyImported {
+				newCount++
+			}
+		}
+
+		cands := seenSeriesTMDB[strings.ToLower(strings.TrimSpace(g.SeriesPath))]
+		if cands == nil && tmdbKey != "" && strings.TrimSpace(g.InferredTitle) != "" {
+			cands = s.searchTMDBSeriesCandidatesForImport(r.Context(), tmdbKey, g.InferredTitle, g.InferredYear, lang, req.IncludeAdult)
+			seenSeriesTMDB[strings.ToLower(strings.TrimSpace(g.SeriesPath))] = cands
 		}
 		selectedTMDBID := int64(0)
 		bestTitle := ""
@@ -139,32 +225,59 @@ func (s *Server) handleAdminSeriesImportMultipleScan(w http.ResponseWriter, r *h
 			bestTitle = cands[0].Title
 			bestReleaseDate = cands[0].ReleaseDate
 		}
+
+		firstEpisode := seriesImportEpisodeItem{}
+		if len(g.Episodes) > 0 {
+			firstEpisode = g.Episodes[0]
+		}
+		importable := newCount > 0
+		importReason := ""
+		if !importable {
+			importReason = "all_episodes_already_imported"
+		}
 		items = append(items, seriesImportPreviewItem{
-			ID:              strconv.Itoa(i + 1),
-			SeriesName:      seriesName,
-			SeriesPath:      seriesPath,
-			SeasonNumber:    seasonNo,
-			EpisodeNumber:   episodeNo,
-			EpisodeTitle:    episodeTitle,
-			FileName:        strings.TrimSpace(filepath.Base(filePath)),
-			FilePath:        filePath,
-			InferredTitle:   inferredTitle,
-			InferredYear:    inferredYear,
-			Selected:        true,
+			ID:              strconv.Itoa(len(items) + 1),
+			SeriesName:      g.SeriesName,
+			SeriesPath:      g.SeriesPath,
+			SeasonCount:     len(seasonSet),
+			EpisodeCount:    len(g.Episodes),
+			NewEpisodeCount: newCount,
+			Importable:      importable,
+			ImportReason:    importReason,
+			Episodes:        g.Episodes,
+			SeasonNumber:    firstEpisode.SeasonNumber,
+			EpisodeNumber:   firstEpisode.EpisodeNumber,
+			EpisodeTitle:    firstEpisode.EpisodeTitle,
+			FileName:        firstEpisode.FileName,
+			FilePath:        firstEpisode.FilePath,
+			InferredTitle:   g.InferredTitle,
+			InferredYear:    g.InferredYear,
+			Selected:        importable,
 			SelectedTMDBID:  selectedTMDBID,
 			Candidates:      cands,
 			BestTitle:       bestTitle,
 			BestReleaseDate: bestReleaseDate,
 		})
 	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return strings.ToLower(items[i].SeriesName) < strings.ToLower(items[j].SeriesName)
+	})
+
+	importableCount := 0
+	for _, item := range items {
+		if item.Importable {
+			importableCount++
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"scope":     scope,
-		"root_path": rootPath,
-		"items":     items,
-		"total":     len(items),
-		"truncated": len(items) >= maxFiles,
-		"max_files": maxFiles,
+		"scope":            scope,
+		"root_path":        rootPath,
+		"items":            items,
+		"total":            len(items),
+		"importable_total": importableCount,
+		"truncated":        len(videoFiles) >= maxFiles,
+		"max_files":        maxFiles,
 	})
 }
 
@@ -296,77 +409,126 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 
 	allStreams, _ := s.repo.ListStreams(r.Context(), true)
 	existingByKey := map[string]storage.Stream{}
+	existingByTMDB := map[int64]storage.Stream{}
+	existingBySeriesPath := map[string]storage.Stream{}
 	for _, st := range allStreams {
-		key := strings.ToLower(strings.TrimSpace(st.Name)) + "|" + strconv.FormatInt(st.BouquetID, 10)
-		existingByKey[key] = st.Stream
+		stream := st.Stream
+		key := strings.ToLower(strings.TrimSpace(stream.Name)) + "|" + strconv.FormatInt(stream.BouquetID, 10)
+		existingByKey[key] = stream
+		var meta map[string]any
+		if json.Unmarshal([]byte(strings.TrimSpace(stream.Notes)), &meta) == nil {
+			if rawTMDB := strings.TrimSpace(fmt.Sprint(meta["tmdb_id"])); rawTMDB != "" {
+				if parsedTMDB, err := strconv.ParseInt(rawTMDB, 10, 64); err == nil && parsedTMDB > 0 {
+					existingByTMDB[parsedTMDB] = stream
+				}
+			}
+			rawPathKey := strings.TrimSpace(fmt.Sprint(meta["series_path_key"]))
+			if rawPathKey == "" {
+				rawPathKey = strings.TrimSpace(fmt.Sprint(meta["series_path"]))
+			}
+			if rawPathKey != "" {
+				existingBySeriesPath[strings.ToLower(rawPathKey)] = stream
+			}
+		}
 	}
 
 	type grouped struct {
-		SeriesName string
-		SeriesPath string
-		Rows       []seriesImportPreviewItem
+		SeriesName      string
+		SeriesPath      string
+		SelectedTMDBID  int64
+		Episodes        []seriesImportEpisodeItem
 	}
 	groupedRows := map[string]*grouped{}
 	for _, row := range req.Items {
 		if !row.Selected {
 			continue
 		}
-		filePath := normalizeAnyAbsolutePath(row.FilePath)
-		if filePath == "" {
+		if !row.Importable && len(row.Episodes) > 0 {
 			skippedCount++
 			continue
 		}
+
+		episodes := make([]seriesImportEpisodeItem, 0, len(row.Episodes))
+		if len(row.Episodes) > 0 {
+			for _, ep := range row.Episodes {
+				if ep.AlreadyImported {
+					continue
+				}
+				path := normalizeAnyAbsolutePath(ep.FilePath)
+				if path == "" {
+					continue
+				}
+				episodes = append(episodes, seriesImportEpisodeItem{
+					ID:           ep.ID,
+					FilePath:     path,
+					FileName:     strings.TrimSpace(ep.FileName),
+					SeasonNumber: ep.SeasonNumber,
+					EpisodeNumber: ep.EpisodeNumber,
+					EpisodeTitle: strings.TrimSpace(ep.EpisodeTitle),
+				})
+			}
+		} else {
+			filePath := normalizeAnyAbsolutePath(row.FilePath)
+			if filePath != "" {
+				episodes = append(episodes, seriesImportEpisodeItem{
+					ID:            row.ID,
+					FilePath:      filePath,
+					FileName:      strings.TrimSpace(row.FileName),
+					SeasonNumber:  row.SeasonNumber,
+					EpisodeNumber: row.EpisodeNumber,
+					EpisodeTitle:  strings.TrimSpace(row.EpisodeTitle),
+				})
+			}
+		}
+		if len(episodes) == 0 {
+			skippedCount++
+			continue
+		}
+
+		seriesPath := normalizeAnyAbsolutePath(row.SeriesPath)
+		if seriesPath == "" {
+			seriesPath = normalizeAnyAbsolutePath(filepath.Dir(episodes[0].FilePath))
+		}
 		seriesName := strings.TrimSpace(row.SeriesName)
 		if seriesName == "" {
-			seriesName = strings.TrimSpace(filepath.Base(filepath.Dir(filePath)))
+			seriesName = cleanSeriesNameToken(filepath.Base(seriesPath))
 		}
 		if seriesName == "" {
 			seriesName = "Series Imported"
 		}
-		seriesPath := normalizeAnyAbsolutePath(row.SeriesPath)
-		if seriesPath == "" {
-			seriesPath = normalizeAnyAbsolutePath(filepath.Dir(filePath))
+		groupKey := strings.ToLower(seriesPath + "|" + seriesName)
+		group := groupedRows[groupKey]
+		if group == nil {
+			group = &grouped{
+				SeriesName:     seriesName,
+				SeriesPath:     seriesPath,
+				SelectedTMDBID: 0,
+				Episodes:       make([]seriesImportEpisodeItem, 0, len(episodes)),
+			}
+			groupedRows[groupKey] = group
 		}
-		key := strings.ToLower(seriesName + "|" + seriesPath)
-		g := groupedRows[key]
-		if g == nil {
-			g = &grouped{SeriesName: seriesName, SeriesPath: seriesPath, Rows: []seriesImportPreviewItem{}}
-			groupedRows[key] = g
+		if group.SelectedTMDBID <= 0 && row.SelectedTMDBID > 0 {
+			group.SelectedTMDBID = row.SelectedTMDBID
 		}
-		g.Rows = append(g.Rows, row)
+		group.Episodes = append(group.Episodes, episodes...)
 	}
 
 	for _, g := range groupedRows {
 		seriesName := strings.TrimSpace(g.SeriesName)
-
-		sort.SliceStable(g.Rows, func(i, j int) bool {
-			a := g.Rows[i]
-			b := g.Rows[j]
-			if a.SeasonNumber != b.SeasonNumber {
-				return a.SeasonNumber < b.SeasonNumber
-			}
-			if a.EpisodeNumber != b.EpisodeNumber {
-				return a.EpisodeNumber < b.EpisodeNumber
-			}
-			return strings.ToLower(a.FilePath) < strings.ToLower(b.FilePath)
-		})
-
-		tmdbID := int64(0)
-		for _, row := range g.Rows {
-			if row.SelectedTMDBID > 0 {
-				tmdbID = row.SelectedTMDBID
-				break
-			}
-		}
+		seriesPath := normalizeAnyAbsolutePath(g.SeriesPath)
+		seriesPathKey := strings.ToLower(seriesPath)
+		tmdbID := g.SelectedTMDBID
 
 		streamName := seriesName
 		logoURL := ""
 		epgID := ""
 		meta := map[string]any{
-			"schema":        "kalyx_series_v1",
-			"source_scope":  strings.TrimSpace(req.Scope),
-			"tmdb_language": lang,
-			"direct_source": true,
+			"schema":          "kalyx_series_v1",
+			"source_scope":    strings.TrimSpace(req.Scope),
+			"tmdb_language":   lang,
+			"direct_source":   true,
+			"series_path":     seriesPath,
+			"series_path_key": seriesPathKey,
 		}
 		if tmdbID > 0 {
 			epgID = strconv.FormatInt(tmdbID, 10)
@@ -413,35 +575,45 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 			path   string
 		}
 		seasonsEpisodes := map[int][]epPayload{}
-		seenEpisodeKeys := map[string]struct{}{}
+		seenEpisodePaths := map[string]struct{}{}
 		firstPath := ""
 		autoCounterBySeason := map[int]int{}
-		for _, row := range g.Rows {
-			filePath := normalizeAnyAbsolutePath(row.FilePath)
+
+		sort.SliceStable(g.Episodes, func(i, j int) bool {
+			if g.Episodes[i].SeasonNumber != g.Episodes[j].SeasonNumber {
+				return g.Episodes[i].SeasonNumber < g.Episodes[j].SeasonNumber
+			}
+			if g.Episodes[i].EpisodeNumber != g.Episodes[j].EpisodeNumber {
+				return g.Episodes[i].EpisodeNumber < g.Episodes[j].EpisodeNumber
+			}
+			return strings.ToLower(g.Episodes[i].FilePath) < strings.ToLower(g.Episodes[j].FilePath)
+		})
+		for _, ep := range g.Episodes {
+			filePath := normalizeAnyAbsolutePath(ep.FilePath)
 			if filePath == "" {
 				continue
 			}
+			pathKey := strings.ToLower(filePath)
+			if _, exists := seenEpisodePaths[pathKey]; exists {
+				continue
+			}
+			seenEpisodePaths[pathKey] = struct{}{}
 			if firstPath == "" {
 				firstPath = filePath
 			}
-			seasonNo := row.SeasonNumber
+			seasonNo := ep.SeasonNumber
 			if seasonNo <= 0 {
 				seasonNo = 1
 			}
-			epNo := row.EpisodeNumber
+			epNo := ep.EpisodeNumber
 			if epNo <= 0 {
 				autoCounterBySeason[seasonNo]++
 				epNo = autoCounterBySeason[seasonNo]
 			}
-			title := strings.TrimSpace(row.EpisodeTitle)
+			title := strings.TrimSpace(ep.EpisodeTitle)
 			if title == "" {
 				title = fmt.Sprintf("Episode %d", epNo)
 			}
-			episodeKey := fmt.Sprintf("%d|%d|%s", seasonNo, epNo, strings.ToLower(filePath))
-			if _, exists := seenEpisodeKeys[episodeKey]; exists {
-				continue
-			}
-			seenEpisodeKeys[episodeKey] = struct{}{}
 			seasonsEpisodes[seasonNo] = append(seasonsEpisodes[seasonNo], epPayload{
 				season: seasonNo,
 				epNo:   epNo,
@@ -454,8 +626,18 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 			continue
 		}
 
-		streamKey := strings.ToLower(strings.TrimSpace(streamName)) + "|" + strconv.FormatInt(bouquetID, 10)
-		existing := existingByKey[streamKey]
+		existing := storage.Stream{}
+		if tmdbID > 0 {
+			existing = existingByTMDB[tmdbID]
+		}
+		if existing.ID == 0 && seriesPathKey != "" {
+			existing = existingBySeriesPath[seriesPathKey]
+		}
+		if existing.ID == 0 {
+			streamKey := strings.ToLower(strings.TrimSpace(streamName)) + "|" + strconv.FormatInt(bouquetID, 10)
+			existing = existingByKey[streamKey]
+		}
+
 		if existing.ID > 0 {
 			var oldMeta map[string]any
 			if json.Unmarshal([]byte(strings.TrimSpace(existing.Notes)), &oldMeta) == nil {
@@ -493,20 +675,23 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 							if !ok {
 								continue
 							}
-							epNo := toInt(epMap["episode_number"])
 							path := normalizeAnyAbsolutePath(strings.TrimSpace(fmt.Sprint(epMap["source_url"])))
-							if epNo <= 0 || path == "" {
+							if path == "" {
 								continue
+							}
+							pathKey := strings.ToLower(path)
+							if _, exists := seenEpisodePaths[pathKey]; exists {
+								continue
+							}
+							seenEpisodePaths[pathKey] = struct{}{}
+							epNo := toInt(epMap["episode_number"])
+							if epNo <= 0 {
+								epNo = len(seasonsEpisodes[seasonNo]) + 1
 							}
 							title := strings.TrimSpace(fmt.Sprint(epMap["title"]))
 							if title == "" {
 								title = fmt.Sprintf("Episode %d", epNo)
 							}
-							episodeKey := fmt.Sprintf("%d|%d|%s", seasonNo, epNo, strings.ToLower(path))
-							if _, exists := seenEpisodeKeys[episodeKey]; exists {
-								continue
-							}
-							seenEpisodeKeys[episodeKey] = struct{}{}
 							seasonsEpisodes[seasonNo] = append(seasonsEpisodes[seasonNo], epPayload{
 								season: seasonNo,
 								epNo:   epNo,
@@ -608,6 +793,13 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 			}
 			_, _ = s.reconcileStreamRuntime(r.Context(), existing.ID, false)
 			updatedCount++
+			existingByKey[strings.ToLower(strings.TrimSpace(streamName))+"|"+strconv.FormatInt(bouquetID, 10)] = existing
+			if tmdbID > 0 {
+				existingByTMDB[tmdbID] = existing
+			}
+			if seriesPathKey != "" {
+				existingBySeriesPath[seriesPathKey] = existing
+			}
 			continue
 		}
 
@@ -661,7 +853,13 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 		}
 		_, _ = s.reconcileStreamRuntime(r.Context(), created.ID, false)
 		createdCount++
-		existingByKey[streamKey] = created
+		existingByKey[strings.ToLower(strings.TrimSpace(streamName))+"|"+strconv.FormatInt(bouquetID, 10)] = created
+		if tmdbID > 0 {
+			existingByTMDB[tmdbID] = created
+		}
+		if seriesPathKey != "" {
+			existingBySeriesPath[seriesPathKey] = created
+		}
 	}
 
 	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "SERIES_IMPORT_MULTIPLE_APPLY", "stream", "", clientIP(r), r.UserAgent(), map[string]any{
@@ -725,20 +923,20 @@ func inferSeriesEpisodeFromPath(rootPath, filePath string) (seriesName, seriesPa
 		}
 	}
 	seasonNo = 0
-	for _, d := range dirs {
-		if n := extractSeasonNumber(d); n > 0 {
-			seasonNo = n
-			break
+	if m := regexp.MustCompile(`(?i)\bs([0-9]{1,2})\s*e([0-9]{1,3})\b`).FindStringSubmatch(fileName); len(m) >= 3 {
+		if parsedSeason, convErr := strconv.Atoi(m[1]); convErr == nil && parsedSeason > 0 {
+			seasonNo = parsedSeason
+		}
+	} else if m := regexp.MustCompile(`(?i)\b([0-9]{1,2})x([0-9]{1,3})\b`).FindStringSubmatch(fileName); len(m) >= 3 {
+		if parsedSeason, convErr := strconv.Atoi(m[1]); convErr == nil && parsedSeason > 0 {
+			seasonNo = parsedSeason
 		}
 	}
 	if seasonNo <= 0 {
-		if m := regexp.MustCompile(`(?i)\bs([0-9]{1,2})\s*e([0-9]{1,3})\b`).FindStringSubmatch(fileName); len(m) >= 3 {
-			if parsedSeason, convErr := strconv.Atoi(m[1]); convErr == nil && parsedSeason > 0 {
-				seasonNo = parsedSeason
-			}
-		} else if m := regexp.MustCompile(`(?i)\b([0-9]{1,2})x([0-9]{1,3})\b`).FindStringSubmatch(fileName); len(m) >= 3 {
-			if parsedSeason, convErr := strconv.Atoi(m[1]); convErr == nil && parsedSeason > 0 {
-				seasonNo = parsedSeason
+		for _, d := range dirs {
+			if n := extractSeasonNumber(d); n > 0 {
+				seasonNo = n
+				break
 			}
 		}
 	}
@@ -836,58 +1034,177 @@ func extractEpisodeNumber(v string) int {
 	return 0
 }
 
-func (s *Server) searchTMDBSeriesCandidatesForImport(ctx context.Context, apiKey string, query string, year int, language string, includeAdult bool) []seriesImportTMDBCandidate {
-	values := neturl.Values{}
-	values.Set("query", strings.TrimSpace(query))
-	values.Set("include_adult", strconv.FormatBool(includeAdult))
-	if strings.TrimSpace(language) != "" {
-		values.Set("language", strings.TrimSpace(language))
-	}
-	if year > 1900 {
-		values.Set("first_air_date_year", strconv.Itoa(year))
-	}
-	body, status, err := callTMDB(ctx, apiKey, "/search/tv", values)
-	if err != nil || status < 200 || status >= 300 {
-		if year > 1900 {
-			values.Del("first_air_date_year")
-			body, status, err = callTMDB(ctx, apiKey, "/search/tv", values)
-		}
-	}
-	if err != nil || status < 200 || status >= 300 {
-		return []seriesImportTMDBCandidate{}
-	}
-	var raw struct {
-		Results []map[string]any `json:"results"`
-	}
-	if json.Unmarshal(body, &raw) != nil {
-		return []seriesImportTMDBCandidate{}
-	}
-	out := make([]seriesImportTMDBCandidate, 0, len(raw.Results))
-	for _, row := range raw.Results {
-		id := int64(toFloat64(row["id"]))
-		if id <= 0 {
+func collectExistingSeriesEpisodePaths(streams []storage.StreamListItem) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, row := range streams {
+		notes := strings.TrimSpace(row.Notes)
+		if notes == "" {
 			continue
 		}
-		title := strings.TrimSpace(fmt.Sprint(row["name"]))
-		release := strings.TrimSpace(fmt.Sprint(row["first_air_date"]))
-		ry := 0
-		if len(release) >= 4 {
-			ry, _ = strconv.Atoi(release[:4])
+		var meta map[string]any
+		if json.Unmarshal([]byte(notes), &meta) != nil {
+			continue
 		}
-		score := scoreTMDBImportCandidate(strings.TrimSpace(query), year, title, ry)
-		posterPath := strings.TrimSpace(fmt.Sprint(row["poster_path"]))
-		posterURL := ""
-		if posterPath != "" && posterPath != "<nil>" {
-			posterURL = fmt.Sprintf("https://image.tmdb.org/t/p/w500%s", posterPath)
+		rawSeasons, ok := meta["seasons"].([]any)
+		if !ok {
+			continue
 		}
-		out = append(out, seriesImportTMDBCandidate{
-			TMDBID:      id,
-			Title:       title,
-			ReleaseDate: release,
-			Year:        ry,
-			Score:       score,
-			PosterURL:   posterURL,
-		})
+		for _, seasonAny := range rawSeasons {
+			seasonMap, ok := seasonAny.(map[string]any)
+			if !ok {
+				continue
+			}
+			rawEpisodes, _ := seasonMap["episodes"].([]any)
+			for _, epAny := range rawEpisodes {
+				epMap, ok := epAny.(map[string]any)
+				if !ok {
+					continue
+				}
+				path := normalizeAnyAbsolutePath(strings.TrimSpace(fmt.Sprint(epMap["source_url"])))
+				if path == "" {
+					continue
+				}
+				out[strings.ToLower(path)] = struct{}{}
+			}
+		}
+	}
+	return out
+}
+
+func parseTMDBTVID(raw string) int64 {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return 0
+	}
+	if regexp.MustCompile(`^[0-9]{2,12}$`).MatchString(v) {
+		id, _ := strconv.ParseInt(v, 10, 64)
+		if id > 0 {
+			return id
+		}
+	}
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`(?i)themoviedb\.org/tv/([0-9]+)`),
+		regexp.MustCompile(`(?i)\btv/([0-9]+)\b`),
+	} {
+		if m := re.FindStringSubmatch(v); len(m) >= 2 {
+			id, _ := strconv.ParseInt(strings.TrimSpace(m[1]), 10, 64)
+			if id > 0 {
+				return id
+			}
+		}
+	}
+	return 0
+}
+
+func (s *Server) searchTMDBSeriesCandidatesForImport(ctx context.Context, apiKey string, query string, year int, language string, includeAdult bool) []seriesImportTMDBCandidate {
+	baseQuery := strings.TrimSpace(query)
+	if baseQuery == "" {
+		return []seriesImportTMDBCandidate{}
+	}
+
+	if explicitID := parseTMDBTVID(baseQuery); explicitID > 0 {
+		if details := s.fetchTMDBSeriesImportDetails(ctx, apiKey, explicitID, language); details != nil {
+			title := strings.TrimSpace(fmt.Sprint(details["title"]))
+			release := strings.TrimSpace(fmt.Sprint(details["release_date"]))
+			ry := 0
+			if len(release) >= 4 {
+				ry, _ = strconv.Atoi(release[:4])
+			}
+			return []seriesImportTMDBCandidate{
+				{
+					TMDBID:      explicitID,
+					Title:       title,
+					ReleaseDate: release,
+					Year:        ry,
+					Score:       100,
+					PosterURL:   strings.TrimSpace(fmt.Sprint(details["poster_url"])),
+				},
+			}
+		}
+	}
+
+	queries := []string{baseQuery}
+	cleaned := cleanSeriesNameToken(baseQuery)
+	if cleaned != "" && !strings.EqualFold(cleaned, baseQuery) {
+		queries = append(queries, cleaned)
+	}
+	seenQueries := map[string]struct{}{}
+	merged := map[int64]seriesImportTMDBCandidate{}
+	for _, q := range queries {
+		queryText := strings.TrimSpace(q)
+		if queryText == "" {
+			continue
+		}
+		queryKey := strings.ToLower(queryText)
+		if _, exists := seenQueries[queryKey]; exists {
+			continue
+		}
+		seenQueries[queryKey] = struct{}{}
+
+		effectiveYear := year
+		if queryText == strconv.Itoa(year) {
+			effectiveYear = 0
+		}
+		values := neturl.Values{}
+		values.Set("query", queryText)
+		values.Set("include_adult", strconv.FormatBool(includeAdult))
+		if strings.TrimSpace(language) != "" {
+			values.Set("language", strings.TrimSpace(language))
+		}
+		if effectiveYear > 1900 {
+			values.Set("first_air_date_year", strconv.Itoa(effectiveYear))
+		}
+		body, status, err := callTMDB(ctx, apiKey, "/search/tv", values)
+		if err != nil || status < 200 || status >= 300 {
+			if effectiveYear > 1900 {
+				values.Del("first_air_date_year")
+				body, status, err = callTMDB(ctx, apiKey, "/search/tv", values)
+			}
+		}
+		if err != nil || status < 200 || status >= 300 {
+			continue
+		}
+		var raw struct {
+			Results []map[string]any `json:"results"`
+		}
+		if json.Unmarshal(body, &raw) != nil {
+			continue
+		}
+		for _, row := range raw.Results {
+			id := int64(toFloat64(row["id"]))
+			if id <= 0 {
+				continue
+			}
+			title := strings.TrimSpace(fmt.Sprint(row["name"]))
+			release := strings.TrimSpace(fmt.Sprint(row["first_air_date"]))
+			ry := 0
+			if len(release) >= 4 {
+				ry, _ = strconv.Atoi(release[:4])
+			}
+			score := scoreTMDBImportCandidate(baseQuery, effectiveYear, title, ry)
+			posterPath := strings.TrimSpace(fmt.Sprint(row["poster_path"]))
+			posterURL := ""
+			if posterPath != "" && posterPath != "<nil>" {
+				posterURL = fmt.Sprintf("https://image.tmdb.org/t/p/w500%s", posterPath)
+			}
+			current := merged[id]
+			if current.TMDBID > 0 && current.Score >= score {
+				continue
+			}
+			merged[id] = seriesImportTMDBCandidate{
+				TMDBID:      id,
+				Title:       title,
+				ReleaseDate: release,
+				Year:        ry,
+				Score:       score,
+				PosterURL:   posterURL,
+			}
+		}
+	}
+
+	out := make([]seriesImportTMDBCandidate, 0, len(merged))
+	for _, item := range merged {
+		out = append(out, item)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Score == out[j].Score {

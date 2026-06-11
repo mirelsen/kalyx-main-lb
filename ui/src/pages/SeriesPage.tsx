@@ -220,6 +220,12 @@ type SeriesImportPreviewItem = {
   id: string;
   series_name: string;
   series_path: string;
+  season_count: number;
+  episode_count: number;
+  new_episode_count: number;
+  importable: boolean;
+  import_reason?: string;
+  episodes?: SeriesImportEpisodeItem[];
   season_number: number;
   episode_number: number;
   episode_title: string;
@@ -232,6 +238,16 @@ type SeriesImportPreviewItem = {
   candidates: SeriesImportTMDBCandidate[];
   best_title?: string;
   best_release_date?: string;
+};
+
+type SeriesImportEpisodeItem = {
+  id: string;
+  file_path: string;
+  file_name: string;
+  season_number: number;
+  episode_number: number;
+  episode_title: string;
+  already_imported: boolean;
 };
 
 type SeriesImportManualSearchState = {
@@ -396,20 +412,6 @@ function inferSeriesTitleYearFromPath(pathValue: string, isDir: boolean): { titl
   return { title, year };
 }
 
-function formatSeriesImportEpisodeLabel(row: SeriesImportPreviewItem): string {
-  const series = String(row.series_name || "").trim();
-  const season = Number(row.season_number || 0);
-  const episode = Number(row.episode_number || 0);
-  const prefix = series || "Episode";
-  if (season > 0 && episode > 0) {
-    return `${prefix} S${String(season).padStart(2, "0")} E${String(episode).padStart(2, "0")}`;
-  }
-  if (episode > 0) {
-    return `${prefix} E${String(episode).padStart(2, "0")}`;
-  }
-  return String(row.episode_title || "").trim() || prefix;
-}
-
 function scoreTMDBCandidate(candidate: TMDBItem, expectedTitle: string, expectedYear: number | null): number {
   const candidateTitle = normalizeTitleText(String(candidate.title || candidate.name || ""));
   const q = normalizeTitleText(expectedTitle);
@@ -512,6 +514,7 @@ export default function SeriesPage() {
   const [importBusy, setImportBusy] = useState(false);
   const [importRows, setImportRows] = useState<SeriesImportPreviewItem[]>([]);
   const [importSearch, setImportSearch] = useState("");
+  const [importSelectLimit, setImportSelectLimit] = useState<number>(10);
   const [importSummary, setImportSummary] = useState<{ created: number; updated: number; skipped: number; errors: Array<{ series_name?: string; error?: string }> } | null>(null);
   const [folderEpisodesBusy, setFolderEpisodesBusy] = useState(false);
   const [folderEpisodesScope, setFolderEpisodesScope] = useState("main");
@@ -550,7 +553,7 @@ export default function SeriesPage() {
     const q = importSearch.trim().toLowerCase();
     if (!q) return importRows;
     return importRows.filter((row) =>
-      [row.series_name, row.series_path, row.file_name, row.file_path, row.episode_title, row.inferred_title, row.best_title]
+      [row.series_name, row.series_path, row.inferred_title, row.best_title, String(row.season_count || 0), String(row.episode_count || 0)]
         .join(" ")
         .toLowerCase()
         .includes(q)
@@ -998,16 +1001,34 @@ export default function SeriesPage() {
   };
 
   const toggleImportSelectAll = (selected: boolean) => {
-    setImportRows((old) => old.map((row) => ({ ...row, selected })));
+    setImportRows((old) => old.map((row) => (row.importable ? { ...row, selected } : { ...row, selected: false })));
   };
 
   const toggleImportSelectAllFiltered = (selected: boolean) => {
     const ids = new Set(filteredImportRows.map((row) => row.id));
-    setImportRows((old) => old.map((row) => (ids.has(row.id) ? { ...row, selected } : row)));
+    setImportRows((old) =>
+      old.map((row) => (ids.has(row.id) ? (row.importable ? { ...row, selected } : { ...row, selected: false }) : row))
+    );
   };
 
   const toggleImportRow = (id: string, selected: boolean) => {
-    setImportRows((old) => old.map((row) => (row.id === id ? { ...row, selected } : row)));
+    setImportRows((old) => old.map((row) => (row.id === id ? (row.importable ? { ...row, selected } : { ...row, selected: false }) : row)));
+  };
+
+  const applyImportSelectLimit = () => {
+    const limit = Number(importSelectLimit || 0);
+    const allowed = Number.isFinite(limit) && limit > 0 ? limit : 0;
+    let used = 0;
+    setImportRows((old) =>
+      old.map((row) => {
+        if (!row.importable) return { ...row, selected: false };
+        if (allowed > 0 && used < allowed) {
+          used += 1;
+          return { ...row, selected: true };
+        }
+        return { ...row, selected: false };
+      })
+    );
   };
 
   const setImportRowTMDBID = (id: string, tmdbID: number) => {
@@ -1040,6 +1061,18 @@ export default function SeriesPage() {
     return null;
   };
 
+  const parseTMDBTVIDFromText = (value: string): number => {
+    const input = String(value || "").trim();
+    if (!input) return 0;
+    if (/^\d{2,12}$/.test(input)) return Number(input);
+    const patterns = [/themoviedb\.org\/tv\/(\d+)/i, /\btv\/(\d+)\b/i];
+    for (const re of patterns) {
+      const match = input.match(re);
+      if (match?.[1]) return Number(match[1]);
+    }
+    return 0;
+  };
+
   const openImportPosterPreview = (posterURL: string, title: string, x: number, y: number) => {
     if (!String(posterURL || "").trim()) return;
     setImportPosterPreview({ posterURL, title, x: x + 16, y: y + 16 });
@@ -1053,6 +1086,65 @@ export default function SeriesPage() {
 
   const runImportManualTMDBSearch = async (row: SeriesImportPreviewItem, rawQuery: string) => {
     const query = String(rawQuery || "").trim();
+    const explicitTMDBID = parseTMDBTVIDFromText(query);
+    if (explicitTMDBID > 0) {
+      setImportManualSearchByRow((old) => ({
+        ...old,
+        [row.id]: {
+          ...(old[row.id] || { enabled: true, query: "" }),
+          enabled: true,
+          query,
+          busy: true,
+          items: old[row.id]?.items || [],
+          error: ""
+        }
+      }));
+      try {
+        const details = await apiPost<{
+          tmdb_id: number;
+          title?: string;
+          release_date?: string;
+          poster_url?: string;
+        }>("/api/admin/tools/tmdb/details", {
+          tmdb_id: Number(explicitTMDBID),
+          media_type: "tv",
+          language: String(importLanguage || "en-US")
+        });
+        const y = Number(String(details.release_date || "").slice(0, 4));
+        const mapped: SeriesImportTMDBCandidate = {
+          tmdb_id: Number(details.tmdb_id || explicitTMDBID),
+          title: String(details.title || explicitTMDBID),
+          release_date: String(details.release_date || ""),
+          year: Number.isFinite(y) ? y : 0,
+          score: 100,
+          poster_url: String(details.poster_url || "")
+        };
+        setImportManualSearchByRow((old) => ({
+          ...old,
+          [row.id]: {
+            ...(old[row.id] || { enabled: true, query }),
+            enabled: true,
+            query,
+            busy: false,
+            items: [mapped],
+            error: ""
+          }
+        }));
+      } catch (err) {
+        setImportManualSearchByRow((old) => ({
+          ...old,
+          [row.id]: {
+            ...(old[row.id] || { enabled: true, query }),
+            enabled: true,
+            query,
+            busy: false,
+            items: [],
+            error: err instanceof Error ? err.message : "TMDB lookup failed."
+          }
+        }));
+      }
+      return;
+    }
     if (query.length < 2) {
       setImportManualSearchByRow((old) => ({
         ...old,
@@ -1201,12 +1293,12 @@ export default function SeriesPage() {
   };
 
   const applyImportMultiple = async () => {
-    const selectedCount = importRows.filter((row) => row.selected).length;
+    const selectedCount = importRows.filter((row) => row.selected && row.importable).length;
     if (selectedCount <= 0) {
-      setError(t("seriesPage.errors.selectAtLeastOneEpisode"));
+      setError(t("seriesPage.errors.selectAtLeastOneSeries"));
       return;
     }
-    if (!(await showConfirmDialog(t("seriesPage.confirm.importSelectedEpisodes", { count: selectedCount })))) return;
+    if (!(await showConfirmDialog(t("seriesPage.confirm.importSelectedSeries", { count: selectedCount })))) return;
     try {
       setImportBusy(true);
       setError("");
@@ -2109,7 +2201,14 @@ export default function SeriesPage() {
           <button className="btn btn-secondary" onClick={() => toggleImportSelectAll(false)} disabled={importBusy || importRows.length <= 0}>
             {t("common.unselectAll")}
           </button>
-          <span className="page-note">{t("seriesPage.stats.selected", { value: importRows.filter((row) => row.selected).length })}</span>
+          <label className="field" style={{ minWidth: 180 }}>
+            <span>{t("seriesPage.fields.importSeriesLimit")}</span>
+            <input type="number" min={1} value={importSelectLimit} onChange={(e) => setImportSelectLimit(Number(e.target.value || 0))} />
+          </label>
+          <button className="btn btn-secondary" onClick={applyImportSelectLimit} disabled={importBusy || importRows.length <= 0}>
+            {t("seriesPage.actions.selectFirstNSeries")}
+          </button>
+          <span className="page-note">{t("seriesPage.stats.selected", { value: importRows.filter((row) => row.selected && row.importable).length })}</span>
         </FilterBar>
         <div className="table-wrap" style={{ marginTop: 10 }}>
           <table className="table">
@@ -2118,16 +2217,16 @@ export default function SeriesPage() {
                 <th>
                   <input
                     type="checkbox"
-                    checked={filteredImportRows.length > 0 && filteredImportRows.every((row) => Boolean(row.selected))}
+                    checked={filteredImportRows.filter((row) => row.importable).length > 0 && filteredImportRows.filter((row) => row.importable).every((row) => Boolean(row.selected))}
                     onChange={(e) => toggleImportSelectAllFiltered(e.target.checked)}
-                    disabled={importBusy || filteredImportRows.length <= 0}
+                    disabled={importBusy || filteredImportRows.filter((row) => row.importable).length <= 0}
                     title={t("seriesPage.columns.select")}
                   />
                 </th>
                 <th>{t("seriesPage.columns.series")}</th>
-                <th>{t("seriesPage.columns.season")}</th>
-                <th>{t("seriesPage.columns.episode")}</th>
-                <th>{t("seriesPage.columns.file")}</th>
+                <th>{t("seriesPage.columns.seasons")}</th>
+                <th>{t("seriesPage.columns.episodes")}</th>
+                <th>{t("seriesPage.columns.newEpisodes")}</th>
                 <th>{t("seriesPage.columns.tmdbMatch")}</th>
                 <th>{t("seriesPage.columns.chooseSeriesYear")}</th>
               </tr>
@@ -2137,22 +2236,18 @@ export default function SeriesPage() {
                 filteredImportRows.map((row) => (
                   <tr key={`series-import-row-${row.id}`}>
                     <td>
-                      <input type="checkbox" checked={Boolean(row.selected)} onChange={(e) => toggleImportRow(row.id, e.target.checked)} />
+                      <input type="checkbox" checked={Boolean(row.selected && row.importable)} onChange={(e) => toggleImportRow(row.id, e.target.checked)} disabled={!row.importable} />
                     </td>
                     <td>
                       <div className="dns-cell">
                         <span>{row.series_name || "-"}</span>
                         <small className="muted-row">{row.series_path || "-"}</small>
+                        {!row.importable ? <small className="muted-row">{t("seriesPage.labels.alreadyImportedSeries")}</small> : null}
                       </div>
                     </td>
-                    <td>{row.season_number || 0}</td>
-                    <td>{formatSeriesImportEpisodeLabel(row)}</td>
-                    <td>
-                      <div className="dns-cell">
-                        <span>{row.file_name || "-"}</span>
-                        <small className="muted-row">{row.file_path || "-"}</small>
-                      </div>
-                    </td>
+                    <td>{Number(row.season_count || 0)}</td>
+                    <td>{Number(row.episode_count || 0)}</td>
+                    <td>{Number(row.new_episode_count || 0)}</td>
                     <td>
                       {(() => {
                         const selectedCand = getSelectedImportCandidate(row);
@@ -2173,7 +2268,7 @@ export default function SeriesPage() {
                       })()}
                     </td>
                     <td>
-                      <select value={Number(row.selected_tmdb_id || 0)} onChange={(e) => onImportRowTMDBSelect(row, Number(e.target.value || 0))}>
+                      <select value={Number(row.selected_tmdb_id || 0)} onChange={(e) => onImportRowTMDBSelect(row, Number(e.target.value || 0))} disabled={!row.importable}>
                         <option value={0}>{t("seriesPage.labels.noTmdb")}</option>
                         {(row.candidates || []).map((cand) => (
                           <option key={`series-import-cand-${row.id}-${cand.tmdb_id}`} value={cand.tmdb_id}>
@@ -2182,10 +2277,10 @@ export default function SeriesPage() {
                         ))}
                         <option value={-1}>{t("seriesPage.labels.manualSearch")}</option>
                       </select>
-                      {importManualSearchByRow[row.id]?.enabled ? (
+                      {importManualSearchByRow[row.id]?.enabled && row.importable ? (
                         <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
                           <input
-                            placeholder={t("seriesPage.placeholders.manualTmdbSearch")}
+                            placeholder={t("seriesPage.placeholders.manualTmdbSearchOrLink")}
                             value={importManualSearchByRow[row.id]?.query || ""}
                             onChange={(e) => queueImportManualSearch(row, e.target.value)}
                           />
@@ -2235,7 +2330,7 @@ export default function SeriesPage() {
           </table>
         </div>
         <div className="inline-actions" style={{ marginTop: 10 }}>
-          <button className="btn btn-primary" onClick={() => void applyImportMultiple()} disabled={importBusy || importRows.filter((row) => row.selected).length <= 0}>
+          <button className="btn btn-primary" onClick={() => void applyImportMultiple()} disabled={importBusy || importRows.filter((row) => row.selected && row.importable).length <= 0}>
             {importBusy ? t("common.importing") : t("seriesPage.actions.importSelected")}
           </button>
           {importSummary ? (
