@@ -515,6 +515,7 @@ export default function SeriesPage() {
   const [importRows, setImportRows] = useState<SeriesImportPreviewItem[]>([]);
   const [importSearch, setImportSearch] = useState("");
   const [importSelectLimit, setImportSelectLimit] = useState<number>(10);
+  const [hideFullyImported, setHideFullyImported] = useState<boolean>(false);
   const [importSummary, setImportSummary] = useState<{ created: number; updated: number; skipped: number; errors: Array<{ series_name?: string; error?: string }> } | null>(null);
   const [folderEpisodesBusy, setFolderEpisodesBusy] = useState(false);
   const [folderEpisodesScope, setFolderEpisodesScope] = useState("main");
@@ -551,14 +552,15 @@ export default function SeriesPage() {
   }, [rows, search]);
   const filteredImportRows = useMemo(() => {
     const q = importSearch.trim().toLowerCase();
-    if (!q) return importRows;
-    return importRows.filter((row) =>
+    const base = hideFullyImported ? importRows.filter((row) => row.importable || Number(row.new_episode_count || 0) > 0) : importRows;
+    if (!q) return base;
+    return base.filter((row) =>
       [row.series_name, row.series_path, row.inferred_title, row.best_title, String(row.season_count || 0), String(row.episode_count || 0)]
         .join(" ")
         .toLowerCase()
         .includes(q)
     );
-  }, [importRows, importSearch]);
+  }, [importRows, importSearch, hideFullyImported]);
 
   useEffect(() => {
     return () => {
@@ -2195,6 +2197,9 @@ export default function SeriesPage() {
         </FilterBar>
         <FilterBar>
           <input placeholder={t("seriesPage.placeholders.searchPreview")} value={importSearch} onChange={(e) => setImportSearch(e.target.value)} />
+          <button className="btn btn-secondary" onClick={() => setHideFullyImported((old) => !old)} disabled={importBusy || importRows.length <= 0}>
+            {hideFullyImported ? t("seriesPage.actions.showFullyImported") : t("seriesPage.actions.hideFullyImported")}
+          </button>
           <button className="btn btn-secondary" onClick={() => toggleImportSelectAll(true)} disabled={importBusy || importRows.length <= 0}>
             {t("common.selectAll")}
           </button>
