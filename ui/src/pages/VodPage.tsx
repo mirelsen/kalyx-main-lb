@@ -993,6 +993,60 @@ export default function VodPage() {
 
   const runImportManualTMDBSearch = async (row: VodImportPreviewItem, rawQuery: string) => {
     const query = String(rawQuery || "").trim();
+    const explicitTMDBID = parseTMDBMovieIDFromText(query);
+    if (explicitTMDBID > 0) {
+      setImportManualSearchByRow((old) => ({
+        ...old,
+        [row.id]: {
+          ...(old[row.id] || { enabled: true, query: "" }),
+          enabled: true,
+          query,
+          busy: true,
+          items: old[row.id]?.items || [],
+          error: ""
+        }
+      }));
+      try {
+        const details = await apiPost<VodTMDBDetailsResponse>("/api/admin/tools/tmdb/details", {
+          tmdb_id: Number(explicitTMDBID),
+          media_type: "movie",
+          language: String(importLanguage || "en-US")
+        });
+        const y = Number(String(details.release_date || "").slice(0, 4));
+        const mapped: VodImportTMDBCandidate = {
+          tmdb_id: Number(details.tmdb_id || explicitTMDBID),
+          title: String(details.title || explicitTMDBID),
+          release_date: String(details.release_date || ""),
+          year: Number.isFinite(y) ? y : 0,
+          score: 100,
+          poster_url: String(details.poster_url || "")
+        };
+        setImportManualSearchByRow((old) => ({
+          ...old,
+          [row.id]: {
+            ...(old[row.id] || { enabled: true, query }),
+            enabled: true,
+            query,
+            busy: false,
+            items: [mapped],
+            error: ""
+          }
+        }));
+      } catch (err) {
+        setImportManualSearchByRow((old) => ({
+          ...old,
+          [row.id]: {
+            ...(old[row.id] || { enabled: true, query }),
+            enabled: true,
+            query,
+            busy: false,
+            items: [],
+            error: err instanceof Error ? err.message : "TMDB lookup failed."
+          }
+        }));
+      }
+      return;
+    }
     if (query.length < 2) {
       setImportManualSearchByRow((old) => ({
         ...old,
@@ -2162,7 +2216,7 @@ export default function VodPage() {
                         {importManualSearchByRow[row.id]?.enabled ? (
                           <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
                             <input
-                              placeholder={t("vod.placeholders.manualTmdbSearch")}
+                              placeholder={t("vod.placeholders.manualTmdbSearchOrLink")}
                               value={importManualSearchByRow[row.id]?.query || ""}
                               onChange={(e) => queueImportManualSearch(row, e.target.value)}
                             />
