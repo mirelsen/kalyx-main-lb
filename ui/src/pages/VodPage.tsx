@@ -441,6 +441,18 @@ function tmdbResultTitle(item: VodTMDBItem): string {
   return String(item.title || item.name || item.tmdb_id || "").trim();
 }
 
+function parseTMDBMovieIDFromText(raw: string): number {
+  const value = String(raw || "").trim();
+  if (!value) return 0;
+  if (/^\d{2,12}$/.test(value)) return Number(value);
+  const patterns = [/themoviedb\.org\/movie\/(\d+)/i, /\bmovie\/(\d+)\b/i];
+  for (const re of patterns) {
+    const match = value.match(re);
+    if (match?.[1]) return Number(match[1]);
+  }
+  return 0;
+}
+
 const TMDB_LANGUAGE_OPTIONS = [
   { value: "ro-RO", label: "Romana (ro-RO)" },
   { value: "en-US", label: "English (en-US)" },
@@ -1429,7 +1441,10 @@ export default function VodPage() {
   };
 
   const searchTMDB = async (overrideQuery?: string, expectedYear?: number | null) => {
-    const tmdbIDFromInput = Number(String(editor.tmdb_id || "").trim());
+    const tmdbIDFromInput =
+      parseTMDBMovieIDFromText(String(editor.tmdb_id || "").trim()) ||
+      parseTMDBMovieIDFromText(String(overrideQuery || "").trim()) ||
+      parseTMDBMovieIDFromText(String(editor.tmdb_results || "").trim());
     const query = String(overrideQuery || editor.tmdb_results || editor.movie_name || "").trim();
     if (!query && !(Number.isFinite(tmdbIDFromInput) && tmdbIDFromInput > 0)) {
       setError(t("vod.errors.writeMovieTitleFirst"));
