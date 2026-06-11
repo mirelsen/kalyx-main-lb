@@ -3017,6 +3017,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			httpReferrer := ""
 			customHeaders := map[string]string{}
 			ffmpegProfileID := ""
+			onDemandIdleTimeoutSec := 0
 			streamType := ""
 			bouquetType := ""
 			streamNotes := ""
@@ -3082,6 +3083,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 				userAgent = strings.TrimSpace(settings.UserAgent)
 				httpReferrer = strings.TrimSpace(settings.HTTPReferrer)
 				ffmpegProfileID = strings.TrimSpace(settings.FFmpegProfileID)
+				onDemandIdleTimeoutSec = settings.OnDemandIdleTimeoutSec
 				for k, v := range settings.CustomHeaders {
 					key := strings.TrimSpace(k)
 					val := strings.TrimSpace(v)
@@ -3092,15 +3094,16 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 				}
 			}
 			out = append(out, map[string]any{
-				"id":                  idStr,
-				"source_url":          sourceURL,
-				"sources":             activeSources,
-				"user_agent":          userAgent,
-				"http_referrer":       httpReferrer,
-				"custom_headers_json": customHeaders,
-				"ffmpeg_profile_id":   ffmpegProfileID,
-				"stream_type":         streamType,
-				"bouquet_type":        bouquetType,
+				"id":                         idStr,
+				"source_url":                 sourceURL,
+				"sources":                    activeSources,
+				"user_agent":                 userAgent,
+				"http_referrer":              httpReferrer,
+				"custom_headers_json":        customHeaders,
+				"ffmpeg_profile_id":          ffmpegProfileID,
+				"on_demand_idle_timeout_sec": onDemandIdleTimeoutSec,
+				"stream_type":                streamType,
+				"bouquet_type":               bouquetType,
 			})
 			if streamType == "series" || bouquetType == "series" {
 				var meta map[string]any
@@ -3163,12 +3166,13 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 										"priority":   1,
 									},
 								},
-								"user_agent":          userAgent,
-								"http_referrer":       httpReferrer,
-								"custom_headers_json": customHeaders,
-								"ffmpeg_profile_id":   ffmpegProfileID,
-								"stream_type":         "series",
-								"bouquet_type":        "series",
+								"user_agent":                 userAgent,
+								"http_referrer":              httpReferrer,
+								"custom_headers_json":        customHeaders,
+								"ffmpeg_profile_id":          ffmpegProfileID,
+								"on_demand_idle_timeout_sec": onDemandIdleTimeoutSec,
+								"stream_type":                "series",
+								"bouquet_type":               "series",
 							})
 						}
 					}
@@ -13387,24 +13391,26 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		Action             string  `json:"action"` // update | delete
-		StreamIDs          []int64 `json:"stream_ids"`
-		FFmpegProfileMode  string  `json:"ffmpeg_profile_mode"` // nochange | global | specific
-		FFmpegProfileID    string  `json:"ffmpeg_profile_id"`
-		DeliveryMode       string  `json:"delivery_mode"`        // nochange | direct | hls | pts | ts
-		OnDemandMode       string  `json:"on_demand_mode"`       // nochange | enable | disable
-		UseCacheMode       string  `json:"use_cache_mode"`       // nochange | enable | disable
-		RestartOnFailMode  string  `json:"restart_on_fail_mode"` // nochange | enable | disable
-		SourceReplaceFind  string  `json:"source_replace_find"`
-		SourceReplaceWith  string  `json:"source_replace_with"`
-		TargetLBID         int64   `json:"target_lb_id"`
-		TargetLBRole       string  `json:"target_lb_role"`    // primary | backup
-		SourceCloneMode    string  `json:"source_clone_mode"` // nochange | append_template | replace_template | append_primary_lb_template | replace_primary_lb_template
-		SourceTemplateURL  string  `json:"source_template_url"`
-		SourceTemplateType string  `json:"source_template_type"` // http | https | udp | rtmp | rtp | ts
-		SourceLBID         int64   `json:"source_lb_id"`
-		DestinationLBID    int64   `json:"destination_lb_id"`
-		DestinationLBRole  string  `json:"destination_lb_role"` // primary | backup
+		Action                  string  `json:"action"` // update | delete
+		StreamIDs               []int64 `json:"stream_ids"`
+		FFmpegProfileMode       string  `json:"ffmpeg_profile_mode"` // nochange | global | specific
+		FFmpegProfileID         string  `json:"ffmpeg_profile_id"`
+		DeliveryMode            string  `json:"delivery_mode"`               // nochange | direct | hls | pts | ts
+		OnDemandMode            string  `json:"on_demand_mode"`              // nochange | enable | disable
+		OnDemandIdleTimeoutMode string  `json:"on_demand_idle_timeout_mode"` // nochange | default | specific
+		OnDemandIdleTimeoutSec  int     `json:"on_demand_idle_timeout_sec"`
+		UseCacheMode            string  `json:"use_cache_mode"`       // nochange | enable | disable
+		RestartOnFailMode       string  `json:"restart_on_fail_mode"` // nochange | enable | disable
+		SourceReplaceFind       string  `json:"source_replace_find"`
+		SourceReplaceWith       string  `json:"source_replace_with"`
+		TargetLBID              int64   `json:"target_lb_id"`
+		TargetLBRole            string  `json:"target_lb_role"`    // primary | backup
+		SourceCloneMode         string  `json:"source_clone_mode"` // nochange | append_template | replace_template | append_primary_lb_template | replace_primary_lb_template
+		SourceTemplateURL       string  `json:"source_template_url"`
+		SourceTemplateType      string  `json:"source_template_type"` // http | https | udp | rtmp | rtp | ts
+		SourceLBID              int64   `json:"source_lb_id"`
+		DestinationLBID         int64   `json:"destination_lb_id"`
+		DestinationLBRole       string  `json:"destination_lb_role"` // primary | backup
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -13455,6 +13461,20 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 	if onDemandMode != "nochange" && onDemandMode != "enable" && onDemandMode != "disable" {
 		http.Error(w, "invalid on_demand_mode", http.StatusBadRequest)
 		return
+	}
+	onDemandIdleTimeoutMode := strings.ToLower(strings.TrimSpace(req.OnDemandIdleTimeoutMode))
+	if onDemandIdleTimeoutMode == "" {
+		onDemandIdleTimeoutMode = "nochange"
+	}
+	if onDemandIdleTimeoutMode != "nochange" && onDemandIdleTimeoutMode != "default" && onDemandIdleTimeoutMode != "specific" {
+		http.Error(w, "invalid on_demand_idle_timeout_mode", http.StatusBadRequest)
+		return
+	}
+	if onDemandIdleTimeoutMode == "specific" {
+		if req.OnDemandIdleTimeoutSec <= 0 {
+			http.Error(w, "on_demand_idle_timeout_sec must be > 0 when mode is specific", http.StatusBadRequest)
+			return
+		}
 	}
 	useCacheMode := strings.ToLower(strings.TrimSpace(req.UseCacheMode))
 	if useCacheMode == "" {
@@ -13591,6 +13611,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		ffMode == "nochange" &&
 		deliveryModeRaw == "nochange" &&
 		onDemandMode == "nochange" &&
+		onDemandIdleTimeoutMode == "nochange" &&
 		useCacheMode == "nochange" &&
 		restartOnFailMode == "nochange" &&
 		!hasReplace &&
@@ -13684,7 +13705,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		}
 
 		settingsTouched := false
-		if ffMode != "nochange" || deliveryModeRaw != "nochange" || onDemandMode != "nochange" || useCacheMode != "nochange" || restartOnFailMode != "nochange" {
+		if ffMode != "nochange" || deliveryModeRaw != "nochange" || onDemandMode != "nochange" || onDemandIdleTimeoutMode != "nochange" || useCacheMode != "nochange" || restartOnFailMode != "nochange" {
 			settings, err := s.repo.GetStreamSettings(r.Context(), streamID)
 			if err != nil {
 				_ = s.repo.EnsureDefaultStreamSettings(r.Context(), streamID)
@@ -13705,6 +13726,13 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 			}
 			if onDemandMode != "nochange" {
 				settings.OnDemand = onDemandMode == "enable"
+			}
+			if onDemandIdleTimeoutMode != "nochange" {
+				if onDemandIdleTimeoutMode == "default" {
+					settings.OnDemandIdleTimeoutSec = 0
+				} else {
+					settings.OnDemandIdleTimeoutSec = req.OnDemandIdleTimeoutSec
+				}
 			}
 			if useCacheMode != "nochange" {
 				settings.UseCache = useCacheMode == "enable"
@@ -16143,6 +16171,10 @@ func normalizeStreamSettingsPayload(in storage.StreamSettings, streamID int64) (
 	if readTimeout <= 0 {
 		readTimeout = 10
 	}
+	onDemandIdleTimeoutSec := in.OnDemandIdleTimeoutSec
+	if onDemandIdleTimeoutSec < 0 {
+		onDemandIdleTimeoutSec = 0
+	}
 	scheduledTime := strings.TrimSpace(in.ScheduledRestartTime)
 	if in.ScheduledRestartEnabled && scheduledTime == "" {
 		return storage.StreamSettings{}, fmt.Errorf("scheduled_restart_time is required when scheduled_restart_enabled is true")
@@ -16160,6 +16192,7 @@ func normalizeStreamSettingsPayload(in storage.StreamSettings, streamID int64) (
 		DeliveryMode:            mode,
 		FFmpegProfileID:         strings.TrimSpace(in.FFmpegProfileID),
 		OnDemand:                in.OnDemand,
+		OnDemandIdleTimeoutSec:  onDemandIdleTimeoutSec,
 		UseCache:                in.UseCache,
 		RestartOnFail:           in.RestartOnFail,
 		ScheduledRestartEnabled: in.ScheduledRestartEnabled,

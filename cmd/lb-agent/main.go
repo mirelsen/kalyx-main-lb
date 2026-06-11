@@ -42,15 +42,16 @@ var (
 )
 
 type desiredAutoStartStream struct {
-	ID              string                `json:"id"`
-	SourceURL       string                `json:"source_url"`
-	Sources         []desiredStreamSource `json:"sources,omitempty"`
-	UserAgent       string                `json:"user_agent"`
-	HTTPReferrer    string                `json:"http_referrer"`
-	CustomHeaders   map[string]string     `json:"custom_headers_json"`
-	FFmpegProfileID string                `json:"ffmpeg_profile_id"`
-	StreamType      string                `json:"stream_type"`
-	BouquetType     string                `json:"bouquet_type"`
+	ID                     string                `json:"id"`
+	SourceURL              string                `json:"source_url"`
+	Sources                []desiredStreamSource `json:"sources,omitempty"`
+	UserAgent              string                `json:"user_agent"`
+	HTTPReferrer           string                `json:"http_referrer"`
+	CustomHeaders          map[string]string     `json:"custom_headers_json"`
+	FFmpegProfileID        string                `json:"ffmpeg_profile_id"`
+	OnDemandIdleTimeoutSec int                   `json:"on_demand_idle_timeout_sec"`
+	StreamType             string                `json:"stream_type"`
+	BouquetType            string                `json:"bouquet_type"`
 }
 
 type desiredStreamSource struct {
@@ -636,6 +637,11 @@ func main() {
 			}
 			if enforceErr == nil {
 				refreshSessionKeepalive(claims, token, clientIP, r.UserAgent())
+				if !streams.IsDirectPlaybackStream(claimStreamID) {
+					if touchErr := streams.Touch(claimStreamID, claims); touchErr != nil {
+						return touchErr
+					}
+				}
 			}
 			return enforceErr
 		}
@@ -2330,6 +2336,7 @@ type runtimeSnapshot struct {
 type streamProc struct {
 	startedAt         time.Time
 	lastSeen          time.Time
+	idleTimeout       time.Duration
 	cancel            context.CancelFunc
 	cmd               *exec.Cmd
 	outDir            string
@@ -2366,6 +2373,7 @@ type startRequest struct {
 	httpReferrer      string
 	customHeaders     map[string]string
 	ffmpegProfileID   string
+	idleTimeout       time.Duration
 	auto              bool
 	readyAt           time.Time
 	hostKey           string
@@ -2424,6 +2432,9 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 	if exists {
 		proc.auto = false
 		proc.lastSeen = time.Now()
+		if proc.idleTimeout <= 0 {
+			proc.idleTimeout = m.idleTimeout
+		}
 		return nil
 	}
 	item := m.desiredMeta[streamID]
@@ -2436,6 +2447,7 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 		httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
 		customHeaders:   item.CustomHeaders,
 		ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
+		idleTimeout:     effectiveOnDemandIdleTimeout(item.OnDemandIdleTimeoutSec, m.idleTimeout),
 		auto:            false,
 		readyAt:         time.Now(),
 		sourceOptions:   sources,
@@ -2464,7 +2476,11 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		desiredSet[key] = true
 		nextDesiredMeta[key] = item
 		sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
+		effectiveIdleTimeout := effectiveOnDemandIdleTimeout(item.OnDemandIdleTimeoutSec, m.idleTimeout)
 		proc, exists := m.streams[key]
+		if exists && proc != nil {
+			proc.idleTimeout = effectiveIdleTimeout
+		}
 		if until, _, forced := m.forcedOnDemandStatusLocked(key, now); forced {
 			if exists && proc != nil && proc.auto {
 				req := m.startRequestFromProc(proc, until)
@@ -2482,6 +2498,7 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 					httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
 					customHeaders:   item.CustomHeaders,
 					ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
+					idleTimeout:     effectiveIdleTimeout,
 					auto:            true,
 					readyAt:         until,
 					sourceOptions:   sources,
@@ -2516,6 +2533,7 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 					httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
 					customHeaders:   item.CustomHeaders,
 					ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
+					idleTimeout:     effectiveIdleTimeout,
 					auto:            true,
 					readyAt:         time.Now(),
 					sourceOptions:   sources,
@@ -2533,6 +2551,7 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 			httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
 			customHeaders:   item.CustomHeaders,
 			ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
+			idleTimeout:     effectiveIdleTimeout,
 			auto:            true,
 			readyAt:         time.Now(),
 			sourceOptions:   sources,
@@ -2620,7 +2639,11 @@ func (m *streamManager) Cleanup() {
 		if proc.auto {
 			continue
 		}
-		if now.Sub(proc.lastSeen) > m.idleTimeout {
+		idleTimeout := proc.idleTimeout
+		if idleTimeout <= 0 {
+			idleTimeout = m.idleTimeout
+		}
+		if now.Sub(proc.lastSeen) > idleTimeout {
 			m.stopFFmpegProcess(streamID, proc, "idle_timeout")
 			delete(m.streams, streamID)
 			delete(m.pendingStarts, streamID)
@@ -2947,6 +2970,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	return &streamProc{
 		startedAt:       time.Now(),
 		lastSeen:        time.Now(),
+		idleTimeout:     m.idleTimeout,
 		cancel:          cancel,
 		cmd:             cmd,
 		outDir:          outDir,
@@ -3423,6 +3447,7 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 	}
 	delete(m.restartBlockedUntil, req.streamID)
 	started.auto = req.auto
+	started.idleTimeout = req.idleTimeout
 	started.startedAt = time.Now()
 	started.lastSeen = time.Now()
 	started.sourceOptions = cloneDesiredSources(req.sourceOptions)
@@ -3601,6 +3626,16 @@ func normalizeDesiredSources(in []desiredStreamSource, fallback string) []desire
 		}
 	}
 	return out
+}
+
+func effectiveOnDemandIdleTimeout(overrideSec int, fallback time.Duration) time.Duration {
+	if overrideSec > 0 {
+		return time.Duration(overrideSec) * time.Second
+	}
+	if fallback > 0 {
+		return fallback
+	}
+	return 90 * time.Second
 }
 
 func isVODLikeStreamType(streamType string, bouquetType string) bool {
@@ -3871,6 +3906,7 @@ func (m *streamManager) startRequestFromProc(proc *streamProc, readyAt time.Time
 		httpReferrer:      strings.TrimSpace(proc.httpReferrer),
 		customHeaders:     custom,
 		ffmpegProfileID:   strings.TrimSpace(proc.ffmpegProfileID),
+		idleTimeout:       proc.idleTimeout,
 		auto:              proc.auto,
 		readyAt:           readyAt,
 		dnsFallback:       false,
@@ -3904,6 +3940,9 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 	if !blockedUntil.IsZero() && req.readyAt.Before(blockedUntil) {
 		req.readyAt = blockedUntil
 	}
+	if req.idleTimeout <= 0 {
+		req.idleTimeout = m.idleTimeout
+	}
 	if strings.TrimSpace(req.source) == "" {
 		if item, ok := m.desiredMeta[req.streamID]; ok {
 			req.sourceOptions = normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
@@ -3922,6 +3961,9 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 			}
 			if strings.TrimSpace(req.ffmpegProfileID) == "" {
 				req.ffmpegProfileID = strings.TrimSpace(item.FFmpegProfileID)
+			}
+			if req.idleTimeout <= 0 {
+				req.idleTimeout = effectiveOnDemandIdleTimeout(item.OnDemandIdleTimeoutSec, m.idleTimeout)
 			}
 		}
 	}
@@ -3971,6 +4013,9 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 		}
 		if req.lastSwitchAt.IsZero() {
 			req.lastSwitchAt = existing.lastSwitchAt
+		}
+		if req.idleTimeout <= 0 {
+			req.idleTimeout = existing.idleTimeout
 		}
 	}
 	m.pendingStarts[req.streamID] = req

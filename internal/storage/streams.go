@@ -42,6 +42,7 @@ type StreamSettings struct {
 	DeliveryMode            string            `json:"delivery_mode"`
 	FFmpegProfileID         string            `json:"ffmpeg_profile_id,omitempty"`
 	OnDemand                bool              `json:"on_demand"`
+	OnDemandIdleTimeoutSec  int               `json:"on_demand_idle_timeout_sec"`
 	UseCache                bool              `json:"use_cache"`
 	RestartOnFail           bool              `json:"restart_on_fail"`
 	ScheduledRestartEnabled bool              `json:"scheduled_restart_enabled"`
@@ -114,16 +115,17 @@ type StreamRuntimeInput struct {
 
 type StreamListItem struct {
 	Stream
-	DeliveryMode     string     `json:"delivery_mode"`
-	FFmpegProfileID  string     `json:"ffmpeg_profile_id,omitempty"`
-	OnDemand         bool       `json:"on_demand"`
-	SourceCount      int        `json:"source_count"`
-	Running          bool       `json:"running"`
-	RuntimeStatus    string     `json:"runtime_status,omitempty"`
-	RuntimeViewers   int        `json:"runtime_viewer_count"`
-	RuntimeLastSeen  *time.Time `json:"runtime_last_seen_at,omitempty"`
-	RuntimeLastStart *time.Time `json:"runtime_last_start_at,omitempty"`
-	RuntimeError     string     `json:"runtime_last_error,omitempty"`
+	DeliveryMode           string     `json:"delivery_mode"`
+	FFmpegProfileID        string     `json:"ffmpeg_profile_id,omitempty"`
+	OnDemand               bool       `json:"on_demand"`
+	OnDemandIdleTimeoutSec int        `json:"on_demand_idle_timeout_sec"`
+	SourceCount            int        `json:"source_count"`
+	Running                bool       `json:"running"`
+	RuntimeStatus          string     `json:"runtime_status,omitempty"`
+	RuntimeViewers         int        `json:"runtime_viewer_count"`
+	RuntimeLastSeen        *time.Time `json:"runtime_last_seen_at,omitempty"`
+	RuntimeLastStart       *time.Time `json:"runtime_last_start_at,omitempty"`
+	RuntimeError           string     `json:"runtime_last_error,omitempty"`
 }
 
 func (r *Repository) ListStreams(ctx context.Context, includeDisabled bool) ([]StreamListItem, error) {
@@ -132,6 +134,7 @@ SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), COALESCE
        COALESCE(st.delivery_mode, 'direct') AS delivery_mode,
        COALESCE(st.ffmpeg_profile_id, '') AS ffmpeg_profile_id,
        COALESCE(st.on_demand, FALSE) AS on_demand,
+       COALESCE(st.on_demand_idle_timeout_sec, 0) AS on_demand_idle_timeout_sec,
        (SELECT COUNT(*)::int FROM stream_sources ss WHERE ss.stream_id = s.id) AS source_count,
        COALESCE(rt.running, FALSE),
        COALESCE(rt.runtime_status, 'offline') AS runtime_status,
@@ -197,6 +200,7 @@ LEFT JOIN LATERAL (
 			&item.DeliveryMode,
 			&item.FFmpegProfileID,
 			&item.OnDemand,
+			&item.OnDemandIdleTimeoutSec,
 			&item.SourceCount,
 			&item.Running,
 			&item.RuntimeStatus,
@@ -505,16 +509,17 @@ func (r *Repository) UpsertStreamSettings(ctx context.Context, in StreamSettings
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO stream_settings (
     stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
-    ffmpeg_profile_id, scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
+    ffmpeg_profile_id, on_demand_idle_timeout_sec, scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
     read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,NULLIF($11,''),NULLIF($12,''),$13::jsonb,NOW(),NOW())
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),$10,$11,NULLIF($12,''),NULLIF($13,''),$14::jsonb,NOW(),NOW())
 ON CONFLICT (stream_id) DO UPDATE
 SET delivery_mode = EXCLUDED.delivery_mode,
     on_demand = EXCLUDED.on_demand,
     use_cache = EXCLUDED.use_cache,
     restart_on_fail = EXCLUDED.restart_on_fail,
     ffmpeg_profile_id = EXCLUDED.ffmpeg_profile_id,
+    on_demand_idle_timeout_sec = EXCLUDED.on_demand_idle_timeout_sec,
     scheduled_restart_enabled = EXCLUDED.scheduled_restart_enabled,
     scheduled_restart_time = EXCLUDED.scheduled_restart_time,
     probe_timeout_sec = EXCLUDED.probe_timeout_sec,
@@ -523,7 +528,7 @@ SET delivery_mode = EXCLUDED.delivery_mode,
     http_referrer = EXCLUDED.http_referrer,
     custom_headers_json = EXCLUDED.custom_headers_json,
     updated_at = NOW()
-`, in.StreamID, in.DeliveryMode, in.OnDemand, in.UseCache, in.RestartOnFail, ffmpegProfileID, in.ScheduledRestartEnabled, scheduled, in.ProbeTimeoutSec, in.ReadTimeoutSec, userAgent, httpReferrer, customHeaders)
+`, in.StreamID, in.DeliveryMode, in.OnDemand, in.UseCache, in.RestartOnFail, ffmpegProfileID, in.OnDemandIdleTimeoutSec, in.ScheduledRestartEnabled, scheduled, in.ProbeTimeoutSec, in.ReadTimeoutSec, userAgent, httpReferrer, customHeaders)
 	return err
 }
 
@@ -534,13 +539,13 @@ func (r *Repository) GetStreamSettings(ctx context.Context, streamID int64) (Str
 	var httpRef sql.NullString
 	var rawHeaders []byte
 	err := r.db.QueryRowContext(ctx, `
-SELECT id, stream_id, delivery_mode, on_demand, use_cache, restart_on_fail, COALESCE(ffmpeg_profile_id, ''),
+SELECT id, stream_id, delivery_mode, on_demand, COALESCE(on_demand_idle_timeout_sec, 0), use_cache, restart_on_fail, COALESCE(ffmpeg_profile_id, ''),
        scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec, read_timeout_sec,
        user_agent, http_referrer, custom_headers_json, created_at, updated_at
 FROM stream_settings
 WHERE stream_id = $1
 `, streamID).Scan(
-		&out.ID, &out.StreamID, &out.DeliveryMode, &out.OnDemand, &out.UseCache, &out.RestartOnFail, &out.FFmpegProfileID,
+		&out.ID, &out.StreamID, &out.DeliveryMode, &out.OnDemand, &out.OnDemandIdleTimeoutSec, &out.UseCache, &out.RestartOnFail, &out.FFmpegProfileID,
 		&out.ScheduledRestartEnabled, &scheduled, &out.ProbeTimeoutSec, &out.ReadTimeoutSec, &userAgent, &httpRef, &rawHeaders, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
@@ -757,10 +762,10 @@ func (r *Repository) EnsureDefaultStreamSettings(ctx context.Context, streamID i
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO stream_settings (
     stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
-    ffmpeg_profile_id, scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
+    ffmpeg_profile_id, on_demand_idle_timeout_sec, scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
     read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
 )
-VALUES ($1, 'direct', FALSE, FALSE, TRUE, '', FALSE, NULL, 5, 10, NULL, NULL, NULL, NOW(), NOW())
+VALUES ($1, 'direct', FALSE, FALSE, TRUE, '', 0, FALSE, NULL, 5, 10, NULL, NULL, NULL, NOW(), NOW())
 ON CONFLICT (stream_id) DO NOTHING
 `, streamID)
 	return err

@@ -403,6 +403,8 @@ export default function ToolsPage() {
   const [bulkFFmpegProfileID, setBulkFFmpegProfileID] = useState("");
   const [bulkDeliveryMode, setBulkDeliveryMode] = useState<"nochange" | "direct" | "hls" | "pts" | "ts">("nochange");
   const [bulkOnDemandMode, setBulkOnDemandMode] = useState<"nochange" | "enable" | "disable">("nochange");
+  const [bulkOnDemandIdleTimeoutMode, setBulkOnDemandIdleTimeoutMode] = useState<"nochange" | "default" | "specific">("nochange");
+  const [bulkOnDemandIdleTimeoutSec, setBulkOnDemandIdleTimeoutSec] = useState(90);
   const [bulkUseCacheMode, setBulkUseCacheMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkRestartOnFailMode, setBulkRestartOnFailMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkReplaceFind, setBulkReplaceFind] = useState("");
@@ -2353,6 +2355,10 @@ export default function ToolsPage() {
       setError(t("tools.errors.selectTargetLbForCascade"));
       return;
     }
+    if (bulkOnDemandIdleTimeoutMode === "specific" && (!Number.isFinite(bulkOnDemandIdleTimeoutSec) || bulkOnDemandIdleTimeoutSec <= 0)) {
+      setError(t("tools.errors.invalidOnDemandIdleTimeout"));
+      return;
+    }
     const effectiveSourceCloneMode: Exclude<BulkSourceCloneMode, "cascade"> =
       bulkSourceCloneMode === "cascade" ? "replace_primary_lb_template" : bulkSourceCloneMode;
     const effectiveTargetLBRole: "primary" | "backup" = bulkSourceCloneMode === "cascade" ? "backup" : bulkTargetLBRole;
@@ -2370,6 +2376,7 @@ export default function ToolsPage() {
       bulkFFmpegMode === "nochange" &&
       bulkDeliveryMode === "nochange" &&
       bulkOnDemandMode === "nochange" &&
+      bulkOnDemandIdleTimeoutMode === "nochange" &&
       bulkUseCacheMode === "nochange" &&
       bulkRestartOnFailMode === "nochange" &&
       !bulkReplaceFind &&
@@ -2397,6 +2404,8 @@ export default function ToolsPage() {
         ffmpeg_profile_id: bulkFFmpegMode === "specific" ? bulkFFmpegProfileID : "",
         delivery_mode: bulkDeliveryMode,
         on_demand_mode: bulkOnDemandMode,
+        on_demand_idle_timeout_mode: bulkOnDemandIdleTimeoutMode,
+        on_demand_idle_timeout_sec: bulkOnDemandIdleTimeoutMode === "specific" ? bulkOnDemandIdleTimeoutSec : 0,
         use_cache_mode: bulkUseCacheMode,
         restart_on_fail_mode: bulkRestartOnFailMode,
         source_replace_find: bulkReplaceFind,
@@ -3100,6 +3109,29 @@ export default function ToolsPage() {
                 <option value="enable">{t("common.enable")}</option>
                 <option value="disable">{t("common.disable")}</option>
               </select>
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>{t("tools.bulk.fields.onDemandIdleTimeout")}</span>
+              <select
+                value={bulkOnDemandIdleTimeoutMode}
+                onChange={(e) => setBulkOnDemandIdleTimeoutMode(e.target.value as "nochange" | "default" | "specific")}
+              >
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="default">{t("tools.bulk.options.useLbDefaultTimeout")}</option>
+                <option value="specific">{t("tools.bulk.options.setSpecificTimeout")}</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 180 }}>
+              <span>{t("tools.bulk.fields.onDemandIdleTimeoutSec")}</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={bulkOnDemandIdleTimeoutSec}
+                onChange={(e) => setBulkOnDemandIdleTimeoutSec(Number(e.target.value) || 0)}
+                disabled={bulkOnDemandIdleTimeoutMode !== "specific"}
+                placeholder={t("tools.bulk.placeholders.onDemandIdleTimeoutSec")}
+              />
             </label>
             <label className="field" style={{ minWidth: 190 }}>
               <span>{t("tools.bulk.fields.useCache")}</span>
