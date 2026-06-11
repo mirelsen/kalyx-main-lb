@@ -8,12 +8,16 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"kalyx/internal/storage"
 )
 
 const sslCertTimerSettingsStateKey = "security_ssl_cert_timer_settings_v1"
@@ -175,19 +179,64 @@ func parseCertificateExpiryFromPEM(fullchainPath string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("no certificate found in %s", fullchainPath)
 }
 
-func (s *Server) collectMainSSLCertExpiries(now time.Time) []sslCertExpiryItem {
-	pattern := filepath.Join("/app", "deploy", "letsencrypt", "live", "*", "fullchain.pem")
-	paths, err := filepath.Glob(pattern)
-	if err != nil {
-		return nil
+func normalizeDNSHostForCert(raw string) string {
+	host := strings.ToLower(strings.TrimSpace(raw))
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		return ""
 	}
-	out := make([]sslCertExpiryItem, 0, len(paths))
-	for _, certPath := range paths {
-		host := filepath.Base(filepath.Dir(certPath))
-		if strings.TrimSpace(host) == "" {
+	if parsedIP := net.ParseIP(host); parsedIP != nil {
+		return ""
+	}
+	if !strings.Contains(host, ".") {
+		return ""
+	}
+	return host
+}
+
+func dnsHostsByScope(entries []storage.DNSEntry) (mainHosts []string, lbHosts map[int64][]string) {
+	mainSet := map[string]struct{}{}
+	lbSet := map[int64]map[string]struct{}{}
+	for _, item := range entries {
+		if item.ProxyNodeID != nil && *item.ProxyNodeID > 0 {
 			continue
 		}
-		expiresAt, parseErr := parseCertificateExpiryFromPEM(certPath)
+		host := normalizeDNSHostForCert(item.Hostname)
+		if host == "" {
+			continue
+		}
+		if item.LBNodeID == nil || *item.LBNodeID <= 0 {
+			mainSet[host] = struct{}{}
+			continue
+		}
+		lbID := *item.LBNodeID
+		if _, ok := lbSet[lbID]; !ok {
+			lbSet[lbID] = map[string]struct{}{}
+		}
+		lbSet[lbID][host] = struct{}{}
+	}
+	mainHosts = make([]string, 0, len(mainSet))
+	for host := range mainSet {
+		mainHosts = append(mainHosts, host)
+	}
+	sort.Strings(mainHosts)
+	lbHosts = make(map[int64][]string, len(lbSet))
+	for lbID, hostSet := range lbSet {
+		items := make([]string, 0, len(hostSet))
+		for host := range hostSet {
+			items = append(items, host)
+		}
+		sort.Strings(items)
+		lbHosts[lbID] = items
+	}
+	return mainHosts, lbHosts
+}
+
+func (s *Server) collectMainSSLCertExpiries(now time.Time, hosts []string) []sslCertExpiryItem {
+	out := make([]sslCertExpiryItem, 0, len(hosts))
+	for _, host := range hosts {
+		fullchain := filepath.Join("/app", "deploy", "letsencrypt", "live", host, "fullchain.pem")
+		expiresAt, parseErr := parseCertificateExpiryFromPEM(fullchain)
 		if parseErr != nil {
 			continue
 		}
@@ -202,11 +251,25 @@ func (s *Server) collectMainSSLCertExpiries(now time.Time) []sslCertExpiryItem {
 	return out
 }
 
-func (s *Server) collectLBSSLCertExpiries(ctx context.Context, lbID int64, now time.Time) []sslCertExpiryItem {
+func (s *Server) collectLBSSLCertExpiries(ctx context.Context, lbID int64, hosts []string, now time.Time) []sslCertExpiryItem {
+	if len(hosts) == 0 {
+		return nil
+	}
+	quotedHosts := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		host = normalizeDNSHostForCert(host)
+		if host == "" {
+			continue
+		}
+		quotedHosts = append(quotedHosts, shellSingleQuote(host))
+	}
+	if len(quotedHosts) == 0 {
+		return nil
+	}
 	remoteBody := "set -e; cd /root/kalyx 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /app 2>/dev/null; " +
-		"for f in deploy/letsencrypt/live/*/fullchain.pem; do " +
+		"for h in " + strings.Join(quotedHosts, " ") + "; do " +
+		"f=\"deploy/letsencrypt/live/${h}/fullchain.pem\"; " +
 		"[ -f \"$f\" ] || continue; " +
-		"h=$(basename \"$(dirname \"$f\")\"); " +
 		"exp=$(openssl x509 -in \"$f\" -noout -enddate 2>/dev/null | sed \"s/notAfter=//\" || true); " +
 		"[ -n \"$exp\" ] && echo \"$h|$exp\"; " +
 		"done"
@@ -215,11 +278,7 @@ func (s *Server) collectLBSSLCertExpiries(ctx context.Context, lbID int64, now t
 		out, err = s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 120*time.Second)
 	}
 	if err != nil {
-		return []sslCertExpiryItem{{
-			Scope: fmt.Sprintf("lb:%d", lbID),
-			Host:  "-",
-			Error: strings.TrimSpace(err.Error()),
-		}}
+		return nil
 	}
 	rows := strings.Split(strings.TrimSpace(out), "\n")
 	items := make([]sslCertExpiryItem, 0, len(rows))
@@ -250,31 +309,22 @@ func (s *Server) collectLBSSLCertExpiries(ctx context.Context, lbID int64, now t
 			DaysLeft:  daysLeft,
 		})
 	}
-	if len(items) == 0 {
-		items = append(items, sslCertExpiryItem{
-			Scope: fmt.Sprintf("lb:%d", lbID),
-			Host:  "-",
-			Error: "no certificates found",
-		})
-	}
 	return items
 }
 
 func (s *Server) collectAllSSLCertExpiries(ctx context.Context, includeLBs bool) []sslCertExpiryItem {
 	now := time.Now().UTC()
-	out := s.collectMainSSLCertExpiries(now)
+	entries, err := s.repo.ListDNSEntries(ctx)
+	if err != nil {
+		return nil
+	}
+	mainHosts, lbHosts := dnsHostsByScope(entries)
+	out := s.collectMainSSLCertExpiries(now, mainHosts)
 	if !includeLBs {
 		return out
 	}
-	nodes, err := s.repo.ListLBNodes(ctx)
-	if err != nil {
-		return out
-	}
-	for _, node := range nodes {
-		if node.ID <= 0 {
-			continue
-		}
-		out = append(out, s.collectLBSSLCertExpiries(ctx, node.ID, now)...)
+	for lbID, hosts := range lbHosts {
+		out = append(out, s.collectLBSSLCertExpiries(ctx, lbID, hosts, now)...)
 	}
 	return out
 }
