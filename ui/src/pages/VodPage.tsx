@@ -1524,6 +1524,21 @@ export default function VodPage() {
         };
         setTMDBItems([exact]);
         setTMDBSelectedID(Number(exact.tmdb_id || 0));
+        updateEditor({
+          tmdb_id: String(details.tmdb_id || tmdbIDFromInput),
+          movie_name: String(details.title || editor.movie_name || ""),
+          tmdb_results: String(details.title || editor.tmdb_results || ""),
+          plot: String(details.overview || editor.plot || ""),
+          poster_url: String(details.poster_url || editor.poster_url || ""),
+          backdrop_url: String(details.backdrop_url || editor.backdrop_url || ""),
+          release_date: String(details.release_date || editor.release_date || ""),
+          rating: Number.isFinite(Number(details.vote_average)) ? String(details.vote_average) : editor.rating,
+          runtime: Number.isFinite(Number(details.runtime)) && Number(details.runtime) > 0 ? String(details.runtime) : editor.runtime,
+          genres: String(details.genres || editor.genres || ""),
+          director: String(details.director || editor.director || ""),
+          country: String(details.country || editor.country || ""),
+          youtube_trailer: String(details.youtube_trailer || editor.youtube_trailer || "")
+        });
         return;
       }
       const primaryResp = await apiPost<{ items: VodTMDBItem[] }>("/api/admin/tools/tmdb/search", {
