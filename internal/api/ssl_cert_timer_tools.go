@@ -203,14 +203,17 @@ func (s *Server) collectMainSSLCertExpiries(now time.Time) []sslCertExpiryItem {
 }
 
 func (s *Server) collectLBSSLCertExpiries(ctx context.Context, lbID int64, now time.Time) []sslCertExpiryItem {
-	remoteBody := "set -e; cd /root/kalyx; " +
+	remoteBody := "set -e; cd /root/kalyx 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /app 2>/dev/null; " +
 		"for f in deploy/letsencrypt/live/*/fullchain.pem; do " +
 		"[ -f \"$f\" ] || continue; " +
 		"h=$(basename \"$(dirname \"$f\")\"); " +
 		"exp=$(openssl x509 -in \"$f\" -noout -enddate 2>/dev/null | sed \"s/notAfter=//\" || true); " +
 		"[ -n \"$exp\" ] && echo \"$h|$exp\"; " +
 		"done"
-	out, err := s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
+	out, err := s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 90*time.Second)
+	if err != nil {
+		out, err = s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 120*time.Second)
+	}
 	if err != nil {
 		return []sslCertExpiryItem{{
 			Scope: fmt.Sprintf("lb:%d", lbID),
@@ -349,7 +352,12 @@ func truncateSSLOutputForLog(raw string) string {
 func buildMainSSLCertRenewCommand() string {
 	return "set -e; " +
 		"repo_dir=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination \"/app\"}}{{.Source}}{{end}}{{end}}' kalyx-api 2>/dev/null || true); " +
-		"if [ -z \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; " +
+		"if [ -z \"$repo_dir\" ] || [ ! -d \"$repo_dir\" ]; then " +
+		"if [ -d /app ]; then repo_dir=/app; " +
+		"elif [ -d /root/kalyx ]; then repo_dir=/root/kalyx; " +
+		"elif [ -d \"$HOME/kalyx\" ]; then repo_dir=\"$HOME/kalyx\"; " +
+		"fi; fi; " +
+		"if [ -z \"$repo_dir\" ] || [ ! -d \"$repo_dir\" ]; then echo ERROR_MAIN_REPO_DIR_NOT_FOUND=1; exit 1; fi; " +
 		"cd \"$repo_dir\"; f=.env; " +
 		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
 		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
@@ -364,7 +372,7 @@ func buildMainSSLCertRenewCommand() string {
 }
 
 func buildLBSSLCertRenewRemoteBody() string {
-	return "set -e; cd /root/kalyx; f=.env; " +
+	return "set -e; cd /root/kalyx 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /app 2>/dev/null; f=.env; " +
 		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
 		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
 		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +

@@ -5676,10 +5676,13 @@ func (s *Server) handleAdminDNSPoolCertStatus(w http.ResponseWriter, r *http.Req
 			seen[h] = struct{}{}
 			quoted = append(quoted, shellSingleQuote(h))
 		}
-		remoteBody := "set -e; cd /root/kalyx; for h in " + strings.Join(quoted, " ") + "; do " +
+		remoteBody := "set -e; cd /root/kalyx 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /app 2>/dev/null; for h in " + strings.Join(quoted, " ") + "; do " +
 			"if [ -s \"deploy/letsencrypt/live/${h}/fullchain.pem\" ] && [ -s \"deploy/letsencrypt/live/${h}/privkey.pem\" ]; then echo \"${h}=1\"; else echo \"${h}=0\"; fi; " +
 			"done"
-		outText, runErr := s.runLBSSH(r.Context(), lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
+		outText, runErr := s.runLBSSH(r.Context(), lbID, "bash -lc "+shellSingleQuote(remoteBody), 90*time.Second)
+		if runErr != nil {
+			outText, runErr = s.runLBSSH(r.Context(), lbID, "bash -lc "+shellSingleQuote(remoteBody), 120*time.Second)
+		}
 		if runErr != nil {
 			errText := runErr.Error()
 			if errText == "" {
