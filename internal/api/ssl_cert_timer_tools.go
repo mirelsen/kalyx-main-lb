@@ -19,15 +19,17 @@ import (
 const sslCertTimerSettingsStateKey = "security_ssl_cert_timer_settings_v1"
 
 type sslCertTimerSettingsState struct {
-	Enabled                bool     `json:"enabled"`
-	IntervalDays           int      `json:"interval_days"`
-	IncludeLBs             bool     `json:"include_lbs"`
-	AutoIntervalFromExpiry bool     `json:"auto_interval_from_expiry"`
-	RenewBeforeDays        int      `json:"renew_before_days"`
-	LastRunAt              string   `json:"last_run_at,omitempty"`
-	LastStatus             string   `json:"last_status,omitempty"`
-	LastDurationSec        int      `json:"last_duration_sec,omitempty"`
-	Logs                   []string `json:"logs,omitempty"`
+	Enabled                bool                `json:"enabled"`
+	IntervalDays           int                 `json:"interval_days"`
+	IncludeLBs             bool                `json:"include_lbs"`
+	AutoIntervalFromExpiry bool                `json:"auto_interval_from_expiry"`
+	RenewBeforeDays        int                 `json:"renew_before_days"`
+	LastExpiryCheckAt      string              `json:"last_expiry_check_at,omitempty"`
+	CertExpiries           []sslCertExpiryItem `json:"cert_expiries,omitempty"`
+	LastRunAt              string              `json:"last_run_at,omitempty"`
+	LastStatus             string              `json:"last_status,omitempty"`
+	LastDurationSec        int                 `json:"last_duration_sec,omitempty"`
+	Logs                   []string            `json:"logs,omitempty"`
 }
 
 type sslCertExpiryItem struct {
@@ -35,6 +37,7 @@ type sslCertExpiryItem struct {
 	Host      string `json:"host"`
 	ExpiresAt string `json:"expires_at"`
 	DaysLeft  int    `json:"days_left"`
+	Error     string `json:"error,omitempty"`
 }
 
 func defaultSSLCertTimerSettingsState() sslCertTimerSettingsState {
@@ -44,6 +47,7 @@ func defaultSSLCertTimerSettingsState() sslCertTimerSettingsState {
 		IncludeLBs:             true,
 		AutoIntervalFromExpiry: true,
 		RenewBeforeDays:        20,
+		CertExpiries:           []sslCertExpiryItem{},
 		Logs:                   []string{},
 	}
 }
@@ -77,9 +81,16 @@ func normalizeSSLCertTimerSettingsState(in sslCertTimerSettingsState) sslCertTim
 	if out.Logs == nil {
 		out.Logs = []string{}
 	}
+	if out.CertExpiries == nil {
+		out.CertExpiries = []sslCertExpiryItem{}
+	}
 	const maxLogs = 400
 	if len(out.Logs) > maxLogs {
 		out.Logs = out.Logs[len(out.Logs)-maxLogs:]
+	}
+	const maxCertRows = 2000
+	if len(out.CertExpiries) > maxCertRows {
+		out.CertExpiries = out.CertExpiries[len(out.CertExpiries)-maxCertRows:]
 	}
 	for i := range out.Logs {
 		line := strings.TrimSpace(out.Logs[i])
@@ -127,6 +138,18 @@ func sslCertTimerDue(lastRunAt string, intervalDays int, now time.Time) bool {
 		return true
 	}
 	return now.Sub(t.UTC()) >= time.Duration(intervalDays)*24*time.Hour
+}
+
+func expiryCheckDue(lastCheckedAt string, now time.Time) bool {
+	lastCheckedAt = strings.TrimSpace(lastCheckedAt)
+	if lastCheckedAt == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, lastCheckedAt)
+	if err != nil {
+		return true
+	}
+	return now.Sub(t.UTC()) >= 24*time.Hour
 }
 
 func parseCertificateExpiryFromPEM(fullchainPath string) (time.Time, error) {
@@ -189,7 +212,11 @@ func (s *Server) collectLBSSLCertExpiries(ctx context.Context, lbID int64, now t
 		"done"
 	out, err := s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
 	if err != nil {
-		return nil
+		return []sslCertExpiryItem{{
+			Scope: fmt.Sprintf("lb:%d", lbID),
+			Host:  "-",
+			Error: strings.TrimSpace(err.Error()),
+		}}
 	}
 	rows := strings.Split(strings.TrimSpace(out), "\n")
 	items := make([]sslCertExpiryItem, 0, len(rows))
@@ -220,6 +247,13 @@ func (s *Server) collectLBSSLCertExpiries(ctx context.Context, lbID int64, now t
 			DaysLeft:  daysLeft,
 		})
 	}
+	if len(items) == 0 {
+		items = append(items, sslCertExpiryItem{
+			Scope: fmt.Sprintf("lb:%d", lbID),
+			Host:  "-",
+			Error: "no certificates found",
+		})
+	}
 	return items
 }
 
@@ -235,10 +269,6 @@ func (s *Server) collectAllSSLCertExpiries(ctx context.Context, includeLBs bool)
 	}
 	for _, node := range nodes {
 		if node.ID <= 0 {
-			continue
-		}
-		meta := parseServerMetadata(node.Metadata)
-		if !meta.EnableSSL {
 			continue
 		}
 		out = append(out, s.collectLBSSLCertExpiries(ctx, node.ID, now)...)
@@ -288,6 +318,20 @@ func effectiveSSLCertTimerIntervalDays(state sslCertTimerSettingsState, now time
 		autoDays = 365
 	}
 	return autoDays
+}
+
+func (s *Server) refreshSSLCertExpirySnapshot(ctx context.Context, state *sslCertTimerSettingsState, reason string) {
+	if state == nil {
+		return
+	}
+	items := s.collectAllSSLCertExpiries(ctx, state.IncludeLBs)
+	state.CertExpiries = items
+	state.LastExpiryCheckAt = time.Now().UTC().Format(time.RFC3339)
+	if strings.TrimSpace(reason) != "" {
+		line := fmt.Sprintf("[%s] expiry check completed (%s), rows=%d", time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(reason), len(items))
+		state.Logs = append(state.Logs, line)
+	}
+	*state = normalizeSSLCertTimerSettingsState(*state)
 }
 
 func truncateSSLOutputForLog(raw string) string {
@@ -348,7 +392,8 @@ func (s *Server) runSSLCertRenewCycle(ctx context.Context, trigger string) (sslC
 		state.Logs = append(state.Logs, line)
 		state = normalizeSSLCertTimerSettingsState(state)
 	}
-	expiryItems := s.collectAllSSLCertExpiries(ctx, state.IncludeLBs)
+	s.refreshSSLCertExpirySnapshot(ctx, &state, "renew-cycle")
+	expiryItems := state.CertExpiries
 	nearestExpiry := nearestCertExpiry(expiryItems)
 	effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, startedAt, expiryItems)
 	appendLog("SSL renew cycle started, trigger=" + strings.TrimSpace(trigger))
@@ -436,11 +481,15 @@ func (s *Server) runSSLCertTimerSchedulerPass(ctx context.Context) {
 		return
 	}
 	state = normalizeSSLCertTimerSettingsState(state)
+	now := time.Now().UTC()
+	if expiryCheckDue(state.LastExpiryCheckAt, now) {
+		s.refreshSSLCertExpirySnapshot(ctx, &state, "daily-auto")
+		_ = s.saveSSLCertTimerSettingsState(ctx, state)
+	}
 	if !state.Enabled {
 		return
 	}
-	now := time.Now().UTC()
-	expiryItems := s.collectAllSSLCertExpiries(ctx, state.IncludeLBs)
+	expiryItems := state.CertExpiries
 	effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, now, expiryItems)
 	if !sslCertTimerDue(state.LastRunAt, effectiveIntervalDays, now) {
 		return
@@ -467,7 +516,7 @@ func (s *Server) handleAdminSecuritySSLCertTimer(w http.ResponseWriter, r *http.
 			return
 		}
 		state = normalizeSSLCertTimerSettingsState(state)
-		expiryItems := s.collectAllSSLCertExpiries(r.Context(), state.IncludeLBs)
+		expiryItems := state.CertExpiries
 		now := time.Now().UTC()
 		effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, now, expiryItems)
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -477,6 +526,7 @@ func (s *Server) handleAdminSecuritySSLCertTimer(w http.ResponseWriter, r *http.
 			"auto_interval_from_expiry": state.AutoIntervalFromExpiry,
 			"renew_before_days":         state.RenewBeforeDays,
 			"effective_interval_days":   effectiveIntervalDays,
+			"last_expiry_check_at":      state.LastExpiryCheckAt,
 			"last_run_at":               state.LastRunAt,
 			"last_status":               state.LastStatus,
 			"last_duration_sec":         state.LastDurationSec,
@@ -528,7 +578,7 @@ func (s *Server) handleAdminSecuritySSLCertTimer(w http.ResponseWriter, r *http.
 			"auto_interval_from_expiry": state.AutoIntervalFromExpiry,
 			"renew_before_days":         state.RenewBeforeDays,
 		})
-		expiryItems := s.collectAllSSLCertExpiries(r.Context(), state.IncludeLBs)
+		expiryItems := state.CertExpiries
 		effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, time.Now().UTC(), expiryItems)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"enabled":                   state.Enabled,
@@ -537,6 +587,7 @@ func (s *Server) handleAdminSecuritySSLCertTimer(w http.ResponseWriter, r *http.
 			"auto_interval_from_expiry": state.AutoIntervalFromExpiry,
 			"renew_before_days":         state.RenewBeforeDays,
 			"effective_interval_days":   effectiveIntervalDays,
+			"last_expiry_check_at":      state.LastExpiryCheckAt,
 			"last_run_at":               state.LastRunAt,
 			"last_status":               state.LastStatus,
 			"last_duration_sec":         state.LastDurationSec,
@@ -547,6 +598,49 @@ func (s *Server) handleAdminSecuritySSLCertTimer(w http.ResponseWriter, r *http.
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleAdminSecuritySSLCertTimerRefresh(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.sslCertTimerMu.Lock()
+	defer s.sslCertTimerMu.Unlock()
+	state, err := s.loadSSLCertTimerSettingsState(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load ssl cert timer settings", http.StatusInternalServerError)
+		return
+	}
+	s.refreshSSLCertExpirySnapshot(r.Context(), &state, "manual")
+	if err := s.saveSSLCertTimerSettingsState(r.Context(), state); err != nil {
+		http.Error(w, "failed to save ssl cert timer settings", http.StatusInternalServerError)
+		return
+	}
+	effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, time.Now().UTC(), state.CertExpiries)
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "REFRESH_SSL_CERT_EXPIRIES", "security", "ssl_cert_timer", clientIP(r), r.UserAgent(), map[string]any{
+		"rows": len(state.CertExpiries),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":                   state.Enabled,
+		"interval_days":             state.IntervalDays,
+		"include_lbs":               state.IncludeLBs,
+		"auto_interval_from_expiry": state.AutoIntervalFromExpiry,
+		"renew_before_days":         state.RenewBeforeDays,
+		"effective_interval_days":   effectiveIntervalDays,
+		"last_expiry_check_at":      state.LastExpiryCheckAt,
+		"last_run_at":               state.LastRunAt,
+		"last_status":               state.LastStatus,
+		"last_duration_sec":         state.LastDurationSec,
+		"logs":                      state.Logs,
+		"cert_expiries":             state.CertExpiries,
+		"nearest_expiry_at":         nearestCertExpiry(state.CertExpiries),
+	})
 }
 
 func (s *Server) handleAdminSecuritySSLCertTimerRun(w http.ResponseWriter, r *http.Request) {

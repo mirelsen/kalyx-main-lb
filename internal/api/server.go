@@ -413,6 +413,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/user-timeout", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityUserTimeout)))
 	s.mux.Handle("/api/admin/security/ssl-cert-timer", s.authMiddleware(http.HandlerFunc(s.handleAdminSecuritySSLCertTimer)))
 	s.mux.Handle("/api/admin/security/ssl-cert-timer/run", s.authMiddleware(http.HandlerFunc(s.handleAdminSecuritySSLCertTimerRun)))
+	s.mux.Handle("/api/admin/security/ssl-cert-timer/refresh", s.authMiddleware(http.HandlerFunc(s.handleAdminSecuritySSLCertTimerRefresh)))
 	s.mux.Handle("/api/admin/users", s.authMiddleware(http.HandlerFunc(s.handleAdminUsers)))
 	s.mux.Handle("/api/admin/users/", s.authMiddleware(http.HandlerFunc(s.handleAdminUserByID)))
 	s.mux.Handle("/api/admin/packages/catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminPackagesCatalog)))

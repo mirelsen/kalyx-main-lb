@@ -66,11 +66,13 @@ type SSLCertTimerSettings = {
   renew_before_days?: number;
   effective_interval_days?: number;
   nearest_expiry_at?: string;
+  last_expiry_check_at?: string;
   cert_expiries?: Array<{
     scope: string;
     host: string;
     expires_at: string;
     days_left: number;
+    error?: string;
   }>;
   last_run_at?: string;
   last_status?: string;
@@ -101,8 +103,9 @@ export default function SecurityPage() {
   const [sslTimerRenewBeforeDays, setSSlTimerRenewBeforeDays] = useState(20);
   const [sslTimerEffectiveIntervalDays, setSSlTimerEffectiveIntervalDays] = useState(80);
   const [sslTimerNearestExpiryAt, setSSlTimerNearestExpiryAt] = useState("");
+  const [sslTimerLastExpiryCheckAt, setSSlTimerLastExpiryCheckAt] = useState("");
   const [sslTimerIncludeLBs, setSSlTimerIncludeLBs] = useState(true);
-  const [sslTimerCertExpiries, setSSlTimerCertExpiries] = useState<Array<{ scope: string; host: string; expires_at: string; days_left: number }>>([]);
+  const [sslTimerCertExpiries, setSSlTimerCertExpiries] = useState<Array<{ scope: string; host: string; expires_at: string; days_left: number; error?: string }>>([]);
   const [sslTimerLastRunAt, setSSlTimerLastRunAt] = useState("");
   const [sslTimerLastStatus, setSSlTimerLastStatus] = useState("");
   const [sslTimerLastDurationSec, setSSlTimerLastDurationSec] = useState(0);
@@ -148,12 +151,14 @@ export default function SecurityPage() {
     setSSlTimerRenewBeforeDays(Math.max(1, Math.min(60, Number(resp.renew_before_days || 20))));
     setSSlTimerEffectiveIntervalDays(Math.max(1, Math.min(365, Number(resp.effective_interval_days || resp.interval_days || 80))));
     setSSlTimerNearestExpiryAt(String(resp.nearest_expiry_at || ""));
+    setSSlTimerLastExpiryCheckAt(String(resp.last_expiry_check_at || ""));
     setSSlTimerIncludeLBs(Boolean(resp.include_lbs));
     setSSlTimerCertExpiries(Array.isArray(resp.cert_expiries) ? resp.cert_expiries.map((item) => ({
       scope: String(item.scope || ""),
       host: String(item.host || ""),
       expires_at: String(item.expires_at || ""),
-      days_left: Number(item.days_left || 0)
+      days_left: Number(item.days_left || 0),
+      error: String(item.error || "")
     })) : []);
     setSSlTimerLastRunAt(String(resp.last_run_at || ""));
     setSSlTimerLastStatus(String(resp.last_status || ""));
@@ -203,6 +208,19 @@ export default function SecurityPage() {
     } catch (err) {
       setSSlTimerError(err instanceof Error ? err.message : t("security.sslCertTimer.errors.run"));
       await loadSSLCertTimerSettings();
+    } finally {
+      setSSlTimerBusy(false);
+    }
+  };
+
+  const onRefreshSSLCertExpiries = async () => {
+    try {
+      setSSlTimerBusy(true);
+      setSSlTimerError("");
+      const resp = await apiPost<SSLCertTimerSettings>("/api/admin/security/ssl-cert-timer/refresh", {});
+      applySSLCertTimerState(resp);
+    } catch (err) {
+      setSSlTimerError(err instanceof Error ? err.message : t("security.sslCertTimer.errors.refresh"));
     } finally {
       setSSlTimerBusy(false);
     }
@@ -448,6 +466,10 @@ export default function SecurityPage() {
               <input value={String(Math.max(1, Math.min(365, Number(sslTimerEffectiveIntervalDays) || 80)))} readOnly />
             </label>
             <label className="field">
+              <span>{t("security.sslCertTimer.fields.lastExpiryCheckAt")}</span>
+              <input value={sslTimerLastExpiryCheckAt || "-"} readOnly />
+            </label>
+            <label className="field">
               <span>{t("security.sslCertTimer.fields.lastStatus")}</span>
               <input value={sslTimerLastStatus || "-"} readOnly />
             </label>
@@ -459,6 +481,9 @@ export default function SecurityPage() {
           <div className="actions">
             <button className="btn btn-secondary" type="button" onClick={() => void loadSSLCertTimerSettings()} disabled={sslTimerBusy}>
               {t("common.refresh")}
+            </button>
+            <button className="btn btn-secondary" type="button" onClick={() => void onRefreshSSLCertExpiries()} disabled={sslTimerBusy}>
+              {t("security.sslCertTimer.refreshNow")}
             </button>
             <button className="btn btn-secondary" type="button" onClick={() => void onRunSSLCertTimerNow()} disabled={sslTimerBusy}>
               {sslTimerBusy ? t("security.sslCertTimer.running") : t("security.sslCertTimer.runNow")}
@@ -479,19 +504,21 @@ export default function SecurityPage() {
                     <th>{t("security.sslCertTimer.columns.host")}</th>
                     <th>{t("security.sslCertTimer.columns.expiresAt")}</th>
                     <th>{t("security.sslCertTimer.columns.daysLeft")}</th>
+                    <th>{t("security.sslCertTimer.columns.error")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sslTimerCertExpiries.map((item) => (
-                    <tr key={`${item.scope}:${item.host}:${item.expires_at}`}>
+                    <tr key={`${item.scope}:${item.host}:${item.expires_at}:${item.error || ""}`}>
                       <td>{item.scope || "-"}</td>
                       <td>{item.host || "-"}</td>
                       <td>{item.expires_at || "-"}</td>
-                      <td>{Number.isFinite(item.days_left) ? item.days_left : "-"}</td>
+                      <td>{item.expires_at ? (Number.isFinite(item.days_left) ? item.days_left : "-") : "-"}</td>
+                      <td>{item.error || "-"}</td>
                     </tr>
                   ))}
                   {sslTimerCertExpiries.length <= 0 ? (
-                    <tr><td colSpan={4} className="muted-row">{t("security.sslCertTimer.emptyCerts")}</td></tr>
+                    <tr><td colSpan={5} className="muted-row">{t("security.sslCertTimer.emptyCerts")}</td></tr>
                   ) : null}
                 </tbody>
               </table>
