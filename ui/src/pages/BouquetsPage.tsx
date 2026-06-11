@@ -174,19 +174,27 @@ export default function BouquetsPage() {
       setError(t("bouquets.errors.invalidTargetId"));
       return;
     }
-    if (targetID === sourceID) return;
     setError("");
     setBouquets((prev) => {
       const fromIdx = prev.findIndex((x) => x.id === sourceID);
-      const toIdx = prev.findIndex((x) => x.id === targetID);
-      if (fromIdx < 0 || toIdx < 0) {
-        setError(t("bouquets.errors.targetIdNotFound", { id: targetID }));
+      if (fromIdx < 0) {
         return prev;
       }
+      if (targetID === sourceID) return prev;
+      const toIdx = prev.findIndex((x) => x.id === targetID);
       const next = [...prev];
-      const tmp = next[fromIdx];
-      next[fromIdx] = next[toIdx];
-      next[toIdx] = tmp;
+      if (toIdx >= 0) {
+        // Existing target id -> swap positions.
+        const tmp = next[fromIdx];
+        next[fromIdx] = next[toIdx];
+        next[toIdx] = tmp;
+      } else {
+        // Missing target id -> insert at position where that id would be.
+        const [moved] = next.splice(fromIdx, 1);
+        let insertIdx = next.findIndex((x) => x.id >= targetID);
+        if (insertIdx < 0) insertIdx = next.length;
+        next.splice(insertIdx, 0, moved);
+      }
       setReorderDirty(true);
       return next;
     });
