@@ -947,6 +947,7 @@ server {
     set \$api_upstream http://kalyx-api:8080;
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
+    if (\$uri !~ "^/\\.well-known/acme-challenge/") { return 301 https://\$host\$request_uri; }
 ${path_redirect_guard}
 ${country_guard}
     location = /_gateway_auth {
