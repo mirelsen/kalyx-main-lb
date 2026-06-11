@@ -91,6 +91,7 @@ type Server struct {
 	epgMu             sync.Mutex
 	epgRunning        map[int64]bool
 	diskCleanupMu     sync.Mutex
+	sslCertTimerMu    sync.Mutex
 	backupMu          sync.Mutex
 	backupJobsMu      sync.Mutex
 	backupRestoreJobs map[string]*ProvisionJob
@@ -210,6 +211,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	go s.runEPGImportScheduler()
 	go s.runPlaybackLeaseCleanupScheduler()
 	go s.runDiskCleanupScheduler()
+	go s.runSSLCertTimerScheduler()
 	go s.runBackupScheduler()
 	s.statusMonitor = monitor.NewEngine(
 		monitor.EngineConfig{
@@ -409,6 +411,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/gateway/bans/", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBanByID)))
 	s.mux.Handle("/api/admin/security/user-find", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityUserFind)))
 	s.mux.Handle("/api/admin/security/user-timeout", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityUserTimeout)))
+	s.mux.Handle("/api/admin/security/ssl-cert-timer", s.authMiddleware(http.HandlerFunc(s.handleAdminSecuritySSLCertTimer)))
+	s.mux.Handle("/api/admin/security/ssl-cert-timer/run", s.authMiddleware(http.HandlerFunc(s.handleAdminSecuritySSLCertTimerRun)))
 	s.mux.Handle("/api/admin/users", s.authMiddleware(http.HandlerFunc(s.handleAdminUsers)))
 	s.mux.Handle("/api/admin/users/", s.authMiddleware(http.HandlerFunc(s.handleAdminUserByID)))
 	s.mux.Handle("/api/admin/packages/catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminPackagesCatalog)))

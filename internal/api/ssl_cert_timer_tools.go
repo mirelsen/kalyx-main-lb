@@ -1,0 +1,579 @@
+package api
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"log"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const sslCertTimerSettingsStateKey = "security_ssl_cert_timer_settings_v1"
+
+type sslCertTimerSettingsState struct {
+	Enabled                bool     `json:"enabled"`
+	IntervalDays           int      `json:"interval_days"`
+	IncludeLBs             bool     `json:"include_lbs"`
+	AutoIntervalFromExpiry bool     `json:"auto_interval_from_expiry"`
+	RenewBeforeDays        int      `json:"renew_before_days"`
+	LastRunAt              string   `json:"last_run_at,omitempty"`
+	LastStatus             string   `json:"last_status,omitempty"`
+	LastDurationSec        int      `json:"last_duration_sec,omitempty"`
+	Logs                   []string `json:"logs,omitempty"`
+}
+
+type sslCertExpiryItem struct {
+	Scope     string `json:"scope"`
+	Host      string `json:"host"`
+	ExpiresAt string `json:"expires_at"`
+	DaysLeft  int    `json:"days_left"`
+}
+
+func defaultSSLCertTimerSettingsState() sslCertTimerSettingsState {
+	return sslCertTimerSettingsState{
+		Enabled:                false,
+		IntervalDays:           80,
+		IncludeLBs:             true,
+		AutoIntervalFromExpiry: true,
+		RenewBeforeDays:        20,
+		Logs:                   []string{},
+	}
+}
+
+func normalizeSSLCertTimerSettingsState(in sslCertTimerSettingsState) sslCertTimerSettingsState {
+	out := in
+	if out.IntervalDays <= 0 {
+		out.IntervalDays = 80
+	}
+	if out.IntervalDays < 1 {
+		out.IntervalDays = 1
+	}
+	if out.IntervalDays > 365 {
+		out.IntervalDays = 365
+	}
+	if out.RenewBeforeDays <= 0 {
+		out.RenewBeforeDays = 20
+	}
+	if out.RenewBeforeDays < 1 {
+		out.RenewBeforeDays = 1
+	}
+	if out.RenewBeforeDays > 60 {
+		out.RenewBeforeDays = 60
+	}
+	if out.LastDurationSec < 0 {
+		out.LastDurationSec = 0
+	}
+	if out.LastStatus == "" {
+		out.LastStatus = "idle"
+	}
+	if out.Logs == nil {
+		out.Logs = []string{}
+	}
+	const maxLogs = 400
+	if len(out.Logs) > maxLogs {
+		out.Logs = out.Logs[len(out.Logs)-maxLogs:]
+	}
+	for i := range out.Logs {
+		line := strings.TrimSpace(out.Logs[i])
+		if len(line) > 900 {
+			line = line[:900] + "...(truncated)"
+		}
+		out.Logs[i] = line
+	}
+	return out
+}
+
+func (s *Server) loadSSLCertTimerSettingsState(ctx context.Context) (sslCertTimerSettingsState, error) {
+	raw, err := s.repo.GetRuntimeSecret(ctx, sslCertTimerSettingsStateKey)
+	if err != nil {
+		return sslCertTimerSettingsState{}, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return defaultSSLCertTimerSettingsState(), nil
+	}
+	var state sslCertTimerSettingsState
+	if err := json.Unmarshal([]byte(raw), &state); err != nil {
+		return defaultSSLCertTimerSettingsState(), nil
+	}
+	return normalizeSSLCertTimerSettingsState(state), nil
+}
+
+func (s *Server) saveSSLCertTimerSettingsState(ctx context.Context, state sslCertTimerSettingsState) error {
+	state = normalizeSSLCertTimerSettingsState(state)
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertRuntimeSecret(ctx, sslCertTimerSettingsStateKey, string(raw))
+}
+
+func sslCertTimerDue(lastRunAt string, intervalDays int, now time.Time) bool {
+	if intervalDays <= 0 {
+		return false
+	}
+	if strings.TrimSpace(lastRunAt) == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(lastRunAt))
+	if err != nil {
+		return true
+	}
+	return now.Sub(t.UTC()) >= time.Duration(intervalDays)*24*time.Hour
+}
+
+func parseCertificateExpiryFromPEM(fullchainPath string) (time.Time, error) {
+	raw, err := os.ReadFile(fullchainPath)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for len(raw) > 0 {
+		var block *pem.Block
+		block, raw = pem.Decode(raw)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, certErr := x509.ParseCertificate(block.Bytes)
+		if certErr != nil {
+			continue
+		}
+		return cert.NotAfter.UTC(), nil
+	}
+	return time.Time{}, fmt.Errorf("no certificate found in %s", fullchainPath)
+}
+
+func (s *Server) collectMainSSLCertExpiries(now time.Time) []sslCertExpiryItem {
+	pattern := filepath.Join("/app", "deploy", "letsencrypt", "live", "*", "fullchain.pem")
+	paths, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil
+	}
+	out := make([]sslCertExpiryItem, 0, len(paths))
+	for _, certPath := range paths {
+		host := filepath.Base(filepath.Dir(certPath))
+		if strings.TrimSpace(host) == "" {
+			continue
+		}
+		expiresAt, parseErr := parseCertificateExpiryFromPEM(certPath)
+		if parseErr != nil {
+			continue
+		}
+		daysLeft := int(math.Floor(expiresAt.Sub(now).Hours() / 24))
+		out = append(out, sslCertExpiryItem{
+			Scope:     "main",
+			Host:      host,
+			ExpiresAt: expiresAt.Format(time.RFC3339),
+			DaysLeft:  daysLeft,
+		})
+	}
+	return out
+}
+
+func (s *Server) collectLBSSLCertExpiries(ctx context.Context, lbID int64, now time.Time) []sslCertExpiryItem {
+	remoteBody := "set -e; cd /root/kalyx; " +
+		"for f in deploy/letsencrypt/live/*/fullchain.pem; do " +
+		"[ -f \"$f\" ] || continue; " +
+		"h=$(basename \"$(dirname \"$f\")\"); " +
+		"exp=$(openssl x509 -in \"$f\" -noout -enddate 2>/dev/null | sed \"s/notAfter=//\" || true); " +
+		"[ -n \"$exp\" ] && echo \"$h|$exp\"; " +
+		"done"
+	out, err := s.runLBSSH(ctx, lbID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
+	if err != nil {
+		return nil
+	}
+	rows := strings.Split(strings.TrimSpace(out), "\n")
+	items := make([]sslCertExpiryItem, 0, len(rows))
+	for _, row := range rows {
+		row = strings.TrimSpace(row)
+		if row == "" {
+			continue
+		}
+		parts := strings.SplitN(row, "|", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		host := strings.TrimSpace(parts[0])
+		expRaw := strings.TrimSpace(parts[1])
+		if host == "" || expRaw == "" {
+			continue
+		}
+		exp, parseErr := time.Parse("Jan 2 15:04:05 2006 MST", expRaw)
+		if parseErr != nil {
+			continue
+		}
+		expiresAt := exp.UTC()
+		daysLeft := int(math.Floor(expiresAt.Sub(now).Hours() / 24))
+		items = append(items, sslCertExpiryItem{
+			Scope:     fmt.Sprintf("lb:%d", lbID),
+			Host:      host,
+			ExpiresAt: expiresAt.Format(time.RFC3339),
+			DaysLeft:  daysLeft,
+		})
+	}
+	return items
+}
+
+func (s *Server) collectAllSSLCertExpiries(ctx context.Context, includeLBs bool) []sslCertExpiryItem {
+	now := time.Now().UTC()
+	out := s.collectMainSSLCertExpiries(now)
+	if !includeLBs {
+		return out
+	}
+	nodes, err := s.repo.ListLBNodes(ctx)
+	if err != nil {
+		return out
+	}
+	for _, node := range nodes {
+		if node.ID <= 0 {
+			continue
+		}
+		meta := parseServerMetadata(node.Metadata)
+		if !meta.EnableSSL {
+			continue
+		}
+		out = append(out, s.collectLBSSLCertExpiries(ctx, node.ID, now)...)
+	}
+	return out
+}
+
+func nearestCertExpiry(items []sslCertExpiryItem) string {
+	var nearest time.Time
+	for _, item := range items {
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(item.ExpiresAt))
+		if err != nil {
+			continue
+		}
+		if nearest.IsZero() || t.Before(nearest) {
+			nearest = t
+		}
+	}
+	if nearest.IsZero() {
+		return ""
+	}
+	return nearest.UTC().Format(time.RFC3339)
+}
+
+func effectiveSSLCertTimerIntervalDays(state sslCertTimerSettingsState, now time.Time, items []sslCertExpiryItem) int {
+	manual := state.IntervalDays
+	if manual <= 0 {
+		manual = 80
+	}
+	if !state.AutoIntervalFromExpiry || len(items) == 0 {
+		return manual
+	}
+	nearest := nearestCertExpiry(items)
+	if nearest == "" {
+		return manual
+	}
+	t, err := time.Parse(time.RFC3339, nearest)
+	if err != nil {
+		return manual
+	}
+	daysUntilExpiry := int(math.Floor(t.Sub(now).Hours() / 24))
+	autoDays := daysUntilExpiry - state.RenewBeforeDays
+	if autoDays < 1 {
+		autoDays = 1
+	}
+	if autoDays > 365 {
+		autoDays = 365
+	}
+	return autoDays
+}
+
+func truncateSSLOutputForLog(raw string) string {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return ""
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	if len(text) > 320 {
+		return text[:320] + "...(truncated)"
+	}
+	return text
+}
+
+func buildMainSSLCertRenewCommand() string {
+	return "set -e; " +
+		"repo_dir=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination \"/app\"}}{{.Source}}{{end}}{{end}}' kalyx-api 2>/dev/null || true); " +
+		"if [ -z \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; " +
+		"cd \"$repo_dir\"; f=.env; " +
+		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
+		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +
+		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true; }; " +
+		"trap restore_bind EXIT; " +
+		"upsert STREAM_HTTP_BIND 0.0.0.0; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh; " +
+		"mkdir -p deploy/letsencrypt deploy/acme; " +
+		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest renew --webroot -w /var/www/certbot --non-interactive; " +
+		"trap - EXIT; restore_bind; " +
+		"echo SSL_RENEW_MAIN_OK=1"
+}
+
+func buildLBSSLCertRenewRemoteBody() string {
+	return "set -e; cd /root/kalyx; f=.env; " +
+		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
+		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
+		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +
+		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true; }; " +
+		"trap restore_bind EXIT; " +
+		"upsert STREAM_HTTP_BIND 0.0.0.0; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh; " +
+		"mkdir -p deploy/letsencrypt deploy/acme; " +
+		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest renew --webroot -w /var/www/certbot --non-interactive; " +
+		"trap - EXIT; restore_bind; " +
+		"echo SSL_RENEW_LB_OK=1"
+}
+
+func (s *Server) runSSLCertRenewCycle(ctx context.Context, trigger string) (sslCertTimerSettingsState, error) {
+	s.sslCertTimerMu.Lock()
+	defer s.sslCertTimerMu.Unlock()
+
+	state, err := s.loadSSLCertTimerSettingsState(ctx)
+	if err != nil {
+		return sslCertTimerSettingsState{}, err
+	}
+	state = normalizeSSLCertTimerSettingsState(state)
+	startedAt := time.Now().UTC()
+	appendLog := func(message string) {
+		line := fmt.Sprintf("[%s] %s", time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(message))
+		state.Logs = append(state.Logs, line)
+		state = normalizeSSLCertTimerSettingsState(state)
+	}
+	expiryItems := s.collectAllSSLCertExpiries(ctx, state.IncludeLBs)
+	nearestExpiry := nearestCertExpiry(expiryItems)
+	effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, startedAt, expiryItems)
+	appendLog("SSL renew cycle started, trigger=" + strings.TrimSpace(trigger))
+	if nearestExpiry != "" {
+		appendLog("Nearest certificate expiry: " + nearestExpiry)
+	}
+	appendLog("Effective renew interval days: " + strconv.Itoa(effectiveIntervalDays))
+
+	var runErrors []string
+
+	mainOut, mainErr := s.runMainLocalApply(ctx, buildMainSSLCertRenewCommand(), 20*time.Minute)
+	if mainErr != nil {
+		msg := strings.TrimSpace(mainErr.Error())
+		runErrors = append(runErrors, "main: "+msg)
+		appendLog("MAIN error: " + msg)
+	} else {
+		appendLog("MAIN ok: " + firstNonEmpty(truncateSSLOutputForLog(mainOut), "renew completed"))
+	}
+
+	if state.IncludeLBs {
+		nodes, listErr := s.repo.ListLBNodes(ctx)
+		if listErr != nil {
+			runErrors = append(runErrors, "list lbs: "+listErr.Error())
+			appendLog("LB list error: " + listErr.Error())
+		} else {
+			lbCommand := "bash -lc " + shellSingleQuote(buildLBSSLCertRenewRemoteBody())
+			for _, node := range nodes {
+				if node.ID <= 0 {
+					continue
+				}
+				meta := parseServerMetadata(node.Metadata)
+				if !meta.EnableSSL {
+					continue
+				}
+				label := fmt.Sprintf("lb:%d", node.ID)
+				if strings.TrimSpace(node.Name) != "" {
+					label += " " + strings.TrimSpace(node.Name)
+				}
+				out, runErr := s.runLBSSH(ctx, node.ID, lbCommand, 20*time.Minute)
+				if runErr != nil {
+					msg := strings.TrimSpace(runErr.Error())
+					runErrors = append(runErrors, label+": "+msg)
+					appendLog(label + " error: " + msg)
+					continue
+				}
+				appendLog(label + " ok: " + firstNonEmpty(truncateSSLOutputForLog(out), "renew completed"))
+			}
+		}
+	} else {
+		appendLog("LB renew skipped by settings")
+	}
+
+	finishedAt := time.Now().UTC()
+	state.LastRunAt = finishedAt.Format(time.RFC3339)
+	state.LastDurationSec = int(finishedAt.Sub(startedAt).Seconds())
+	if len(runErrors) > 0 {
+		state.LastStatus = "error"
+		appendLog("SSL renew finished with errors")
+	} else {
+		state.LastStatus = "ok"
+		appendLog("SSL renew finished successfully")
+	}
+
+	if saveErr := s.saveSSLCertTimerSettingsState(ctx, state); saveErr != nil {
+		return state, saveErr
+	}
+	if len(runErrors) > 0 {
+		return state, fmt.Errorf("%s", strings.Join(runErrors, " | "))
+	}
+	return state, nil
+}
+
+func (s *Server) runSSLCertTimerScheduler() {
+	s.runSSLCertTimerSchedulerPass(context.Background())
+	ticker := time.NewTicker(30 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.runSSLCertTimerSchedulerPass(context.Background())
+	}
+}
+
+func (s *Server) runSSLCertTimerSchedulerPass(ctx context.Context) {
+	state, err := s.loadSSLCertTimerSettingsState(ctx)
+	if err != nil {
+		return
+	}
+	state = normalizeSSLCertTimerSettingsState(state)
+	if !state.Enabled {
+		return
+	}
+	now := time.Now().UTC()
+	expiryItems := s.collectAllSSLCertExpiries(ctx, state.IncludeLBs)
+	effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, now, expiryItems)
+	if !sslCertTimerDue(state.LastRunAt, effectiveIntervalDays, now) {
+		return
+	}
+	passCtx, cancel := context.WithTimeout(ctx, 60*time.Minute)
+	defer cancel()
+	_, runErr := s.runSSLCertRenewCycle(passCtx, "scheduler")
+	if runErr != nil {
+		log.Printf("ssl cert timer scheduler warning: %v", runErr)
+	}
+}
+
+func (s *Server) handleAdminSecuritySSLCertTimer(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		state, err := s.loadSSLCertTimerSettingsState(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load ssl cert timer settings", http.StatusInternalServerError)
+			return
+		}
+		state = normalizeSSLCertTimerSettingsState(state)
+		expiryItems := s.collectAllSSLCertExpiries(r.Context(), state.IncludeLBs)
+		now := time.Now().UTC()
+		effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, now, expiryItems)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":                   state.Enabled,
+			"interval_days":             state.IntervalDays,
+			"include_lbs":               state.IncludeLBs,
+			"auto_interval_from_expiry": state.AutoIntervalFromExpiry,
+			"renew_before_days":         state.RenewBeforeDays,
+			"effective_interval_days":   effectiveIntervalDays,
+			"last_run_at":               state.LastRunAt,
+			"last_status":               state.LastStatus,
+			"last_duration_sec":         state.LastDurationSec,
+			"logs":                      state.Logs,
+			"cert_expiries":             expiryItems,
+			"nearest_expiry_at":         nearestCertExpiry(expiryItems),
+		})
+	case http.MethodPost:
+		var req struct {
+			Enabled                *bool `json:"enabled"`
+			IntervalDays           *int  `json:"interval_days"`
+			IncludeLBs             *bool `json:"include_lbs"`
+			AutoIntervalFromExpiry *bool `json:"auto_interval_from_expiry"`
+			RenewBeforeDays        *int  `json:"renew_before_days"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		state, err := s.loadSSLCertTimerSettingsState(r.Context())
+		if err != nil {
+			http.Error(w, "failed to load ssl cert timer settings", http.StatusInternalServerError)
+			return
+		}
+		if req.Enabled != nil {
+			state.Enabled = *req.Enabled
+		}
+		if req.IntervalDays != nil {
+			state.IntervalDays = *req.IntervalDays
+		}
+		if req.IncludeLBs != nil {
+			state.IncludeLBs = *req.IncludeLBs
+		}
+		if req.AutoIntervalFromExpiry != nil {
+			state.AutoIntervalFromExpiry = *req.AutoIntervalFromExpiry
+		}
+		if req.RenewBeforeDays != nil {
+			state.RenewBeforeDays = *req.RenewBeforeDays
+		}
+		state = normalizeSSLCertTimerSettingsState(state)
+		if err := s.saveSSLCertTimerSettingsState(r.Context(), state); err != nil {
+			http.Error(w, "failed to save ssl cert timer settings", http.StatusInternalServerError)
+			return
+		}
+		_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "UPDATE_SSL_CERT_TIMER_SETTINGS", "security", "ssl_cert_timer", clientIP(r), r.UserAgent(), map[string]any{
+			"enabled":                   state.Enabled,
+			"interval_days":             state.IntervalDays,
+			"include_lbs":               state.IncludeLBs,
+			"auto_interval_from_expiry": state.AutoIntervalFromExpiry,
+			"renew_before_days":         state.RenewBeforeDays,
+		})
+		expiryItems := s.collectAllSSLCertExpiries(r.Context(), state.IncludeLBs)
+		effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, time.Now().UTC(), expiryItems)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":                   state.Enabled,
+			"interval_days":             state.IntervalDays,
+			"include_lbs":               state.IncludeLBs,
+			"auto_interval_from_expiry": state.AutoIntervalFromExpiry,
+			"renew_before_days":         state.RenewBeforeDays,
+			"effective_interval_days":   effectiveIntervalDays,
+			"last_run_at":               state.LastRunAt,
+			"last_status":               state.LastStatus,
+			"last_duration_sec":         state.LastDurationSec,
+			"logs":                      state.Logs,
+			"cert_expiries":             expiryItems,
+			"nearest_expiry_at":         nearestCertExpiry(expiryItems),
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAdminSecuritySSLCertTimerRun(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	timeoutMinutes := 60
+	if raw := strings.TrimSpace(r.URL.Query().Get("timeout_min")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 120 {
+			timeoutMinutes = n
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutMinutes)*time.Minute)
+	defer cancel()
+	state, runErr := s.runSSLCertRenewCycle(ctx, "manual")
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "RUN_SSL_CERT_TIMER_NOW", "security", "ssl_cert_timer", clientIP(r), r.UserAgent(), map[string]any{
+		"status": state.LastStatus,
+	})
+	if runErr != nil {
+		http.Error(w, "ssl renew finished with errors: "+runErr.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}

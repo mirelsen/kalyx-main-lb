@@ -58,10 +58,30 @@ type UserTimeoutSettings = {
   kickout_block_sec: number;
 };
 
+type SSLCertTimerSettings = {
+  enabled: boolean;
+  interval_days: number;
+  include_lbs: boolean;
+  auto_interval_from_expiry?: boolean;
+  renew_before_days?: number;
+  effective_interval_days?: number;
+  nearest_expiry_at?: string;
+  cert_expiries?: Array<{
+    scope: string;
+    host: string;
+    expires_at: string;
+    days_left: number;
+  }>;
+  last_run_at?: string;
+  last_status?: string;
+  last_duration_sec?: number;
+  logs?: string[];
+};
+
 export default function SecurityPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<"gateway" | "migrations" | "revocations" | "user_find" | "user_timeout">("gateway");
+  const [activeTab, setActiveTab] = useState<"gateway" | "migrations" | "revocations" | "user_find" | "user_timeout" | "ssl_cert_timer">("gateway");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -72,6 +92,21 @@ export default function SecurityPage() {
   const [idleTimeoutSec, setIdleTimeoutSec] = useState(15);
   const [absoluteTimeoutMin, setAbsoluteTimeoutMin] = useState(240);
   const [kickoutBlockSec, setKickoutBlockSec] = useState(60);
+  const [sslTimerBusy, setSSlTimerBusy] = useState(false);
+  const [sslTimerError, setSSlTimerError] = useState("");
+  const [sslTimerSavedAt, setSSlTimerSavedAt] = useState("");
+  const [sslTimerEnabled, setSSlTimerEnabled] = useState(false);
+  const [sslTimerIntervalDays, setSSlTimerIntervalDays] = useState(80);
+  const [sslTimerAutoFromExpiry, setSSlTimerAutoFromExpiry] = useState(true);
+  const [sslTimerRenewBeforeDays, setSSlTimerRenewBeforeDays] = useState(20);
+  const [sslTimerEffectiveIntervalDays, setSSlTimerEffectiveIntervalDays] = useState(80);
+  const [sslTimerNearestExpiryAt, setSSlTimerNearestExpiryAt] = useState("");
+  const [sslTimerIncludeLBs, setSSlTimerIncludeLBs] = useState(true);
+  const [sslTimerCertExpiries, setSSlTimerCertExpiries] = useState<Array<{ scope: string; host: string; expires_at: string; days_left: number }>>([]);
+  const [sslTimerLastRunAt, setSSlTimerLastRunAt] = useState("");
+  const [sslTimerLastStatus, setSSlTimerLastStatus] = useState("");
+  const [sslTimerLastDurationSec, setSSlTimerLastDurationSec] = useState(0);
+  const [sslTimerLogs, setSSlTimerLogs] = useState<string[]>([]);
 
   const loadUserTimeoutSettings = async () => {
     try {
@@ -106,8 +141,76 @@ export default function SecurityPage() {
     }
   };
 
+  const applySSLCertTimerState = (resp: SSLCertTimerSettings) => {
+    setSSlTimerEnabled(Boolean(resp.enabled));
+    setSSlTimerIntervalDays(Math.max(1, Math.min(365, Number(resp.interval_days || 80))));
+    setSSlTimerAutoFromExpiry(Boolean(resp.auto_interval_from_expiry ?? true));
+    setSSlTimerRenewBeforeDays(Math.max(1, Math.min(60, Number(resp.renew_before_days || 20))));
+    setSSlTimerEffectiveIntervalDays(Math.max(1, Math.min(365, Number(resp.effective_interval_days || resp.interval_days || 80))));
+    setSSlTimerNearestExpiryAt(String(resp.nearest_expiry_at || ""));
+    setSSlTimerIncludeLBs(Boolean(resp.include_lbs));
+    setSSlTimerCertExpiries(Array.isArray(resp.cert_expiries) ? resp.cert_expiries.map((item) => ({
+      scope: String(item.scope || ""),
+      host: String(item.host || ""),
+      expires_at: String(item.expires_at || ""),
+      days_left: Number(item.days_left || 0)
+    })) : []);
+    setSSlTimerLastRunAt(String(resp.last_run_at || ""));
+    setSSlTimerLastStatus(String(resp.last_status || ""));
+    setSSlTimerLastDurationSec(Math.max(0, Number(resp.last_duration_sec || 0)));
+    setSSlTimerLogs(Array.isArray(resp.logs) ? resp.logs.map((line) => String(line || "")) : []);
+  };
+
+  const loadSSLCertTimerSettings = async () => {
+    try {
+      setSSlTimerBusy(true);
+      setSSlTimerError("");
+      const resp = await apiGet<SSLCertTimerSettings>("/api/admin/security/ssl-cert-timer");
+      applySSLCertTimerState(resp);
+    } catch (err) {
+      setSSlTimerError(err instanceof Error ? err.message : t("security.sslCertTimer.errors.load"));
+    } finally {
+      setSSlTimerBusy(false);
+    }
+  };
+
+  const onSaveSSLCertTimerSettings = async () => {
+    try {
+      setSSlTimerBusy(true);
+      setSSlTimerError("");
+      const resp = await apiPost<SSLCertTimerSettings>("/api/admin/security/ssl-cert-timer", {
+        enabled: sslTimerEnabled,
+        interval_days: Math.max(1, Math.min(365, Math.floor(Number(sslTimerIntervalDays) || 80))),
+        include_lbs: sslTimerIncludeLBs,
+        auto_interval_from_expiry: sslTimerAutoFromExpiry,
+        renew_before_days: Math.max(1, Math.min(60, Math.floor(Number(sslTimerRenewBeforeDays) || 20)))
+      });
+      applySSLCertTimerState(resp);
+      setSSlTimerSavedAt(new Date().toISOString());
+    } catch (err) {
+      setSSlTimerError(err instanceof Error ? err.message : t("security.sslCertTimer.errors.save"));
+    } finally {
+      setSSlTimerBusy(false);
+    }
+  };
+
+  const onRunSSLCertTimerNow = async () => {
+    try {
+      setSSlTimerBusy(true);
+      setSSlTimerError("");
+      await apiPost<SSLCertTimerSettings>("/api/admin/security/ssl-cert-timer/run", {});
+      await loadSSLCertTimerSettings();
+    } catch (err) {
+      setSSlTimerError(err instanceof Error ? err.message : t("security.sslCertTimer.errors.run"));
+      await loadSSLCertTimerSettings();
+    } finally {
+      setSSlTimerBusy(false);
+    }
+  };
+
   useEffect(() => {
     void loadUserTimeoutSettings();
+    void loadSSLCertTimerSettings();
   }, []);
 
   const onUserFind = async (e: FormEvent) => {
@@ -148,6 +251,9 @@ export default function SecurityPage() {
         </button>
         <button className={`btn ${activeTab === "user_timeout" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("user_timeout")}>
           {t("security.tabs.userTimeout")}
+        </button>
+        <button className={`btn ${activeTab === "ssl_cert_timer" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("ssl_cert_timer")}>
+          {t("security.tabs.sslCertTimer")}
         </button>
       </FilterBar>
 
@@ -266,6 +372,135 @@ export default function SecurityPage() {
             {userTimeoutSavedAt ? <span className="page-note">{t("security.userTimeout.savedAt", { value: userTimeoutSavedAt })}</span> : null}
           </div>
           {userTimeoutError ? <p className="error-text">{userTimeoutError}</p> : null}
+        </section>
+      ) : null}
+
+      {activeTab === "ssl_cert_timer" ? (
+        <section className="card">
+          <h2>{t("security.sslCertTimer.title")}</h2>
+          <p className="page-note">{t("security.sslCertTimer.hint")}</p>
+          <div className="inline-form">
+            <label className="field">
+              <span>{t("security.sslCertTimer.fields.enabled")}</span>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={sslTimerEnabled}
+                  onChange={(e) => setSSlTimerEnabled(e.target.checked)}
+                />
+                <span>{sslTimerEnabled ? t("common.enabled") : t("common.disabled")}</span>
+              </label>
+            </label>
+            <label className="field">
+              <span>{t("security.sslCertTimer.fields.intervalDays")}</span>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={sslTimerIntervalDays}
+                onChange={(e) => setSSlTimerIntervalDays(Math.max(1, Math.min(365, Number(e.target.value) || 1)))}
+              />
+            </label>
+            <label className="field">
+              <span>{t("security.sslCertTimer.fields.autoFromExpiry")}</span>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={sslTimerAutoFromExpiry}
+                  onChange={(e) => setSSlTimerAutoFromExpiry(e.target.checked)}
+                />
+                <span>{sslTimerAutoFromExpiry ? t("common.yes") : t("common.no")}</span>
+              </label>
+            </label>
+            <label className="field">
+              <span>{t("security.sslCertTimer.fields.renewBeforeDays")}</span>
+              <input
+                type="number"
+                min={1}
+                max={60}
+                value={sslTimerRenewBeforeDays}
+                onChange={(e) => setSSlTimerRenewBeforeDays(Math.max(1, Math.min(60, Number(e.target.value) || 1)))}
+              />
+            </label>
+            <label className="field">
+              <span>{t("security.sslCertTimer.fields.includeLBs")}</span>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={sslTimerIncludeLBs}
+                  onChange={(e) => setSSlTimerIncludeLBs(e.target.checked)}
+                />
+                <span>{sslTimerIncludeLBs ? t("common.yes") : t("common.no")}</span>
+              </label>
+            </label>
+          </div>
+          <div className="inline-form">
+            <label className="field">
+              <span>{t("security.sslCertTimer.fields.lastRunAt")}</span>
+              <input value={sslTimerLastRunAt || "-"} readOnly />
+            </label>
+            <label className="field">
+              <span>{t("security.sslCertTimer.fields.nearestExpiryAt")}</span>
+              <input value={sslTimerNearestExpiryAt || "-"} readOnly />
+            </label>
+            <label className="field">
+              <span>{t("security.sslCertTimer.fields.effectiveIntervalDays")}</span>
+              <input value={String(Math.max(1, Math.min(365, Number(sslTimerEffectiveIntervalDays) || 80)))} readOnly />
+            </label>
+            <label className="field">
+              <span>{t("security.sslCertTimer.fields.lastStatus")}</span>
+              <input value={sslTimerLastStatus || "-"} readOnly />
+            </label>
+            <label className="field">
+              <span>{t("security.sslCertTimer.fields.lastDurationSec")}</span>
+              <input value={String(Math.max(0, Math.floor(Number(sslTimerLastDurationSec) || 0)))} readOnly />
+            </label>
+          </div>
+          <div className="actions">
+            <button className="btn btn-secondary" type="button" onClick={() => void loadSSLCertTimerSettings()} disabled={sslTimerBusy}>
+              {t("common.refresh")}
+            </button>
+            <button className="btn btn-secondary" type="button" onClick={() => void onRunSSLCertTimerNow()} disabled={sslTimerBusy}>
+              {sslTimerBusy ? t("security.sslCertTimer.running") : t("security.sslCertTimer.runNow")}
+            </button>
+            <button className="btn btn-primary" type="button" onClick={() => void onSaveSSLCertTimerSettings()} disabled={sslTimerBusy}>
+              {sslTimerBusy ? t("common.saving") : t("common.save")}
+            </button>
+            {sslTimerSavedAt ? <span className="page-note">{t("security.sslCertTimer.savedAt", { value: sslTimerSavedAt })}</span> : null}
+          </div>
+          {sslTimerError ? <p className="error-text">{sslTimerError}</p> : null}
+          <label className="field" style={{ marginTop: 10 }}>
+            <span>{t("security.sslCertTimer.expiryTableTitle")}</span>
+            <div className="table-wrap" style={{ maxHeight: 240 }}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t("security.sslCertTimer.columns.scope")}</th>
+                    <th>{t("security.sslCertTimer.columns.host")}</th>
+                    <th>{t("security.sslCertTimer.columns.expiresAt")}</th>
+                    <th>{t("security.sslCertTimer.columns.daysLeft")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sslTimerCertExpiries.map((item) => (
+                    <tr key={`${item.scope}:${item.host}:${item.expires_at}`}>
+                      <td>{item.scope || "-"}</td>
+                      <td>{item.host || "-"}</td>
+                      <td>{item.expires_at || "-"}</td>
+                      <td>{Number.isFinite(item.days_left) ? item.days_left : "-"}</td>
+                    </tr>
+                  ))}
+                  {sslTimerCertExpiries.length <= 0 ? (
+                    <tr><td colSpan={4} className="muted-row">{t("security.sslCertTimer.emptyCerts")}</td></tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </label>
+          <label className="field" style={{ marginTop: 10 }}>
+            <span>{t("security.sslCertTimer.logs")}</span>
+            <textarea className="log-view" readOnly value={sslTimerLogs.join("\n")} />
+          </label>
         </section>
       ) : null}
     </>
