@@ -488,6 +488,7 @@ export default function VodPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [movies, setMovies] = useState<VodMovieRow[]>([]);
+  const [bulkDeleteStreamIDs, setBulkDeleteStreamIDs] = useState<number[]>([]);
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [lbNodes, setLBNodes] = useState<ServerNode[]>([]);
@@ -629,6 +630,13 @@ export default function VodPage() {
     );
   }, [importRows, importSearch]);
 
+  const bulkDeleteSelectedSet = useMemo(() => new Set(bulkDeleteStreamIDs), [bulkDeleteStreamIDs]);
+  const filteredStreamIDs = useMemo(() => filteredMovies.map((movie) => Number(movie.stream_id || 0)).filter((id) => id > 0), [filteredMovies]);
+  const selectedFilteredCount = useMemo(
+    () => filteredStreamIDs.filter((id) => bulkDeleteSelectedSet.has(id)).length,
+    [filteredStreamIDs, bulkDeleteSelectedSet]
+  );
+
   useEffect(() => {
     return () => {
       const timers = importManualSearchTimersRef.current || {};
@@ -637,6 +645,11 @@ export default function VodPage() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    const valid = new Set(movies.map((item) => Number(item.stream_id || 0)).filter((id) => id > 0));
+    setBulkDeleteStreamIDs((prev) => prev.filter((id) => valid.has(id)));
+  }, [movies]);
 
   const toggleSort = (key: VodSortKey) => {
     if (sortKey === key) {
@@ -1296,6 +1309,70 @@ export default function VodPage() {
     }
   };
 
+  const toggleBulkMovieSelection = (streamID: number, selected: boolean) => {
+    const id = Number(streamID || 0);
+    if (id <= 0) return;
+    setBulkDeleteStreamIDs((prev) => {
+      const set = new Set(prev);
+      if (selected) set.add(id);
+      else set.delete(id);
+      return Array.from(set);
+    });
+  };
+
+  const toggleBulkSelectAllFiltered = (selected: boolean) => {
+    setBulkDeleteStreamIDs((prev) => {
+      const set = new Set(prev);
+      for (const id of filteredStreamIDs) {
+        if (selected) set.add(id);
+        else set.delete(id);
+      }
+      return Array.from(set);
+    });
+  };
+
+  const runBulkDeleteMovies = async (streamIDs: number[], deleteAllFiltered: boolean) => {
+    const ids = Array.from(new Set((streamIDs || []).map((id) => Number(id || 0)).filter((id) => id > 0)));
+    if (ids.length <= 0) {
+      setError(t("vod.errors.selectAtLeastOneMovie"));
+      return;
+    }
+    const confirmText = deleteAllFiltered
+      ? t("vod.confirm.deleteAllFilteredMovies", { count: ids.length })
+      : t("vod.confirm.deleteSelectedMovies", { count: ids.length });
+    if (!(await showConfirmDialog(confirmText))) return;
+    try {
+      setSaving(true);
+      setError("");
+      const resp = await apiPost<{
+        matched: number;
+        deleted: number;
+        errors: Array<{ stream_id: number; error: string }>;
+      }>("/api/admin/streams/bulk", {
+        action: "delete",
+        stream_ids: ids
+      });
+      const deletedSet = new Set(ids);
+      if (selectedMovieID != null) {
+        const selected = movies.find((item) => item.id === selectedMovieID);
+        if (selected && deletedSet.has(Number(selected.stream_id || 0))) {
+          setSelectedMovieID(null);
+          setEditor({ ...emptyEditor });
+        }
+      }
+      setBulkDeleteStreamIDs((prev) => prev.filter((id) => !deletedSet.has(id)));
+      await loadAll();
+      const errCount = Array.isArray(resp.errors) ? resp.errors.length : 0;
+      if (errCount > 0) {
+        setError(t("vod.errors.bulkDeletePartial", { deleted: Number(resp.deleted || 0), errors: errCount }));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("vod.errors.delete"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const toggleMovieStatus = async (movie: VodMovieRow) => {
     const next = movie.status === "ACTIVE" ? "disabled" : "active";
     const label = next === "disabled" ? t("vod.actions.disable") : t("vod.actions.enable");
@@ -1527,11 +1604,46 @@ export default function VodPage() {
                 <option value="ACTIVE">{t("common.activeUpper")}</option>
                 <option value="DISABLED">{t("common.disabledUpper")}</option>
               </select>
+              {!isResellerViewOnly ? (
+                <>
+                  <button className="btn btn-secondary" onClick={() => toggleBulkSelectAllFiltered(true)} disabled={loading || saving || filteredStreamIDs.length <= 0}>
+                    {t("common.selectAll")}
+                  </button>
+                  <button className="btn btn-secondary" onClick={() => toggleBulkSelectAllFiltered(false)} disabled={loading || saving || selectedFilteredCount <= 0}>
+                    {t("common.unselectAll")}
+                  </button>
+                  <button
+                    className="btn btn-danger"
+                    onClick={() => void runBulkDeleteMovies(bulkDeleteStreamIDs, false)}
+                    disabled={loading || saving || bulkDeleteStreamIDs.length <= 0}
+                  >
+                    {t("vod.actions.deleteSelected")}
+                  </button>
+                  <button
+                    className="btn btn-danger"
+                    onClick={() => void runBulkDeleteMovies(filteredStreamIDs, true)}
+                    disabled={loading || saving || filteredStreamIDs.length <= 0}
+                  >
+                    {t("vod.actions.deleteAllFiltered")}
+                  </button>
+                  <span className="page-note">{t("vod.stats.selected", { value: bulkDeleteStreamIDs.length })}</span>
+                </>
+              ) : null}
             </FilterBar>
             <div className="table-wrap" style={{ marginTop: 10 }}>
               <table className="table">
                 <thead>
                   <tr>
+                    {!isResellerViewOnly ? (
+                      <th>
+                        <input
+                          type="checkbox"
+                          checked={filteredStreamIDs.length > 0 && selectedFilteredCount === filteredStreamIDs.length}
+                          onChange={(e) => toggleBulkSelectAllFiltered(e.target.checked)}
+                          disabled={loading || saving || filteredStreamIDs.length <= 0}
+                        />
+                      </th>
+                    ) : null}
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("id")}>{`ID ${sortArrow("id")}`}</th>
                     <th>{t("vod.columns.poster")}</th>
                     <th style={{ cursor: "pointer" }} onClick={() => toggleSort("name")}>{`Name ${sortArrow("name")}`}</th>
@@ -1547,6 +1659,16 @@ export default function VodPage() {
                   {filteredMovies.length ? (
                     filteredMovies.map((movie) => (
                       <tr key={`vod-row-${movie.id}`}>
+                        {!isResellerViewOnly ? (
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={bulkDeleteSelectedSet.has(Number(movie.stream_id || 0))}
+                              onChange={(e) => toggleBulkMovieSelection(Number(movie.stream_id || 0), e.target.checked)}
+                              disabled={loading || saving}
+                            />
+                          </td>
+                        ) : null}
                         <td>{movie.id}</td>
                         <td>
                           {movie.poster_url ? (
@@ -1594,7 +1716,7 @@ export default function VodPage() {
                     ))
                   ) : (
                     <tr>
-                      <td colSpan={isResellerViewOnly ? 7 : 9} className="muted-row">
+                      <td colSpan={isResellerViewOnly ? 7 : 10} className="muted-row">
                         {t("vod.empty.noEntriesMatch")}
                       </td>
                     </tr>
