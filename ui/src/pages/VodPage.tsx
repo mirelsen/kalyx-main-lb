@@ -453,6 +453,23 @@ function parseTMDBMovieIDFromText(raw: string): number {
   return 0;
 }
 
+function parseTMDBReferenceFromText(raw: string): { id: number; media_type: "movie" | "tv" } | null {
+  const value = String(raw || "").trim();
+  if (!value) return null;
+  if (/^\d{2,12}$/.test(value)) return { id: Number(value), media_type: "movie" };
+  const patterns: Array<{ re: RegExp; media_type: "movie" | "tv" }> = [
+    { re: /themoviedb\.org\/movie\/(\d+)/i, media_type: "movie" },
+    { re: /\bmovie\/(\d+)\b/i, media_type: "movie" },
+    { re: /themoviedb\.org\/tv\/(\d+)/i, media_type: "tv" },
+    { re: /\btv\/(\d+)\b/i, media_type: "tv" }
+  ];
+  for (const pattern of patterns) {
+    const match = value.match(pattern.re);
+    if (match?.[1]) return { id: Number(match[1]), media_type: pattern.media_type };
+  }
+  return null;
+}
+
 const TMDB_LANGUAGE_OPTIONS = [
   { value: "ro-RO", label: "Romana (ro-RO)" },
   { value: "en-US", label: "English (en-US)" },
@@ -1495,26 +1512,27 @@ export default function VodPage() {
   };
 
   const searchTMDB = async (overrideQuery?: string, expectedYear?: number | null) => {
-    const tmdbIDFromInput =
-      parseTMDBMovieIDFromText(String(editor.tmdb_id || "").trim()) ||
-      parseTMDBMovieIDFromText(String(overrideQuery || "").trim()) ||
-      parseTMDBMovieIDFromText(String(editor.tmdb_results || "").trim());
     const query = String(overrideQuery || editor.tmdb_results || editor.movie_name || "").trim();
-    if (!query && !(Number.isFinite(tmdbIDFromInput) && tmdbIDFromInput > 0)) {
+    const explicitFromOverride = parseTMDBReferenceFromText(String(overrideQuery || "").trim());
+    const explicitFromResults = parseTMDBReferenceFromText(String(editor.tmdb_results || "").trim());
+    const explicitFromTMDBID = parseTMDBReferenceFromText(String(editor.tmdb_id || "").trim());
+    const explicitRef = explicitFromOverride || explicitFromResults || explicitFromTMDBID;
+    const shouldUseDirectID = Boolean(explicitFromOverride || explicitFromResults || (!query && explicitFromTMDBID));
+    if (!query && !explicitRef) {
       setError(t("vod.errors.writeMovieTitleFirst"));
       return;
     }
     try {
       setTMDBBusy(true);
       setError("");
-      if (!overrideQuery && Number.isFinite(tmdbIDFromInput) && tmdbIDFromInput > 0) {
+      if (shouldUseDirectID && explicitRef && Number.isFinite(Number(explicitRef.id)) && Number(explicitRef.id) > 0) {
         const details = await apiPost<VodTMDBDetailsResponse>("/api/admin/tools/tmdb/details", {
-          tmdb_id: Number(tmdbIDFromInput),
-          media_type: "movie",
+          tmdb_id: Number(explicitRef.id),
+          media_type: String(explicitRef.media_type || "movie"),
           language: editor.tmdb_language || "en-US"
         });
         const exact: VodTMDBItem = {
-          tmdb_id: Number(details.tmdb_id || tmdbIDFromInput),
+          tmdb_id: Number(details.tmdb_id || explicitRef.id),
           title: String(details.title || ""),
           overview: String(details.overview || ""),
           vote_average: Number(details.vote_average || 0),
@@ -1525,7 +1543,7 @@ export default function VodPage() {
         setTMDBItems([exact]);
         setTMDBSelectedID(Number(exact.tmdb_id || 0));
         updateEditor({
-          tmdb_id: String(details.tmdb_id || tmdbIDFromInput),
+          tmdb_id: String(details.tmdb_id || explicitRef.id),
           movie_name: String(details.title || editor.movie_name || ""),
           tmdb_results: String(details.title || editor.tmdb_results || ""),
           plot: String(details.overview || editor.plot || ""),
