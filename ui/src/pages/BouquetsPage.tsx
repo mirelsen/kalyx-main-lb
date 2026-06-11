@@ -46,6 +46,7 @@ export default function BouquetsPage() {
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
   const [typeFilter, setTypeFilter] = useState<"all" | ContentType>(requestedFilterType);
   const [reorderDirty, setReorderDirty] = useState(false);
+  const [moveTargetByBouquet, setMoveTargetByBouquet] = useState<Record<number, string>>({});
   const [streamCountByBouquet, setStreamCountByBouquet] = useState<Record<number, number>>({});
   const [selectedBouquetID, setSelectedBouquetID] = useState<number | null>(null);
 
@@ -70,6 +71,7 @@ export default function BouquetsPage() {
         apiGet<{ items: StreamRef[] }>("/api/streams?include_disabled=1")
       ]);
       setBouquets(Array.isArray(bouquetResp.items) ? bouquetResp.items : []);
+      setMoveTargetByBouquet({});
       setReorderDirty(false);
       const counts: Record<number, number> = {};
       for (const row of Array.isArray(streamResp.items) ? streamResp.items : []) {
@@ -164,6 +166,31 @@ export default function BouquetsPage() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const moveBouquetToTargetID = (sourceID: number, rawTarget: string) => {
+    const targetID = Number(rawTarget);
+    if (!Number.isFinite(targetID) || targetID <= 0) {
+      setError(t("bouquets.errors.invalidTargetId"));
+      return;
+    }
+    if (targetID === sourceID) return;
+    setError("");
+    setBouquets((prev) => {
+      const fromIdx = prev.findIndex((x) => x.id === sourceID);
+      const toIdx = prev.findIndex((x) => x.id === targetID);
+      if (fromIdx < 0 || toIdx < 0) {
+        setError(t("bouquets.errors.targetIdNotFound", { id: targetID }));
+        return prev;
+      }
+      const next = [...prev];
+      const tmp = next[fromIdx];
+      next[fromIdx] = next[toIdx];
+      next[toIdx] = tmp;
+      setReorderDirty(true);
+      return next;
+    });
+    setMoveTargetByBouquet((old) => ({ ...old, [sourceID]: "" }));
   };
 
   const saveBouquet = async () => {
@@ -294,6 +321,23 @@ export default function BouquetsPage() {
                         </button>
                         <button className="btn btn-secondary" type="button" onClick={() => moveBouquet(item.id, 1)} disabled={loading || idx === visibleBouquets.length - 1}>
                           {t("bouquets.actions.moveDown")}
+                        </button>
+                        <input
+                          style={{ width: 90 }}
+                          type="number"
+                          min={1}
+                          value={moveTargetByBouquet[item.id] ?? ""}
+                          onChange={(e) => setMoveTargetByBouquet((old) => ({ ...old, [item.id]: e.target.value }))}
+                          placeholder={t("bouquets.placeholders.targetId")}
+                          disabled={loading}
+                        />
+                        <button
+                          className="btn btn-secondary"
+                          type="button"
+                          onClick={() => moveBouquetToTargetID(item.id, moveTargetByBouquet[item.id] ?? "")}
+                          disabled={loading || !(moveTargetByBouquet[item.id] ?? "").trim()}
+                        >
+                          {t("bouquets.actions.swapWithId")}
                         </button>
                         <button className="btn btn-secondary" type="button" onClick={() => void loadBouquetDetails(item.id)} disabled={loading}>
                           {t("common.open")}
