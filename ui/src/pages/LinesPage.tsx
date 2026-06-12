@@ -929,6 +929,17 @@ export default function LinesPage() {
       await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.copyXtream"));
     }
   };
+  const onCopyXtreamLikeHLSURL = async (lineId: number) => {
+    try {
+      const { username, password } = await getLineXtreamCredentials(lineId);
+      const base = await getStreamBaseURLFromPlaylistKey(lineId);
+      const url = `${base}/get_xtream.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=m3u8&compat=xtream_hls`;
+      await navigator.clipboard.writeText(url);
+      await showInfoDialog(t("lines.info.xtreamCopied"));
+    } catch (err) {
+      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.copyXtream"));
+    }
+  };
   const onCopyEPGURL = async (lineId: number) => {
     try {
       const { username, password } = await getLineXtreamCredentials(lineId);
@@ -962,6 +973,23 @@ export default function LinesPage() {
       const a = document.createElement("a");
       a.href = keyResp.playlist_url;
       a.download = `${line.username}.m3u`;
+      a.target = "_blank";
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (err) {
+      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.downloadM3u"));
+    }
+  };
+  const onDownloadM3UHLS = async (line: Line) => {
+    try {
+      const { password } = await getLineXtreamCredentials(line.id);
+      const base = await getStreamBaseURLFromPlaylistKey(line.id);
+      const url = `${base}/get_xtream.php?username=${encodeURIComponent(line.username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=m3u8&compat=xtream_hls`;
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${line.username}_hls.m3u`;
       a.target = "_blank";
       a.rel = "noopener";
       document.body.appendChild(a);
@@ -1416,8 +1444,10 @@ export default function LinesPage() {
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>{t("lines.menu.killConnection")}</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyPlaylistURL(line.id); }} disabled={busy}>{t("lines.menu.copyPlaylist")}</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyXtreamLikeURL(line.id); }} disabled={busy}>{t("lines.menu.copyXtream")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyXtreamLikeHLSURL(line.id); }} disabled={busy}>{t("lines.menu.copyXtreamHls")}</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyEPGURL(line.id); }} disabled={busy}>{t("lines.menu.copyEpg")}</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3U(line); }} disabled={busy}>{t("lines.menu.downloadM3u")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3UHLS(line); }} disabled={busy}>{t("lines.menu.downloadM3uHls")}</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>{t("lines.menu.regeneratePlaylist")}</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>{t("lines.menu.notes")}</button>
                             {canSelectStreamDNS ? (

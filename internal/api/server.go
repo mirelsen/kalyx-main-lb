@@ -1662,11 +1662,12 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "max connections reached", http.StatusTooManyRequests)
 			return
 		}
+		forceHLS := prefersHLSLiveRedirect(r.UserAgent())
 		redirectURL := target + "/live/" + leasedToken + "/" + xtreamStreamID + ".m3u8"
 		ext := strings.ToLower(strings.TrimSpace(extractXtreamLivePathExtension(r.URL.Path)))
 		if ext == "stream" || ext == "radio" || ext == "m3u8" {
 			// Keep HLS redirect as default for named markers.
-		} else if ext == "" || ext == "ts" {
+		} else if (ext == "" || ext == "ts") && !forceHLS {
 			redirectTS := target + "/live/" + leasedToken + "/" + xtreamStreamID + ".ts"
 			s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 				"line_id":      line.ID,
@@ -1685,15 +1686,20 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		if mediaExt := normalizeDirectMediaExt(ext); mediaExt != "" {
 			redirectURL = target + "/live/" + leasedToken + "/" + xtreamStreamID + mediaExt
 		}
+		source := "xtream_live_path"
+		if forceHLS && (ext == "" || ext == "ts") {
+			source = "xtream_live_path_hls_compat"
+		}
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 			"line_id":      line.ID,
 			"stream_id":    xtreamStreamID,
 			"redirect_url": redirectURL,
-			"source":       "xtream_live_path",
+			"source":       source,
 			"country":      geo.Country,
 			"city":         geo.City,
 			"isp":          geo.ISP,
 			"asn":          geo.ASN,
+			"hls_compat":   forceHLS && (ext == "" || ext == "ts"),
 		})
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, redirectURL, http.StatusFound)
@@ -1800,11 +1806,12 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "max connections reached", http.StatusTooManyRequests)
 		return
 	}
+	forceHLS := prefersHLSLiveRedirect(r.UserAgent())
 	redirectURL := target + "/live/" + tokenForTarget + "/" + streamID + ".m3u8"
 	tokenExt := strings.ToLower(strings.TrimSpace(extractJWTLivePathExtension(r.URL.Path)))
 	if tokenExt == "stream" || tokenExt == "radio" || tokenExt == "m3u8" {
 		// Keep HLS redirect as default for named markers.
-	} else if tokenExt == "" || tokenExt == "ts" {
+	} else if (tokenExt == "" || tokenExt == "ts") && !forceHLS {
 		redirectTS := target + "/live/" + tokenForTarget + "/" + streamID + ".ts"
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
 			"line_id":        lineID,
@@ -1825,12 +1832,18 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	if mediaExt := normalizeDirectMediaExt(tokenExt); mediaExt != "" {
 		redirectURL = target + "/live/" + tokenForTarget + "/" + streamID + mediaExt
 	}
+	source := "jwt_live_path"
+	if forceHLS && (tokenExt == "" || tokenExt == "ts") {
+		source = "jwt_live_path_hls_compat"
+	}
 	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
 		"line_id":        lineID,
 		"stream_id":      streamID,
 		"redirect_url":   redirectURL,
 		"redirect_lb_id": strings.TrimSpace(lbClaim),
 		"redirect_base":  target,
+		"source":         source,
+		"hls_compat":     forceHLS && (tokenExt == "" || tokenExt == "ts"),
 		"country":        geo.Country,
 		"city":           geo.City,
 		"isp":            geo.ISP,
@@ -2183,7 +2196,8 @@ func vodMetaDirectPlaybackEnabled(rawNotes string) bool {
 }
 
 const (
-	playlistURLModeXtreamTS = "xtream_ts"
+	playlistURLModeXtreamTS  = "xtream_ts"
+	playlistURLModeXtreamHLS = "xtream_hls"
 )
 
 type playlistRenderOptions struct {
@@ -2201,7 +2215,11 @@ func playlistCompatModeFromRequest(r *http.Request) string {
 	}
 	path := strings.TrimSpace(strings.ToLower(r.URL.Path))
 	compat := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("compat")))
-	if path == "/get_xtream.php" || compat == "xtream_raw" {
+	output := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("output")))
+	if compat == "xtream_hls" || compat == "hls" || output == "m3u8" || output == "hls" {
+		return playlistURLModeXtreamHLS
+	}
+	if path == "/get_xtream.php" || compat == "xtream_raw" || compat == "xtream_ts" || output == "ts" || output == "mpegts" {
 		return playlistURLModeXtreamTS
 	}
 	return ""
@@ -2242,7 +2260,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 		idStr := strconv.FormatInt(streamID, 10)
 		normType := normalizeContentType(streamType)
 		if normType == "vod" || normType == "movie" || normType == "series" {
-			if opts.URLMode == playlistURLModeXtreamTS &&
+			if (opts.URLMode == playlistURLModeXtreamTS || opts.URLMode == playlistURLModeXtreamHLS) &&
 				strings.TrimSpace(opts.PublicBaseURL) != "" &&
 				strings.TrimSpace(opts.XtreamUsername) != "" &&
 				strings.TrimSpace(opts.XtreamPassword) != "" {
@@ -2256,13 +2274,16 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 			}
 			return s.buildTokenizedDirectMediaURL(ctx, line, streamID, normType, targets, opts.UserAgent, opts.PublicBaseURL)
 		}
-		if opts.URLMode == playlistURLModeXtreamTS &&
+		if (opts.URLMode == playlistURLModeXtreamTS || opts.URLMode == playlistURLModeXtreamHLS) &&
 			strings.TrimSpace(opts.PublicBaseURL) != "" &&
 			strings.TrimSpace(opts.XtreamUsername) != "" &&
 			strings.TrimSpace(opts.XtreamPassword) != "" {
 			base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
 			username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
 			password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
+			if opts.URLMode == playlistURLModeXtreamHLS {
+				return fmt.Sprintf("%s/live/%s/%s/%s.m3u8", base, username, password, idStr), nil
+			}
 			return fmt.Sprintf("%s/live/%s/%s/%s", base, username, password, idStr), nil
 		}
 		url, err := s.buildPlaybackURL(ctx, line, idStr, targets, opts.UserAgent)
@@ -2458,7 +2479,7 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 	streamID := strconv.FormatInt(stream.ID, 10)
 	streamType := normalizeContentType(stream.Type)
 	if streamType == "vod" || streamType == "movie" || streamType == "series" {
-		if opts.URLMode == playlistURLModeXtreamTS &&
+		if (opts.URLMode == playlistURLModeXtreamTS || opts.URLMode == playlistURLModeXtreamHLS) &&
 			strings.TrimSpace(opts.PublicBaseURL) != "" &&
 			strings.TrimSpace(opts.XtreamUsername) != "" &&
 			strings.TrimSpace(opts.XtreamPassword) != "" {
@@ -2472,13 +2493,16 @@ func (s *Server) buildPlaylistPlaybackURL(ctx context.Context, line storage.Line
 		}
 		return s.buildTokenizedDirectMediaURL(ctx, line, stream.ID, streamType, targets, opts.UserAgent, opts.PublicBaseURL)
 	}
-	if opts.URLMode == playlistURLModeXtreamTS &&
+	if (opts.URLMode == playlistURLModeXtreamTS || opts.URLMode == playlistURLModeXtreamHLS) &&
 		strings.TrimSpace(opts.PublicBaseURL) != "" &&
 		strings.TrimSpace(opts.XtreamUsername) != "" &&
 		strings.TrimSpace(opts.XtreamPassword) != "" {
 		base := strings.TrimRight(strings.TrimSpace(opts.PublicBaseURL), "/")
 		username := neturl.PathEscape(strings.TrimSpace(opts.XtreamUsername))
 		password := neturl.PathEscape(strings.TrimSpace(opts.XtreamPassword))
+		if opts.URLMode == playlistURLModeXtreamHLS {
+			return fmt.Sprintf("%s/live/%s/%s/%s.m3u8", base, username, password, streamID), nil
+		}
 		return fmt.Sprintf("%s/live/%s/%s/%s", base, username, password, streamID), nil
 	}
 	url, err := s.buildPlaybackURL(ctx, line, streamID, targets, opts.UserAgent)
@@ -17801,6 +17825,32 @@ func extractXtreamLivePathExtension(path string) string {
 		return ""
 	}
 	return strings.TrimSpace(strings.ToLower(lastPart[dot+1:]))
+}
+
+func prefersHLSLiveRedirect(userAgent string) bool {
+	ua := strings.ToLower(strings.TrimSpace(userAgent))
+	if ua == "" {
+		return false
+	}
+	markers := []string{
+		"hotplayer",
+		"stedigivibes",
+		"maxplayer",
+		"tizen",
+		"webos",
+		"web0s",
+		"netcast",
+		"lgtv",
+		"lg tv",
+		"dart/",
+		"flutter",
+	}
+	for _, marker := range markers {
+		if strings.Contains(ua, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 const (
