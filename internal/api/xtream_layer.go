@@ -1,12 +1,13 @@
 package api
 
 import (
-	"encoding/json"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,16 +18,16 @@ import (
 )
 
 var xtreamSymbolFallback = map[rune]string{
-	0x2605: "⭐",      // ★ -> colored star style
-	0x2B50: "⭐",      // ⭐
-	0x26BD: "⚽",      // ⚽ soccer ball
-	0x2728: "✦",      // ✨
-	0x2713: "[OK]",   // ✓
-	0x2714: "[OK]",   // ✔
-	0x2716: "[X]",    // ✖
-	0x274C: "[X]",    // ❌
-	0x26A0: "[!]",    // ⚠
-	0x1F525: "[HOT]", // 🔥
+	0x2605:  "⭐",      // ★ -> colored star style
+	0x2B50:  "⭐",      // ⭐
+	0x26BD:  "⚽",      // ⚽ soccer ball
+	0x2728:  "✦",      // ✨
+	0x2713:  "[OK]",   // ✓
+	0x2714:  "[OK]",   // ✔
+	0x2716:  "[X]",    // ✖
+	0x274C:  "[X]",    // ❌
+	0x26A0:  "[!]",    // ⚠
+	0x1F525: "[HOT]",  // 🔥
 	0x1F4A5: "[BOOM]", // 💥
 }
 
@@ -272,6 +273,29 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			lineStreams = append(lineStreams, row)
 			lineStreamByID[row.ID] = row
 		}
+		bouquetOrder := make(map[int64]int, len(bouquets))
+		for idx, b := range bouquets {
+			// ListBouquets already returns by list_order, but keep explicit order map
+			// so Xtream stream/category payloads remain deterministic.
+			bouquetOrder[b.ID] = idx + 1
+		}
+		sort.SliceStable(lineStreams, func(i, j int) bool {
+			iOrder := bouquetOrder[lineStreams[i].BouquetID]
+			jOrder := bouquetOrder[lineStreams[j].BouquetID]
+			if iOrder == 0 {
+				iOrder = 1_000_000
+			}
+			if jOrder == 0 {
+				jOrder = 1_000_000
+			}
+			if iOrder != jOrder {
+				return iOrder < jOrder
+			}
+			if lineStreams[i].BouquetID != lineStreams[j].BouquetID {
+				return lineStreams[i].BouquetID < lineStreams[j].BouquetID
+			}
+			return lineStreams[i].ID < lineStreams[j].ID
+		})
 	}
 
 	buildCategories := func(types ...string) []xtreamCategory {
@@ -638,26 +662,26 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"info": map[string]any{
-					"name":           xtreamDisplayText(name),
-					"o_name":         xtreamDisplayText(name),
-					"cover":          streamIcon,
-					"movie_image":    streamIcon,
-					"cover_big":      streamIcon,
-					"plot":           plot,
-					"description":    plot,
-					"cast":           cast,
-					"director":       director,
-					"genre":          genre,
-					"rating":         rating,
-					"duration":       duration,
-					"duration_secs":  strconv.Itoa(durationSecs),
-					"release_date":   releaseDate,
-					"releasedate":    releaseDate,
-					"releaseDate":    releaseDate,
-					"backdrop_path":  backdrop,
+					"name":            xtreamDisplayText(name),
+					"o_name":          xtreamDisplayText(name),
+					"cover":           streamIcon,
+					"movie_image":     streamIcon,
+					"cover_big":       streamIcon,
+					"plot":            plot,
+					"description":     plot,
+					"cast":            cast,
+					"director":        director,
+					"genre":           genre,
+					"rating":          rating,
+					"duration":        duration,
+					"duration_secs":   strconv.Itoa(durationSecs),
+					"release_date":    releaseDate,
+					"releasedate":     releaseDate,
+					"releaseDate":     releaseDate,
+					"backdrop_path":   backdrop,
 					"youtube_trailer": youtubeTrailer,
-					"tmdb_id":        tmdbID,
-					"kinopoisk_url":  "",
+					"tmdb_id":         tmdbID,
+					"kinopoisk_url":   "",
 				},
 				"movie_data": map[string]any{
 					"stream_id":           vodID,
