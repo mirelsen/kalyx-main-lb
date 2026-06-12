@@ -57,6 +57,8 @@ export default function BouquetsPage() {
   const [status, setStatus] = useState<EntityStatus>("active");
   const [items, setItems] = useState<BouquetItem[]>([]);
 
+  const applySequentialOrder = (rows: Bouquet[]) => rows.map((row, idx) => ({ ...row, list_order: idx + 1 }));
+
   const selectedBouquet = useMemo(
     () => bouquets.find((x) => x.id === selectedBouquetID) ?? null,
     [bouquets, selectedBouquetID]
@@ -70,7 +72,7 @@ export default function BouquetsPage() {
         apiGet<{ items: Bouquet[] }>("/api/bouquets?include_disabled=1"),
         apiGet<{ items: StreamRef[] }>("/api/streams?include_disabled=1")
       ]);
-      setBouquets(Array.isArray(bouquetResp.items) ? bouquetResp.items : []);
+      setBouquets(applySequentialOrder(Array.isArray(bouquetResp.items) ? bouquetResp.items : []));
       setMoveTargetByBouquet({});
       setReorderDirty(false);
       const counts: Record<number, number> = {};
@@ -149,7 +151,7 @@ export default function BouquetsPage() {
       const tmp = next[fromIdx];
       next[fromIdx] = next[toIdx];
       next[toIdx] = tmp;
-      return next;
+      return applySequentialOrder(next);
     });
     setReorderDirty(true);
   };
@@ -180,23 +182,13 @@ export default function BouquetsPage() {
       if (fromIdx < 0) {
         return prev;
       }
-      if (targetID === sourceID) return prev;
-      const toIdx = prev.findIndex((x) => x.id === targetID);
       const next = [...prev];
-      if (toIdx >= 0) {
-        // Existing target id -> swap positions.
-        const tmp = next[fromIdx];
-        next[fromIdx] = next[toIdx];
-        next[toIdx] = tmp;
-      } else {
-        // Missing target id -> insert at position where that id would be.
-        const [moved] = next.splice(fromIdx, 1);
-        let insertIdx = next.findIndex((x) => x.id >= targetID);
-        if (insertIdx < 0) insertIdx = next.length;
-        next.splice(insertIdx, 0, moved);
-      }
+      const [moved] = next.splice(fromIdx, 1);
+      const desiredPos = Math.max(1, Math.floor(targetID));
+      const insertIdx = Math.min(next.length, desiredPos - 1);
+      next.splice(insertIdx, 0, moved);
       setReorderDirty(true);
-      return next;
+      return applySequentialOrder(next);
     });
     setMoveTargetByBouquet((old) => ({ ...old, [sourceID]: "" }));
   };
@@ -318,7 +310,7 @@ export default function BouquetsPage() {
               {visibleBouquets.length ? (
                 visibleBouquets.map((item, idx) => (
                   <tr key={item.id}>
-                    <td>{item.id}</td>
+                    <td>{item.list_order || idx + 1}</td>
                     <td>{item.name}</td>
                     <td>{item.content_type.toUpperCase()}</td>
                     <td>{item.status}</td>
