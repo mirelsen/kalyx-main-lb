@@ -978,6 +978,38 @@ input[type="number"]::-webkit-inner-spin-button {
   padding: 8px;
 }
 
+.useredit-bouquets-checklist {
+  width: 100%;
+  min-height: 170px;
+  max-height: 260px;
+  overflow: auto;
+  background: #0c1423;
+  color: #d7def3;
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+}
+
+.useredit-bouquet-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+
+.useredit-bouquet-option:hover {
+  background: #16233d;
+}
+
+.useredit-bouquet-option input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
 .error-text {
   margin: 0;
   color: #ff9f9f;

@@ -70,6 +70,12 @@ export default function UserEditPage() {
   const [restreamProfile, setRestreamProfile] = useState(false);
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
+  const manualBouquetOptions = availableBouquets.filter((bq) => !["vod", "series"].includes(String(bq.content_type || "").toLowerCase()));
+  const bouquetSelectionOptions = [
+    { id: SUPER_MOVIES_OPTION_ID, label: "Movies" },
+    { id: SUPER_SERIES_OPTION_ID, label: "Series" },
+    ...manualBouquetOptions.map((bq) => ({ id: bq.id, label: `${bq.name} (#${bq.id})` }))
+  ];
 
   useEffect(() => {
     let mounted = true;
@@ -415,28 +421,43 @@ export default function UserEditPage() {
 
             <label className="field useredit-bouquets-field">
               <span>{t("userEdit.fields.bouquetsPackages")}</span>
-              <select
-                className="useredit-bouquets-select"
-                multiple
-                size={8}
-                value={selectedBouquetIDs.map(String)}
-                onChange={(e) => {
-                  const ids = Array.from(e.target.selectedOptions)
-                    .map((opt) => Number(opt.value))
-                    .filter((v) => Number.isFinite(v) && v !== 0);
-                  setSelectedBouquetIDs(ids);
-                }}
-              >
-                <option value={SUPER_MOVIES_OPTION_ID}>Movies</option>
-                <option value={SUPER_SERIES_OPTION_ID}>Series</option>
-                {availableBouquets
-                  .filter((bq) => !["vod", "series"].includes(String(bq.content_type || "").toLowerCase()))
-                  .map((bq) => (
-                  <option key={`line-edit-bq-${bq.id}`} value={bq.id}>
-                    {`${bq.name} (#${bq.id})`}
-                  </option>
+              <div className="actions" style={{ marginBottom: 8 }}>
+                <button
+                  className="btn btn-secondary"
+                  type="button"
+                  disabled={busy || bouquetSelectionOptions.length <= 0}
+                  onClick={() => setSelectedBouquetIDs(bouquetSelectionOptions.map((opt) => opt.id))}
+                >
+                  {t("common.selectAll")}
+                </button>
+                <button
+                  className="btn btn-secondary"
+                  type="button"
+                  disabled={busy || selectedBouquetIDs.length <= 0}
+                  onClick={() => setSelectedBouquetIDs([])}
+                >
+                  {t("common.unselectAll")}
+                </button>
+              </div>
+              <div className="useredit-bouquets-checklist">
+                {bouquetSelectionOptions.map((opt) => (
+                  <label key={`line-edit-bq-${opt.id}`} className="useredit-bouquet-option">
+                    <input
+                      type="checkbox"
+                      checked={selectedBouquetIDs.includes(opt.id)}
+                      onChange={(e) =>
+                        setSelectedBouquetIDs((prev) => {
+                          if (e.target.checked) {
+                            return prev.includes(opt.id) ? prev : [...prev, opt.id];
+                          }
+                          return prev.filter((id) => id !== opt.id);
+                        })
+                      }
+                    />
+                    <span>{opt.label}</span>
+                  </label>
                 ))}
-              </select>
+              </div>
             </label>
 
             <div className="actions" style={{ alignSelf: "end" }}>
