@@ -147,33 +147,34 @@ func (s *Server) fetchSessionCounts(ctx context.Context, lineIDs []int64) (map[i
 	if len(lineIDs) == 0 {
 		return map[int64]int{}, nil
 	}
+	out := map[int64]int{}
+	applyCount := func(lineID int64, value int) {
+		if lineID <= 0 {
+			return
+		}
+		if value < 0 {
+			value = 0
+		}
+		if prev, exists := out[lineID]; !exists || value > prev {
+			out[lineID] = value
+		}
+	}
 	if snapshot, ok := s.fetchUserMonitorSnapshot(); ok {
-		out := map[int64]int{}
 		for _, lineID := range lineIDs {
 			if lineID <= 0 {
 				continue
 			}
 			item := snapshot[lineID]
-			count := item.ActiveCount
-			if count < 0 {
-				count = 0
-			}
-			out[lineID] = count
+			applyCount(lineID, item.ActiveCount)
 		}
-		return out, nil
 	}
 	legacy, legacyErr := s.getLBActiveSessionsByLineCached(ctx)
 	if legacyErr == nil {
-		out := map[int64]int{}
 		for _, lineID := range lineIDs {
 			if lineID <= 0 {
 				continue
 			}
-			count := legacy[lineID]
-			if count < 0 {
-				count = 0
-			}
-			out[lineID] = count
+			applyCount(lineID, legacy[lineID])
 		}
 		return out, nil
 	}
@@ -184,11 +185,48 @@ func (s *Server) fetchSessionCounts(ctx context.Context, lineIDs []int64) (map[i
 		defer cancel()
 		counts, err := s.sessionClient.Counts(cctx, lineIDs)
 		if err == nil {
-			return counts, nil
+			for _, lineID := range lineIDs {
+				if lineID <= 0 {
+					continue
+				}
+				applyCount(lineID, counts[lineID])
+			}
+			for _, lineID := range lineIDs {
+				if lineID <= 0 {
+					continue
+				}
+				if _, ok := out[lineID]; !ok {
+					out[lineID] = 0
+				}
+			}
+			return out, nil
+		}
+		if len(out) > 0 {
+			// Keep already available telemetry (e.g. user monitor snapshot)
+			// when one backend source is temporarily unavailable.
+			for _, lineID := range lineIDs {
+				if lineID <= 0 {
+					continue
+				}
+				if _, ok := out[lineID]; !ok {
+					out[lineID] = 0
+				}
+			}
+			return out, nil
 		}
 		return map[int64]int{}, err
 	}
-
+	if len(out) > 0 {
+		for _, lineID := range lineIDs {
+			if lineID <= 0 {
+				continue
+			}
+			if _, ok := out[lineID]; !ok {
+				out[lineID] = 0
+			}
+		}
+		return out, nil
+	}
 	return map[int64]int{}, legacyErr
 }
 

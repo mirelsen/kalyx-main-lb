@@ -14630,8 +14630,12 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				if presence.ActiveCount >= 0 {
-					lines[i].ActiveSessions = presence.ActiveCount
-					lines[i].ActiveSlotCount = presence.ActiveCount
+					// Use monitor telemetry as additive signal only; never downgrade
+					// active session counts coming from LB/session manager.
+					if presence.ActiveCount > lines[i].ActiveSessions {
+						lines[i].ActiveSessions = presence.ActiveCount
+						lines[i].ActiveSlotCount = presence.ActiveCount
+					}
 				}
 				if presence.CurrentStreamID > 0 {
 					lines[i].LastChannel = strconv.FormatInt(presence.CurrentStreamID, 10)
