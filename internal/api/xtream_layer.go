@@ -763,14 +763,22 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 						cover = str("poster_url")
 					}
 					if rawSeasons, ok := meta["seasons"].([]any); ok {
-						for _, seasonAny := range rawSeasons {
+						type seriesSeasonBlock struct {
+							Number   int
+							Name     string
+							AirDate  string
+							Plot     string
+							Episodes []map[string]any
+						}
+						seasonBlocks := make([]seriesSeasonBlock, 0, len(rawSeasons))
+						for seasonIdx, seasonAny := range rawSeasons {
 							seasonMap, ok := seasonAny.(map[string]any)
 							if !ok {
 								continue
 							}
 							seasonNo := toInt(seasonMap["season_number"])
 							if seasonNo <= 0 {
-								seasonNo = len(seasonsOut) + 1
+								seasonNo = seasonIdx + 1
 							}
 							seasonName := toStr(seasonMap["name"])
 							if seasonName == "" {
@@ -824,14 +832,29 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 									episodesForSeason = append(episodesForSeason, epItem)
 								}
 							}
-							episodesOut[strconv.Itoa(seasonNo)] = episodesForSeason
+							sort.SliceStable(episodesForSeason, func(i, j int) bool {
+								return toInt(episodesForSeason[i]["episode_num"]) < toInt(episodesForSeason[j]["episode_num"])
+							})
+							seasonBlocks = append(seasonBlocks, seriesSeasonBlock{
+								Number:   seasonNo,
+								Name:     seasonName,
+								AirDate:  seasonAirDate,
+								Plot:     seasonPlot,
+								Episodes: episodesForSeason,
+							})
+						}
+						sort.SliceStable(seasonBlocks, func(i, j int) bool {
+							return seasonBlocks[i].Number < seasonBlocks[j].Number
+						})
+						for _, season := range seasonBlocks {
+							episodesOut[strconv.Itoa(season.Number)] = season.Episodes
 							seasonsOut = append(seasonsOut, map[string]any{
-								"air_date":      seasonAirDate,
-								"episode_count": len(episodesForSeason),
-								"id":            seasonNo,
-								"name":          seasonName,
-								"overview":      seasonPlot,
-								"season_number": seasonNo,
+								"air_date":      season.AirDate,
+								"episode_count": len(season.Episodes),
+								"id":            season.Number,
+								"name":          season.Name,
+								"overview":      season.Plot,
+								"season_number": season.Number,
 								"cover":         cover,
 								"cover_big":     cover,
 							})
