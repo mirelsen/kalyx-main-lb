@@ -1253,14 +1253,14 @@ type PlayableStream struct {
 
 func (r *Repository) ListLinePlayableStreams(ctx context.Context, lineID int64) ([]PlayableStream, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT DISTINCT s.id, s.bouquet_id, s.name, s.logo_url, s.epg_id, s.stream_type
+SELECT s.id, s.bouquet_id, s.name, s.logo_url, s.epg_id, s.stream_type
 FROM line_bouquets lb
 JOIN bouquets b ON b.id = lb.bouquet_id
 JOIN streams s ON s.bouquet_id = b.id
 WHERE lb.line_id = $1
   AND b.status = 'active'
   AND s.status = 'active'
-ORDER BY s.id ASC
+ORDER BY COALESCE(b.list_order, 0) ASC, b.id ASC, COALESCE(s.list_order, 0) ASC, s.id ASC
 `, lineID)
 	if err != nil {
 		return nil, err
