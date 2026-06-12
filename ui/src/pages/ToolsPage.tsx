@@ -3128,8 +3128,12 @@ export default function ToolsPage() {
                 min={1}
                 step={1}
                 value={bulkOnDemandIdleTimeoutSec}
-                onChange={(e) => setBulkOnDemandIdleTimeoutSec(Number(e.target.value) || 0)}
-                disabled={bulkOnDemandIdleTimeoutMode !== "specific"}
+                onChange={(e) => {
+                  setBulkOnDemandIdleTimeoutSec(Number(e.target.value) || 0);
+                  if (bulkOnDemandIdleTimeoutMode !== "specific") {
+                    setBulkOnDemandIdleTimeoutMode("specific");
+                  }
+                }}
                 placeholder={t("tools.bulk.placeholders.onDemandIdleTimeoutSec")}
               />
             </label>
