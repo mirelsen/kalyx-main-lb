@@ -405,6 +405,10 @@ export default function ToolsPage() {
   const [bulkOnDemandMode, setBulkOnDemandMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkOnDemandIdleTimeoutMode, setBulkOnDemandIdleTimeoutMode] = useState<"nochange" | "default" | "specific">("nochange");
   const [bulkOnDemandIdleTimeoutSec, setBulkOnDemandIdleTimeoutSec] = useState(90);
+  const [bulkProbeTimeoutMode, setBulkProbeTimeoutMode] = useState<"nochange" | "default" | "specific">("nochange");
+  const [bulkProbeTimeoutSec, setBulkProbeTimeoutSec] = useState(5);
+  const [bulkReadTimeoutMode, setBulkReadTimeoutMode] = useState<"nochange" | "default" | "specific">("nochange");
+  const [bulkReadTimeoutSec, setBulkReadTimeoutSec] = useState(10);
   const [bulkUseCacheMode, setBulkUseCacheMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkRestartOnFailMode, setBulkRestartOnFailMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkReplaceFind, setBulkReplaceFind] = useState("");
@@ -2359,6 +2363,14 @@ export default function ToolsPage() {
       setError(t("tools.errors.invalidOnDemandIdleTimeout"));
       return;
     }
+    if (bulkProbeTimeoutMode === "specific" && (!Number.isFinite(bulkProbeTimeoutSec) || bulkProbeTimeoutSec <= 0)) {
+      setError(t("tools.errors.invalidProbeTimeout"));
+      return;
+    }
+    if (bulkReadTimeoutMode === "specific" && (!Number.isFinite(bulkReadTimeoutSec) || bulkReadTimeoutSec <= 0)) {
+      setError(t("tools.errors.invalidReadTimeout"));
+      return;
+    }
     const effectiveSourceCloneMode: Exclude<BulkSourceCloneMode, "cascade"> =
       bulkSourceCloneMode === "cascade" ? "replace_primary_lb_template" : bulkSourceCloneMode;
     const effectiveTargetLBRole: "primary" | "backup" = bulkSourceCloneMode === "cascade" ? "backup" : bulkTargetLBRole;
@@ -2377,6 +2389,8 @@ export default function ToolsPage() {
       bulkDeliveryMode === "nochange" &&
       bulkOnDemandMode === "nochange" &&
       bulkOnDemandIdleTimeoutMode === "nochange" &&
+      bulkProbeTimeoutMode === "nochange" &&
+      bulkReadTimeoutMode === "nochange" &&
       bulkUseCacheMode === "nochange" &&
       bulkRestartOnFailMode === "nochange" &&
       !bulkReplaceFind &&
@@ -2406,6 +2420,10 @@ export default function ToolsPage() {
         on_demand_mode: bulkOnDemandMode,
         on_demand_idle_timeout_mode: bulkOnDemandIdleTimeoutMode,
         on_demand_idle_timeout_sec: bulkOnDemandIdleTimeoutMode === "specific" ? bulkOnDemandIdleTimeoutSec : 0,
+        probe_timeout_mode: bulkProbeTimeoutMode,
+        probe_timeout_sec: bulkProbeTimeoutMode === "specific" ? bulkProbeTimeoutSec : 0,
+        read_timeout_mode: bulkReadTimeoutMode,
+        read_timeout_sec: bulkReadTimeoutMode === "specific" ? bulkReadTimeoutSec : 0,
         use_cache_mode: bulkUseCacheMode,
         restart_on_fail_mode: bulkRestartOnFailMode,
         source_replace_find: bulkReplaceFind,
@@ -3135,6 +3153,60 @@ export default function ToolsPage() {
                   }
                 }}
                 placeholder={t("tools.bulk.placeholders.onDemandIdleTimeoutSec")}
+              />
+            </label>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>{t("tools.bulk.fields.probeTimeout")}</span>
+              <select
+                value={bulkProbeTimeoutMode}
+                onChange={(e) => setBulkProbeTimeoutMode(e.target.value as "nochange" | "default" | "specific")}
+              >
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="default">{t("tools.bulk.options.useDefaultProbeTimeout")}</option>
+                <option value="specific">{t("tools.bulk.options.setSpecificTimeout")}</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 180 }}>
+              <span>{t("tools.bulk.fields.probeTimeoutSec")}</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={bulkProbeTimeoutSec}
+                onChange={(e) => {
+                  setBulkProbeTimeoutSec(Number(e.target.value) || 0);
+                  if (bulkProbeTimeoutMode !== "specific") {
+                    setBulkProbeTimeoutMode("specific");
+                  }
+                }}
+                placeholder={t("tools.bulk.placeholders.probeTimeoutSec")}
+              />
+            </label>
+            <label className="field" style={{ minWidth: 190 }}>
+              <span>{t("tools.bulk.fields.readTimeout")}</span>
+              <select
+                value={bulkReadTimeoutMode}
+                onChange={(e) => setBulkReadTimeoutMode(e.target.value as "nochange" | "default" | "specific")}
+              >
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="default">{t("tools.bulk.options.useDefaultReadTimeout")}</option>
+                <option value="specific">{t("tools.bulk.options.setSpecificTimeout")}</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 180 }}>
+              <span>{t("tools.bulk.fields.readTimeoutSec")}</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={bulkReadTimeoutSec}
+                onChange={(e) => {
+                  setBulkReadTimeoutSec(Number(e.target.value) || 0);
+                  if (bulkReadTimeoutMode !== "specific") {
+                    setBulkReadTimeoutMode("specific");
+                  }
+                }}
+                placeholder={t("tools.bulk.placeholders.readTimeoutSec")}
               />
             </label>
             <label className="field" style={{ minWidth: 190 }}>

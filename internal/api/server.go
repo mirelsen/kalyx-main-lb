@@ -13450,6 +13450,10 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		OnDemandMode            string  `json:"on_demand_mode"`              // nochange | enable | disable
 		OnDemandIdleTimeoutMode string  `json:"on_demand_idle_timeout_mode"` // nochange | default | specific
 		OnDemandIdleTimeoutSec  int     `json:"on_demand_idle_timeout_sec"`
+		ProbeTimeoutMode        string  `json:"probe_timeout_mode"` // nochange | default | specific
+		ProbeTimeoutSec         int     `json:"probe_timeout_sec"`
+		ReadTimeoutMode         string  `json:"read_timeout_mode"` // nochange | default | specific
+		ReadTimeoutSec          int     `json:"read_timeout_sec"`
 		UseCacheMode            string  `json:"use_cache_mode"`       // nochange | enable | disable
 		RestartOnFailMode       string  `json:"restart_on_fail_mode"` // nochange | enable | disable
 		SourceReplaceFind       string  `json:"source_replace_find"`
@@ -13526,6 +13530,30 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "on_demand_idle_timeout_sec must be > 0 when mode is specific", http.StatusBadRequest)
 			return
 		}
+	}
+	probeTimeoutMode := strings.ToLower(strings.TrimSpace(req.ProbeTimeoutMode))
+	if probeTimeoutMode == "" {
+		probeTimeoutMode = "nochange"
+	}
+	if probeTimeoutMode != "nochange" && probeTimeoutMode != "default" && probeTimeoutMode != "specific" {
+		http.Error(w, "invalid probe_timeout_mode", http.StatusBadRequest)
+		return
+	}
+	if probeTimeoutMode == "specific" && req.ProbeTimeoutSec <= 0 {
+		http.Error(w, "probe_timeout_sec must be > 0 when mode is specific", http.StatusBadRequest)
+		return
+	}
+	readTimeoutMode := strings.ToLower(strings.TrimSpace(req.ReadTimeoutMode))
+	if readTimeoutMode == "" {
+		readTimeoutMode = "nochange"
+	}
+	if readTimeoutMode != "nochange" && readTimeoutMode != "default" && readTimeoutMode != "specific" {
+		http.Error(w, "invalid read_timeout_mode", http.StatusBadRequest)
+		return
+	}
+	if readTimeoutMode == "specific" && req.ReadTimeoutSec <= 0 {
+		http.Error(w, "read_timeout_sec must be > 0 when mode is specific", http.StatusBadRequest)
+		return
 	}
 	useCacheMode := strings.ToLower(strings.TrimSpace(req.UseCacheMode))
 	if useCacheMode == "" {
@@ -13663,6 +13691,8 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		deliveryModeRaw == "nochange" &&
 		onDemandMode == "nochange" &&
 		onDemandIdleTimeoutMode == "nochange" &&
+		probeTimeoutMode == "nochange" &&
+		readTimeoutMode == "nochange" &&
 		useCacheMode == "nochange" &&
 		restartOnFailMode == "nochange" &&
 		!hasReplace &&
@@ -13756,7 +13786,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		}
 
 		settingsTouched := false
-		if ffMode != "nochange" || deliveryModeRaw != "nochange" || onDemandMode != "nochange" || onDemandIdleTimeoutMode != "nochange" || useCacheMode != "nochange" || restartOnFailMode != "nochange" {
+		if ffMode != "nochange" || deliveryModeRaw != "nochange" || onDemandMode != "nochange" || onDemandIdleTimeoutMode != "nochange" || probeTimeoutMode != "nochange" || readTimeoutMode != "nochange" || useCacheMode != "nochange" || restartOnFailMode != "nochange" {
 			settings, err := s.repo.GetStreamSettings(r.Context(), streamID)
 			if err != nil {
 				_ = s.repo.EnsureDefaultStreamSettings(r.Context(), streamID)
@@ -13783,6 +13813,20 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 					settings.OnDemandIdleTimeoutSec = 0
 				} else {
 					settings.OnDemandIdleTimeoutSec = req.OnDemandIdleTimeoutSec
+				}
+			}
+			if probeTimeoutMode != "nochange" {
+				if probeTimeoutMode == "default" {
+					settings.ProbeTimeoutSec = 0
+				} else {
+					settings.ProbeTimeoutSec = req.ProbeTimeoutSec
+				}
+			}
+			if readTimeoutMode != "nochange" {
+				if readTimeoutMode == "default" {
+					settings.ReadTimeoutSec = 0
+				} else {
+					settings.ReadTimeoutSec = req.ReadTimeoutSec
 				}
 			}
 			if useCacheMode != "nochange" {
