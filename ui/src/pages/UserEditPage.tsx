@@ -74,7 +74,7 @@ export default function UserEditPage() {
   const bouquetSelectionOptions = [
     { id: SUPER_MOVIES_OPTION_ID, label: "Movies" },
     { id: SUPER_SERIES_OPTION_ID, label: "Series" },
-    ...manualBouquetOptions.map((bq) => ({ id: bq.id, label: `${bq.name} (#${bq.id})` }))
+    ...manualBouquetOptions.map((bq) => ({ id: bq.id, label: bq.name }))
   ];
 
   useEffect(() => {
