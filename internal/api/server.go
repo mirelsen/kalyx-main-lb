@@ -2331,6 +2331,11 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 					toStr := func(v any) string {
 						return strings.TrimSpace(fmt.Sprintf("%v", v))
 					}
+					type seasonEpisodeRef struct {
+						SeasonNo int
+						Episode  map[string]any
+					}
+					sortedSeasonEpisodes := make([]seasonEpisodeRef, 0)
 					for seasonIdx, seasonAny := range rawSeasons {
 						seasonMap, ok := seasonAny.(map[string]any)
 						if !ok {
@@ -2350,32 +2355,54 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 							if episodeNo <= 0 {
 								episodeNo = epIdx + 1
 							}
+							epMap["episode_number"] = episodeNo
 							episodeID := buildSeriesEpisodeVirtualID(stream.ID, seasonNo, episodeNo)
 							if episodeID <= 0 || seenEpisodeIDs[episodeID] {
 								continue
 							}
 							seenEpisodeIDs[episodeID] = true
-							episodeName := fmt.Sprintf("%s S%02dE%02d", name, seasonNo, episodeNo)
-							if title := toStr(epMap["title"]); title != "" {
-								compact := strings.TrimSpace(fmt.Sprintf("S%02dE%02d", seasonNo, episodeNo))
-								if !strings.Contains(strings.ToUpper(title), strings.ToUpper(compact)) {
-									episodeName = episodeName + " - " + title
-								}
-							}
-							url, urlErr := buildURLByType("series", episodeID)
-							if urlErr != nil {
-								continue
-							}
-							attrs := []string{
-								fmt.Sprintf(`tvg-id="%s"`, sanitizeM3UAttr(epgID)),
-								fmt.Sprintf(`tvg-name="%s"`, sanitizeM3UAttr(episodeName)),
-								fmt.Sprintf(`tvg-logo="%s"`, sanitizeM3UAttr(logo)),
-								fmt.Sprintf(`group-title="%s"`, sanitizeM3UAttr(groupTitle)),
-							}
-							builder.WriteString("#EXTINF:-1 " + strings.Join(attrs, " ") + "," + sanitizeM3UTitle(episodeName) + "\n")
-							builder.WriteString(url + "\n")
-							addedEpisodes++
+							sortedSeasonEpisodes = append(sortedSeasonEpisodes, seasonEpisodeRef{
+								SeasonNo: seasonNo,
+								Episode:  epMap,
+							})
 						}
+					}
+					sort.SliceStable(sortedSeasonEpisodes, func(i, j int) bool {
+						if sortedSeasonEpisodes[i].SeasonNo != sortedSeasonEpisodes[j].SeasonNo {
+							return sortedSeasonEpisodes[i].SeasonNo < sortedSeasonEpisodes[j].SeasonNo
+						}
+						left := toInt(sortedSeasonEpisodes[i].Episode["episode_number"])
+						right := toInt(sortedSeasonEpisodes[j].Episode["episode_number"])
+						return left < right
+					})
+					for _, ref := range sortedSeasonEpisodes {
+						seasonNo := ref.SeasonNo
+						epMap := ref.Episode
+						episodeNo := toInt(epMap["episode_number"])
+						episodeID := buildSeriesEpisodeVirtualID(stream.ID, seasonNo, episodeNo)
+						if episodeID <= 0 {
+							continue
+						}
+						episodeName := fmt.Sprintf("%s S%02dE%02d", name, seasonNo, episodeNo)
+						if title := toStr(epMap["title"]); title != "" {
+							compact := strings.TrimSpace(fmt.Sprintf("S%02dE%02d", seasonNo, episodeNo))
+							if !strings.Contains(strings.ToUpper(title), strings.ToUpper(compact)) {
+								episodeName = episodeName + " - " + title
+							}
+						}
+						url, urlErr := buildURLByType("series", episodeID)
+						if urlErr != nil {
+							continue
+						}
+						attrs := []string{
+							fmt.Sprintf(`tvg-id="%s"`, sanitizeM3UAttr(epgID)),
+							fmt.Sprintf(`tvg-name="%s"`, sanitizeM3UAttr(episodeName)),
+							fmt.Sprintf(`tvg-logo="%s"`, sanitizeM3UAttr(logo)),
+							fmt.Sprintf(`group-title="%s"`, sanitizeM3UAttr(groupTitle)),
+						}
+						builder.WriteString("#EXTINF:-1 " + strings.Join(attrs, " ") + "," + sanitizeM3UTitle(episodeName) + "\n")
+						builder.WriteString(url + "\n")
+						addedEpisodes++
 					}
 					if addedEpisodes > 0 {
 						continue
