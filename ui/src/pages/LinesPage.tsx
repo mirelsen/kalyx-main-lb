@@ -1130,7 +1130,7 @@ export default function LinesPage() {
           {showCreate ? (
             <section className="card">
               <h2>{t("lines.create.title")}</h2>
-              <form className="inline-form" onSubmit={onCreateLine}>
+              <form className="inline-form" style={{ alignItems: "flex-start" }} onSubmit={onCreateLine}>
                 <label className="field"><span>{t("lines.create.username")}</span><input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} placeholder={t("lines.create.autoGenerate")} /></label>
                 <label className="field"><span>{t("lines.create.password")}</span><input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder={t("lines.create.autoGenerate")} /></label>
                 <label className="field">

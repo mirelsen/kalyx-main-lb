@@ -292,7 +292,7 @@ export default function UserEditPage() {
       <section className="card">
         {!line ? <p className="page-note">{t("common.loading")}</p> : null}
         {line ? (
-          <form className="inline-form" onSubmit={onSave}>
+          <form className="inline-form" style={{ alignItems: "flex-start" }} onSubmit={onSave}>
             <label className="field">
               <span>{t("userEdit.fields.username")}</span>
               <input value={username} onChange={(e) => setUsername(e.target.value)} />
