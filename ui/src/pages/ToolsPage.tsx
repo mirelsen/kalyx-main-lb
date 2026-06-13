@@ -418,6 +418,9 @@ export default function ToolsPage() {
   const [bulkProbeTimeoutSec, setBulkProbeTimeoutSec] = useState(5);
   const [bulkReadTimeoutMode, setBulkReadTimeoutMode] = useState<"nochange" | "default" | "specific">("nochange");
   const [bulkReadTimeoutSec, setBulkReadTimeoutSec] = useState(10);
+  const [bulkOnDemandIdleTimeoutTouched, setBulkOnDemandIdleTimeoutTouched] = useState(false);
+  const [bulkProbeTimeoutTouched, setBulkProbeTimeoutTouched] = useState(false);
+  const [bulkReadTimeoutTouched, setBulkReadTimeoutTouched] = useState(false);
   const [bulkUseCacheMode, setBulkUseCacheMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkRestartOnFailMode, setBulkRestartOnFailMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkReplaceFind, setBulkReplaceFind] = useState("");
@@ -2392,15 +2395,21 @@ export default function ToolsPage() {
       setError(t("tools.errors.selectTargetLbForCascade"));
       return;
     }
-    if (bulkOnDemandIdleTimeoutMode === "specific" && (!Number.isFinite(bulkOnDemandIdleTimeoutSec) || bulkOnDemandIdleTimeoutSec <= 0)) {
+    const effectiveOnDemandIdleTimeoutMode: "nochange" | "default" | "specific" =
+      bulkOnDemandIdleTimeoutMode === "nochange" && bulkOnDemandIdleTimeoutTouched ? "specific" : bulkOnDemandIdleTimeoutMode;
+    const effectiveProbeTimeoutMode: "nochange" | "default" | "specific" =
+      bulkProbeTimeoutMode === "nochange" && bulkProbeTimeoutTouched ? "specific" : bulkProbeTimeoutMode;
+    const effectiveReadTimeoutMode: "nochange" | "default" | "specific" =
+      bulkReadTimeoutMode === "nochange" && bulkReadTimeoutTouched ? "specific" : bulkReadTimeoutMode;
+    if (effectiveOnDemandIdleTimeoutMode === "specific" && (!Number.isFinite(bulkOnDemandIdleTimeoutSec) || bulkOnDemandIdleTimeoutSec <= 0)) {
       setError(t("tools.errors.invalidOnDemandIdleTimeout"));
       return;
     }
-    if (bulkProbeTimeoutMode === "specific" && (!Number.isFinite(bulkProbeTimeoutSec) || bulkProbeTimeoutSec <= 0)) {
+    if (effectiveProbeTimeoutMode === "specific" && (!Number.isFinite(bulkProbeTimeoutSec) || bulkProbeTimeoutSec <= 0)) {
       setError(t("tools.errors.invalidProbeTimeout"));
       return;
     }
-    if (bulkReadTimeoutMode === "specific" && (!Number.isFinite(bulkReadTimeoutSec) || bulkReadTimeoutSec <= 0)) {
+    if (effectiveReadTimeoutMode === "specific" && (!Number.isFinite(bulkReadTimeoutSec) || bulkReadTimeoutSec <= 0)) {
       setError(t("tools.errors.invalidReadTimeout"));
       return;
     }
@@ -2421,9 +2430,9 @@ export default function ToolsPage() {
       bulkFFmpegMode === "nochange" &&
       bulkDeliveryMode === "nochange" &&
       bulkOnDemandMode === "nochange" &&
-      bulkOnDemandIdleTimeoutMode === "nochange" &&
-      bulkProbeTimeoutMode === "nochange" &&
-      bulkReadTimeoutMode === "nochange" &&
+      effectiveOnDemandIdleTimeoutMode === "nochange" &&
+      effectiveProbeTimeoutMode === "nochange" &&
+      effectiveReadTimeoutMode === "nochange" &&
       bulkUseCacheMode === "nochange" &&
       bulkRestartOnFailMode === "nochange" &&
       !bulkReplaceFind &&
@@ -2451,12 +2460,12 @@ export default function ToolsPage() {
         ffmpeg_profile_id: bulkFFmpegMode === "specific" ? bulkFFmpegProfileID : "",
         delivery_mode: bulkDeliveryMode,
         on_demand_mode: bulkOnDemandMode,
-        on_demand_idle_timeout_mode: bulkOnDemandIdleTimeoutMode,
-        on_demand_idle_timeout_sec: bulkOnDemandIdleTimeoutMode === "specific" ? bulkOnDemandIdleTimeoutSec : 0,
-        probe_timeout_mode: bulkProbeTimeoutMode,
-        probe_timeout_sec: bulkProbeTimeoutMode === "specific" ? bulkProbeTimeoutSec : 0,
-        read_timeout_mode: bulkReadTimeoutMode,
-        read_timeout_sec: bulkReadTimeoutMode === "specific" ? bulkReadTimeoutSec : 0,
+        on_demand_idle_timeout_mode: effectiveOnDemandIdleTimeoutMode,
+        on_demand_idle_timeout_sec: effectiveOnDemandIdleTimeoutMode === "specific" ? bulkOnDemandIdleTimeoutSec : 0,
+        probe_timeout_mode: effectiveProbeTimeoutMode,
+        probe_timeout_sec: effectiveProbeTimeoutMode === "specific" ? bulkProbeTimeoutSec : 0,
+        read_timeout_mode: effectiveReadTimeoutMode,
+        read_timeout_sec: effectiveReadTimeoutMode === "specific" ? bulkReadTimeoutSec : 0,
         use_cache_mode: bulkUseCacheMode,
         restart_on_fail_mode: bulkRestartOnFailMode,
         source_replace_find: bulkReplaceFind,
@@ -3165,7 +3174,10 @@ export default function ToolsPage() {
               <span>{t("tools.bulk.fields.onDemandIdleTimeout")}</span>
               <select
                 value={bulkOnDemandIdleTimeoutMode}
-                onChange={(e) => setBulkOnDemandIdleTimeoutMode(e.target.value as "nochange" | "default" | "specific")}
+                onChange={(e) => {
+                  setBulkOnDemandIdleTimeoutMode(e.target.value as "nochange" | "default" | "specific");
+                  setBulkOnDemandIdleTimeoutTouched(false);
+                }}
               >
                 <option value="nochange">{t("tools.bulk.options.noChange")}</option>
                 <option value="default">{t("tools.bulk.options.useLbDefaultTimeout")}</option>
@@ -3181,6 +3193,7 @@ export default function ToolsPage() {
                 value={bulkOnDemandIdleTimeoutSec}
                 onChange={(e) => {
                   setBulkOnDemandIdleTimeoutSec(Number(e.target.value) || 0);
+                  setBulkOnDemandIdleTimeoutTouched(true);
                   if (bulkOnDemandIdleTimeoutMode !== "specific") {
                     setBulkOnDemandIdleTimeoutMode("specific");
                   }
@@ -3192,7 +3205,10 @@ export default function ToolsPage() {
               <span>{t("tools.bulk.fields.probeTimeout")}</span>
               <select
                 value={bulkProbeTimeoutMode}
-                onChange={(e) => setBulkProbeTimeoutMode(e.target.value as "nochange" | "default" | "specific")}
+                onChange={(e) => {
+                  setBulkProbeTimeoutMode(e.target.value as "nochange" | "default" | "specific");
+                  setBulkProbeTimeoutTouched(false);
+                }}
               >
                 <option value="nochange">{t("tools.bulk.options.noChange")}</option>
                 <option value="default">{t("tools.bulk.options.useDefaultProbeTimeout")}</option>
@@ -3208,6 +3224,7 @@ export default function ToolsPage() {
                 value={bulkProbeTimeoutSec}
                 onChange={(e) => {
                   setBulkProbeTimeoutSec(Number(e.target.value) || 0);
+                  setBulkProbeTimeoutTouched(true);
                   if (bulkProbeTimeoutMode !== "specific") {
                     setBulkProbeTimeoutMode("specific");
                   }
@@ -3219,7 +3236,10 @@ export default function ToolsPage() {
               <span>{t("tools.bulk.fields.readTimeout")}</span>
               <select
                 value={bulkReadTimeoutMode}
-                onChange={(e) => setBulkReadTimeoutMode(e.target.value as "nochange" | "default" | "specific")}
+                onChange={(e) => {
+                  setBulkReadTimeoutMode(e.target.value as "nochange" | "default" | "specific");
+                  setBulkReadTimeoutTouched(false);
+                }}
               >
                 <option value="nochange">{t("tools.bulk.options.noChange")}</option>
                 <option value="default">{t("tools.bulk.options.useDefaultReadTimeout")}</option>
@@ -3235,6 +3255,7 @@ export default function ToolsPage() {
                 value={bulkReadTimeoutSec}
                 onChange={(e) => {
                   setBulkReadTimeoutSec(Number(e.target.value) || 0);
+                  setBulkReadTimeoutTouched(true);
                   if (bulkReadTimeoutMode !== "specific") {
                     setBulkReadTimeoutMode("specific");
                   }
