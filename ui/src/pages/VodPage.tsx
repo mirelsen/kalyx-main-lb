@@ -370,6 +370,7 @@ const VIDEO_FILE_EXTENSIONS = new Set([
   "webm"
 ]);
 
+const VOD_IMPORT_SCAN_MAX_FILES = 5000;
 const VOD_IMPORT_APPLY_BATCH_SIZE = 40;
 
 function fileExtensionOf(name: string): string {
@@ -957,7 +958,7 @@ export default function VodPage() {
         scope: String(importScope || "main"),
         root_path: String(importRootPath || "").trim(),
         language: String(importLanguage || "en-US"),
-        max_files: 1500
+        max_files: VOD_IMPORT_SCAN_MAX_FILES
       });
       setImportRows(Array.isArray(resp.items) ? resp.items : []);
       setImportManualSearchByRow({});
