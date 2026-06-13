@@ -487,6 +487,25 @@ export default function LinesPage() {
     }
     return [];
   }, [role, resellers, subresellers, t]);
+  const createManualBouquetOptions = useMemo(
+    () => availableBouquets.filter((bq) => !["vod", "series"].includes(String(bq.content_type || "").toLowerCase())),
+    [availableBouquets]
+  );
+  const createAllBouquetIDs = useMemo(
+    () => [SUPER_MOVIES_OPTION_ID, SUPER_SERIES_OPTION_ID, ...createManualBouquetOptions.map((bq) => bq.id)],
+    [createManualBouquetOptions]
+  );
+  const toggleCreateBouquet = (id: number, checked: boolean) => {
+    setNewBouquetIDs((prev) => {
+      const set = new Set(prev);
+      if (checked) {
+        set.add(id);
+      } else {
+        set.delete(id);
+      }
+      return [...set];
+    });
+  };
 
   const onShowPassword = async (lineId: number) => {
     try {
@@ -1138,26 +1157,52 @@ export default function LinesPage() {
                 ) : null}
                 <label className="field" style={{ minWidth: 280 }}>
                   <span>{t("lines.create.bouquetsPackages")}</span>
-                  <select
-                    multiple
-                    value={newBouquetIDs.map(String)}
-                    onChange={(e) => {
-                      const ids = Array.from(e.target.selectedOptions)
-                        .map((opt) => Number(opt.value))
-                        .filter((v) => Number.isFinite(v) && v !== 0);
-                      setNewBouquetIDs(ids);
-                    }}
-                  >
-                    <option value={SUPER_MOVIES_OPTION_ID}>Movies</option>
-                    <option value={SUPER_SERIES_OPTION_ID}>Series</option>
-                    {availableBouquets
-                      .filter((bq) => !["vod", "series"].includes(String(bq.content_type || "").toLowerCase()))
-                      .map((bq) => (
-                      <option key={`line-create-bq-${bq.id}`} value={bq.id}>
-                        {`${bq.name} (#${bq.id})`}
-                      </option>
+                  <div className="inline-form" style={{ marginTop: 6, gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setNewBouquetIDs([...createAllBouquetIDs])}
+                      disabled={busy}
+                    >
+                      {t("common.selectAll")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setNewBouquetIDs([])}
+                      disabled={busy}
+                    >
+                      {t("common.unselectAll")}
+                    </button>
+                  </div>
+                  <div className="useredit-bouquets-checklist" style={{ marginTop: 8 }}>
+                    <label className="useredit-bouquet-option">
+                      <input
+                        type="checkbox"
+                        checked={newBouquetIDs.includes(SUPER_MOVIES_OPTION_ID)}
+                        onChange={(e) => toggleCreateBouquet(SUPER_MOVIES_OPTION_ID, e.target.checked)}
+                      />
+                      <span>Movies</span>
+                    </label>
+                    <label className="useredit-bouquet-option">
+                      <input
+                        type="checkbox"
+                        checked={newBouquetIDs.includes(SUPER_SERIES_OPTION_ID)}
+                        onChange={(e) => toggleCreateBouquet(SUPER_SERIES_OPTION_ID, e.target.checked)}
+                      />
+                      <span>Series</span>
+                    </label>
+                    {createManualBouquetOptions.map((bq) => (
+                      <label key={`line-create-bq-check-${bq.id}`} className="useredit-bouquet-option">
+                        <input
+                          type="checkbox"
+                          checked={newBouquetIDs.includes(bq.id)}
+                          onChange={(e) => toggleCreateBouquet(bq.id, e.target.checked)}
+                        />
+                        <span>{bq.name}</span>
+                      </label>
                     ))}
-                  </select>
+                  </div>
                 </label>
                 {role === "ADMIN" ? (
                   <label className="field">
