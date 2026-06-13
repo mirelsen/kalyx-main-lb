@@ -164,26 +164,39 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 		status = "active"
 	}
 	bouquetID := req.BouquetID
-	if strings.TrimSpace(req.CreateBouquetName) != "" {
+	createBouquetName := strings.TrimSpace(req.CreateBouquetName)
+	if createBouquetName != "" {
 		contentType := "live"
 		if streamType == "radio" {
 			contentType = "radio"
 		}
-		bq, err := normalizeBouquetPayload(strings.TrimSpace(req.CreateBouquetName), "", contentType, "Imported from Stream Tools", "active")
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+		reusedExisting := false
+		if existing, listErr := s.repo.ListBouquets(r.Context(), true, contentType); listErr == nil {
+			for _, item := range existing {
+				if strings.EqualFold(strings.TrimSpace(item.Name), createBouquetName) {
+					bouquetID = item.ID
+					reusedExisting = true
+					break
+				}
+			}
 		}
-		created, err := s.repo.CreateBouquet(r.Context(), bq)
-		if err != nil {
-			http.Error(w, "failed to create bouquet", http.StatusInternalServerError)
-			return
+		if !reusedExisting {
+			bq, err := normalizeBouquetPayload(createBouquetName, "", contentType, "Imported from Stream Tools", "active")
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			created, err := s.repo.CreateBouquet(r.Context(), bq)
+			if err != nil {
+				http.Error(w, "failed to create bouquet", http.StatusInternalServerError)
+				return
+			}
+			if err := s.propagateSuperBouquetToLines(r.Context(), created); err != nil {
+				http.Error(w, "failed to auto-assign bouquet to super clients", http.StatusInternalServerError)
+				return
+			}
+			bouquetID = created.ID
 		}
-		if err := s.propagateSuperBouquetToLines(r.Context(), created); err != nil {
-			http.Error(w, "failed to auto-assign bouquet to super clients", http.StatusInternalServerError)
-			return
-		}
-		bouquetID = created.ID
 	}
 	if bouquetID <= 0 {
 		http.Error(w, "bouquet_id is required", http.StatusBadRequest)

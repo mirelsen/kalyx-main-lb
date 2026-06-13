@@ -117,6 +117,13 @@ type StreamToolsPreviewItem = {
   target_stream_id?: number;
 };
 
+type StreamToolsImportResponse = {
+  created: number;
+  updated: number;
+  skipped: number;
+  errors: Array<{ name?: string; error?: string }>;
+};
+
 type StreamToolsBootstrap = {
   bouquets: Array<{ id: number; name: string; content_type: string; status: string }>;
   ffmpeg_state: FFmpegProfilesState;
@@ -140,6 +147,8 @@ type WatchdogSettingsState = {
   toxic_error_needles: string;
   apply_nonce?: number;
 };
+
+const STREAM_TOOLS_IMPORT_BATCH_SIZE = 50;
 
 type StreamMonitorProfile = {
   id: string;
@@ -1781,16 +1790,29 @@ export default function ToolsPage() {
       setError(t("tools.errors.selectFFmpegProfile"));
       return;
     }
+    const selectedItems = streamToolsItems.filter((row) => row.selected);
+    if (!selectedItems.length) {
+      setError(t("tools.errors.selectAtLeastOneStream"));
+      return;
+    }
     if (!(await showConfirmDialog(t("tools.confirm.importSelectedStreams")))) return;
     try {
       setBusy(true);
       setError("");
-      const resp = await apiPost<{ created: number; updated: number; skipped: number; errors: Array<{ name?: string; error?: string }> }>(
-        "/api/admin/tools/stream-tools/m3u/import",
-        {
-          items: streamToolsItems,
+      setStreamToolsImportSummary(null);
+      const summary: StreamToolsImportResponse = {
+        created: 0,
+        updated: 0,
+        skipped: 0,
+        errors: []
+      };
+      const createBouquetName = streamToolsNewBouquet.trim();
+      for (let start = 0; start < selectedItems.length; start += STREAM_TOOLS_IMPORT_BATCH_SIZE) {
+        const chunk = selectedItems.slice(start, start + STREAM_TOOLS_IMPORT_BATCH_SIZE);
+        const resp = await apiPost<StreamToolsImportResponse>("/api/admin/tools/stream-tools/m3u/import", {
+          items: chunk,
           bouquet_id: streamToolsBouquetID || 0,
-          create_bouquet_name: streamToolsNewBouquet.trim(),
+          create_bouquet_name: createBouquetName,
           status: streamToolsStatus,
           stream_type: streamToolsType,
           mode: streamToolsMode,
@@ -1802,9 +1824,20 @@ export default function ToolsPage() {
           on_demand_mode: streamToolsOnDemandMode,
           use_cache_mode: streamToolsUseCacheMode,
           restart_on_fail_mode: streamToolsRestartOnFailMode
+        });
+        summary.created += Number(resp.created || 0);
+        summary.updated += Number(resp.updated || 0);
+        summary.skipped += Number(resp.skipped || 0);
+        if (Array.isArray(resp.errors) && resp.errors.length > 0) {
+          summary.errors.push(...resp.errors);
         }
-      );
-      setStreamToolsImportSummary(resp);
+        setStreamToolsImportSummary({
+          created: summary.created,
+          updated: summary.updated,
+          skipped: summary.skipped,
+          errors: [...summary.errors]
+        });
+      }
       await Promise.all([loadStreamToolsBootstrap(), loadBulkStreams()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tools.errors.importStreams"));
