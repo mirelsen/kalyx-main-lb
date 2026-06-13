@@ -135,6 +135,13 @@ type VodImportPreviewItem = {
   best_release_date?: string;
 };
 
+type VodImportApplyResponse = {
+  created: number;
+  updated: number;
+  skipped: number;
+  errors: Array<{ file_path?: string; error?: string }>;
+};
+
 type VodImportManualSearchState = {
   enabled: boolean;
   query: string;
@@ -362,6 +369,8 @@ const VIDEO_FILE_EXTENSIONS = new Set([
   "flv",
   "webm"
 ]);
+
+const VOD_IMPORT_APPLY_BATCH_SIZE = 40;
 
 function fileExtensionOf(name: string): string {
   const v = String(name || "").trim().toLowerCase();
@@ -1212,7 +1221,8 @@ export default function VodPage() {
   };
 
   const applyImportMultiple = async () => {
-    const selectedCount = importRows.filter((row) => row.selected).length;
+    const selectedItems = importRows.filter((row) => row.selected);
+    const selectedCount = selectedItems.length;
     if (selectedCount <= 0) {
       setError(t("vod.errors.selectAtLeastOneMovie"));
       return;
@@ -1221,12 +1231,45 @@ export default function VodPage() {
     try {
       setImportBusy(true);
       setError("");
-      const resp = await apiPost<{ created: number; updated: number; skipped: number; errors: Array<{ file_path?: string; error?: string }> }>("/api/admin/vod/import-multiple/apply", {
-        scope: String(importScope || "main"),
-        language: String(importLanguage || "en-US"),
-        items: importRows
-      });
-      setImportSummary(resp);
+      const summary: VodImportApplyResponse = {
+        created: 0,
+        updated: 0,
+        skipped: 0,
+        errors: []
+      };
+      for (let start = 0; start < selectedItems.length; start += VOD_IMPORT_APPLY_BATCH_SIZE) {
+        const chunk = selectedItems.slice(start, start + VOD_IMPORT_APPLY_BATCH_SIZE);
+        const resp = await apiPost<VodImportApplyResponse>("/api/admin/vod/import-multiple/apply", {
+          scope: String(importScope || "main"),
+          language: String(importLanguage || "en-US"),
+          items: chunk.map((row) => ({
+            id: row.id,
+            folder_name: row.folder_name,
+            folder_path: row.folder_path,
+            file_name: row.file_name,
+            file_path: row.file_path,
+            inferred_title: row.inferred_title,
+            inferred_year: row.inferred_year,
+            selected: true,
+            selected_tmdb_id: Number(row.selected_tmdb_id) || 0,
+            best_title: row.best_title || "",
+            best_release_date: row.best_release_date || ""
+          }))
+        });
+        summary.created += Number(resp.created || 0);
+        summary.updated += Number(resp.updated || 0);
+        summary.skipped += Number(resp.skipped || 0);
+        if (Array.isArray(resp.errors) && resp.errors.length > 0) {
+          summary.errors.push(...resp.errors);
+        }
+        // Progressive summary helps users see that long imports are still running.
+        setImportSummary({
+          created: summary.created,
+          updated: summary.updated,
+          skipped: summary.skipped,
+          errors: [...summary.errors]
+        });
+      }
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("vod.errors.importSelectedMovies"));
