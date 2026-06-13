@@ -1155,7 +1155,7 @@ export default function LinesPage() {
                     </select>
                   </label>
                 ) : null}
-                <label className="field" style={{ minWidth: 280 }}>
+                <label className="field useredit-bouquets-field" style={{ minWidth: 280 }}>
                   <span>{t("lines.create.bouquetsPackages")}</span>
                   <div className="inline-form" style={{ marginTop: 6, gap: 8 }}>
                     <button
