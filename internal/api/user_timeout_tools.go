@@ -17,7 +17,7 @@ type userTimeoutSettingsState struct {
 
 func defaultUserTimeoutSettingsState() userTimeoutSettingsState {
 	return userTimeoutSettingsState{
-		IdleTimeoutSec:     45,
+		IdleTimeoutSec:     35,
 		AbsoluteTimeoutMin: 240,
 		KickoutBlockSec:    60,
 	}
@@ -37,7 +37,7 @@ func normalizeUserTimeoutSettingsState(in userTimeoutSettingsState) userTimeoutS
 		}
 		return v
 	}
-	out.IdleTimeoutSec = clamp(out.IdleTimeoutSec, 5, 86400, 45)
+	out.IdleTimeoutSec = clamp(out.IdleTimeoutSec, 5, 86400, 35)
 	out.AbsoluteTimeoutMin = clamp(out.AbsoluteTimeoutMin, 1, 10080, 240)
 	out.KickoutBlockSec = clamp(out.KickoutBlockSec, 0, 86400, 60)
 	return out
