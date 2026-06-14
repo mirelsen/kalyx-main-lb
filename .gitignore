@@ -31,6 +31,10 @@ node_modules/
 
 # Local SSH key files
 id_user1*
+private.ppk
+*.ppk
+*.pem
+*.key
 
 # Runtime-generated nginx config (reconcile-main.sh)
 deploy/nginx/main.generated.conf
