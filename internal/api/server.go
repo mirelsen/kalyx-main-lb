@@ -2112,6 +2112,15 @@ func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Reques
 	if !ok || lineID <= 0 {
 		return false
 	}
+	if pathPrefix == "movie" || pathPrefix == "series" {
+		// Keep presence/online status fresh for VOD/SERIES sessions without
+		// switching to short-lived lease JWTs that may interrupt playback start.
+		maxConn := 1
+		if claimMax, ok := int64Claim(claims, "max_connections"); ok && claimMax > 0 {
+			maxConn = int(claimMax)
+		}
+		s.touchPlaybackPresenceSession(r.Context(), claims, lineID, streamID, maxConn, clientIP(r), r.UserAgent())
+	}
 	lbClaim, _ := claims["lb_id"].(string)
 	lbBaseClaim, _ := claims["lb_base_url"].(string)
 	target := ""
@@ -2160,6 +2169,10 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if prefix == "movie" || prefix == "series" {
+		// Best-effort session touch so panel online/offline reflects active VOD watch.
+		s.touchPlaybackPresenceSession(r.Context(), nil, line.ID, streamID, line.MaxConnections, ip, r.UserAgent())
+	}
 	targets, err := s.getActiveDeliveryTargetsCached(r.Context())
 	if err != nil || len(targets) == 0 {
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
@@ -2189,6 +2202,38 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, playURL, http.StatusFound)
+}
+
+func (s *Server) touchPlaybackPresenceSession(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, maxConnections int, clientIPAddr string, userAgent string) {
+	if lineID <= 0 || strings.TrimSpace(streamID) == "" {
+		return
+	}
+	if !s.cfg.SessionManagerEnabled || s.sessionClient == nil || !s.sessionClient.Enabled() {
+		return
+	}
+	if maxConnections <= 0 {
+		maxConnections = 1
+	}
+	timeoutSettings := s.currentUserTimeoutSettingsState(ctx)
+	ttl := time.Duration(timeoutSettings.IdleTimeoutSec) * time.Second
+	if ttl <= 0 {
+		ttl = 15 * time.Second
+	}
+	sessionID := s.buildMainSessionID(lineID, clientIPAddr, userAgent, claims)
+	cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
+	defer cancel()
+	_, _ = s.sessionClient.OpenOrRefresh(cctx, sessionmanager.OpenOrRefreshInput{
+		LineID:          lineID,
+		StreamID:        strings.TrimSpace(streamID),
+		SessionID:       sessionID,
+		ClientIP:        strings.TrimSpace(clientIPAddr),
+		UserAgent:       strings.TrimSpace(userAgent),
+		LBID:            "",
+		MaxConnections:  maxConnections,
+		TTL:             ttl,
+		AbsoluteTimeout: time.Duration(timeoutSettings.AbsoluteTimeoutMin) * time.Minute,
+		KickoutBlock:    time.Duration(timeoutSettings.KickoutBlockSec) * time.Second,
+	})
 }
 
 func vodMetaDirectPlaybackEnabled(rawNotes string) bool {
