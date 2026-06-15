@@ -1370,7 +1370,7 @@ export default function LinesPage() {
                                     : t("lines.status.paid")}
                         </span>
                       </td>
-                      <td>{formatDateTimeUniversal(line.expires_at)}</td>
+                      <td>{line.expires_at ? formatDateTimeUniversal(line.expires_at) : t("lines.table.unlimited")}</td>
                       <td>{line.max_connections}</td>
                       {canViewOwnerColumn ? <td>{line.owner_username || `#${line.owner_reseller_id}`}</td> : null}
                       <td>{line.stream_dns_host || "-"}</td>
