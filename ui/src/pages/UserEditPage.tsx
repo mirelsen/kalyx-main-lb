@@ -60,6 +60,7 @@ export default function UserEditPage() {
   const [status, setStatus] = useState("ACTIVE");
   const [maxConnections, setMaxConnections] = useState(1);
   const [expiresAt, setExpiresAt] = useState("");
+  const [unlimitedNoExpiry, setUnlimitedNoExpiry] = useState(false);
   const [asnLockEnabled, setASNLockEnabled] = useState(false);
   const [ispLockEnabled, setISPLockEnabled] = useState(false);
   const [uaLockMode, setUALockMode] = useState<"locked" | "temp_unlock" | "unlocked">("unlocked");
@@ -102,6 +103,7 @@ export default function UserEditPage() {
         setStatus(found.status);
         setMaxConnections(found.max_connections);
         setExpiresAt(found.expires_at ? found.expires_at.slice(0, 10) : "");
+        setUnlimitedNoExpiry(!found.expires_at);
         setASNLockEnabled(Boolean(found.asn_lock_enabled));
         const rawMode = String(found.playlist_lock_mode ?? "off").toLowerCase() as "off" | "soft" | "strict" | "isp";
         const mode: "off" | "soft" | "strict" | "isp" = Boolean(found.isp_lock_enabled) ? "isp" : rawMode;
@@ -162,8 +164,13 @@ export default function UserEditPage() {
       if (canEditMaxConnections) {
         payload.max_connections = maxConnections;
       }
-      if (canEditExpirationDate && expiresAt) {
-        payload.expires_at = `${expiresAt}T00:00:00Z`;
+      if (canEditExpirationDate) {
+        payload.set_expires_at = true;
+        if (unlimitedNoExpiry) {
+          payload.expires_at = null;
+        } else if (expiresAt) {
+          payload.expires_at = `${expiresAt}T00:00:00Z`;
+        }
       }
       await apiPatch(`/api/lines/${line.id}`, payload);
       const superMovies = selectedBouquetIDs.includes(SUPER_MOVIES_OPTION_ID);
@@ -320,7 +327,20 @@ export default function UserEditPage() {
             {canEditExpirationDate ? (
               <label className="field">
                 <span>{t("userEdit.fields.expirationDate")}</span>
-                <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
+                <input type="date" value={expiresAt} disabled={unlimitedNoExpiry} onChange={(e) => setExpiresAt(e.target.value)} />
+              </label>
+            ) : null}
+            {canEditExpirationDate ? (
+              <label className="field">
+                <span>{t("userEdit.fields.unlimitedNoExpiry")}</span>
+                <span className="inline-check">
+                  <input
+                    type="checkbox"
+                    checked={unlimitedNoExpiry}
+                    onChange={(e) => setUnlimitedNoExpiry(e.target.checked)}
+                  />
+                  {t("userEdit.fields.unlimitedNoExpiryHint")}
+                </span>
               </label>
             ) : null}
             <label className="field lock-compact-field">

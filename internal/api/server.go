@@ -15577,6 +15577,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			Username            *string    `json:"username"`
 			Status              *string    `json:"status"`
 			ExpiresAt           *time.Time `json:"expires_at"`
+			SetExpiresAt        bool       `json:"set_expires_at"`
 			MaxConnections      *int       `json:"max_connections"`
 			AllowedASN          []int64    `json:"allowed_asn"`
 			Notes               *string    `json:"notes"`
@@ -15605,7 +15606,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			limited := MaxConnectionsNonAdmin
 			req.MaxConnections = &limited
 		}
-		if req.ExpiresAt != nil && user.Role != RoleAdmin {
+		if (req.ExpiresAt != nil || req.SetExpiresAt) && user.Role != RoleAdmin {
 			http.Error(w, "reseller/subreseller cannot edit expiration date directly; use Extend action", http.StatusForbidden)
 			return
 		}
@@ -15660,6 +15661,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			Username:          req.Username,
 			Status:            req.Status,
 			ExpiresAt:         req.ExpiresAt,
+			ExpiresAtSet:      req.SetExpiresAt,
 			MaxConnections:    req.MaxConnections,
 			AllowedASN:        allowedASN,
 			Notes:             req.Notes,

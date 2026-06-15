@@ -80,6 +80,7 @@ type UpdateLineInput struct {
 	Username          *string
 	Status            *string
 	ExpiresAt         *time.Time
+	ExpiresAtSet      bool
 	MaxConnections    *int
 	AllowedASN        *[]int64
 	Notes             *string
@@ -601,7 +602,7 @@ VALUES ($1, $2, $3, 'ACTIVE')
 }
 
 func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLineInput) error {
-	if in.Username == nil && in.Status == nil && in.ExpiresAt == nil && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.ASNLockEnabled == nil && in.UALockEnabled == nil && in.UALockRebind == nil && in.PlaylistLockMode == nil && in.RestreamProfile == nil && !in.StreamDNSEntrySet {
+	if in.Username == nil && in.Status == nil && !in.ExpiresAtSet && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.ASNLockEnabled == nil && in.UALockEnabled == nil && in.UALockRebind == nil && in.PlaylistLockMode == nil && in.RestreamProfile == nil && !in.StreamDNSEntrySet {
 		return nil
 	}
 
@@ -655,7 +656,10 @@ UPDATE lines
 SET
     username = COALESCE($2, username),
     status = COALESCE($3, status),
-    expires_at = COALESCE($4, expires_at),
+    expires_at = CASE
+        WHEN $16::boolean THEN $4
+        ELSE expires_at
+    END,
     max_connections = COALESCE($5, max_connections),
     allowed_asn = CASE WHEN $6 = '' THEN allowed_asn ELSE $6::jsonb END,
     notes = COALESCE($7, notes),
@@ -687,7 +691,7 @@ SET
     END,
     updated_at = NOW()
 WHERE id = $1
-`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode, asnLockEnabled, uaLockEnabled, uaLockRebind, restreamProfile, in.StreamDNSEntrySet, streamDNSEntryID)
+`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode, asnLockEnabled, uaLockEnabled, uaLockRebind, restreamProfile, in.StreamDNSEntrySet, streamDNSEntryID, in.ExpiresAtSet)
 	return err
 }
 
