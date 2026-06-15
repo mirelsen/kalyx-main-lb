@@ -1086,6 +1086,16 @@ func maintainActiveSessionKeepalive(
 			}
 		}
 		delete(socketMissCountBySession, sessionID)
+		// Keep tracker presence alive while TCP socket is still established.
+		// This is critical for long VOD/SERIES playback where no new auth hits
+		// may arrive for minutes after initial buffering.
+		liveSessions.Touch(
+			sessionID,
+			session.LineID,
+			strings.TrimSpace(session.StreamID),
+			clientIP,
+			strings.TrimSpace(session.UserAgent),
+		)
 		if sessionClient == nil || !sessionClient.Enabled() {
 			continue
 		}
