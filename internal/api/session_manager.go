@@ -168,6 +168,18 @@ func (s *Server) fetchSessionCounts(ctx context.Context, lineIDs []int64) (map[i
 			applyCount(lineID, item.ActiveCount)
 		}
 	}
+
+	fillMissing := func() {
+		for _, lineID := range lineIDs {
+			if lineID <= 0 {
+				continue
+			}
+			if _, ok := out[lineID]; !ok {
+				out[lineID] = 0
+			}
+		}
+	}
+
 	legacy, legacyErr := s.getLBActiveSessionsByLineCached(ctx)
 	if legacyErr == nil {
 		for _, lineID := range lineIDs {
@@ -176,10 +188,11 @@ func (s *Server) fetchSessionCounts(ctx context.Context, lineIDs []int64) (map[i
 			}
 			applyCount(lineID, legacy[lineID])
 		}
-		return out, nil
 	}
 
-	// Fallback: session-manager counts if LB live metrics are temporarily unavailable.
+	var sessionErr error
+	// Always merge session-manager counts with LB/snapshot telemetry.
+	// This keeps VOD/series-only sessions visible even when LB exposes only live data.
 	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
 		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
 		defer cancel()
@@ -191,43 +204,23 @@ func (s *Server) fetchSessionCounts(ctx context.Context, lineIDs []int64) (map[i
 				}
 				applyCount(lineID, counts[lineID])
 			}
-			for _, lineID := range lineIDs {
-				if lineID <= 0 {
-					continue
-				}
-				if _, ok := out[lineID]; !ok {
-					out[lineID] = 0
-				}
-			}
-			return out, nil
+		} else {
+			sessionErr = err
 		}
-		if len(out) > 0 {
-			// Keep already available telemetry (e.g. user monitor snapshot)
-			// when one backend source is temporarily unavailable.
-			for _, lineID := range lineIDs {
-				if lineID <= 0 {
-					continue
-				}
-				if _, ok := out[lineID]; !ok {
-					out[lineID] = 0
-				}
-			}
-			return out, nil
-		}
-		return map[int64]int{}, err
 	}
 	if len(out) > 0 {
-		for _, lineID := range lineIDs {
-			if lineID <= 0 {
-				continue
-			}
-			if _, ok := out[lineID]; !ok {
-				out[lineID] = 0
-			}
-		}
+		// Keep already available telemetry when one backend source is temporarily unavailable.
+		fillMissing()
 		return out, nil
 	}
-	return map[int64]int{}, legacyErr
+	if sessionErr != nil {
+		return map[int64]int{}, sessionErr
+	}
+	if legacyErr != nil {
+		return map[int64]int{}, legacyErr
+	}
+	fillMissing()
+	return out, nil
 }
 
 func (s *Server) fetchUserMonitorSnapshot() (map[int64]monitor.UserPresence, bool) {
