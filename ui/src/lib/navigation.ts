@@ -8,9 +8,9 @@ export type NavItem = {
 
 export const navItems: NavItem[] = [
   { labelKey: "nav.dashboard", path: "/dashboard", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
-  { labelKey: "nav.streams", path: "/streams", roles: ["ADMIN"] },
   { labelKey: "nav.users", path: "/lines", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { labelKey: "nav.resellers", path: "/resellers", roles: ["ADMIN", "RESELLER"] },
+  { labelKey: "nav.streams", path: "/streams", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { labelKey: "nav.vod", path: "/vod", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { labelKey: "nav.series", path: "/series", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
   { labelKey: "nav.radio", path: "/catalog/radio", roles: ["ADMIN", "RESELLER", "SUBRESELLER"] },
