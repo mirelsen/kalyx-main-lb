@@ -14873,20 +14873,21 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			OwnerResellerID  int64      `json:"owner_reseller_id"`
-			Username         string     `json:"username"`
-			Password         string     `json:"password"`
-			ExpiresAt        *time.Time `json:"expires_at"`
-			MaxConnections   int        `json:"max_connections"`
-			Test24h          bool       `json:"test_24h"`
-			Demo             bool       `json:"demo"`
-			PackageCode      string     `json:"package_code"`
-			BouquetIDs       []int64    `json:"bouquet_ids"`
-			SuperMovies      *bool      `json:"super_movies"`
-			SuperShows       *bool      `json:"super_shows"`
-			PlaylistLockMode string     `json:"playlist_lock_mode"`
-			RestreamProfile  bool       `json:"restream_profile"`
-			StreamDNSEntryID *int64     `json:"stream_dns_entry_id"`
+			OwnerResellerID   int64      `json:"owner_reseller_id"`
+			Username          string     `json:"username"`
+			Password          string     `json:"password"`
+			ExpiresAt         *time.Time `json:"expires_at"`
+			MaxConnections    int        `json:"max_connections"`
+			Test24h           bool       `json:"test_24h"`
+			Demo              bool       `json:"demo"`
+			PackageCode       string     `json:"package_code"`
+			UnlimitedNoExpiry bool       `json:"unlimited_no_expiry"`
+			BouquetIDs        []int64    `json:"bouquet_ids"`
+			SuperMovies       *bool      `json:"super_movies"`
+			SuperShows        *bool      `json:"super_shows"`
+			PlaylistLockMode  string     `json:"playlist_lock_mode"`
+			RestreamProfile   bool       `json:"restream_profile"`
+			StreamDNSEntryID  *int64     `json:"stream_dns_entry_id"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -14911,6 +14912,10 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.RestreamProfile && user.Role != RoleAdmin {
 			http.Error(w, "only admin can create restream profile lines", http.StatusForbidden)
+			return
+		}
+		if req.UnlimitedNoExpiry && user.Role != RoleAdmin {
+			http.Error(w, "only admin can create unlimited-expiry lines", http.StatusForbidden)
 			return
 		}
 		if req.MaxConnections <= 0 {
@@ -14947,6 +14952,10 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				req.Demo = true
 				req.Test24h = true
 			}
+		}
+		if req.UnlimitedNoExpiry {
+			// Admin override: keep package/max connections, ignore any expiry duration.
+			req.ExpiresAt = nil
 		}
 		role, roleErr := s.repo.GetUserRole(r.Context(), ownerID)
 		if roleErr != nil {

@@ -188,6 +188,7 @@ export default function LinesPage() {
   const [newPlaylistLockMode, setNewPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
   const [newRestreamProfile, setNewRestreamProfile] = useState(false);
   const [newRestreamMaxConnections, setNewRestreamMaxConnections] = useState(1);
+  const [newUnlimitedNoExpiry, setNewUnlimitedNoExpiry] = useState(false);
   const [streamDNSOptions, setStreamDNSOptions] = useState<StreamDNSOption[]>([]);
   const [newStreamDNSEntryID, setNewStreamDNSEntryID] = useState(0);
   const [openActionId, setOpenActionId] = useState<number | null>(null);
@@ -240,6 +241,7 @@ export default function LinesPage() {
     setNewPlaylistLockMode("off");
     setNewRestreamProfile(false);
     setNewRestreamMaxConnections(1);
+    setNewUnlimitedNoExpiry(false);
     setNewStreamDNSEntryID(0);
   };
   const onToggleCreate = () => {
@@ -579,7 +581,10 @@ export default function LinesPage() {
       payload.stream_dns_entry_id = newStreamDNSEntryID;
     }
     payload.package_code = selectedPackage.code;
-    if (selectedPackage.durationHours > 0) {
+    if (role === "ADMIN") {
+      payload.unlimited_no_expiry = newUnlimitedNoExpiry;
+    }
+    if (!newUnlimitedNoExpiry && selectedPackage.durationHours > 0) {
       const next = new Date(Date.now() + selectedPackage.durationHours * 60 * 60 * 1000);
       payload.expires_at = next.toISOString();
     }
@@ -1244,6 +1249,19 @@ export default function LinesPage() {
                     <option value="isp">{t("lines.lockMode.isp")}</option>
                   </select>
                 </label>
+                {role === "ADMIN" ? (
+                  <label className="field">
+                    <span>{t("lines.create.unlimitedNoExpiry")}</span>
+                    <span className="inline-check">
+                      <input
+                        type="checkbox"
+                        checked={newUnlimitedNoExpiry}
+                        onChange={(e) => setNewUnlimitedNoExpiry(e.target.checked)}
+                      />
+                      {t("lines.create.unlimitedNoExpiryHint")}
+                    </span>
+                  </label>
+                ) : null}
                 {canSelectStreamDNS ? (
                   <label className="field">
                     <span>{t("lines.create.streamDns")}</span>
