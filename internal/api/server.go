@@ -2119,7 +2119,7 @@ func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Reques
 		if claimMax, ok := int64Claim(claims, "max_connections"); ok && claimMax > 0 {
 			maxConn = int(claimMax)
 		}
-		s.touchPlaybackPresenceSession(r.Context(), claims, lineID, streamID, maxConn, clientIP(r), r.UserAgent())
+		s.touchPlaybackPresenceSession(r.Context(), claims, lineID, streamID, maxConn, clientIP(r), r.UserAgent(), pathPrefix)
 	}
 	lbClaim, _ := claims["lb_id"].(string)
 	lbBaseClaim, _ := claims["lb_base_url"].(string)
@@ -2171,7 +2171,7 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 	}
 	if prefix == "movie" || prefix == "series" {
 		// Best-effort session touch so panel online/offline reflects active VOD watch.
-		s.touchPlaybackPresenceSession(r.Context(), nil, line.ID, streamID, line.MaxConnections, ip, r.UserAgent())
+		s.touchPlaybackPresenceSession(r.Context(), nil, line.ID, streamID, line.MaxConnections, ip, r.UserAgent(), prefix)
 	}
 	targets, err := s.getActiveDeliveryTargetsCached(r.Context())
 	if err != nil || len(targets) == 0 {
@@ -2204,7 +2204,7 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 	http.Redirect(w, r, playURL, http.StatusFound)
 }
 
-func (s *Server) touchPlaybackPresenceSession(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, maxConnections int, clientIPAddr string, userAgent string) {
+func (s *Server) touchPlaybackPresenceSession(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, maxConnections int, clientIPAddr string, userAgent string, mediaType string) {
 	if lineID <= 0 || strings.TrimSpace(streamID) == "" {
 		return
 	}
@@ -2218,6 +2218,13 @@ func (s *Server) touchPlaybackPresenceSession(ctx context.Context, claims jwt.Ma
 	ttl := time.Duration(timeoutSettings.IdleTimeoutSec) * time.Second
 	if ttl <= 0 {
 		ttl = 15 * time.Second
+	}
+	normalizedMediaType := strings.ToLower(strings.TrimSpace(mediaType))
+	if (normalizedMediaType == "movie" || normalizedMediaType == "series") && timeoutSettings.VodPresenceGraceSec > 0 {
+		vodTTL := time.Duration(timeoutSettings.VodPresenceGraceSec) * time.Second
+		if vodTTL > ttl {
+			ttl = vodTTL
+		}
 	}
 	sessionID := s.buildMainSessionID(lineID, clientIPAddr, userAgent, claims)
 	cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
@@ -14735,6 +14742,32 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		slotsByLine := map[int64][]sessionmanager.ConnectionSlot{}
+		if len(lineIDs) > 0 {
+			if slots, err := s.fetchSessionSlots(r.Context(), lineIDs); err == nil {
+				slotsByLine = slots
+				for i := range lines {
+					slotRows := slotsByLine[lines[i].ID]
+					if len(slotRows) == 0 {
+						continue
+					}
+					var latest sessionmanager.ConnectionSlot
+					hasLatest := false
+					for _, slot := range slotRows {
+						if strings.TrimSpace(slot.StreamID) == "" {
+							continue
+						}
+						if !hasLatest || slot.LastSeenUnixMs > latest.LastSeenUnixMs {
+							latest = slot
+							hasLatest = true
+						}
+					}
+					if hasLatest {
+						lines[i].LastChannel = strings.TrimSpace(latest.StreamID)
+					}
+				}
+			}
+		}
 		if presenceByLine, ok := s.fetchUserMonitorSnapshot(); ok {
 			for i := range lines {
 				presence, exists := presenceByLine[lines[i].ID]
@@ -14749,7 +14782,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 						lines[i].ActiveSlotCount = presence.ActiveCount
 					}
 				}
-				if presence.CurrentStreamID > 0 {
+				if presence.CurrentStreamID > 0 && strings.TrimSpace(lines[i].LastChannel) == "" {
 					lines[i].LastChannel = strconv.FormatInt(presence.CurrentStreamID, 10)
 				}
 			}
@@ -14763,24 +14796,22 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if includeConnectionSlots && len(lineIDs) > 0 {
-			if slotsByLine, err := s.fetchSessionSlots(r.Context(), lineIDs); err == nil {
-				for i := range lines {
-					slotRows := slotsByLine[lines[i].ID]
-					if len(slotRows) == 0 {
-						continue
-					}
-					lines[i].ConnectionSlots = make([]storage.LineConnectionSlot, 0, len(slotRows))
-					for _, slot := range slotRows {
-						lines[i].ConnectionSlots = append(lines[i].ConnectionSlots, storage.LineConnectionSlot{
-							SessionID:      strings.TrimSpace(slot.SessionID),
-							StreamID:       strings.TrimSpace(slot.StreamID),
-							ClientIP:       normalizeDisplayIP(slot.ClientIP),
-							UserAgent:      strings.TrimSpace(slot.UserAgent),
-							ServedByLB:     strings.TrimSpace(slot.LBID),
-							State:          strings.TrimSpace(slot.State),
-							LastSeenUnixMs: slot.LastSeenUnixMs,
-						})
-					}
+			for i := range lines {
+				slotRows := slotsByLine[lines[i].ID]
+				if len(slotRows) == 0 {
+					continue
+				}
+				lines[i].ConnectionSlots = make([]storage.LineConnectionSlot, 0, len(slotRows))
+				for _, slot := range slotRows {
+					lines[i].ConnectionSlots = append(lines[i].ConnectionSlots, storage.LineConnectionSlot{
+						SessionID:      strings.TrimSpace(slot.SessionID),
+						StreamID:       strings.TrimSpace(slot.StreamID),
+						ClientIP:       normalizeDisplayIP(slot.ClientIP),
+						UserAgent:      strings.TrimSpace(slot.UserAgent),
+						ServedByLB:     strings.TrimSpace(slot.LBID),
+						State:          strings.TrimSpace(slot.State),
+						LastSeenUnixMs: slot.LastSeenUnixMs,
+					})
 				}
 			}
 		}

@@ -54,6 +54,7 @@ type UserFindResponse = {
 
 type UserTimeoutSettings = {
   idle_timeout_sec: number;
+  vod_presence_grace_sec: number;
   absolute_timeout_min: number;
   kickout_block_sec: number;
 };
@@ -92,6 +93,7 @@ export default function SecurityPage() {
   const [userTimeoutError, setUserTimeoutError] = useState("");
   const [userTimeoutSavedAt, setUserTimeoutSavedAt] = useState("");
   const [idleTimeoutSec, setIdleTimeoutSec] = useState(15);
+  const [vodPresenceGraceSec, setVodPresenceGraceSec] = useState(180);
   const [absoluteTimeoutMin, setAbsoluteTimeoutMin] = useState(240);
   const [kickoutBlockSec, setKickoutBlockSec] = useState(60);
   const [sslTimerBusy, setSSlTimerBusy] = useState(false);
@@ -117,6 +119,7 @@ export default function SecurityPage() {
       setUserTimeoutError("");
       const resp = await apiGet<UserTimeoutSettings>("/api/admin/security/user-timeout");
       setIdleTimeoutSec(Number(resp.idle_timeout_sec || 15));
+      setVodPresenceGraceSec(Number(resp.vod_presence_grace_sec || 180));
       setAbsoluteTimeoutMin(Number(resp.absolute_timeout_min || 240));
       setKickoutBlockSec(Number(resp.kickout_block_sec || 60));
     } catch (err) {
@@ -132,6 +135,7 @@ export default function SecurityPage() {
       setUserTimeoutError("");
       await apiPost("/api/admin/security/user-timeout", {
         idle_timeout_sec: Math.max(5, Math.floor(Number(idleTimeoutSec) || 15)),
+        vod_presence_grace_sec: Math.max(30, Math.floor(Number(vodPresenceGraceSec) || 180)),
         absolute_timeout_min: Math.max(1, Math.floor(Number(absoluteTimeoutMin) || 240)),
         kickout_block_sec: Math.max(0, Math.floor(Number(kickoutBlockSec) || 0))
       });
@@ -367,6 +371,16 @@ export default function SecurityPage() {
                 max={10080}
                 value={absoluteTimeoutMin}
                 onChange={(e) => setAbsoluteTimeoutMin(Math.max(1, Math.min(10080, Number(e.target.value) || 1)))}
+              />
+            </label>
+            <label className="field">
+              <span>{t("security.userTimeout.fields.vodPresenceGraceSec")}</span>
+              <input
+                type="number"
+                min={30}
+                max={86400}
+                value={vodPresenceGraceSec}
+                onChange={(e) => setVodPresenceGraceSec(Math.max(30, Math.min(86400, Number(e.target.value) || 30)))}
               />
             </label>
             <label className="field">
