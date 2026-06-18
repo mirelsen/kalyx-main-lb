@@ -382,6 +382,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		case "get_live_streams":
 			loadLineData()
+			publicBaseURL := strings.TrimSpace(s.buildRequestBaseURLWithOwner(r, line.OwnerResellerID))
 			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
 			out := make([]xtreamLiveStream, 0)
 			const archiveDurationMinutes = 1440
@@ -389,7 +390,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
 				tt := normalizeXtreamType(st.Type)
 				streamIDStr := strconv.FormatInt(st.ID, 10)
-				_, isInfoChannel := infoChannelOwnerFromStreamID(streamIDStr)
+				infoOwnerID, isInfoChannel := infoChannelOwnerFromStreamID(streamIDStr)
 				if !isInfoChannel && !(tt == "live" || tt == "radio" || bt == "live" || bt == "radio") {
 					continue
 				}
@@ -411,12 +412,18 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					epg = st.EPGID
 				}
 				appendLive := func(streamType string) {
+					streamIcon := strings.TrimSpace(st.LogoURL)
+					if isInfoChannel {
+						if iconURL := infoChannelLogoPublicURL(publicBaseURL, infoOwnerID, st.LogoURL); strings.TrimSpace(iconURL) != "" {
+							streamIcon = iconURL
+						}
+					}
 					out = append(out, xtreamLiveStream{
 						Num:               len(out) + 1,
 						Name:              xtreamDisplayText(st.Name),
 						StreamType:        streamType,
 						StreamID:          st.ID,
-						StreamIcon:        st.LogoURL,
+						StreamIcon:        streamIcon,
 						EPGChannelID:      epg,
 						Added:             nowUnix,
 						CategoryID:        categoryID,

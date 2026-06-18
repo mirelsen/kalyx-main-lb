@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	neturl "net/url"
 	"net/http"
 	"os"
 	"os/exec"
@@ -286,11 +287,91 @@ func (s *Server) appendInfoChannelStreamForLine(ctx context.Context, line storag
 		ID:        virtualID,
 		BouquetID: bouquetID,
 		Name:      tpl.ChannelName,
-		LogoURL:   "",
+		LogoURL:   strings.TrimSpace(tpl.LogoPath),
 		EPGID:     "",
 		Type:      "live",
 	}
 	return append([]storage.PlayableStream{infoStream}, streams...)
+}
+
+func infoChannelLogoPublicFileName(logoPath string) string {
+	logoPath = strings.TrimSpace(logoPath)
+	if logoPath == "" {
+		return ""
+	}
+	clean := filepath.Clean(logoPath)
+	normalized := filepath.ToSlash(clean)
+	baseDir := filepath.ToSlash(filepath.Clean(infoChannelLogoDir))
+	if baseDir == "" || normalized == "" {
+		return ""
+	}
+	if !strings.HasPrefix(normalized, baseDir+"/") {
+		return ""
+	}
+	name := strings.TrimSpace(filepath.Base(clean))
+	if name == "" || name == "." || name == ".." {
+		return ""
+	}
+	return name
+}
+
+func infoChannelLogoPublicURL(baseURL string, ownerUserID int64, logoPath string) string {
+	if ownerUserID <= 0 {
+		return ""
+	}
+	fileName := infoChannelLogoPublicFileName(logoPath)
+	if fileName == "" {
+		return ""
+	}
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/info-channel-logo/%d/%s", baseURL, ownerUserID, neturl.PathEscape(fileName))
+}
+
+func (s *Server) handleInfoChannelLogo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(r.URL.Path), "/info-channel-logo/"))
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 {
+		http.NotFound(w, r)
+		return
+	}
+	ownerUserID, err := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64)
+	if err != nil || ownerUserID <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	requestedFile := strings.TrimSpace(parts[len(parts)-1])
+	if requestedFile == "" || strings.Contains(requestedFile, "/") || requestedFile == "." || requestedFile == ".." {
+		http.NotFound(w, r)
+		return
+	}
+	tpl, ok := s.getInfoChannelTemplateForOwner(r.Context(), ownerUserID)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	expectedName := infoChannelLogoPublicFileName(tpl.LogoPath)
+	if expectedName == "" || expectedName != requestedFile {
+		http.NotFound(w, r)
+		return
+	}
+	logoPath := strings.TrimSpace(tpl.LogoPath)
+	if logoPath == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if _, statErr := os.Stat(logoPath); statErr != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	http.ServeFile(w, r, logoPath)
 }
 
 func (s *Server) resolveInfoChannelTemplateForLineStream(ctx context.Context, line storage.Line, streamID string) (infoChannelTemplate, bool) {

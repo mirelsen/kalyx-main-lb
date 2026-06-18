@@ -360,6 +360,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/info-channel/template", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelTemplate)))
 	s.mux.Handle("/api/admin/tools/info-channel/upload-logo", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelUploadLogo)))
 	s.mux.Handle("/api/admin/tools/info-channel/upload-background", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelUploadBackground)))
+	s.mux.HandleFunc("/info-channel-logo/", s.handleInfoChannelLogo)
 	s.mux.Handle("/api/admin/tools/stream-monitor/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorSettings)))
 	s.mux.Handle("/api/admin/tools/stream-monitor/apply-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorApplyAll)))
 	s.mux.Handle("/api/admin/tools/stream-monitor/profiles", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorProfiles)))
@@ -832,6 +833,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_live_streams":
+			publicBaseURL := strings.TrimSpace(s.buildRequestBaseURLWithOwner(r, line.OwnerResellerID))
 			var categoryFilter int64
 			if raw := strings.TrimSpace(r.URL.Query().Get("category_id")); raw != "" {
 				categoryFilter, _ = strconv.ParseInt(raw, 10, 64)
@@ -854,7 +856,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			out := make([]xtreamLiveStream, 0, len(streams))
 			for _, ch := range streams {
 				streamIDStr := strconv.FormatInt(ch.ID, 10)
-				_, isInfoChannel := infoChannelOwnerFromStreamID(streamIDStr)
+				infoOwnerID, isInfoChannel := infoChannelOwnerFromStreamID(streamIDStr)
 				chType := normalizeStreamType(ch.Type)
 				if !isInfoChannel && chType != "live" && chType != "radio" && chType != "tv" {
 					continue
@@ -881,12 +883,18 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				}
 				isRadio := !isInfoChannel && (chType == "radio" || bouquetTypeByID[ch.BouquetID] == "radio")
 				appendLive := func(streamType string) {
+					streamIcon := strings.TrimSpace(ch.LogoURL)
+					if isInfoChannel {
+						if iconURL := infoChannelLogoPublicURL(publicBaseURL, infoOwnerID, ch.LogoURL); strings.TrimSpace(iconURL) != "" {
+							streamIcon = iconURL
+						}
+					}
 					out = append(out, xtreamLiveStream{
 						Num:          len(out) + 1,
 						Name:         ch.Name,
 						StreamType:   streamType,
 						StreamID:     ch.ID,
-						StreamIcon:   ch.LogoURL,
+						StreamIcon:   streamIcon,
 						EPGChannelID: epgVal,
 						Added:        strconv.FormatInt(time.Now().Unix(), 10),
 						CategoryID:   resolvedCategoryID,
@@ -2371,6 +2379,11 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 	}
 	for _, stream := range streams {
 		streamID := strconv.FormatInt(stream.ID, 10)
+		if ownerID, isInfoChannel := infoChannelOwnerFromStreamID(streamID); isInfoChannel {
+			if iconURL := infoChannelLogoPublicURL(strings.TrimSpace(opts.PublicBaseURL), ownerID, stream.LogoURL); strings.TrimSpace(iconURL) != "" {
+				stream.LogoURL = iconURL
+			}
+		}
 		epgID := strings.TrimSpace(stream.EPGID)
 		logo := strings.TrimSpace(stream.LogoURL)
 		name := strings.TrimSpace(stream.Name)
