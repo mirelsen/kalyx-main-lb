@@ -26,6 +26,8 @@ type LBItem = {
   name: string;
   public_ip: string;
   ssh_port: number;
+  ssh_use_ddns?: boolean;
+  ssh_ddns_host?: string;
   stream_http_port: string;
   stream_https_port: string;
   stream_http_enabled: boolean;
@@ -93,6 +95,8 @@ export default function ServerSettingsPage() {
   const [cleanupIntervalHours, setCleanupIntervalHours] = useState(0);
   const [cleanupLastRunAt, setCleanupLastRunAt] = useState("");
   const [lbCountryRoutes, setLBCountryRoutes] = useState("");
+  const [sshUseDDNS, setSSHUseDDNS] = useState(false);
+  const [sshDDNSHost, setSSHDDNSHost] = useState("");
   const [geoContinents, setGeoContinents] = useState<GeoContinent[]>([]);
   const [routeCountrySearch, setRouteCountrySearch] = useState("");
 
@@ -141,6 +145,8 @@ export default function ServerSettingsPage() {
           setCleanupIntervalHours(Math.max(0, Number(resp.cleanup_interval_hours || 0)));
           setCleanupLastRunAt(resp.cleanup_last_run_at ?? "");
           setLBCountryRoutes("");
+          setSSHUseDDNS(false);
+          setSSHDDNSHost("");
           setLBInfo(null);
           setLBNodeName("");
           return;
@@ -164,6 +170,8 @@ export default function ServerSettingsPage() {
         setSlotsTotal(found?.slots_total && found.slots_total > 0 ? found.slots_total : 500);
         setBandwidthMbps(found?.bandwidth_mbps && found.bandwidth_mbps > 0 ? found.bandwidth_mbps : 1000);
         setLBCountryRoutes(found?.lb_country_routes ?? "");
+        setSSHUseDDNS(Boolean(found?.ssh_use_ddns));
+        setSSHDDNSHost(String(found?.ssh_ddns_host ?? "").trim());
         setCleanupIntervalHours(Math.max(0, Number(found?.cleanup_interval_hours || 0)));
         setCleanupLastRunAt(found?.cleanup_last_run_at ?? "");
       } catch (err) {
@@ -270,6 +278,8 @@ export default function ServerSettingsPage() {
         {
           server_id: serverID,
           lb_node_name: isMain ? "" : lbNodeName.trim(),
+          ssh_use_ddns: isMain ? undefined : sshUseDDNS,
+          ssh_ddns_host: isMain ? "" : sshDDNSHost.trim(),
           public_domain: publicDomain,
           enable_ssl: enableSSL,
           stream_http_port: streamHTTPPort,
@@ -440,6 +450,8 @@ export default function ServerSettingsPage() {
           <p className="page-note">
             {t("serverSettings.status")}: {lbInfo.status} | {t("serverSettings.publicIp")}: {lbInfo.public_ip || "-"} | {t("serverSettings.sshPort")}: {lbInfo.ssh_port || 22} | {t("serverSettings.lastHeartbeat")}:{" "}
             {formatDateTimeUniversal(lbInfo.last_heartbeat_at)}
+            {" | "}
+            {t("serverSettings.sshTarget")}: {lbInfo.ssh_use_ddns && String(lbInfo.ssh_ddns_host || "").trim() ? String(lbInfo.ssh_ddns_host).trim() : lbInfo.public_ip || "-"}
             {!lbInfo.heartbeat_online ? ` | ${t("serverSettings.offlineReason")}: ${lbInfo.offline_reason || lbInfo.last_error || t("serverSettings.heartbeatTimeout")}` : ""}
           </p>
         ) : null}
@@ -458,6 +470,27 @@ export default function ServerSettingsPage() {
                     </button>
                   </span>
                 </label>
+              ) : null}
+              {!isMain ? (
+                <>
+                  <label className="field">
+                    <span>{t("serverSettings.sshUseDdns")}</span>
+                    <span className="checkbox-row">
+                      <input type="checkbox" checked={sshUseDDNS} onChange={(e) => setSSHUseDDNS(e.target.checked)} />
+                      {t("serverSettings.enabled")}
+                    </span>
+                    <small className="muted-row">{t("serverSettings.sshUseDdnsHint")}</small>
+                  </label>
+                  <label className="field">
+                    <span>{t("serverSettings.sshDdnsHost")}</span>
+                    <input
+                      value={sshDDNSHost}
+                      onChange={(e) => setSSHDDNSHost(e.target.value)}
+                      placeholder={t("serverSettings.sshDdnsHostPlaceholder")}
+                      disabled={!sshUseDDNS}
+                    />
+                  </label>
+                </>
               ) : null}
               <label className="field">
                 <span>{t("serverSettings.dns")}</span>

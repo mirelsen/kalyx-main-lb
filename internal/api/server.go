@@ -11331,6 +11331,8 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 		Name               string `json:"name"`
 		PublicIP           string `json:"public_ip"`
 		SSHPort            int    `json:"ssh_port"`
+		SSHUseDDNS         bool   `json:"ssh_use_ddns"`
+		SSHDDNSHost        string `json:"ssh_ddns_host"`
 		StreamHTTPPort     string `json:"stream_http_port"`
 		StreamHTTPSPort    string `json:"stream_https_port"`
 		StreamHTTPEnabled  bool   `json:"stream_http_enabled"`
@@ -11366,6 +11368,8 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 			Name:               n.Name,
 			PublicIP:           n.PublicIP,
 			SSHPort:            n.SSHPort,
+			SSHUseDDNS:         md.SSHUseDDNS,
+			SSHDDNSHost:        md.SSHDDNSHost,
 			StreamHTTPPort:     firstNonEmpty(md.StreamHTTPPort, "80"),
 			StreamHTTPSPort:    firstNonEmpty(md.StreamHTTPSPort, "443"),
 			StreamHTTPEnabled:  firstNonNilBool(md.StreamHTTPEnabled, true),
@@ -11445,6 +11449,8 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		ServerID           string `json:"server_id"` // main | lb:<id>
 		LBNodeName         string `json:"lb_node_name"`
+		SSHUseDDNS         *bool  `json:"ssh_use_ddns"`
+		SSHDDNSHost        string `json:"ssh_ddns_host"`
 		PublicDomain       string `json:"public_domain"`
 		EnableSSL          *bool  `json:"enable_ssl"`
 		StreamHTTPPort     string `json:"stream_http_port"`
@@ -11504,6 +11510,8 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	var req struct {
 		ServerID           string `json:"server_id"` // main | lb:<id>
 		LBNodeName         string `json:"lb_node_name"`
+		SSHUseDDNS         *bool  `json:"ssh_use_ddns"`
+		SSHDDNSHost        string `json:"ssh_ddns_host"`
 		PublicDomain       string `json:"public_domain"`
 		EnableSSL          *bool  `json:"enable_ssl"`
 		StreamHTTPPort     string `json:"stream_http_port"`
@@ -11578,6 +11586,12 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		"stream_http_port":  firstNonEmpty(strings.TrimSpace(req.StreamHTTPPort), "80"),
 		"stream_https_port": firstNonEmpty(strings.TrimSpace(req.StreamHTTPSPort), "443"),
 		"last_error":        "",
+	}
+	if req.SSHUseDDNS != nil {
+		metadataPatch["ssh_use_ddns"] = *req.SSHUseDDNS
+	}
+	if req.SSHUseDDNS != nil || strings.TrimSpace(req.SSHDDNSHost) != "" {
+		metadataPatch["ssh_ddns_host"] = strings.TrimSpace(req.SSHDDNSHost)
 	}
 	if req.SlotsTotal > 0 {
 		metadataPatch["slots_total"] = req.SlotsTotal
@@ -12661,9 +12675,15 @@ func (s *Server) runLBSSH(ctx context.Context, lbID int64, remoteCmd string, tim
 	if err != nil {
 		return "", fmt.Errorf("failed to find lb node")
 	}
+	md := parseServerMetadata(node.Metadata)
 	host := strings.TrimSpace(node.PublicIP)
+	if md.SSHUseDDNS {
+		if ddns := strings.TrimSpace(md.SSHDDNSHost); ddns != "" {
+			host = ddns
+		}
+	}
 	if host == "" {
-		return "", fmt.Errorf("lb public ip is missing")
+		return "", fmt.Errorf("lb ssh target is missing")
 	}
 	sshPort := node.SSHPort
 	if sshPort <= 0 {
@@ -18826,6 +18846,8 @@ type serverMetadata struct {
 	NetworkOutMbps           float64
 	BandwidthMbps            int
 	SSHPort                  int
+	SSHUseDDNS               bool
+	SSHDDNSHost              string
 	StreamHTTPPort           string
 	StreamHTTPSPort          string
 	StreamHTTPEnabled        *bool
@@ -18904,6 +18926,15 @@ func parseServerMetadata(raw string) serverMetadata {
 	}
 	if n, ok := numberFromAny(v["ssh_port"]); ok {
 		out.SSHPort = n
+	}
+	if b, ok := boolFromAny(v["ssh_use_ddns"]); ok {
+		out.SSHUseDDNS = b
+	}
+	if s, ok := stringFromAny(v["ssh_ddns_host"]); ok {
+		out.SSHDDNSHost = strings.TrimSpace(s)
+	} else if s, ok := stringFromAny(v["ssh_host"]); ok {
+		// Backward compatibility for older metadata keys.
+		out.SSHDDNSHost = strings.TrimSpace(s)
 	}
 	if s, ok := stringFromAny(v["stream_http_port"]); ok {
 		out.StreamHTTPPort = strings.TrimSpace(s)
