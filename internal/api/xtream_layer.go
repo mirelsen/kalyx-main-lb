@@ -280,6 +280,17 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			bouquetOrder[b.ID] = idx + 1
 		}
 		sort.SliceStable(lineStreams, func(i, j int) bool {
+			iIsInfo := false
+			jIsInfo := false
+			if _, ok := infoChannelOwnerFromStreamID(strconv.FormatInt(lineStreams[i].ID, 10)); ok {
+				iIsInfo = true
+			}
+			if _, ok := infoChannelOwnerFromStreamID(strconv.FormatInt(lineStreams[j].ID, 10)); ok {
+				jIsInfo = true
+			}
+			if iIsInfo != jIsInfo {
+				return iIsInfo
+			}
 			iOrder := bouquetOrder[lineStreams[i].BouquetID]
 			jOrder := bouquetOrder[lineStreams[j].BouquetID]
 			if iOrder == 0 {
