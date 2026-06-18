@@ -850,6 +850,7 @@ ${country_guard}
     location = /get.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location = /get_xtream.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location = /xmltv.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location /info-channel-logo/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /p/ { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /live/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
@@ -903,6 +904,7 @@ ${country_guard}
     location = /get.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location = /get_xtream.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location = /xmltv.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    location /info-channel-logo/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /p/ { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /live/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
@@ -1010,6 +1012,15 @@ ${country_guard}
     }
     location = /xmltv.php {
         auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Client-Port \$remote_port;
+    }
+    location /info-channel-logo/ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -1141,6 +1152,14 @@ ${country_guard}
     }
     location = /xmltv.php {
         auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /info-channel-logo/ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -1370,6 +1389,14 @@ ${country_guard}
     }
     location = /xmltv.php {
         auth_request /_gateway_auth;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /info-channel-logo/ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
