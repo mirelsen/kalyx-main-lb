@@ -95,7 +95,7 @@ export default function SecurityPage() {
   const [idleTimeoutSec, setIdleTimeoutSec] = useState(15);
   const [vodPresenceGraceSec, setVodPresenceGraceSec] = useState(180);
   const [absoluteTimeoutMin, setAbsoluteTimeoutMin] = useState(240);
-  const [kickoutBlockSec, setKickoutBlockSec] = useState(60);
+  const [kickoutBlockSec, setKickoutBlockSec] = useState(2);
   const [sslTimerBusy, setSSlTimerBusy] = useState(false);
   const [sslTimerError, setSSlTimerError] = useState("");
   const [sslTimerSavedAt, setSSlTimerSavedAt] = useState("");
@@ -121,7 +121,7 @@ export default function SecurityPage() {
       setIdleTimeoutSec(Number(resp.idle_timeout_sec || 15));
       setVodPresenceGraceSec(Number(resp.vod_presence_grace_sec || 180));
       setAbsoluteTimeoutMin(Number(resp.absolute_timeout_min || 240));
-      setKickoutBlockSec(Number(resp.kickout_block_sec || 60));
+      setKickoutBlockSec(Number(resp.kickout_block_sec || 2));
     } catch (err) {
       setUserTimeoutError(err instanceof Error ? err.message : t("security.userTimeout.errors.load"));
     } finally {

@@ -21,7 +21,7 @@ func defaultUserTimeoutSettingsState() userTimeoutSettingsState {
 		IdleTimeoutSec:     35,
 		VodPresenceGraceSec: 180,
 		AbsoluteTimeoutMin: 240,
-		KickoutBlockSec:    60,
+		KickoutBlockSec:    2,
 	}
 }
 
@@ -42,7 +42,7 @@ func normalizeUserTimeoutSettingsState(in userTimeoutSettingsState) userTimeoutS
 	out.IdleTimeoutSec = clamp(out.IdleTimeoutSec, 5, 86400, 35)
 	out.VodPresenceGraceSec = clamp(out.VodPresenceGraceSec, 30, 86400, 180)
 	out.AbsoluteTimeoutMin = clamp(out.AbsoluteTimeoutMin, 1, 10080, 240)
-	out.KickoutBlockSec = clamp(out.KickoutBlockSec, 0, 86400, 60)
+	out.KickoutBlockSec = clamp(out.KickoutBlockSec, 0, 86400, 2)
 	return out
 }
 
