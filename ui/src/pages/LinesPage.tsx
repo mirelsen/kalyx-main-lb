@@ -162,6 +162,7 @@ export default function LinesPage() {
   const location = useLocation();
   const role = getRole();
   const canSelectStreamDNS = role === "ADMIN";
+  const canViewUserAgentFilter = role === "ADMIN";
   const canViewServedBy = role === "ADMIN";
   const canViewOwnerFilter = role !== "SUBRESELLER";
   const canViewOwnerColumn = role !== "SUBRESELLER";
@@ -412,14 +413,14 @@ export default function LinesPage() {
         const matchesSearch = !q || line.username.toLowerCase().includes(q);
         const ua = agentFilter.trim().toLowerCase();
         const lineUA = String(line.last_user_agent ?? "").trim().toLowerCase();
-        const matchesAgent = !ua || lineUA === ua;
+        const matchesAgent = !canViewUserAgentFilter || !ua || lineUA === ua;
         const served = servedByFilter.trim().toLowerCase();
         const lineServedBy = String(line.last_served_by ?? "").trim().toLowerCase();
         const matchesServedBy = !canViewServedBy || !served || lineServedBy === served;
         const matchesOwner = ownerFilterUserID <= 0 || Number(line.owner_reseller_id || 0) === ownerFilterUserID;
         return matchesStatus && matchesSearch && matchesSession && matchesAgent && matchesServedBy && matchesOwner;
       }),
-    [items, search, status, sessionState, agentFilter, servedByFilter, ownerFilterUserID, canViewServedBy]
+    [items, search, status, sessionState, agentFilter, servedByFilter, ownerFilterUserID, canViewUserAgentFilter, canViewServedBy]
   );
   const userAgentFilterOptions = useMemo(() => {
     const set = new Set<string>();
@@ -1290,14 +1291,16 @@ export default function LinesPage() {
               <option value="ONLINE">ONLINE</option>
               <option value="OFFLINE">OFFLINE</option>
             </select>
-            <select value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)}>
-              <option value="">{t("lines.filters.allUserAgents")}</option>
-              {userAgentFilterOptions.map((ua) => (
-                <option key={`ua-filter-${ua}`} value={ua}>
-                  {ua}
-                </option>
-              ))}
-            </select>
+            {canViewUserAgentFilter ? (
+              <select value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)}>
+                <option value="">{t("lines.filters.allUserAgents")}</option>
+                {userAgentFilterOptions.map((ua) => (
+                  <option key={`ua-filter-${ua}`} value={ua}>
+                    {ua}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             {canViewServedBy ? (
               <select value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)}>
                 <option value="">{t("lines.filters.allServedBy")}</option>
