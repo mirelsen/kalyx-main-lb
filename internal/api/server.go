@@ -3051,14 +3051,21 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	currentLBNodeID := int64(0)
+	currentLBNodeName := strings.TrimSpace(req.Name)
 	if lbNodeID > 0 {
 		if node, nodeErr := s.repo.GetLBNodeByID(r.Context(), lbNodeID); nodeErr == nil {
 			currentLBNodeID = node.ID
+			if name := strings.TrimSpace(node.Name); name != "" {
+				currentLBNodeName = name
+			}
 		}
 	}
 	if currentLBNodeID == 0 {
 		if node, nodeErr := s.repo.GetLBNodeByName(r.Context(), strings.TrimSpace(req.Name)); nodeErr == nil {
 			currentLBNodeID = node.ID
+			if name := strings.TrimSpace(node.Name); name != "" {
+				currentLBNodeName = name
+			}
 		}
 	}
 	if currentLBNodeID > 0 {
@@ -3321,9 +3328,17 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		return out
 	}
 
-	desiredIDs, desiredErr := s.repo.ListAutoStartStreamIDsByLBName(r.Context(), strings.TrimSpace(req.Name))
+	var (
+		desiredIDs []int64
+		desiredErr error
+	)
+	if currentLBNodeID > 0 {
+		desiredIDs, desiredErr = s.repo.ListAutoStartStreamIDsByLBNodeID(r.Context(), currentLBNodeID)
+	} else {
+		desiredIDs, desiredErr = s.repo.ListAutoStartStreamIDsByLBName(r.Context(), strings.TrimSpace(currentLBNodeName))
+	}
 	if desiredErr != nil {
-		log.Printf("warning: failed to list autostart streams for lb=%s err=%v", strings.TrimSpace(req.Name), desiredErr)
+		log.Printf("warning: failed to list autostart streams for lb=%s err=%v", strings.TrimSpace(currentLBNodeName), desiredErr)
 	}
 	desired := make([]string, 0, len(desiredIDs))
 	for _, id := range desiredIDs {
@@ -3332,9 +3347,17 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 	}
 	desiredStreams := buildDesiredStreamPayloads(desiredIDs)
 
-	catalogIDs, catalogErr := s.repo.ListSourceBackedStreamIDsByLBName(r.Context(), strings.TrimSpace(req.Name))
+	var (
+		catalogIDs []int64
+		catalogErr error
+	)
+	if currentLBNodeID > 0 {
+		catalogIDs, catalogErr = s.repo.ListSourceBackedStreamIDsByLBNodeID(r.Context(), currentLBNodeID)
+	} else {
+		catalogIDs, catalogErr = s.repo.ListSourceBackedStreamIDsByLBName(r.Context(), strings.TrimSpace(currentLBNodeName))
+	}
 	if catalogErr != nil {
-		log.Printf("warning: failed to list source-backed streams for lb=%s err=%v", strings.TrimSpace(req.Name), catalogErr)
+		log.Printf("warning: failed to list source-backed streams for lb=%s err=%v", strings.TrimSpace(currentLBNodeName), catalogErr)
 	}
 	desiredCatalog := buildDesiredStreamPayloads(catalogIDs)
 	desiredFFmpeg := s.currentDesiredFFmpegConfig(r.Context())
