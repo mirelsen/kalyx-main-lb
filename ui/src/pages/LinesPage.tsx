@@ -32,6 +32,7 @@ type Line = {
   allowed_asn?: number[];
   last_login_at?: string;
   last_channel?: string;
+  active_channels?: string[];
   last_user_agent?: string;
   last_served_by?: string;
   notes?: string;
@@ -154,6 +155,23 @@ function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
       </div>
     </div>
   );
+}
+
+function RotatingText(props: { values: string[] }) {
+  const { values } = props;
+  const [idx, setIdx] = useState(0);
+  useEffect(() => {
+    if (values.length <= 1) {
+      setIdx(0);
+      return;
+    }
+    const timerID = window.setInterval(() => {
+      setIdx((prev) => (prev + 1) % values.length);
+    }, 1200);
+    return () => window.clearInterval(timerID);
+  }, [values.length]);
+  const current = values[idx % values.length] ?? values[0] ?? "-";
+  return <span title={values.join("\n")}>{current}</span>;
 }
 
 export default function LinesPage() {
@@ -1380,7 +1398,15 @@ export default function LinesPage() {
                       <td>
                         {isLineOnline(line) ? (
                           <div className="dns-cell">
-                            <span>{line.last_channel || t("lines.liveStream")}</span>
+                            {(() => {
+                              const channels = Array.isArray(line.active_channels)
+                                ? line.active_channels.map((v) => String(v || "").trim()).filter((v) => v !== "")
+                                : [];
+                              if (channels.length > 1) {
+                                return <RotatingText values={channels} />;
+                              }
+                              return <span>{channels[0] || line.last_channel || t("lines.liveStream")}</span>;
+                            })()}
                           </div>
                         ) : (
                           <div className="dns-cell">

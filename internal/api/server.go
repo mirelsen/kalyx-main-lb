@@ -14823,17 +14823,44 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 					}
 					var latest sessionmanager.ConnectionSlot
 					hasLatest := false
+					streamLastSeen := map[string]int64{}
 					for _, slot := range slotRows {
-						if strings.TrimSpace(slot.StreamID) == "" {
+						streamID := strings.TrimSpace(slot.StreamID)
+						if streamID == "" {
 							continue
 						}
 						if !hasLatest || slot.LastSeenUnixMs > latest.LastSeenUnixMs {
 							latest = slot
 							hasLatest = true
 						}
+						if prev, ok := streamLastSeen[streamID]; !ok || slot.LastSeenUnixMs > prev {
+							streamLastSeen[streamID] = slot.LastSeenUnixMs
+						}
 					}
 					if hasLatest {
 						lines[i].LastChannel = strings.TrimSpace(latest.StreamID)
+					}
+					if len(streamLastSeen) > 0 {
+						type streamRow struct {
+							ID       string
+							LastSeen int64
+						}
+						streamRows := make([]streamRow, 0, len(streamLastSeen))
+						for streamID, lastSeen := range streamLastSeen {
+							streamRows = append(streamRows, streamRow{ID: streamID, LastSeen: lastSeen})
+						}
+						sort.SliceStable(streamRows, func(a, b int) bool {
+							if streamRows[a].LastSeen == streamRows[b].LastSeen {
+								return streamRows[a].ID < streamRows[b].ID
+							}
+							return streamRows[a].LastSeen > streamRows[b].LastSeen
+						})
+						lines[i].ActiveChannels = make([]string, 0, len(streamRows))
+						for _, row := range streamRows {
+							if strings.TrimSpace(row.ID) != "" {
+								lines[i].ActiveChannels = append(lines[i].ActiveChannels, strings.TrimSpace(row.ID))
+							}
+						}
 					}
 				}
 			}
@@ -14895,18 +14922,60 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				currentGeoIP = lines[i].FirstIP
 			}
 			if lines[i].ActiveSessions > 0 {
-				fallbackIP := lines[i].LastIP
-				if fallbackIP == "" {
-					fallbackIP = lines[i].FirstIP
-				}
-				if fallbackIP != "" {
-					lines[i].ActiveIPs = append(lines[i].ActiveIPs, fallbackIP)
-					isp := strings.TrimSpace(s.lookupGeoIPInfo(fallbackIP).ISP)
-					if isp == "" {
-						isp = lines[i].FirstISP
+				slotRows := slotsByLine[lines[i].ID]
+				if len(slotRows) > 0 {
+					type activeNetRow struct {
+						IP       string
+						ISP      string
+						LastSeen int64
 					}
-					lines[i].ActiveISPs = append(lines[i].ActiveISPs, isp)
-					currentGeoIP = fallbackIP
+					byIP := map[string]activeNetRow{}
+					for _, slot := range slotRows {
+						ip := normalizeDisplayIP(slot.ClientIP)
+						if ip == "" {
+							continue
+						}
+						isp := strings.TrimSpace(s.lookupGeoIPInfo(ip).ISP)
+						if isp == "" {
+							isp = lines[i].FirstISP
+						}
+						row := activeNetRow{IP: ip, ISP: isp, LastSeen: slot.LastSeenUnixMs}
+						if prev, ok := byIP[ip]; !ok || row.LastSeen > prev.LastSeen {
+							byIP[ip] = row
+						}
+					}
+					if len(byIP) > 0 {
+						rows := make([]activeNetRow, 0, len(byIP))
+						for _, row := range byIP {
+							rows = append(rows, row)
+						}
+						sort.SliceStable(rows, func(a, b int) bool {
+							if rows[a].LastSeen == rows[b].LastSeen {
+								return rows[a].IP < rows[b].IP
+							}
+							return rows[a].LastSeen > rows[b].LastSeen
+						})
+						for _, row := range rows {
+							lines[i].ActiveIPs = append(lines[i].ActiveIPs, row.IP)
+							lines[i].ActiveISPs = append(lines[i].ActiveISPs, row.ISP)
+						}
+						currentGeoIP = rows[0].IP
+					}
+				}
+				if len(lines[i].ActiveIPs) == 0 {
+					fallbackIP := lines[i].LastIP
+					if fallbackIP == "" {
+						fallbackIP = lines[i].FirstIP
+					}
+					if fallbackIP != "" {
+						lines[i].ActiveIPs = append(lines[i].ActiveIPs, fallbackIP)
+						isp := strings.TrimSpace(s.lookupGeoIPInfo(fallbackIP).ISP)
+						if isp == "" {
+							isp = lines[i].FirstISP
+						}
+						lines[i].ActiveISPs = append(lines[i].ActiveISPs, isp)
+						currentGeoIP = fallbackIP
+					}
 				}
 			}
 			if currentGeoIP != "" {
@@ -14918,43 +14987,63 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 					lines[i].FirstCity = city
 				}
 			}
-			raw := strings.TrimSpace(lines[i].LastChannel)
-			if raw == "" {
-				continue
-			}
-			streamID, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil || streamID <= 0 {
-				continue
-			}
-			name, ok := streamNameCache[streamID]
-			if !ok {
-				if baseSeriesID, seasonNo, episodeNo, isVirtualEpisode := parseSeriesEpisodeVirtualID(streamID); isVirtualEpisode {
-					baseName, hasBaseName := streamNameCache[baseSeriesID]
-					if !hasBaseName {
-						stream, streamErr := s.repo.GetStreamByID(r.Context(), baseSeriesID)
-						if streamErr == nil {
-							baseName = strings.TrimSpace(stream.Name)
+			resolveStreamName := func(raw string) string {
+				raw = strings.TrimSpace(raw)
+				if raw == "" {
+					return ""
+				}
+				streamID, err := strconv.ParseInt(raw, 10, 64)
+				if err != nil || streamID <= 0 {
+					return raw
+				}
+				name, ok := streamNameCache[streamID]
+				if !ok {
+					if baseSeriesID, seasonNo, episodeNo, isVirtualEpisode := parseSeriesEpisodeVirtualID(streamID); isVirtualEpisode {
+						baseName, hasBaseName := streamNameCache[baseSeriesID]
+						if !hasBaseName {
+							stream, streamErr := s.repo.GetStreamByID(r.Context(), baseSeriesID)
+							if streamErr == nil {
+								baseName = strings.TrimSpace(stream.Name)
+							}
+							streamNameCache[baseSeriesID] = baseName
 						}
-						streamNameCache[baseSeriesID] = baseName
-					}
-					if baseName != "" {
-						name = fmt.Sprintf("%s S%02dE%02d", baseName, seasonNo, episodeNo)
+						if baseName != "" {
+							name = fmt.Sprintf("%s S%02dE%02d", baseName, seasonNo, episodeNo)
+						} else {
+							name = fmt.Sprintf("Series S%02dE%02d", seasonNo, episodeNo)
+						}
+						streamNameCache[streamID] = name
 					} else {
-						name = fmt.Sprintf("Series S%02dE%02d", seasonNo, episodeNo)
+						stream, streamErr := s.repo.GetStreamByID(r.Context(), streamID)
+						if streamErr != nil {
+							streamNameCache[streamID] = ""
+							return ""
+						}
+						name = strings.TrimSpace(stream.Name)
+						streamNameCache[streamID] = name
 					}
-					streamNameCache[streamID] = name
-				} else {
-					stream, streamErr := s.repo.GetStreamByID(r.Context(), streamID)
-					if streamErr != nil {
-						streamNameCache[streamID] = ""
+				}
+				return strings.TrimSpace(name)
+			}
+
+			if resolved := resolveStreamName(lines[i].LastChannel); resolved != "" {
+				lines[i].LastChannel = resolved
+			}
+			if len(lines[i].ActiveChannels) > 0 {
+				seen := map[string]struct{}{}
+				resolved := make([]string, 0, len(lines[i].ActiveChannels))
+				for _, raw := range lines[i].ActiveChannels {
+					name := resolveStreamName(raw)
+					if name == "" {
 						continue
 					}
-					name = strings.TrimSpace(stream.Name)
-					streamNameCache[streamID] = name
+					if _, ok := seen[name]; ok {
+						continue
+					}
+					seen[name] = struct{}{}
+					resolved = append(resolved, name)
 				}
-			}
-			if name != "" {
-				lines[i].LastChannel = name
+				lines[i].ActiveChannels = resolved
 			}
 		}
 		mainCfg := s.readMainSettingsSnapshot()

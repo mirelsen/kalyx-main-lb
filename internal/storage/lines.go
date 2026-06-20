@@ -47,6 +47,7 @@ type Line struct {
 	Notes            string               `json:"notes,omitempty"`
 	ActiveSessions   int                  `json:"active_sessions,omitempty"`
 	ActiveSlotCount  int                  `json:"active_slot_count,omitempty"`
+	ActiveChannels   []string             `json:"active_channels,omitempty"`
 	ActiveIPs        []string             `json:"active_ips,omitempty"`
 	ActiveISPs       []string             `json:"active_isps,omitempty"`
 	ConnectionSlots  []LineConnectionSlot `json:"connection_slots,omitempty"`
