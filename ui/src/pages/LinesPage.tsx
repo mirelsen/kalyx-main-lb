@@ -136,6 +136,10 @@ type CreatePackageCode = string;
 function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
   const { rows } = props;
   const [idx, setIdx] = useState(0);
+  const maxISPChars = rows.reduce((max, row) => Math.max(max, String(row.isp || "").trim().length), 0);
+  const maxIPChars = rows.reduce((max, row) => Math.max(max, String(row.ip || "").trim().length), 0);
+  const ispWidthCh = Math.min(34, Math.max(12, maxISPChars));
+  const ipWidthCh = Math.min(24, Math.max(9, maxIPChars));
   useEffect(() => {
     if (rows.length <= 1) {
       setIdx(0);
@@ -150,8 +154,13 @@ function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
   return (
     <div className="line-isp-ip-list" title={rows.map((r) => `${r.isp} | ${r.ip}`).join("\n")}>
       <div className="line-isp-ip-item">
-        <span>{current.isp}</span>
-        <small className="muted-row">{current.ip}</small>
+        <span style={{ width: `${ispWidthCh}ch` }}>{current.isp}</span>
+        <small
+          className="muted-row"
+          style={{ display: "inline-block", width: `${ipWidthCh}ch`, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+        >
+          {current.ip}
+        </small>
       </div>
     </div>
   );
@@ -160,6 +169,8 @@ function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
 function RotatingText(props: { values: string[] }) {
   const { values } = props;
   const [idx, setIdx] = useState(0);
+  const maxChars = values.reduce((max, value) => Math.max(max, String(value || "").trim().length), 0);
+  const widthCh = Math.min(42, Math.max(14, maxChars));
   useEffect(() => {
     if (values.length <= 1) {
       setIdx(0);
@@ -171,7 +182,14 @@ function RotatingText(props: { values: string[] }) {
     return () => window.clearInterval(timerID);
   }, [values.length]);
   const current = values[idx % values.length] ?? values[0] ?? "-";
-  return <span title={values.join("\n")}>{current}</span>;
+  return (
+    <span
+      title={values.join("\n")}
+      style={{ display: "inline-block", width: `${widthCh}ch`, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+    >
+      {current}
+    </span>
+  );
 }
 
 export default function LinesPage() {
