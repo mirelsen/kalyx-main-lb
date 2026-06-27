@@ -13601,6 +13601,8 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		ReadTimeoutSec          int     `json:"read_timeout_sec"`
 		UseCacheMode            string  `json:"use_cache_mode"`       // nochange | enable | disable
 		RestartOnFailMode       string  `json:"restart_on_fail_mode"` // nochange | enable | disable
+		ScheduledRestartMode    string  `json:"scheduled_restart_mode"` // nochange | enable | disable
+		ScheduledRestartTime    string  `json:"scheduled_restart_time"`
 		SourceReplaceFind       string  `json:"source_replace_find"`
 		SourceReplaceWith       string  `json:"source_replace_with"`
 		TargetLBID              int64   `json:"target_lb_id"`
@@ -13714,6 +13716,19 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 	}
 	if restartOnFailMode != "nochange" && restartOnFailMode != "enable" && restartOnFailMode != "disable" {
 		http.Error(w, "invalid restart_on_fail_mode", http.StatusBadRequest)
+		return
+	}
+	scheduledRestartMode := strings.ToLower(strings.TrimSpace(req.ScheduledRestartMode))
+	if scheduledRestartMode == "" {
+		scheduledRestartMode = "nochange"
+	}
+	if scheduledRestartMode != "nochange" && scheduledRestartMode != "enable" && scheduledRestartMode != "disable" {
+		http.Error(w, "invalid scheduled_restart_mode", http.StatusBadRequest)
+		return
+	}
+	scheduledRestartTime := strings.TrimSpace(req.ScheduledRestartTime)
+	if scheduledRestartMode == "enable" && scheduledRestartTime == "" {
+		http.Error(w, "scheduled_restart_time is required when scheduled_restart_mode is enable", http.StatusBadRequest)
 		return
 	}
 	ffProfileID := strings.TrimSpace(req.FFmpegProfileID)
@@ -13840,6 +13855,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		readTimeoutMode == "nochange" &&
 		useCacheMode == "nochange" &&
 		restartOnFailMode == "nochange" &&
+		scheduledRestartMode == "nochange" &&
 		!hasReplace &&
 		targetLBID <= 0 &&
 		sourceCloneMode == "nochange" {
@@ -13931,7 +13947,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		}
 
 		settingsTouched := false
-		if ffMode != "nochange" || deliveryModeRaw != "nochange" || onDemandMode != "nochange" || onDemandIdleTimeoutMode != "nochange" || probeTimeoutMode != "nochange" || readTimeoutMode != "nochange" || useCacheMode != "nochange" || restartOnFailMode != "nochange" {
+		if ffMode != "nochange" || deliveryModeRaw != "nochange" || onDemandMode != "nochange" || onDemandIdleTimeoutMode != "nochange" || probeTimeoutMode != "nochange" || readTimeoutMode != "nochange" || useCacheMode != "nochange" || restartOnFailMode != "nochange" || scheduledRestartMode != "nochange" {
 			settings, err := s.repo.GetStreamSettings(r.Context(), streamID)
 			if err != nil {
 				_ = s.repo.EnsureDefaultStreamSettings(r.Context(), streamID)
@@ -13979,6 +13995,15 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 			}
 			if restartOnFailMode != "nochange" {
 				settings.RestartOnFail = restartOnFailMode == "enable"
+			}
+			if scheduledRestartMode != "nochange" {
+				if scheduledRestartMode == "enable" {
+					settings.ScheduledRestartEnabled = true
+					settings.ScheduledRestartTime = scheduledRestartTime
+				} else {
+					settings.ScheduledRestartEnabled = false
+					settings.ScheduledRestartTime = ""
+				}
 			}
 			if err := s.repo.UpsertStreamSettings(r.Context(), settings); err != nil {
 				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to update stream settings"})

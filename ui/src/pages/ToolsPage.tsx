@@ -423,6 +423,8 @@ export default function ToolsPage() {
   const [bulkReadTimeoutTouched, setBulkReadTimeoutTouched] = useState(false);
   const [bulkUseCacheMode, setBulkUseCacheMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkRestartOnFailMode, setBulkRestartOnFailMode] = useState<"nochange" | "enable" | "disable">("nochange");
+  const [bulkScheduledRestartMode, setBulkScheduledRestartMode] = useState<"nochange" | "enable" | "disable">("nochange");
+  const [bulkScheduledRestartTime, setBulkScheduledRestartTime] = useState("");
   const [bulkReplaceFind, setBulkReplaceFind] = useState("");
   const [bulkReplaceWith, setBulkReplaceWith] = useState("");
   const [bulkTargetLBID, setBulkTargetLBID] = useState<number | "">("");
@@ -2413,6 +2415,10 @@ export default function ToolsPage() {
       setError(t("tools.errors.invalidReadTimeout"));
       return;
     }
+    if (bulkScheduledRestartMode === "enable" && !String(bulkScheduledRestartTime || "").trim()) {
+      setError(t("tools.errors.invalidScheduledRestartTime"));
+      return;
+    }
     const effectiveSourceCloneMode: Exclude<BulkSourceCloneMode, "cascade"> =
       bulkSourceCloneMode === "cascade" ? "replace_primary_lb_template" : bulkSourceCloneMode;
     const effectiveTargetLBRole: "primary" | "backup" = bulkSourceCloneMode === "cascade" ? "backup" : bulkTargetLBRole;
@@ -2435,6 +2441,7 @@ export default function ToolsPage() {
       effectiveReadTimeoutMode === "nochange" &&
       bulkUseCacheMode === "nochange" &&
       bulkRestartOnFailMode === "nochange" &&
+      bulkScheduledRestartMode === "nochange" &&
       !bulkReplaceFind &&
       effectiveSourceCloneMode === "nochange" &&
       !bulkTargetLBID
@@ -2468,6 +2475,8 @@ export default function ToolsPage() {
         read_timeout_sec: effectiveReadTimeoutMode === "specific" ? bulkReadTimeoutSec : 0,
         use_cache_mode: bulkUseCacheMode,
         restart_on_fail_mode: bulkRestartOnFailMode,
+        scheduled_restart_mode: bulkScheduledRestartMode,
+        scheduled_restart_time: String(bulkScheduledRestartTime || "").trim(),
         source_replace_find: bulkReplaceFind,
         source_replace_with: bulkReplaceWith,
         target_lb_id: bulkTargetLBID || 0,
@@ -3278,6 +3287,23 @@ export default function ToolsPage() {
                 <option value="enable">{t("common.enable")}</option>
                 <option value="disable">{t("common.disable")}</option>
               </select>
+            </label>
+            <label className="field" style={{ minWidth: 210 }}>
+              <span>{t("tools.bulk.fields.scheduledRestart")}</span>
+              <select value={bulkScheduledRestartMode} onChange={(e) => setBulkScheduledRestartMode(e.target.value as "nochange" | "enable" | "disable")}>
+                <option value="nochange">{t("tools.bulk.options.noChange")}</option>
+                <option value="enable">{t("common.enable")}</option>
+                <option value="disable">{t("common.disable")}</option>
+              </select>
+            </label>
+            <label className="field" style={{ minWidth: 170 }}>
+              <span>{t("streams.delivery.scheduledRestartTime")}</span>
+              <input
+                type="time"
+                value={bulkScheduledRestartTime}
+                onChange={(e) => setBulkScheduledRestartTime(e.target.value)}
+                disabled={bulkScheduledRestartMode !== "enable"}
+              />
             </label>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
