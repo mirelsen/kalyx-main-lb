@@ -2576,6 +2576,11 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		if catalogSet[streamID] {
 			// Keep streams that still belong to this LB catalog (e.g. on-demand
 			// currently watched sessions), even if they are not autostart.
+			proc.auto = false
+			if item, ok := m.desiredMeta[streamID]; ok {
+				proc.idleTimeout = effectiveOnDemandIdleTimeout(item.OnDemandIdleTimeoutSec, m.idleTimeout)
+				proc.sourceOptions = normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
+			}
 			continue
 		}
 		m.stopFFmpegProcess(streamID, proc, "autostart_removed")
@@ -2583,8 +2588,17 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		delete(m.pendingStarts, streamID)
 		delete(m.restartBlockedUntil, streamID)
 	}
-	for streamID := range m.pendingStarts {
-		if desiredSet[streamID] || catalogSet[streamID] {
+	for streamID, req := range m.pendingStarts {
+		if desiredSet[streamID] {
+			continue
+		}
+		if catalogSet[streamID] {
+			req.auto = false
+			if item, ok := m.desiredMeta[streamID]; ok {
+				req.idleTimeout = effectiveOnDemandIdleTimeout(item.OnDemandIdleTimeoutSec, m.idleTimeout)
+				req.sourceOptions = normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
+			}
+			m.pendingStarts[streamID] = req
 			continue
 		}
 		delete(m.pendingStarts, streamID)
