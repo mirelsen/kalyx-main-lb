@@ -47,6 +47,7 @@ type StreamSettings struct {
 	RestartOnFail           bool              `json:"restart_on_fail"`
 	ScheduledRestartEnabled bool              `json:"scheduled_restart_enabled"`
 	ScheduledRestartTime    string            `json:"scheduled_restart_time,omitempty"`
+	ScheduledRestartDays    []string          `json:"scheduled_restart_days,omitempty"`
 	ProbeTimeoutSec         int               `json:"probe_timeout_sec"`
 	ReadTimeoutSec          int               `json:"read_timeout_sec"`
 	UserAgent               string            `json:"user_agent,omitempty"`
@@ -506,13 +507,14 @@ func (r *Repository) UpsertStreamSettings(ctx context.Context, in StreamSettings
 	httpReferrer := strings.TrimSpace(in.HTTPReferrer)
 	ffmpegProfileID := strings.TrimSpace(in.FFmpegProfileID)
 	scheduled := strings.TrimSpace(in.ScheduledRestartTime)
+	scheduledDays := joinScheduledRestartDaysCSV(in.ScheduledRestartDays)
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO stream_settings (
     stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
-    ffmpeg_profile_id, on_demand_idle_timeout_sec, scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
+    ffmpeg_profile_id, on_demand_idle_timeout_sec, scheduled_restart_enabled, scheduled_restart_time, scheduled_restart_days, probe_timeout_sec,
     read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),$10,$11,NULLIF($12,''),NULLIF($13,''),$14::jsonb,NOW(),NOW())
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),NULLIF($10,''),$11,$12,NULLIF($13,''),NULLIF($14,''),$15::jsonb,NOW(),NOW())
 ON CONFLICT (stream_id) DO UPDATE
 SET delivery_mode = EXCLUDED.delivery_mode,
     on_demand = EXCLUDED.on_demand,
@@ -522,37 +524,42 @@ SET delivery_mode = EXCLUDED.delivery_mode,
     on_demand_idle_timeout_sec = EXCLUDED.on_demand_idle_timeout_sec,
     scheduled_restart_enabled = EXCLUDED.scheduled_restart_enabled,
     scheduled_restart_time = EXCLUDED.scheduled_restart_time,
+    scheduled_restart_days = EXCLUDED.scheduled_restart_days,
     probe_timeout_sec = EXCLUDED.probe_timeout_sec,
     read_timeout_sec = EXCLUDED.read_timeout_sec,
     user_agent = EXCLUDED.user_agent,
     http_referrer = EXCLUDED.http_referrer,
     custom_headers_json = EXCLUDED.custom_headers_json,
     updated_at = NOW()
-`, in.StreamID, in.DeliveryMode, in.OnDemand, in.UseCache, in.RestartOnFail, ffmpegProfileID, in.OnDemandIdleTimeoutSec, in.ScheduledRestartEnabled, scheduled, in.ProbeTimeoutSec, in.ReadTimeoutSec, userAgent, httpReferrer, customHeaders)
+`, in.StreamID, in.DeliveryMode, in.OnDemand, in.UseCache, in.RestartOnFail, ffmpegProfileID, in.OnDemandIdleTimeoutSec, in.ScheduledRestartEnabled, scheduled, scheduledDays, in.ProbeTimeoutSec, in.ReadTimeoutSec, userAgent, httpReferrer, customHeaders)
 	return err
 }
 
 func (r *Repository) GetStreamSettings(ctx context.Context, streamID int64) (StreamSettings, error) {
 	var out StreamSettings
 	var scheduled sql.NullString
+	var scheduledDays sql.NullString
 	var userAgent sql.NullString
 	var httpRef sql.NullString
 	var rawHeaders []byte
 	err := r.db.QueryRowContext(ctx, `
 SELECT id, stream_id, delivery_mode, on_demand, COALESCE(on_demand_idle_timeout_sec, 0), use_cache, restart_on_fail, COALESCE(ffmpeg_profile_id, ''),
-       scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec, read_timeout_sec,
+       scheduled_restart_enabled, scheduled_restart_time, scheduled_restart_days, probe_timeout_sec, read_timeout_sec,
        user_agent, http_referrer, custom_headers_json, created_at, updated_at
 FROM stream_settings
 WHERE stream_id = $1
 `, streamID).Scan(
 		&out.ID, &out.StreamID, &out.DeliveryMode, &out.OnDemand, &out.OnDemandIdleTimeoutSec, &out.UseCache, &out.RestartOnFail, &out.FFmpegProfileID,
-		&out.ScheduledRestartEnabled, &scheduled, &out.ProbeTimeoutSec, &out.ReadTimeoutSec, &userAgent, &httpRef, &rawHeaders, &out.CreatedAt, &out.UpdatedAt,
+		&out.ScheduledRestartEnabled, &scheduled, &scheduledDays, &out.ProbeTimeoutSec, &out.ReadTimeoutSec, &userAgent, &httpRef, &rawHeaders, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		return StreamSettings{}, err
 	}
 	if scheduled.Valid {
 		out.ScheduledRestartTime = scheduled.String
+	}
+	if scheduledDays.Valid {
+		out.ScheduledRestartDays = parseScheduledRestartDaysCSV(scheduledDays.String)
 	}
 	if userAgent.Valid {
 		out.UserAgent = userAgent.String
@@ -762,13 +769,45 @@ func (r *Repository) EnsureDefaultStreamSettings(ctx context.Context, streamID i
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO stream_settings (
     stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
-    ffmpeg_profile_id, on_demand_idle_timeout_sec, scheduled_restart_enabled, scheduled_restart_time, probe_timeout_sec,
+    ffmpeg_profile_id, on_demand_idle_timeout_sec, scheduled_restart_enabled, scheduled_restart_time, scheduled_restart_days, probe_timeout_sec,
     read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
 )
-VALUES ($1, 'direct', FALSE, FALSE, TRUE, '', 0, FALSE, NULL, 5, 10, NULL, NULL, NULL, NOW(), NOW())
+VALUES ($1, 'direct', FALSE, FALSE, TRUE, '', 0, FALSE, NULL, NULL, 5, 10, NULL, NULL, NULL, NOW(), NOW())
 ON CONFLICT (stream_id) DO NOTHING
 `, streamID)
 	return err
+}
+
+func parseScheduledRestartDaysCSV(raw string) []string {
+	parts := strings.Split(strings.TrimSpace(raw), ",")
+	out := make([]string, 0, len(parts))
+	seen := map[string]bool{}
+	for _, part := range parts {
+		day := strings.ToLower(strings.TrimSpace(part))
+		if day == "" || seen[day] {
+			continue
+		}
+		seen[day] = true
+		out = append(out, day)
+	}
+	return out
+}
+
+func joinScheduledRestartDaysCSV(days []string) string {
+	if len(days) == 0 {
+		return ""
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(days))
+	for _, day := range days {
+		normalized := strings.ToLower(strings.TrimSpace(day))
+		if normalized == "" || seen[normalized] {
+			continue
+		}
+		seen[normalized] = true
+		out = append(out, normalized)
+	}
+	return strings.Join(out, ",")
 }
 
 func (r *Repository) UpsertNodeStreamRuntime(ctx context.Context, nodeID int64, in StreamRuntimeInput, streamID int64) error {

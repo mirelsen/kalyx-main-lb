@@ -13587,32 +13587,33 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		Action                  string  `json:"action"` // update | delete
-		StreamIDs               []int64 `json:"stream_ids"`
-		FFmpegProfileMode       string  `json:"ffmpeg_profile_mode"` // nochange | global | specific
-		FFmpegProfileID         string  `json:"ffmpeg_profile_id"`
-		DeliveryMode            string  `json:"delivery_mode"`               // nochange | direct | hls | pts | ts
-		OnDemandMode            string  `json:"on_demand_mode"`              // nochange | enable | disable
-		OnDemandIdleTimeoutMode string  `json:"on_demand_idle_timeout_mode"` // nochange | default | specific
-		OnDemandIdleTimeoutSec  int     `json:"on_demand_idle_timeout_sec"`
-		ProbeTimeoutMode        string  `json:"probe_timeout_mode"` // nochange | default | specific
-		ProbeTimeoutSec         int     `json:"probe_timeout_sec"`
-		ReadTimeoutMode         string  `json:"read_timeout_mode"` // nochange | default | specific
-		ReadTimeoutSec          int     `json:"read_timeout_sec"`
-		UseCacheMode            string  `json:"use_cache_mode"`       // nochange | enable | disable
-		RestartOnFailMode       string  `json:"restart_on_fail_mode"` // nochange | enable | disable
-		ScheduledRestartMode    string  `json:"scheduled_restart_mode"` // nochange | enable | disable
-		ScheduledRestartTime    string  `json:"scheduled_restart_time"`
-		SourceReplaceFind       string  `json:"source_replace_find"`
-		SourceReplaceWith       string  `json:"source_replace_with"`
-		TargetLBID              int64   `json:"target_lb_id"`
-		TargetLBRole            string  `json:"target_lb_role"`    // primary | backup
-		SourceCloneMode         string  `json:"source_clone_mode"` // nochange | append_template | replace_template | append_primary_lb_template | replace_primary_lb_template
-		SourceTemplateURL       string  `json:"source_template_url"`
-		SourceTemplateType      string  `json:"source_template_type"` // http | https | udp | rtmp | rtp | ts
-		SourceLBID              int64   `json:"source_lb_id"`
-		DestinationLBID         int64   `json:"destination_lb_id"`
-		DestinationLBRole       string  `json:"destination_lb_role"` // primary | backup
+		Action                  string   `json:"action"` // update | delete
+		StreamIDs               []int64  `json:"stream_ids"`
+		FFmpegProfileMode       string   `json:"ffmpeg_profile_mode"` // nochange | global | specific
+		FFmpegProfileID         string   `json:"ffmpeg_profile_id"`
+		DeliveryMode            string   `json:"delivery_mode"`               // nochange | direct | hls | pts | ts
+		OnDemandMode            string   `json:"on_demand_mode"`              // nochange | enable | disable
+		OnDemandIdleTimeoutMode string   `json:"on_demand_idle_timeout_mode"` // nochange | default | specific
+		OnDemandIdleTimeoutSec  int      `json:"on_demand_idle_timeout_sec"`
+		ProbeTimeoutMode        string   `json:"probe_timeout_mode"` // nochange | default | specific
+		ProbeTimeoutSec         int      `json:"probe_timeout_sec"`
+		ReadTimeoutMode         string   `json:"read_timeout_mode"` // nochange | default | specific
+		ReadTimeoutSec          int      `json:"read_timeout_sec"`
+		UseCacheMode            string   `json:"use_cache_mode"`         // nochange | enable | disable
+		RestartOnFailMode       string   `json:"restart_on_fail_mode"`   // nochange | enable | disable
+		ScheduledRestartMode    string   `json:"scheduled_restart_mode"` // nochange | enable | disable
+		ScheduledRestartTime    string   `json:"scheduled_restart_time"`
+		ScheduledRestartDays    []string `json:"scheduled_restart_days"`
+		SourceReplaceFind       string   `json:"source_replace_find"`
+		SourceReplaceWith       string   `json:"source_replace_with"`
+		TargetLBID              int64    `json:"target_lb_id"`
+		TargetLBRole            string   `json:"target_lb_role"`    // primary | backup
+		SourceCloneMode         string   `json:"source_clone_mode"` // nochange | append_template | replace_template | append_primary_lb_template | replace_primary_lb_template
+		SourceTemplateURL       string   `json:"source_template_url"`
+		SourceTemplateType      string   `json:"source_template_type"` // http | https | udp | rtmp | rtp | ts
+		SourceLBID              int64    `json:"source_lb_id"`
+		DestinationLBID         int64    `json:"destination_lb_id"`
+		DestinationLBRole       string   `json:"destination_lb_role"` // primary | backup
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -13729,6 +13730,11 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 	scheduledRestartTime := strings.TrimSpace(req.ScheduledRestartTime)
 	if scheduledRestartMode == "enable" && scheduledRestartTime == "" {
 		http.Error(w, "scheduled_restart_time is required when scheduled_restart_mode is enable", http.StatusBadRequest)
+		return
+	}
+	scheduledRestartDays, scheduledRestartDaysErr := normalizeScheduledRestartDays(req.ScheduledRestartDays)
+	if scheduledRestartDaysErr != nil {
+		http.Error(w, scheduledRestartDaysErr.Error(), http.StatusBadRequest)
 		return
 	}
 	ffProfileID := strings.TrimSpace(req.FFmpegProfileID)
@@ -14000,9 +14006,11 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 				if scheduledRestartMode == "enable" {
 					settings.ScheduledRestartEnabled = true
 					settings.ScheduledRestartTime = scheduledRestartTime
+					settings.ScheduledRestartDays = scheduledRestartDays
 				} else {
 					settings.ScheduledRestartEnabled = false
 					settings.ScheduledRestartTime = ""
+					settings.ScheduledRestartDays = nil
 				}
 			}
 			if err := s.repo.UpsertStreamSettings(r.Context(), settings); err != nil {
@@ -16572,6 +16580,10 @@ func normalizeStreamSettingsPayload(in storage.StreamSettings, streamID int64) (
 	if in.ScheduledRestartEnabled && scheduledTime == "" {
 		return storage.StreamSettings{}, fmt.Errorf("scheduled_restart_time is required when scheduled_restart_enabled is true")
 	}
+	scheduledDays, scheduledDaysErr := normalizeScheduledRestartDays(in.ScheduledRestartDays)
+	if scheduledDaysErr != nil {
+		return storage.StreamSettings{}, scheduledDaysErr
+	}
 	customHeaders := map[string]string{}
 	for key, value := range in.CustomHeaders {
 		k := strings.TrimSpace(key)
@@ -16590,12 +16602,47 @@ func normalizeStreamSettingsPayload(in storage.StreamSettings, streamID int64) (
 		RestartOnFail:           in.RestartOnFail,
 		ScheduledRestartEnabled: in.ScheduledRestartEnabled,
 		ScheduledRestartTime:    scheduledTime,
+		ScheduledRestartDays:    scheduledDays,
 		ProbeTimeoutSec:         probeTimeout,
 		ReadTimeoutSec:          readTimeout,
 		UserAgent:               strings.TrimSpace(in.UserAgent),
 		HTTPReferrer:            strings.TrimSpace(in.HTTPReferrer),
 		CustomHeaders:           customHeaders,
 	}, nil
+}
+
+func normalizeScheduledRestartDays(days []string) ([]string, error) {
+	if len(days) == 0 {
+		return nil, nil
+	}
+	allowed := map[string]bool{
+		"mon": true,
+		"tue": true,
+		"wed": true,
+		"thu": true,
+		"fri": true,
+		"sat": true,
+		"sun": true,
+	}
+	order := []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+	seen := map[string]bool{}
+	for _, day := range days {
+		normalized := strings.ToLower(strings.TrimSpace(day))
+		if normalized == "" {
+			continue
+		}
+		if !allowed[normalized] {
+			return nil, fmt.Errorf("invalid scheduled_restart_days value: %s", day)
+		}
+		seen[normalized] = true
+	}
+	out := make([]string, 0, len(seen))
+	for _, day := range order {
+		if seen[day] {
+			out = append(out, day)
+		}
+	}
+	return out, nil
 }
 
 func normalizeStreamNodesPayload(input []storage.StreamNode) ([]storage.StreamNode, error) {

@@ -195,6 +195,16 @@ type BulkSourceCloneMode =
   | "replace_primary_lb_template"
   | "cascade";
 
+const scheduledRestartWeekdays: Array<{ id: string; labelKey: string }> = [
+  { id: "mon", labelKey: "weekdays.mon" },
+  { id: "tue", labelKey: "weekdays.tue" },
+  { id: "wed", labelKey: "weekdays.wed" },
+  { id: "thu", labelKey: "weekdays.thu" },
+  { id: "fri", labelKey: "weekdays.fri" },
+  { id: "sat", labelKey: "weekdays.sat" },
+  { id: "sun", labelKey: "weekdays.sun" }
+];
+
 type EPGSourceItem = {
   id: number;
   name: string;
@@ -425,6 +435,7 @@ export default function ToolsPage() {
   const [bulkRestartOnFailMode, setBulkRestartOnFailMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkScheduledRestartMode, setBulkScheduledRestartMode] = useState<"nochange" | "enable" | "disable">("nochange");
   const [bulkScheduledRestartTime, setBulkScheduledRestartTime] = useState("");
+  const [bulkScheduledRestartDays, setBulkScheduledRestartDays] = useState<string[]>([]);
   const [bulkReplaceFind, setBulkReplaceFind] = useState("");
   const [bulkReplaceWith, setBulkReplaceWith] = useState("");
   const [bulkTargetLBID, setBulkTargetLBID] = useState<number | "">("");
@@ -2477,6 +2488,7 @@ export default function ToolsPage() {
         restart_on_fail_mode: bulkRestartOnFailMode,
         scheduled_restart_mode: bulkScheduledRestartMode,
         scheduled_restart_time: String(bulkScheduledRestartTime || "").trim(),
+        scheduled_restart_days: bulkScheduledRestartMode === "enable" ? bulkScheduledRestartDays : [],
         source_replace_find: bulkReplaceFind,
         source_replace_with: bulkReplaceWith,
         target_lb_id: bulkTargetLBID || 0,
@@ -2492,6 +2504,15 @@ export default function ToolsPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const toggleBulkScheduledRestartDay = (dayID: string) => {
+    setBulkScheduledRestartDays((prev) => {
+      if (prev.includes(dayID)) {
+        return prev.filter((item) => item !== dayID);
+      }
+      return [...prev, dayID];
+    });
   };
 
   const onBulkDelete = async () => {
@@ -3304,6 +3325,23 @@ export default function ToolsPage() {
                 onChange={(e) => setBulkScheduledRestartTime(e.target.value)}
                 disabled={bulkScheduledRestartMode !== "enable"}
               />
+            </label>
+            <label className="field" style={{ minWidth: 380 }}>
+              <span>{t("tools.bulk.fields.scheduledRestartDays")}</span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, minHeight: 34, alignItems: "center" }}>
+                {scheduledRestartWeekdays.map((day) => (
+                  <label key={`bulk-scheduled-day-${day.id}`} style={{ display: "inline-flex", alignItems: "center", gap: 5, opacity: bulkScheduledRestartMode === "enable" ? 1 : 0.6 }}>
+                    <input
+                      type="checkbox"
+                      checked={bulkScheduledRestartDays.includes(day.id)}
+                      onChange={() => toggleBulkScheduledRestartDay(day.id)}
+                      disabled={bulkScheduledRestartMode !== "enable"}
+                    />
+                    <span>{t(day.labelKey)}</span>
+                  </label>
+                ))}
+              </div>
+              <small className="muted-row">{t("tools.bulk.hints.scheduledRestartDays")}</small>
             </label>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
