@@ -1016,16 +1016,18 @@ input[type="number"]::-webkit-inner-spin-button {
 
 .bulk-weekdays-checklist {
   width: 100%;
-  min-height: 54px;
-  max-height: 150px;
+  height: 38px;
+  min-height: 38px;
+  max-height: 260px;
   overflow: auto;
+  resize: vertical;
   background: #0c1423;
   color: #d7def3;
   border: 1px solid #2a3858;
   border-radius: 8px;
-  padding: 8px;
+  padding: 6px 8px;
   display: grid;
-  gap: 6px;
+  gap: 4px;
 }
 
 .bulk-weekdays-option {

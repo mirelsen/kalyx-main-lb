@@ -3028,7 +3028,7 @@ export default function ToolsPage() {
               </select>
             </label>
           </div>
-          <div className="inline-form" style={{ marginTop: 8 }}>
+          <div className="inline-form" style={{ marginTop: 8, alignItems: "flex-start" }}>
             <label className="field" style={{ minWidth: 240 }}>
               <span>{t("tools.streamTools.fields.targetLbImport")}</span>
               <select value={streamToolsTargetLBID} onChange={(e) => setStreamToolsTargetLBID(Number(e.target.value) || "")} disabled={streamToolsMode === "direct_source"}>
