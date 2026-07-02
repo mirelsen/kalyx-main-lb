@@ -2412,7 +2412,7 @@ export default function VodPage() {
                 ))}
               </div>
               {fileBrowserError ? <p className="error-text">{fileBrowserError}</p> : null}
-              <div className="table-wrap">
+              <div className="table-wrap" style={{ maxHeight: "52vh", overflowY: "auto" }}>
                 <table className="table">
                   <thead>
                     <tr>
