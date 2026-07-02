@@ -3326,11 +3326,15 @@ export default function ToolsPage() {
                 disabled={bulkScheduledRestartMode !== "enable"}
               />
             </label>
-            <label className="field" style={{ minWidth: 380 }}>
+            <label className="field" style={{ minWidth: 220, maxWidth: 280 }}>
               <span>{t("tools.bulk.fields.scheduledRestartDays")}</span>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, minHeight: 34, alignItems: "center" }}>
+              <div className="bulk-weekdays-checklist">
                 {scheduledRestartWeekdays.map((day) => (
-                  <label key={`bulk-scheduled-day-${day.id}`} style={{ display: "inline-flex", alignItems: "center", gap: 5, opacity: bulkScheduledRestartMode === "enable" ? 1 : 0.6 }}>
+                  <label
+                    key={`bulk-scheduled-day-${day.id}`}
+                    className="bulk-weekdays-option"
+                    style={{ opacity: bulkScheduledRestartMode === "enable" ? 1 : 0.6 }}
+                  >
                     <input
                       type="checkbox"
                       checked={bulkScheduledRestartDays.includes(day.id)}

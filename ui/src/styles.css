@@ -1014,6 +1014,39 @@ input[type="number"]::-webkit-inner-spin-button {
   margin: 0;
 }
 
+.bulk-weekdays-checklist {
+  width: 100%;
+  min-height: 54px;
+  max-height: 150px;
+  overflow: auto;
+  background: #0c1423;
+  color: #d7def3;
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+}
+
+.bulk-weekdays-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.bulk-weekdays-option:hover {
+  background: #16233d;
+}
+
+.bulk-weekdays-option input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+}
+
 .error-text {
   margin: 0;
   color: #ff9f9f;
