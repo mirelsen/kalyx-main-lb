@@ -1532,6 +1532,7 @@ export default function LinesPage() {
                       <td className="action-menu-wrap">
                         <button
                           className="btn btn-secondary"
+                          type="button"
                           ref={(node) => {
                             if (openActionId === line.id) openActionButtonRef.current = node;
                           }}
@@ -1571,7 +1572,7 @@ export default function LinesPage() {
                             <button className="action-menu-item danger" onClick={() => { setOpenActionId(null); void onDeletePermanent(line.id); }} disabled={busy}>{t("lines.menu.deleteUser")}</button>
                           </div>
                         ) : null}
-                        <button className="btn btn-secondary" onClick={() => void onShowPassword(line.id)} style={{ marginLeft: 6 }}>{t("lines.actions.showPassword")}</button>
+                        <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword(line.id)} style={{ marginLeft: 6 }}>{t("lines.actions.showPassword")}</button>
                       </td>
                     </tr>
                   ))}
