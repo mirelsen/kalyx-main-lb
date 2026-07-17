@@ -78,6 +78,7 @@ type CreateLineInput struct {
 }
 
 type UpdateLineInput struct {
+	OwnerResellerID   *int64
 	Username          *string
 	Status            *string
 	ExpiresAt         *time.Time
@@ -603,7 +604,7 @@ VALUES ($1, $2, $3, 'ACTIVE')
 }
 
 func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLineInput) error {
-	if in.Username == nil && in.Status == nil && !in.ExpiresAtSet && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.ASNLockEnabled == nil && in.UALockEnabled == nil && in.UALockRebind == nil && in.PlaylistLockMode == nil && in.RestreamProfile == nil && !in.StreamDNSEntrySet {
+	if in.OwnerResellerID == nil && in.Username == nil && in.Status == nil && !in.ExpiresAtSet && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.ASNLockEnabled == nil && in.UALockEnabled == nil && in.UALockRebind == nil && in.PlaylistLockMode == nil && in.RestreamProfile == nil && !in.StreamDNSEntrySet {
 		return nil
 	}
 
@@ -655,6 +656,7 @@ func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLine
 	_, err := r.db.ExecContext(ctx, `
 UPDATE lines
 SET
+    owner_reseller_id = COALESCE($17, owner_reseller_id),
     username = COALESCE($2, username),
     status = COALESCE($3, status),
     expires_at = CASE
@@ -692,7 +694,7 @@ SET
     END,
     updated_at = NOW()
 WHERE id = $1
-`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode, asnLockEnabled, uaLockEnabled, uaLockRebind, restreamProfile, in.StreamDNSEntrySet, streamDNSEntryID, in.ExpiresAtSet)
+`, lineID, username, in.Status, in.ExpiresAt, in.MaxConnections, allowedASN, notes, ispLockEnabled, playlistLockMode, asnLockEnabled, uaLockEnabled, uaLockRebind, restreamProfile, in.StreamDNSEntrySet, streamDNSEntryID, in.ExpiresAtSet, in.OwnerResellerID)
 	return err
 }
 

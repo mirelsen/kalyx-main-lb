@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import { useI18n } from "../i18n";
@@ -9,6 +9,7 @@ import { usePanelDialogs } from "../hooks/usePanelDialogs";
 type Line = {
   id: number;
   owner_reseller_id: number;
+  owner_username?: string;
   username: string;
   status: string;
   expires_at?: string;
@@ -40,6 +41,12 @@ type Bouquet = {
   status: "active" | "disabled";
 };
 
+type ManagedUser = {
+  id: number;
+  username: string;
+  status: string;
+};
+
 const SUPER_MOVIES_OPTION_ID = -101;
 const SUPER_SERIES_OPTION_ID = -102;
 
@@ -52,6 +59,7 @@ export default function UserEditPage() {
   const canEditMaxConnections = role === "ADMIN";
   const canEditExpirationDate = role === "ADMIN";
   const canEditRestreamProfile = role === "ADMIN";
+  const canEditOwner = role === "ADMIN";
 
   const [line, setLine] = useState<Line | null>(null);
   const [username, setUsername] = useState("");
@@ -67,6 +75,9 @@ export default function UserEditPage() {
   const [notes, setNotes] = useState("");
   const [availableBouquets, setAvailableBouquets] = useState<Bouquet[]>([]);
   const [selectedBouquetIDs, setSelectedBouquetIDs] = useState<number[]>([]);
+  const [resellerOwners, setResellerOwners] = useState<ManagedUser[]>([]);
+  const [subresellerOwners, setSubresellerOwners] = useState<ManagedUser[]>([]);
+  const [selectedOwnerUserID, setSelectedOwnerUserID] = useState<number>(0);
   const [playlistLockMode, setPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
   const [restreamProfile, setRestreamProfile] = useState(false);
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
@@ -77,6 +88,21 @@ export default function UserEditPage() {
     { id: SUPER_SERIES_OPTION_ID, label: "Series" },
     ...manualBouquetOptions.map((bq) => ({ id: bq.id, label: bq.name }))
   ];
+  const ownerOptions = useMemo(() => {
+    if (!canEditOwner) return [];
+    const options: { value: number; label: string }[] = [
+      { value: 0, label: t("lines.ownerOption.adminMyAccount") },
+      ...resellerOwners.map((item) => ({ value: item.id, label: `${t("lines.ownerFilter.reseller")}: ${item.username}` })),
+      ...subresellerOwners.map((item) => ({ value: item.id, label: `${t("lines.ownerFilter.subreseller")}: ${item.username}` }))
+    ];
+    if (line && !options.some((opt) => opt.value === Number(line.owner_reseller_id || 0))) {
+      const fallbackLabel = line.owner_username?.trim()
+        ? `${t("lines.ownerFilter.owner")}: ${line.owner_username.trim()}`
+        : `${t("lines.ownerFilter.owner")}: #${line.owner_reseller_id}`;
+      options.push({ value: Number(line.owner_reseller_id || 0), label: fallbackLabel });
+    }
+    return options;
+  }, [canEditOwner, line, resellerOwners, subresellerOwners, t]);
 
   useEffect(() => {
     let mounted = true;
@@ -87,10 +113,21 @@ export default function UserEditPage() {
       }
       try {
         setError("");
-        const [resp, bouquetResp, lineBouquetResp] = await Promise.all([
-          apiGet<{ items: Line[] }>("/api/lines"),
-          apiGet<{ items: Bouquet[] }>("/api/bouquets"),
-          apiGet<{ bouquet_ids: number[]; super_bouquets?: { movies?: boolean; shows?: boolean } }>(`/api/lines/${userId}/bouquets`)
+        const lineReq = apiGet<{ items: Line[] }>("/api/lines");
+        const bouquetReq = apiGet<{ items: Bouquet[] }>("/api/bouquets");
+        const lineBouquetReq = apiGet<{ bouquet_ids: number[]; super_bouquets?: { movies?: boolean; shows?: boolean } }>(`/api/lines/${userId}/bouquets`);
+        const resellerReq = canEditOwner
+          ? apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=RESELLER")
+          : Promise.resolve({ items: [] as ManagedUser[] });
+        const subresellerReq = canEditOwner
+          ? apiGet<{ items: ManagedUser[] }>("/api/admin/users?role=SUBRESELLER")
+          : Promise.resolve({ items: [] as ManagedUser[] });
+        const [resp, bouquetResp, lineBouquetResp, resellerResp, subresellerResp] = await Promise.all([
+          lineReq,
+          bouquetReq,
+          lineBouquetReq,
+          resellerReq,
+          subresellerReq
         ]);
         if (!mounted) return;
         const found = (resp.items ?? []).find((x) => x.id === userId) ?? null;
@@ -99,6 +136,7 @@ export default function UserEditPage() {
           return;
         }
         setLine(found);
+        setSelectedOwnerUserID(Number(found.owner_reseller_id || 0));
         setUsername(found.username);
         setStatus(found.status);
         setMaxConnections(found.max_connections);
@@ -129,6 +167,10 @@ export default function UserEditPage() {
         if (lineBouquetResp.super_bouquets?.movies !== false) selected.push(SUPER_MOVIES_OPTION_ID);
         if (lineBouquetResp.super_bouquets?.shows !== false) selected.push(SUPER_SERIES_OPTION_ID);
         setSelectedBouquetIDs(selected);
+        if (canEditOwner) {
+          setResellerOwners((resellerResp?.items ?? []).filter((item) => String(item.status || "").toUpperCase() === "ACTIVE"));
+          setSubresellerOwners((subresellerResp?.items ?? []).filter((item) => String(item.status || "").toUpperCase() === "ACTIVE"));
+        }
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : t("userEdit.errors.load"));
@@ -138,7 +180,7 @@ export default function UserEditPage() {
     return () => {
       mounted = false;
     };
-  }, [userId]);
+  }, [canEditOwner, t, userId]);
 
   const onSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -160,6 +202,9 @@ export default function UserEditPage() {
       };
       if (canEditRestreamProfile) {
         payload.restream_profile = restreamProfile;
+      }
+      if (canEditOwner) {
+        payload.owner_reseller_id = selectedOwnerUserID;
       }
       if (canEditMaxConnections) {
         payload.max_connections = maxConnections;
@@ -313,6 +358,18 @@ export default function UserEditPage() {
                 <option value="BANNED">{t("userEdit.status.banned")}</option>
               </select>
             </label>
+            {canEditOwner ? (
+              <label className="field">
+                <span>{t("userEdit.fields.owner")}</span>
+                <select value={selectedOwnerUserID} onChange={(e) => setSelectedOwnerUserID(Number(e.target.value) || 0)}>
+                  {ownerOptions.map((opt) => (
+                    <option key={`line-owner-${opt.value}`} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             {canEditMaxConnections ? (
               <label className="field">
                 <span>{t("userEdit.fields.maxConnections")}</span>

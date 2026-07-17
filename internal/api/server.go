@@ -15842,6 +15842,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
+			OwnerResellerID     *int64     `json:"owner_reseller_id"`
 			Username            *string    `json:"username"`
 			Status              *string    `json:"status"`
 			ExpiresAt           *time.Time `json:"expires_at"`
@@ -15890,6 +15891,25 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "only admin can modify restream profile", http.StatusForbidden)
 			return
 		}
+		var targetOwnerID *int64
+		if req.OwnerResellerID != nil {
+			if user.Role != RoleAdmin {
+				http.Error(w, "only admin can reassign line owner", http.StatusForbidden)
+				return
+			}
+			resolvedOwnerID := resolveOwnerResellerID(user, *req.OwnerResellerID)
+			targetOwner, ownerErr := s.repo.GetUserByID(r.Context(), resolvedOwnerID)
+			if ownerErr != nil {
+				http.Error(w, "invalid owner", http.StatusBadRequest)
+				return
+			}
+			targetRole := strings.ToUpper(strings.TrimSpace(targetOwner.Role))
+			if targetRole != string(RoleAdmin) && targetRole != string(RoleReseller) && targetRole != string(RoleSubreseller) {
+				http.Error(w, "invalid owner role", http.StatusBadRequest)
+				return
+			}
+			targetOwnerID = &resolvedOwnerID
+		}
 		if req.Status != nil {
 			normalized := strings.ToUpper(strings.TrimSpace(*req.Status))
 			if normalized != "ACTIVE" && normalized != "DEMO" && normalized != "SUSPENDED" && normalized != "EXPIRED" && normalized != "BANNED" {
@@ -15926,6 +15946,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.repo.UpdateLine(r.Context(), lineID, storage.UpdateLineInput{
+			OwnerResellerID:   targetOwnerID,
 			Username:          req.Username,
 			Status:            req.Status,
 			ExpiresAt:         req.ExpiresAt,
