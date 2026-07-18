@@ -203,14 +203,18 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     let offline = 0;
     for (const stream of visibleStreams) {
       const state = getStreamRuntimeState(stream);
-      if (state === "offline") {
-        offline += 1;
+      if (state === "online") {
+        online += 1;
         continue;
       }
       if (state === "on_demand") {
         onDemand += 1;
+        continue;
       }
-      online += 1;
+      if (state === "offline") {
+        offline += 1;
+        continue;
+      }
     }
     return { total: visibleStreams.length, online, onDemand, offline };
   }, [visibleStreams]);

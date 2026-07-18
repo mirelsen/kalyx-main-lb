@@ -369,12 +369,18 @@ export default function DashboardPage() {
       }
       if (contentType === "radio") radioTotal += 1;
       const state = getStreamRuntimeState(item);
+      if (state === "online") {
+        onlineStreams += 1;
+        continue;
+      }
+      if (state === "on_demand") {
+        onDemandStreams += 1;
+        continue;
+      }
       if (state === "offline") {
         offlineStreams += 1;
         continue;
       }
-      if (state === "on_demand") onDemandStreams += 1;
-      onlineStreams += 1;
     }
     const onlineServers = servers.filter((server) => server.status === "ONLINE" || server.status === "ACTIVE").length;
     const offlineServers = Math.max(servers.length - onlineServers, 0);
