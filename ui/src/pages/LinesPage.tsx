@@ -446,7 +446,8 @@ export default function LinesPage() {
         const isOnline = isLineOnline(line);
         const matchesSession = !sessionState || (sessionState === "ONLINE" ? isOnline : !isOnline);
         const q = search.trim().toLowerCase();
-        const matchesSearch = !q || line.username.toLowerCase().includes(q);
+        const lineNotes = String(line.notes ?? "").toLowerCase();
+        const matchesSearch = !q || line.username.toLowerCase().includes(q) || lineNotes.includes(q);
         const ua = agentFilter.trim().toLowerCase();
         const lineUA = String(line.last_user_agent ?? "").trim().toLowerCase();
         const matchesAgent = !canViewUserAgentFilter || !ua || lineUA === ua;
