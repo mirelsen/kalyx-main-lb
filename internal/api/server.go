@@ -15594,7 +15594,8 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		isDemoLine := strings.EqualFold(strings.TrimSpace(lineInfo.Status), "DEMO")
-		promoteToActive := isDemoLine && (req.Months > 0 || req.Test24h)
+		// Any successful extension of a demo line upgrades it to a paid/active line.
+		promoteToActive := isDemoLine
 		effectivePackageCode := strings.TrimSpace(packageCode)
 		if effectivePackageCode == "" {
 			effectivePackageCode = resolveLineExtendPackageCode(req.Months, req.Test24h, connectionIncrement)

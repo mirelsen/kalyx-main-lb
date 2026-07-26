@@ -344,7 +344,7 @@ export default function UserEditPage() {
       <section className="card">
         {!line ? <p className="page-note">{t("common.loading")}</p> : null}
         {line ? (
-          <form className="inline-form" style={{ alignItems: "flex-start" }} onSubmit={onSave}>
+          <form className="inline-form useredit-form" style={{ alignItems: "flex-start" }} onSubmit={onSave}>
             <label className="field">
               <span>{t("userEdit.fields.username")}</span>
               <input value={username} onChange={(e) => setUsername(e.target.value)} />
@@ -491,7 +491,7 @@ export default function UserEditPage() {
                 <option value="isp">{t("userEdit.playlistLock.isp")}</option>
               </select>
             </label>
-            <label className="field">
+            <label className="field useredit-field-wide">
               <span>{t("userEdit.fields.notes")}</span>
               <input value={notes} onChange={(e) => setNotes(e.target.value)} />
             </label>
@@ -537,7 +537,7 @@ export default function UserEditPage() {
               </div>
             </label>
 
-            <div className="actions" style={{ alignSelf: "end" }}>
+            <div className="actions useredit-actions">
               <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword()} disabled={busy}>
                 {t("userEdit.actions.showPassword")}
               </button>

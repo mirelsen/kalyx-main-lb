@@ -963,10 +963,23 @@ input[type="number"]::-webkit-inner-spin-button {
   margin: 0;
 }
 
+.useredit-form {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.useredit-field-wide {
+  grid-column: span 2;
+}
+
 .useredit-bouquets-field {
   width: min(360px, 100%);
   min-width: 280px;
   align-self: flex-start;
+  grid-column: 1 / -1;
 }
 
 .useredit-bouquets-select {
@@ -1012,6 +1025,14 @@ input[type="number"]::-webkit-inner-spin-button {
   width: 13px;
   height: 13px;
   margin: 0;
+}
+
+.useredit-actions {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid #24314d;
 }
 
 .bulk-weekdays-checklist {
@@ -1635,6 +1656,10 @@ input[type="number"]::-webkit-inner-spin-button {
   .field select {
     width: 100%;
     min-width: 0;
+  }
+
+  .useredit-field-wide {
+    grid-column: 1 / -1;
   }
 
   .vod-preview-card {
