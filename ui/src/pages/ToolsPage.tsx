@@ -247,7 +247,7 @@ type EPGMatchPreviewItem = {
   stream_id: number;
   stream_name: string;
   current_epg_id: string;
-  is_mapped?: boolean;
+  is_mapped?: boolean | number | string;
   suggested_epg_id: string;
   score: number;
   selected: boolean;
@@ -467,6 +467,7 @@ export default function ToolsPage() {
   const [epgMatchBouquetID, setEPGMatchBouquetID] = useState<number | "">("");
   const [epgMatchRows, setEPGMatchRows] = useState<EPGMatchPreviewItem[]>([]);
   const [epgMatchSearch, setEPGMatchSearch] = useState("");
+  const [epgStreamSearch, setEPGStreamSearch] = useState("");
   const [epgAllChannels, setEPGAllChannels] = useState<EPGMatchCandidate[]>([]);
   const [epgManualSearchByStream, setEPGManualSearchByStream] = useState<Record<string, EPGManualSearchState>>({});
   const [epgLoadUnmappedOnly, setEPGLoadUnmappedOnly] = useState(true);
@@ -872,15 +873,27 @@ export default function ToolsPage() {
     return map;
   }, [ffmpegState]);
   const filteredEPGMatchRows = useMemo(() => {
+    const streamQ = epgStreamSearch.trim().toLowerCase();
     const q = epgMatchSearch.trim().toLowerCase();
-    const rows = epgHideMapped
-      ? epgMatchRows.filter((row) => !Boolean(row.is_mapped))
-      : epgMatchRows;
+    const isMapped = (row: EPGMatchPreviewItem) => {
+      const raw = row.is_mapped;
+      const hasCurrentEPG = String(row.current_epg_id || "").trim() !== "";
+      if (typeof raw === "boolean") return raw || hasCurrentEPG;
+      if (typeof raw === "number") return raw !== 0 || hasCurrentEPG;
+      if (typeof raw === "string") {
+        const v = raw.trim().toLowerCase();
+        if (v === "" || v === "0" || v === "false" || v === "no") return hasCurrentEPG;
+        return true;
+      }
+      return Boolean(raw) || hasCurrentEPG;
+    };
+    let rows = epgHideMapped ? epgMatchRows.filter((row) => !isMapped(row)) : epgMatchRows;
+    if (streamQ) {
+      rows = rows.filter((row) => String(row.stream_name || "").toLowerCase().includes(streamQ));
+    }
     if (!q) return rows;
-    return rows.filter((row) =>
-      [row.stream_name, row.current_epg_id, row.suggested_epg_id, row.manual_epg_id].join(" ").toLowerCase().includes(q)
-    );
-  }, [epgMatchRows, epgMatchSearch, epgHideMapped]);
+    return rows.filter((row) => [row.stream_name, row.current_epg_id, row.suggested_epg_id, row.manual_epg_id].join(" ").toLowerCase().includes(q));
+  }, [epgMatchRows, epgMatchSearch, epgHideMapped, epgStreamSearch]);
   const getManualEPGOptions = (row: EPGMatchPreviewItem): EPGMatchCandidate[] => {
     const out: EPGMatchCandidate[] = [];
     const seen = new Set<string>();
@@ -3691,6 +3704,11 @@ export default function ToolsPage() {
                 {t("tools.epg.labels.hideAlreadyMapped")}
               </span>
             </label>
+            <input
+              placeholder={t("tools.epg.placeholders.searchStreamsByName")}
+              value={epgStreamSearch}
+              onChange={(e) => setEPGStreamSearch(e.target.value)}
+            />
             <input placeholder={t("tools.epg.placeholders.searchMatchRows")} value={epgMatchSearch} onChange={(e) => setEPGMatchSearch(e.target.value)} />
             <button className="btn btn-primary" onClick={() => void onEPGApplyMatches()} disabled={busy || epgMatchRows.filter((x) => x.selected).length <= 0}>
               {t("tools.epg.actions.saveSelected")}

@@ -360,14 +360,12 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 	}
 	channelRows := make([]epgMatchCandidate, 0, len(channels))
 	seenTVG := map[string]bool{}
-	validTVG := map[string]bool{}
 	for _, ch := range channels {
 		tvgID := strings.TrimSpace(ch.TVGID)
 		if tvgID == "" || seenTVG[tvgID] {
 			continue
 		}
 		seenTVG[tvgID] = true
-		validTVG[tvgID] = true
 		name := strings.TrimSpace(ch.DisplayName)
 		if name == "" {
 			name = tvgID
@@ -381,7 +379,10 @@ func (s *Server) handleAdminToolsEPGMatchPreview(w http.ResponseWriter, r *http.
 	rows := make([]previewRow, 0, len(streams))
 	for _, st := range streams {
 		currentEPG := strings.TrimSpace(st.CurrentEPG)
-		isMapped := currentEPG != "" && validTVG[currentEPG]
+		// Treat as mapped if stream already has any tvg-id assigned.
+		// Matching against current source is useful for scoring, but should not
+		// override the UI semantics of "already mapped".
+		isMapped := currentEPG != ""
 		if req.IncludeUnmappedOnly && isMapped {
 			continue
 		}
