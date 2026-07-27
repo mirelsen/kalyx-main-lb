@@ -1268,9 +1268,16 @@ LEFT JOIN bouquet_items bi
   ON bi.bouquet_id = b.id
  AND bi.content_id = s.id
  AND bi.content_type IN ('live', 'radio')
+LEFT JOIN (
+  SELECT bouquet_id, COUNT(*)::bigint AS mapped_count
+  FROM bouquet_items
+  WHERE content_type IN ('live', 'radio')
+  GROUP BY bouquet_id
+) bm ON bm.bouquet_id = b.id
 WHERE lb.line_id = $1
   AND b.status = 'active'
   AND s.status = 'active'
+  AND (COALESCE(bm.mapped_count, 0) = 0 OR bi.id IS NOT NULL)
 ORDER BY
   COALESCE(b.list_order, 0) ASC,
   b.id ASC,
