@@ -2320,6 +2320,7 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 	}
 	bouquetNameByID := make(map[int64]string, len(bouquets))
 	bouquetTypeByID := make(map[int64]string, len(bouquets))
+	bouquetOrder := make(map[int64]int, len(bouquets))
 	for _, b := range bouquets {
 		name := strings.TrimSpace(b.Name)
 		if name == "" {
@@ -2327,7 +2328,37 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 		}
 		bouquetNameByID[b.ID] = name
 		bouquetTypeByID[b.ID] = normalizeContentType(b.ContentType)
+		bouquetOrder[b.ID] = len(bouquetOrder) + 1
 	}
+	// Keep M3U ordering deterministic and aligned with Xtream `get_live_streams`.
+	sort.SliceStable(streams, func(i, j int) bool {
+		iIsInfo := false
+		jIsInfo := false
+		if _, ok := infoChannelOwnerFromStreamID(strconv.FormatInt(streams[i].ID, 10)); ok {
+			iIsInfo = true
+		}
+		if _, ok := infoChannelOwnerFromStreamID(strconv.FormatInt(streams[j].ID, 10)); ok {
+			jIsInfo = true
+		}
+		if iIsInfo != jIsInfo {
+			return iIsInfo
+		}
+		iOrder := bouquetOrder[streams[i].BouquetID]
+		jOrder := bouquetOrder[streams[j].BouquetID]
+		if iOrder == 0 {
+			iOrder = 1_000_000
+		}
+		if jOrder == 0 {
+			jOrder = 1_000_000
+		}
+		if iOrder != jOrder {
+			return iOrder < jOrder
+		}
+		if streams[i].BouquetID != streams[j].BouquetID {
+			return streams[i].BouquetID < streams[j].BouquetID
+		}
+		return streams[i].ID < streams[j].ID
+	})
 	targets, err := s.getActiveDeliveryTargetsCached(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve delivery targets")
