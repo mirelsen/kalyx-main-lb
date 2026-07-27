@@ -1264,10 +1264,20 @@ SELECT s.id, s.bouquet_id, s.name, s.logo_url, s.epg_id, s.stream_type
 FROM line_bouquets lb
 JOIN bouquets b ON b.id = lb.bouquet_id
 JOIN streams s ON s.bouquet_id = b.id
+LEFT JOIN bouquet_items bi
+  ON bi.bouquet_id = b.id
+ AND bi.content_id = s.id
+ AND bi.content_type IN ('live', 'radio')
 WHERE lb.line_id = $1
   AND b.status = 'active'
   AND s.status = 'active'
-ORDER BY COALESCE(b.list_order, 0) ASC, b.id ASC, COALESCE(s.list_order, 0) ASC, s.id ASC
+ORDER BY
+  COALESCE(b.list_order, 0) ASC,
+  b.id ASC,
+  CASE WHEN bi.id IS NULL THEN 1 ELSE 0 END ASC,
+  bi.id ASC,
+  COALESCE(s.list_order, 0) ASC,
+  s.id ASC
 `, lineID)
 	if err != nil {
 		return nil, err
