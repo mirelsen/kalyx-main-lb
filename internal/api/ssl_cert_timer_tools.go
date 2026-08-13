@@ -505,7 +505,7 @@ func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string) string {
 		"if [ ! -e \"$live\" ]; then echo \"CERT_SKIP name=$name reason=missing_live\"; skip=$((skip+1)); continue; fi; " +
 		"echo \"CERT_RENEW_START name=$name\"; " +
 		"rm -f \"" + mountLetsencrypt + "/cli.ini\" 2>/dev/null || true; " +
-		"if docker run --rm " +
+		"if timeout 180s docker run --rm " +
 		"-v \"" + mountLetsencrypt + ":/etc/letsencrypt\" " +
 		"-v \"" + mountAcme + ":/var/www/certbot\" " +
 		"certbot/certbot:latest renew --cert-name \"$name\" --webroot -w /var/www/certbot --preferred-challenges http --non-interactive >\"/tmp/kalyx-certbot-$name.log\" 2>&1; then " +
@@ -513,7 +513,7 @@ func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string) string {
 		"echo \"CERT_SKIP name=$name reason=not_due\"; skip=$((skip+1)); " +
 		"else echo \"CERT_RENEW_OK name=$name\"; ok=$((ok+1)); fi; " +
 		"else " +
-		"echo \"CERT_RENEW_FAIL name=$name\"; tail -n 25 \"/tmp/kalyx-certbot-$name.log\"; fail=$((fail+1)); " +
+		"rc=$?; echo \"CERT_RENEW_FAIL name=$name rc=$rc\"; tail -n 25 \"/tmp/kalyx-certbot-$name.log\" 2>/dev/null || true; fail=$((fail+1)); " +
 		"fi; " +
 		"done; " +
 		"echo \"CERT_RENEW_SUMMARY ok=$ok fail=$fail skip=$skip\"; " +
@@ -583,11 +583,18 @@ func (s *Server) runSSLCertRenewCycle(ctx context.Context, trigger string) (sslC
 	}
 	state = normalizeSSLCertTimerSettingsState(state)
 	startedAt := time.Now().UTC()
+	state.LastStatus = "running"
+	persist := func() {
+		state = normalizeSSLCertTimerSettingsState(state)
+		_ = s.saveSSLCertTimerSettingsState(ctx, state)
+	}
 	appendLog := func(message string) {
 		line := fmt.Sprintf("[%s] %s", time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(message))
 		state.Logs = append(state.Logs, line)
 		state = normalizeSSLCertTimerSettingsState(state)
+		persist()
 	}
+	persist()
 	s.refreshSSLCertExpirySnapshot(ctx, &state, "renew-cycle")
 	expiryItems := state.CertExpiries
 	nearestExpiry := nearestCertExpiry(expiryItems)
@@ -614,7 +621,8 @@ func (s *Server) runSSLCertRenewCycle(ctx context.Context, trigger string) (sslC
 
 	var runErrors []string
 
-	mainOut, mainErr := s.runMainLocalApply(ctx, buildMainSSLCertRenewCommand(state.RenewBeforeDays), 20*time.Minute)
+	appendLog("MAIN renew starting")
+	mainOut, mainErr := s.runMainLocalApply(ctx, buildMainSSLCertRenewCommand(state.RenewBeforeDays), 12*time.Minute)
 	if mainErr != nil {
 		msg := strings.TrimSpace(mainErr.Error())
 		runErrors = append(runErrors, "main: "+msg)
@@ -646,7 +654,8 @@ func (s *Server) runSSLCertRenewCycle(ctx context.Context, trigger string) (sslC
 					appendLog(label + " skipped: SSL disabled in LB settings")
 					continue
 				}
-				out, runErr := s.runLBSSH(ctx, node.ID, lbCommand, 20*time.Minute)
+				appendLog(label + " renew starting")
+				out, runErr := s.runLBSSH(ctx, node.ID, lbCommand, 10*time.Minute)
 				if runErr != nil {
 					msg := strings.TrimSpace(runErr.Error())
 					runErrors = append(runErrors, label+": "+msg)
@@ -680,6 +689,27 @@ func (s *Server) runSSLCertRenewCycle(ctx context.Context, trigger string) (sslC
 		return state, fmt.Errorf("%s", strings.Join(runErrors, " | "))
 	}
 	return state, nil
+}
+
+func (s *Server) resetStuckSSLCertTimerStatus() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s.sslCertTimerMu.Lock()
+	defer s.sslCertTimerMu.Unlock()
+	state, err := s.loadSSLCertTimerSettingsState(ctx)
+	if err != nil {
+		return
+	}
+	state = normalizeSSLCertTimerSettingsState(state)
+	if !strings.EqualFold(strings.TrimSpace(state.LastStatus), "running") {
+		return
+	}
+	state.LastStatus = "error"
+	state.Logs = append(state.Logs, fmt.Sprintf("[%s] SSL renew reset: previous run was stuck in running after API restart", time.Now().UTC().Format(time.RFC3339)))
+	state = normalizeSSLCertTimerSettingsState(state)
+	_ = s.saveSSLCertTimerSettingsState(ctx, state)
+	s.sslCertTimerRunning = false
+	log.Printf("ssl cert timer: cleared stuck running status")
 }
 
 func (s *Server) runSSLCertTimerScheduler() {

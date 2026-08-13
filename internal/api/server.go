@@ -213,6 +213,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	go s.runPlaybackLeaseCleanupScheduler()
 	go s.runDiskCleanupScheduler()
 	go s.runSSLCertTimerScheduler()
+	go s.resetStuckSSLCertTimerStatus()
 	go s.runBackupScheduler()
 	s.statusMonitor = monitor.NewEngine(
 		monitor.EngineConfig{
