@@ -419,9 +419,11 @@ func truncateSSLOutputForLog(raw string) string {
 	if text == "" {
 		return ""
 	}
+	// Prefer the tail: docker pull noise is at the start, certbot errors are at the end.
 	text = strings.Join(strings.Fields(text), " ")
-	if len(text) > 320 {
-		return text[:320] + "...(truncated)"
+	const maxLen = 480
+	if len(text) > maxLen {
+		return "...(truncated) " + text[len(text)-maxLen:]
 	}
 	return text
 }
@@ -463,6 +465,35 @@ func prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays int) string {
 		"done; "
 }
 
+func certbotRenewLoopShell(letsencryptHostPath, acmeHostPath string, renewBeforeDays int) string {
+	_ = renewBeforeDays
+	// Renew each lineage independently so one dead/old domain does not fail the whole node.
+	// certbot itself skips certs not yet due (renew_before_expiry from cli.ini / renewal conf).
+	return "docker pull certbot/certbot:latest >/tmp/kalyx-certbot-pull.log 2>&1 || { echo CERTBOT_PULL_FAILED=1; tail -n 30 /tmp/kalyx-certbot-pull.log; exit 1; }; " +
+		"echo CERTBOT_IMAGE_READY=1; " +
+		"ok=0; fail=0; skip=0; " +
+		"shopt -s nullglob 2>/dev/null || true; " +
+		"for conf in \"" + letsencryptHostPath + "/renewal\"/*.conf; do " +
+		"[ -f \"$conf\" ] || continue; " +
+		"name=$(basename \"$conf\" .conf); " +
+		"live=\"" + letsencryptHostPath + "/live/$name/fullchain.pem\"; " +
+		"if [ ! -f \"$live\" ]; then echo \"CERT_SKIP name=$name reason=missing_live\"; skip=$((skip+1)); continue; fi; " +
+		"echo \"CERT_RENEW_START name=$name\"; " +
+		"if docker run --rm " +
+		"-v \"" + letsencryptHostPath + ":/etc/letsencrypt\" " +
+		"-v \"" + acmeHostPath + ":/var/www/certbot\" " +
+		"certbot/certbot:latest renew --cert-name \"$name\" --webroot -w /var/www/certbot --preferred-challenges http --non-interactive >\"/tmp/kalyx-certbot-$name.log\" 2>&1; then " +
+		"if grep -qiE 'not yet due|No renewals were attempted' \"/tmp/kalyx-certbot-$name.log\"; then " +
+		"echo \"CERT_SKIP name=$name reason=not_due\"; skip=$((skip+1)); " +
+		"else echo \"CERT_RENEW_OK name=$name\"; ok=$((ok+1)); fi; " +
+		"else " +
+		"echo \"CERT_RENEW_FAIL name=$name\"; tail -n 25 \"/tmp/kalyx-certbot-$name.log\"; fail=$((fail+1)); " +
+		"fi; " +
+		"done; " +
+		"echo \"CERT_RENEW_SUMMARY ok=$ok fail=$fail skip=$skip\"; " +
+		"if [ \"$fail\" -gt 0 ] && [ \"$ok\" -eq 0 ]; then exit 1; fi; "
+}
+
 func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 	// IMPORTANT:
 	// - work_dir is the path inside the API container (/app)
@@ -487,10 +518,7 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p \"$host_dir/deploy/letsencrypt\" \"$host_dir/deploy/acme\"; " +
 		"sleep 3; " +
-		"docker run --rm " +
-		"-v \"$host_dir/deploy/letsencrypt:/etc/letsencrypt\" " +
-		"-v \"$host_dir/deploy/acme:/var/www/certbot\" " +
-		"certbot/certbot:latest renew --webroot -w /var/www/certbot --preferred-challenges http --non-interactive; " +
+		certbotRenewLoopShell("$host_dir/deploy/letsencrypt", "$host_dir/deploy/acme", renewBeforeDays) +
 		"reload_nginx; " +
 		"trap - EXIT; restore_bind; " +
 		"echo SSL_RENEW_MAIN_OK=1"
@@ -509,10 +537,7 @@ func buildLBSSLCertRenewRemoteBody(renewBeforeDays int) string {
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
 		"sleep 3; " +
-		"docker run --rm " +
-		"-v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" " +
-		"-v \"$PWD/deploy/acme:/var/www/certbot\" " +
-		"certbot/certbot:latest renew --webroot -w /var/www/certbot --preferred-challenges http --non-interactive; " +
+		certbotRenewLoopShell("$PWD/deploy/letsencrypt", "$PWD/deploy/acme", renewBeforeDays) +
 		"reload_nginx; " +
 		"trap - EXIT; restore_bind; " +
 		"echo SSL_RENEW_LB_OK=1"
