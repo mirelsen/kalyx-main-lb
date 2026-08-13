@@ -207,11 +207,32 @@ export default function SecurityPage() {
     try {
       setSSlTimerBusy(true);
       setSSlTimerError("");
-      await apiPost<SSLCertTimerSettings>("/api/admin/security/ssl-cert-timer/run", {});
-      await loadSSLCertTimerSettings();
+      // Async start: API returns immediately so UI stays alive while MAIN recreates nginx.
+      const resp = await apiPost<SSLCertTimerSettings & { started?: boolean; already_running?: boolean }>(
+        "/api/admin/security/ssl-cert-timer/run",
+        {}
+      );
+      applySSLCertTimerState(resp);
+      if (resp.already_running) {
+        setSSlTimerError(t("security.sslCertTimer.errors.alreadyRunning"));
+      }
+      // Poll logs until status leaves "running".
+      for (let i = 0; i < 180; i += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        const latest = await apiGet<SSLCertTimerSettings>("/api/admin/security/ssl-cert-timer");
+        applySSLCertTimerState(latest);
+        const status = String(latest.last_status || "").toLowerCase();
+        if (status && status !== "running") {
+          break;
+        }
+      }
     } catch (err) {
       setSSlTimerError(err instanceof Error ? err.message : t("security.sslCertTimer.errors.run"));
-      await loadSSLCertTimerSettings();
+      try {
+        await loadSSLCertTimerSettings();
+      } catch {
+        // ignore secondary load errors
+      }
     } finally {
       setSSlTimerBusy(false);
     }

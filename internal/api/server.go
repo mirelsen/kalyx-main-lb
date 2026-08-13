@@ -91,7 +91,8 @@ type Server struct {
 	epgMu             sync.Mutex
 	epgRunning        map[int64]bool
 	diskCleanupMu     sync.Mutex
-	sslCertTimerMu    sync.Mutex
+	sslCertTimerMu      sync.Mutex
+	sslCertTimerRunning bool
 	backupMu          sync.Mutex
 	backupJobsMu      sync.Mutex
 	backupRestoreJobs map[string]*ProvisionJob

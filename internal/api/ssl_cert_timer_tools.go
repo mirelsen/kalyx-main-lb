@@ -878,21 +878,98 @@ func (s *Server) handleAdminSecuritySSLCertTimerRun(w http.ResponseWriter, r *ht
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	timeoutMinutes := 60
-	if raw := strings.TrimSpace(r.URL.Query().Get("timeout_min")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 120 {
-			timeoutMinutes = n
-		}
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutMinutes)*time.Minute)
-	defer cancel()
-	state, runErr := s.runSSLCertRenewCycle(ctx, "manual")
-	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "RUN_SSL_CERT_TIMER_NOW", "security", "ssl_cert_timer", clientIP(r), r.UserAgent(), map[string]any{
-		"status": state.LastStatus,
-	})
-	if runErr != nil {
-		http.Error(w, "ssl renew finished with errors: "+runErr.Error(), http.StatusBadGateway)
+
+	// Start renew in background and return immediately.
+	// The previous sync handler kept the browser request open for minutes; nginx recreate
+	// during MAIN renew killed the UI connection (failed to fetch) and no new logs appeared.
+	s.sslCertTimerMu.Lock()
+	if s.sslCertTimerRunning {
+		state, _ := s.loadSSLCertTimerSettingsState(r.Context())
+		state = normalizeSSLCertTimerSettingsState(state)
+		s.sslCertTimerMu.Unlock()
+		effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, time.Now().UTC(), state.CertExpiries)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"started":                   false,
+			"already_running":           true,
+			"enabled":                   state.Enabled,
+			"interval_days":             state.IntervalDays,
+			"include_lbs":               state.IncludeLBs,
+			"auto_interval_from_expiry": state.AutoIntervalFromExpiry,
+			"renew_before_days":         state.RenewBeforeDays,
+			"effective_interval_days":   effectiveIntervalDays,
+			"last_expiry_check_at":      state.LastExpiryCheckAt,
+			"last_run_at":               state.LastRunAt,
+			"last_status":               state.LastStatus,
+			"last_duration_sec":         state.LastDurationSec,
+			"logs":                      state.Logs,
+			"cert_expiries":             state.CertExpiries,
+			"nearest_expiry_at":         nearestCertExpiry(state.CertExpiries),
+		})
 		return
 	}
-	writeJSON(w, http.StatusOK, state)
+	s.sslCertTimerRunning = true
+
+	state, err := s.loadSSLCertTimerSettingsState(r.Context())
+	if err != nil {
+		s.sslCertTimerRunning = false
+		s.sslCertTimerMu.Unlock()
+		http.Error(w, "failed to load ssl cert timer settings", http.StatusInternalServerError)
+		return
+	}
+	state = normalizeSSLCertTimerSettingsState(state)
+	state.LastStatus = "running"
+	state.Logs = append(state.Logs, fmt.Sprintf("[%s] SSL renew queued (async manual)", time.Now().UTC().Format(time.RFC3339)))
+	state = normalizeSSLCertTimerSettingsState(state)
+	if saveErr := s.saveSSLCertTimerSettingsState(r.Context(), state); saveErr != nil {
+		s.sslCertTimerRunning = false
+		s.sslCertTimerMu.Unlock()
+		http.Error(w, "failed to save ssl cert timer settings", http.StatusInternalServerError)
+		return
+	}
+	s.sslCertTimerMu.Unlock()
+
+	userID := user.ID
+	client := clientIP(r)
+	ua := r.UserAgent()
+	go func() {
+		defer func() {
+			s.sslCertTimerMu.Lock()
+			s.sslCertTimerRunning = false
+			s.sslCertTimerMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Minute)
+		defer cancel()
+		finalState, runErr := s.runSSLCertRenewCycle(ctx, "manual")
+		_ = s.repo.InsertAuditEvent(context.Background(), &userID, "RUN_SSL_CERT_TIMER_NOW", "security", "ssl_cert_timer", client, ua, map[string]any{
+			"status": finalState.LastStatus,
+			"async":  true,
+			"error":  errString(runErr),
+		})
+	}()
+
+	effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, time.Now().UTC(), state.CertExpiries)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"started":                   true,
+		"already_running":           false,
+		"enabled":                   state.Enabled,
+		"interval_days":             state.IntervalDays,
+		"include_lbs":               state.IncludeLBs,
+		"auto_interval_from_expiry": state.AutoIntervalFromExpiry,
+		"renew_before_days":         state.RenewBeforeDays,
+		"effective_interval_days":   effectiveIntervalDays,
+		"last_expiry_check_at":      state.LastExpiryCheckAt,
+		"last_run_at":               state.LastRunAt,
+		"last_status":               state.LastStatus,
+		"last_duration_sec":         state.LastDurationSec,
+		"logs":                      state.Logs,
+		"cert_expiries":             state.CertExpiries,
+		"nearest_expiry_at":         nearestCertExpiry(state.CertExpiries),
+	})
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
