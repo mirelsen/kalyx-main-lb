@@ -244,6 +244,11 @@ func isJunkCertLineageName(name string) bool {
 	if strings.Contains(n, "-0001") || strings.Contains(n, "-0002") {
 		return true
 	}
+	// Dead / leftover lineages that skew "nearest expiry" and waste ACME attempts.
+	switch n {
+	case "panou.kalyx.click", "foxpanel.ddns.me":
+		return true
+	}
 	return false
 }
 
@@ -489,23 +494,49 @@ func prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays int) string {
 		"done; "
 }
 
-func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string) string {
+func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string, renewBeforeDays int, skipMainOnly bool) string {
+	if renewBeforeDays <= 0 {
+		renewBeforeDays = 20
+	}
+	n := strconv.Itoa(renewBeforeDays)
+	mainOnlySkip := ""
+	if skipMainOnly {
+		mainOnlySkip = "case \"$name\" in kalyx-panel.com|kalyxpanel.org|panou.kalyx.click) echo \"CERT_SKIP name=$name reason=main_only\"; skip=$((skip+1)); continue ;; esac; "
+	}
 	// listDir: path visible to this shell (/app/... inside API, or $PWD on LB)
 	// mount*: host paths for docker -v (must be real host paths when run from API container)
 	return "docker pull certbot/certbot:latest >/tmp/kalyx-certbot-pull.log 2>&1 || { echo CERTBOT_PULL_FAILED=1; tail -n 30 /tmp/kalyx-certbot-pull.log; exit 1; }; " +
 		"echo CERTBOT_IMAGE_READY=1; " +
 		"rm -f \"" + listDir + "/cli.ini\" \"" + mountLetsencrypt + "/cli.ini\" 2>/dev/null || true; " +
 		"ok=0; fail=0; skip=0; " +
+		"local_ips=$( (hostname -I 2>/dev/null; ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1; " +
+		"curl -4 -fsS --max-time 3 https://ifconfig.me 2>/dev/null; curl -4 -fsS --max-time 3 https://api.ipify.org 2>/dev/null) " +
+		"| tr ' \\t' '\\n' | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$' | sort -u ); " +
+		"echo \"LOCAL_IPS=$(echo \"$local_ips\" | tr '\\n' ' ')\"; " +
 		"shopt -s nullglob 2>/dev/null || true; " +
 		"for conf in \"" + listDir + "/renewal\"/*.conf; do " +
 		"[ -f \"$conf\" ] || continue; " +
 		"name=$(basename \"$conf\" .conf); " +
-		"case \"$name\" in *bak*|*\".expired\"*|*-0001|*-0002) echo \"CERT_SKIP name=$name reason=junk_lineage\"; skip=$((skip+1)); continue ;; esac; " +
+		"case \"$name\" in *bak*|*\".expired\"*|*-0001|*-0002|panou.kalyx.click|foxpanel.ddns.me) echo \"CERT_SKIP name=$name reason=junk_lineage\"; skip=$((skip+1)); continue ;; esac; " +
+		mainOnlySkip +
 		"live=\"" + listDir + "/live/$name/fullchain.pem\"; " +
 		"if [ ! -e \"$live\" ]; then echo \"CERT_SKIP name=$name reason=missing_live\"; skip=$((skip+1)); continue; fi; " +
-		"echo \"CERT_RENEW_START name=$name\"; " +
+		"end_epoch=$(date -d \"$(openssl x509 -in \"$live\" -noout -enddate 2>/dev/null | sed 's/notAfter=//')\" +%s 2>/dev/null || echo 0); " +
+		"now_epoch=$(date +%s); " +
+		"if [ \"$end_epoch\" -gt 0 ]; then days_left=$(( (end_epoch - now_epoch) / 86400 )); else days_left=0; fi; " +
+		"if [ \"$days_left\" -gt " + n + " ]; then echo \"CERT_SKIP name=$name reason=not_due days_left=$days_left\"; skip=$((skip+1)); continue; fi; " +
+		"matched=0; " +
+		"for d in \"$name\" $(openssl x509 -in \"$live\" -noout -text 2>/dev/null | tr ',' '\\n' | sed -n 's/.*DNS://p' | tr -d ' '); do " +
+		"[ -n \"$d\" ] || continue; " +
+		"for a in $(getent ahostsv4 \"$d\" 2>/dev/null | awk '{print $1}' | sort -u; dig +short A \"$d\" 2>/dev/null | grep -E '^[0-9.]+$'); do " +
+		"echo \"$local_ips\" | grep -qx \"$a\" && matched=1 && break; " +
+		"done; " +
+		"[ \"$matched\" = 1 ] && break; " +
+		"done; " +
+		"if [ \"$matched\" != 1 ]; then echo \"CERT_SKIP name=$name reason=dns_not_this_host days_left=$days_left\"; skip=$((skip+1)); continue; fi; " +
+		"echo \"CERT_RENEW_START name=$name days_left=$days_left\"; " +
 		"rm -f \"" + mountLetsencrypt + "/cli.ini\" 2>/dev/null || true; " +
-		"if timeout 180s docker run --rm " +
+		"if timeout 90s docker run --rm " +
 		"-v \"" + mountLetsencrypt + ":/etc/letsencrypt\" " +
 		"-v \"" + mountAcme + ":/var/www/certbot\" " +
 		"certbot/certbot:latest renew --cert-name \"$name\" --webroot -w /var/www/certbot --preferred-challenges http --non-interactive >\"/tmp/kalyx-certbot-$name.log\" 2>&1; then " +
@@ -513,7 +544,10 @@ func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string) string {
 		"echo \"CERT_SKIP name=$name reason=not_due\"; skip=$((skip+1)); " +
 		"else echo \"CERT_RENEW_OK name=$name\"; ok=$((ok+1)); fi; " +
 		"else " +
-		"rc=$?; echo \"CERT_RENEW_FAIL name=$name rc=$rc\"; tail -n 25 \"/tmp/kalyx-certbot-$name.log\" 2>/dev/null || true; fail=$((fail+1)); " +
+		"rc=$?; " +
+		"if grep -qiE 'rateLimited|too many certificates|too many requests' \"/tmp/kalyx-certbot-$name.log\"; then " +
+		"echo \"CERT_SKIP name=$name reason=rate_limited rc=$rc\"; skip=$((skip+1)); " +
+		"else echo \"CERT_RENEW_FAIL name=$name rc=$rc\"; tail -n 25 \"/tmp/kalyx-certbot-$name.log\" 2>/dev/null || true; fail=$((fail+1)); fi; " +
 		"fi; " +
 		"done; " +
 		"echo \"CERT_RENEW_SUMMARY ok=$ok fail=$fail skip=$skip\"; " +
@@ -538,7 +572,12 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
 		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +
 		"reload_nginx(){ docker exec kalyx-nginx nginx -s reload >/dev/null 2>&1 || docker compose exec -T nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
-		"recreate_nginx(){ docker compose up -d --force-recreate --no-deps nginx; sleep 3; }; " +
+		"recreate_nginx(){ " +
+		"docker compose stop nginx >/dev/null 2>&1 || true; " +
+		"docker rm -f kalyx-nginx >/dev/null 2>&1 || true; " +
+		"docker compose up -d --no-deps nginx; " +
+		"sleep 3; " +
+		"}; " +
 		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx; reload_nginx; }; " +
 		"trap restore_bind EXIT; " +
 		"upsert STREAM_HTTP_BIND 0.0.0.0; recreate_nginx; " +
@@ -546,7 +585,7 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p \"$work_dir/deploy/letsencrypt\" \"$work_dir/deploy/acme\"; " +
 		"rm -f \"$work_dir/deploy/letsencrypt/cli.ini\" \"$host_dir/deploy/letsencrypt/cli.ini\" 2>/dev/null || true; " +
-		certbotRenewLoopShell("$work_dir/deploy/letsencrypt", "$host_dir/deploy/letsencrypt", "$host_dir/deploy/acme") +
+		certbotRenewLoopShell("$work_dir/deploy/letsencrypt", "$host_dir/deploy/letsencrypt", "$host_dir/deploy/acme", renewBeforeDays, false) +
 		"reload_nginx; " +
 		"trap - EXIT; restore_bind; " +
 		"echo SSL_RENEW_MAIN_OK=1"
@@ -559,7 +598,12 @@ func buildLBSSLCertRenewRemoteBody(renewBeforeDays int) string {
 		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
 		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +
 		"reload_nginx(){ docker exec kalyx-lb-nginx nginx -s reload >/dev/null 2>&1 || docker compose -f docker-compose.lb.yml exec -T nginx nginx -s reload >/dev/null 2>&1 || docker exec nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
-		"recreate_nginx(){ docker compose -f docker-compose.lb.yml up -d --force-recreate --no-deps nginx; sleep 3; }; " +
+		"recreate_nginx(){ " +
+		"docker compose -f docker-compose.lb.yml stop nginx >/dev/null 2>&1 || true; " +
+		"docker rm -f kalyx-lb-nginx nginx >/dev/null 2>&1 || true; " +
+		"docker compose -f docker-compose.lb.yml up -d --no-deps nginx; " +
+		"sleep 3; " +
+		"}; " +
 		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx; reload_nginx; }; " +
 		"trap restore_bind EXIT; " +
 		"upsert STREAM_HTTP_BIND 0.0.0.0; recreate_nginx; " +
@@ -567,7 +611,7 @@ func buildLBSSLCertRenewRemoteBody(renewBeforeDays int) string {
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
 		"rm -f deploy/letsencrypt/cli.ini; " +
-		certbotRenewLoopShell("$PWD/deploy/letsencrypt", "$PWD/deploy/letsencrypt", "$PWD/deploy/acme") +
+		certbotRenewLoopShell("$PWD/deploy/letsencrypt", "$PWD/deploy/letsencrypt", "$PWD/deploy/acme", renewBeforeDays, true) +
 		"reload_nginx; " +
 		"trap - EXIT; restore_bind; " +
 		"echo SSL_RENEW_LB_OK=1"
