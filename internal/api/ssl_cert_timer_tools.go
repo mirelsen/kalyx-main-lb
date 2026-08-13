@@ -451,8 +451,10 @@ func prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays int) string {
 	n := strconv.Itoa(renewBeforeDays)
 	// Align certbot renewal window + force webroot authenticator for lineages
 	// originally issued with standalone.
+	// NOTE: renew_before_expiry must live in renewal/*.conf only — putting it in
+	// cli.ini makes certbot treat it as an invalid CLI flag and abort.
 	return "mkdir -p deploy/letsencrypt/renewal deploy/acme; " +
-		"printf '%s\\n' 'renew_before_expiry = " + n + " days' > deploy/letsencrypt/cli.ini; " +
+		"rm -f deploy/letsencrypt/cli.ini; " +
 		"for conf in deploy/letsencrypt/renewal/*.conf; do " +
 		"[ -f \"$conf\" ] || continue; " +
 		"sed -i 's/^authenticator = .*/authenticator = webroot/' \"$conf\"; " +
