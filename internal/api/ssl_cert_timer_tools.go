@@ -501,6 +501,7 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 	// - work_dir is the path inside the API container (/app)
 	// - host_dir is the host bind source used by Docker daemon for -v mounts
 	// Using $PWD (/app) in -v breaks renew (daemon looks for /app/... on the host).
+	// Port bind changes require --force-recreate nginx; quick reconcile only reloads config.
 	return "set -e; " +
 		"host_dir=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination \"/app\"}}{{.Source}}{{end}}{{end}}' kalyx-api 2>/dev/null || true); " +
 		"if [ -z \"$host_dir\" ]; then host_dir=/root/kalyx; fi; " +
@@ -514,12 +515,13 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
 		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +
 		"reload_nginx(){ docker exec kalyx-nginx nginx -s reload >/dev/null 2>&1 || docker compose exec -T nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
-		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true; reload_nginx; }; " +
+		"recreate_nginx(){ docker compose up -d --force-recreate --no-deps nginx; sleep 3; }; " +
+		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx; reload_nginx; }; " +
 		"trap restore_bind EXIT; " +
-		"upsert STREAM_HTTP_BIND 0.0.0.0; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh; " +
+		"upsert STREAM_HTTP_BIND 0.0.0.0; recreate_nginx; " +
+		"echo \"HTTP80_BIND=$(docker port kalyx-nginx 80 2>/dev/null || true)\"; " +
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p \"$host_dir/deploy/letsencrypt\" \"$host_dir/deploy/acme\"; " +
-		"sleep 3; " +
 		certbotRenewLoopShell("$host_dir/deploy/letsencrypt", "$host_dir/deploy/acme", renewBeforeDays) +
 		"reload_nginx; " +
 		"trap - EXIT; restore_bind; " +
@@ -533,12 +535,13 @@ func buildLBSSLCertRenewRemoteBody(renewBeforeDays int) string {
 		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
 		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +
 		"reload_nginx(){ docker exec kalyx-lb-nginx nginx -s reload >/dev/null 2>&1 || docker compose -f docker-compose.lb.yml exec -T nginx nginx -s reload >/dev/null 2>&1 || docker exec nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
-		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh >/dev/null 2>&1 || true; reload_nginx; }; " +
+		"recreate_nginx(){ docker compose -f docker-compose.lb.yml up -d --force-recreate --no-deps nginx; sleep 3; }; " +
+		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx; reload_nginx; }; " +
 		"trap restore_bind EXIT; " +
-		"upsert STREAM_HTTP_BIND 0.0.0.0; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh; " +
+		"upsert STREAM_HTTP_BIND 0.0.0.0; recreate_nginx; " +
+		"echo \"HTTP80_BIND=$(docker port kalyx-lb-nginx 80 2>/dev/null || docker port nginx 80 2>/dev/null || true)\"; " +
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
-		"sleep 3; " +
 		certbotRenewLoopShell("$PWD/deploy/letsencrypt", "$PWD/deploy/acme", renewBeforeDays) +
 		"reload_nginx; " +
 		"trap - EXIT; restore_bind; " +
