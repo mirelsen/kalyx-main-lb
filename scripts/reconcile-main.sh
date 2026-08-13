@@ -405,7 +405,41 @@ ssl_cert_available() {
   local domain="$1"
   local fullchain="${CERTS_DIR}/live/${domain}/fullchain.pem"
   local privkey="${CERTS_DIR}/live/${domain}/privkey.pem"
-  [[ -f "${fullchain}" && -f "${privkey}" ]]
+  # Reject broken symlinks that previously made UI fall back to the stream
+  # certificate (browser ERR_CERT_COMMON_NAME_INVALID).
+  [[ -e "${fullchain}" && -e "${privkey}" && -r "${fullchain}" && -r "${privkey}" ]]
+}
+
+repair_letsencrypt_live_links() {
+  local domain="$1"
+  local archive_dir="${CERTS_DIR}/archive/${domain}"
+  local live_dir="${CERTS_DIR}/live/${domain}"
+  local latest=""
+  local n=""
+
+  if [[ -z "${domain}" || "${domain}" == "_" ]]; then
+    return 1
+  fi
+  if [[ ! -d "${archive_dir}" ]]; then
+    return 1
+  fi
+  latest="$(ls -1 "${archive_dir}"/fullchain*.pem 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [[ -z "${latest}" || ! -f "${latest}" ]]; then
+    return 1
+  fi
+  n="$(basename "${latest}" | sed -n 's/^fullchain\([0-9][0-9]*\)\.pem$/\1/p')"
+  if [[ -z "${n}" ]]; then
+    return 1
+  fi
+  if [[ -L "${live_dir}" ]]; then
+    rm -f "${live_dir}"
+  fi
+  mkdir -p "${live_dir}"
+  ln -sfn "../../archive/${domain}/cert${n}.pem" "${live_dir}/cert.pem"
+  ln -sfn "../../archive/${domain}/chain${n}.pem" "${live_dir}/chain.pem"
+  ln -sfn "../../archive/${domain}/fullchain${n}.pem" "${live_dir}/fullchain.pem"
+  ln -sfn "../../archive/${domain}/privkey${n}.pem" "${live_dir}/privkey.pem"
+  ssl_cert_available "${domain}"
 }
 
 render_lb_conf_ssl() {
@@ -1616,11 +1650,26 @@ main() {
     done
     if [[ "${ui_domain}" != "${primary_stream_domain}" ]]; then
       restore_certs_if_missing "${ui_domain}"
+      if ! ssl_cert_available "${ui_domain}"; then
+        repair_letsencrypt_live_links "${ui_domain}" || true
+      fi
     fi
     if ssl_cert_available "${primary_stream_domain}"; then
-      local ui_cert_domain="${primary_stream_domain}"
-      if ssl_cert_available "${ui_domain}"; then
-        ui_cert_domain="${ui_domain}"
+      local ui_cert_domain="${ui_domain}"
+      if ! ssl_cert_available "${ui_domain}"; then
+        echo "MAIN UI certificate missing/unreadable for ${ui_domain}." >&2
+        if [[ "${ui_domain}" == "${primary_stream_domain}" ]]; then
+          ui_cert_domain="${primary_stream_domain}"
+        else
+          # Never bind UI port to the stream certificate when DNS differs
+          # (browser ERR_CERT_COMMON_NAME_INVALID, e.g. panel vs k2026.eu).
+          echo "Refusing stream-cert fallback on UI port for ${ui_domain}." >&2
+          if ! repair_letsencrypt_live_links "${ui_domain}"; then
+            echo "Could not repair live links for ${ui_domain}. Check deploy/letsencrypt/live/${ui_domain}" >&2
+            exit 1
+          fi
+          ui_cert_domain="${ui_domain}"
+        fi
       fi
       render_main_conf_ssl "${primary_stream_domain}" "${ui_domain}" "${ui_cert_domain}"
     else
