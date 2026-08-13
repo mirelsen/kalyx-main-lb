@@ -232,11 +232,26 @@ func dnsHostsByScope(entries []storage.DNSEntry) (mainHosts []string, lbHosts ma
 	return mainHosts, lbHosts
 }
 
+func isJunkCertLineageName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" {
+		return true
+	}
+	if strings.Contains(n, ".bak") || strings.Contains(n, "expired") {
+		return true
+	}
+	// Duplicate certbot lineages (e.g. kalyx-panel.com-0001) — keep the base name only.
+	if strings.Contains(n, "-0001") || strings.Contains(n, "-0002") {
+		return true
+	}
+	return false
+}
+
 func (s *Server) collectMainSSLCertExpiries(now time.Time, hosts []string) []sslCertExpiryItem {
 	hostSet := map[string]struct{}{}
 	for _, host := range hosts {
 		host = normalizeDNSHostForCert(host)
-		if host == "" {
+		if host == "" || isJunkCertLineageName(host) {
 			continue
 		}
 		hostSet[host] = struct{}{}
@@ -245,14 +260,19 @@ func (s *Server) collectMainSSLCertExpiries(now time.Time, hosts []string) []ssl
 	liveDir := filepath.Join("/app", "deploy", "letsencrypt", "live")
 	if entries, err := os.ReadDir(liveDir); err == nil {
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			name := entry.Name()
+			// ReadDir follows the entry; broken symlinks may appear as non-dir.
+			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 				continue
 			}
-			name := normalizeDNSHostForCert(entry.Name())
-			if name == "" {
+			if isJunkCertLineageName(name) {
 				continue
 			}
-			hostSet[name] = struct{}{}
+			host := normalizeDNSHostForCert(name)
+			if host == "" || isJunkCertLineageName(host) {
+				continue
+			}
+			hostSet[host] = struct{}{}
 		}
 	}
 	out := make([]sslCertExpiryItem, 0, len(hostSet))
@@ -451,12 +471,14 @@ func prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays int) string {
 	n := strconv.Itoa(renewBeforeDays)
 	// Align certbot renewal window + force webroot authenticator for lineages
 	// originally issued with standalone.
-	// NOTE: renew_before_expiry must live in renewal/*.conf only — putting it in
-	// cli.ini makes certbot treat it as an invalid CLI flag and abort.
+	// CRITICAL: never write renew_before_expiry into cli.ini — certbot treats it as a
+	// CLI flag and aborts with: unrecognized arguments: --renew_before_expiry=N days
 	return "mkdir -p deploy/letsencrypt/renewal deploy/acme; " +
 		"rm -f deploy/letsencrypt/cli.ini; " +
 		"for conf in deploy/letsencrypt/renewal/*.conf; do " +
 		"[ -f \"$conf\" ] || continue; " +
+		"name=$(basename \"$conf\" .conf); " +
+		"case \"$name\" in *bak*|*\".expired\"*|*-0001|*-0002) continue ;; esac; " +
 		"sed -i 's/^authenticator = .*/authenticator = webroot/' \"$conf\"; " +
 		"if grep -qE '^[[:space:]]*renew_before_expiry[[:space:]]*=' \"$conf\"; then " +
 		"sed -i 's/^[[:space:]]*renew_before_expiry[[:space:]]*=.*/renew_before_expiry = " + n + " days/' \"$conf\"; " +
@@ -467,23 +489,25 @@ func prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays int) string {
 		"done; "
 }
 
-func certbotRenewLoopShell(letsencryptHostPath, acmeHostPath string, renewBeforeDays int) string {
-	_ = renewBeforeDays
-	// Renew each lineage independently so one dead/old domain does not fail the whole node.
-	// certbot itself skips certs not yet due (renew_before_expiry from cli.ini / renewal conf).
+func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string) string {
+	// listDir: path visible to this shell (/app/... inside API, or $PWD on LB)
+	// mount*: host paths for docker -v (must be real host paths when run from API container)
 	return "docker pull certbot/certbot:latest >/tmp/kalyx-certbot-pull.log 2>&1 || { echo CERTBOT_PULL_FAILED=1; tail -n 30 /tmp/kalyx-certbot-pull.log; exit 1; }; " +
 		"echo CERTBOT_IMAGE_READY=1; " +
+		"rm -f \"" + listDir + "/cli.ini\" \"" + mountLetsencrypt + "/cli.ini\" 2>/dev/null || true; " +
 		"ok=0; fail=0; skip=0; " +
 		"shopt -s nullglob 2>/dev/null || true; " +
-		"for conf in \"" + letsencryptHostPath + "/renewal\"/*.conf; do " +
+		"for conf in \"" + listDir + "/renewal\"/*.conf; do " +
 		"[ -f \"$conf\" ] || continue; " +
 		"name=$(basename \"$conf\" .conf); " +
-		"live=\"" + letsencryptHostPath + "/live/$name/fullchain.pem\"; " +
-		"if [ ! -f \"$live\" ]; then echo \"CERT_SKIP name=$name reason=missing_live\"; skip=$((skip+1)); continue; fi; " +
+		"case \"$name\" in *bak*|*\".expired\"*|*-0001|*-0002) echo \"CERT_SKIP name=$name reason=junk_lineage\"; skip=$((skip+1)); continue ;; esac; " +
+		"live=\"" + listDir + "/live/$name/fullchain.pem\"; " +
+		"if [ ! -e \"$live\" ]; then echo \"CERT_SKIP name=$name reason=missing_live\"; skip=$((skip+1)); continue; fi; " +
 		"echo \"CERT_RENEW_START name=$name\"; " +
+		"rm -f \"" + mountLetsencrypt + "/cli.ini\" 2>/dev/null || true; " +
 		"if docker run --rm " +
-		"-v \"" + letsencryptHostPath + ":/etc/letsencrypt\" " +
-		"-v \"" + acmeHostPath + ":/var/www/certbot\" " +
+		"-v \"" + mountLetsencrypt + ":/etc/letsencrypt\" " +
+		"-v \"" + mountAcme + ":/var/www/certbot\" " +
 		"certbot/certbot:latest renew --cert-name \"$name\" --webroot -w /var/www/certbot --preferred-challenges http --non-interactive >\"/tmp/kalyx-certbot-$name.log\" 2>&1; then " +
 		"if grep -qiE 'not yet due|No renewals were attempted' \"/tmp/kalyx-certbot-$name.log\"; then " +
 		"echo \"CERT_SKIP name=$name reason=not_due\"; skip=$((skip+1)); " +
@@ -500,8 +524,7 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 	// IMPORTANT:
 	// - work_dir is the path inside the API container (/app)
 	// - host_dir is the host bind source used by Docker daemon for -v mounts
-	// Using $PWD (/app) in -v breaks renew (daemon looks for /app/... on the host).
-	// Port bind changes require --force-recreate nginx; quick reconcile only reloads config.
+	// List renewal confs from work_dir; mount host_dir into certbot.
 	return "set -e; " +
 		"host_dir=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination \"/app\"}}{{.Source}}{{end}}{{end}}' kalyx-api 2>/dev/null || true); " +
 		"if [ -z \"$host_dir\" ]; then host_dir=/root/kalyx; fi; " +
@@ -521,8 +544,9 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		"upsert STREAM_HTTP_BIND 0.0.0.0; recreate_nginx; " +
 		"echo \"HTTP80_BIND=$(docker port kalyx-nginx 80 2>/dev/null || true)\"; " +
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
-		"mkdir -p \"$host_dir/deploy/letsencrypt\" \"$host_dir/deploy/acme\"; " +
-		certbotRenewLoopShell("$host_dir/deploy/letsencrypt", "$host_dir/deploy/acme", renewBeforeDays) +
+		"mkdir -p \"$work_dir/deploy/letsencrypt\" \"$work_dir/deploy/acme\"; " +
+		"rm -f \"$work_dir/deploy/letsencrypt/cli.ini\" \"$host_dir/deploy/letsencrypt/cli.ini\" 2>/dev/null || true; " +
+		certbotRenewLoopShell("$work_dir/deploy/letsencrypt", "$host_dir/deploy/letsencrypt", "$host_dir/deploy/acme") +
 		"reload_nginx; " +
 		"trap - EXIT; restore_bind; " +
 		"echo SSL_RENEW_MAIN_OK=1"
@@ -542,7 +566,8 @@ func buildLBSSLCertRenewRemoteBody(renewBeforeDays int) string {
 		"echo \"HTTP80_BIND=$(docker port kalyx-lb-nginx 80 2>/dev/null || docker port nginx 80 2>/dev/null || true)\"; " +
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
-		certbotRenewLoopShell("$PWD/deploy/letsencrypt", "$PWD/deploy/acme", renewBeforeDays) +
+		"rm -f deploy/letsencrypt/cli.ini; " +
+		certbotRenewLoopShell("$PWD/deploy/letsencrypt", "$PWD/deploy/letsencrypt", "$PWD/deploy/acme") +
 		"reload_nginx; " +
 		"trap - EXIT; restore_bind; " +
 		"echo SSL_RENEW_LB_OK=1"
