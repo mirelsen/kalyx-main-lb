@@ -344,198 +344,211 @@ export default function UserEditPage() {
       <section className="card">
         {!line ? <p className="page-note">{t("common.loading")}</p> : null}
         {line ? (
-          <form className="inline-form useredit-form" style={{ alignItems: "flex-start" }} onSubmit={onSave}>
-            <label className="field">
-              <span>{t("userEdit.fields.username")}</span>
-              <input value={username} onChange={(e) => setUsername(e.target.value)} />
-            </label>
-            <label className="field">
-              <span>{t("userEdit.fields.status")}</span>
-              <select value={status} onChange={(e) => setStatus(e.target.value)}>
-                <option value="ACTIVE">{t("userEdit.status.active")}</option>
-                <option value="SUSPENDED">{t("userEdit.status.suspended")}</option>
-                <option value="EXPIRED">{t("userEdit.status.expired")}</option>
-                <option value="BANNED">{t("userEdit.status.banned")}</option>
-              </select>
-            </label>
-            {canEditOwner ? (
-              <label className="field">
-                <span>{t("userEdit.fields.owner")}</span>
-                <select value={selectedOwnerUserID} onChange={(e) => setSelectedOwnerUserID(Number(e.target.value) || 0)}>
-                  {ownerOptions.map((opt) => (
-                    <option key={`line-owner-${opt.value}`} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-            {canEditMaxConnections ? (
-              <label className="field">
-                <span>{t("userEdit.fields.maxConnections")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  value={maxConnections}
-                  onChange={(e) => setMaxConnections(Number(e.target.value) || 1)}
-                />
-              </label>
-            ) : null}
-            {canEditExpirationDate ? (
-              <label className="field">
-                <span>{t("userEdit.fields.expirationDate")}</span>
-                <input type="date" value={expiresAt} disabled={unlimitedNoExpiry} onChange={(e) => setExpiresAt(e.target.value)} />
-              </label>
-            ) : null}
-            {canEditExpirationDate ? (
-              <label className="field">
-                <span>{t("userEdit.fields.unlimitedNoExpiry")}</span>
-                <span className="inline-check">
-                  <input
-                    type="checkbox"
-                    checked={unlimitedNoExpiry}
-                    onChange={(e) => setUnlimitedNoExpiry(e.target.checked)}
-                  />
-                  {t("userEdit.fields.unlimitedNoExpiryHint")}
-                </span>
-              </label>
-            ) : null}
-            <label className="field lock-compact-field">
-              <span className="lock-header-inline">
-                <span>{t("userEdit.fields.firstAsn")}</span>
-                <span className="lock-inline-check-mini">
-                  <input
-                    type="checkbox"
-                    checked={asnLockEnabled}
-                    disabled={restreamProfile}
-                    onChange={(e) => setASNLockEnabled(e.target.checked)}
-                  />{" "}
-                  {t("userEdit.actions.lock")}
-                </span>
-              </span>
-              <input value={line.first_asn ?? "-"} readOnly />
-            </label>
-            <label className="field lock-compact-field">
-              <span className="lock-header-inline">
-                <span>{t("userEdit.fields.firstIsp")}</span>
-                <span className="lock-inline-check-mini">
-                  <input
-                    type="checkbox"
-                    checked={ispLockEnabled}
-                    disabled={restreamProfile}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setISPLockEnabled(next);
-                      if (!next && playlistLockMode === "isp") setPlaylistLockMode("off");
-                      if (next && playlistLockMode === "off") setPlaylistLockMode("isp");
-                    }}
-                  />{" "}
-                  {t("userEdit.actions.lock")}
-                </span>
-              </span>
-              <input value={line.first_isp ?? "-"} readOnly />
-            </label>
-            {canEditRestreamProfile ? (
-              <label className="field">
-                <span>{t("userEdit.fields.restreamProfile")}</span>
-                <span className="inline-check">
-                  <input
-                    type="checkbox"
-                    checked={restreamProfile}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setRestreamProfile(next);
-                      if (next) {
-                        setASNLockEnabled(false);
-                        setISPLockEnabled(false);
-                        setUALockMode("unlocked");
-                        setPlaylistLockMode("off");
-                      }
-                    }}
-                  />
-                  {t("userEdit.fields.restreamProfileHint")}
-                </span>
-              </label>
-            ) : null}
-            <label className="field">
-              <span>{t("userEdit.fields.lastLogin")}</span>
-              <input value={line.last_login_at ?? "-"} readOnly />
-            </label>
-            <label className="field">
-              <span>{t("userEdit.fields.firstUserAgent")}</span>
-              <input value={line.first_user_agent ?? "-"} readOnly />
-            </label>
-            <label className="field">
-              <span>{t("userEdit.fields.userAgentLock")}</span>
-              <select value={uaLockMode} disabled={restreamProfile} onChange={(e) => setUALockMode(e.target.value as "locked" | "temp_unlock" | "unlocked")}>
-                <option value="locked">{t("userEdit.uaLockMode.locked")}</option>
-                <option value="temp_unlock">{t("userEdit.uaLockMode.tempUnlock")}</option>
-                <option value="unlocked">{t("userEdit.uaLockMode.unlocked")}</option>
-              </select>
-            </label>
-            <label className="field">
-              <span>{t("userEdit.fields.playlistLockMode")}</span>
-              <select
-                value={playlistLockMode}
-                disabled={restreamProfile}
-                onChange={(e) => {
-                  const nextMode = e.target.value as "off" | "soft" | "strict" | "isp";
-                  setPlaylistLockMode(nextMode);
-                  if (nextMode === "isp" && !ispLockEnabled) setISPLockEnabled(true);
-                  if (nextMode !== "isp" && ispLockEnabled) setISPLockEnabled(false);
-                }}
-              >
-                <option value="off">{t("userEdit.playlistLock.off")}</option>
-                <option value="soft">{t("userEdit.playlistLock.soft")}</option>
-                <option value="strict">{t("userEdit.playlistLock.strict")}</option>
-                <option value="isp">{t("userEdit.playlistLock.isp")}</option>
-              </select>
-            </label>
-            <label className="field useredit-field-wide">
-              <span>{t("userEdit.fields.notes")}</span>
-              <input value={notes} onChange={(e) => setNotes(e.target.value)} />
-            </label>
-
-            <label className="field useredit-bouquets-field">
-              <span>{t("userEdit.fields.bouquetsPackages")}</span>
-              <div className="actions" style={{ marginBottom: 8 }}>
-                <button
-                  className="btn btn-secondary"
-                  type="button"
-                  disabled={busy || bouquetSelectionOptions.length <= 0}
-                  onClick={() => setSelectedBouquetIDs(bouquetSelectionOptions.map((opt) => opt.id))}
-                >
-                  {t("common.selectAll")}
-                </button>
-                <button
-                  className="btn btn-secondary"
-                  type="button"
-                  disabled={busy || selectedBouquetIDs.length <= 0}
-                  onClick={() => setSelectedBouquetIDs([])}
-                >
-                  {t("common.unselectAll")}
-                </button>
-              </div>
-              <div className="useredit-bouquets-checklist">
-                {bouquetSelectionOptions.map((opt) => (
-                  <label key={`line-edit-bq-${opt.id}`} className="useredit-bouquet-option">
-                    <input
-                      type="checkbox"
-                      checked={selectedBouquetIDs.includes(opt.id)}
-                      onChange={(e) =>
-                        setSelectedBouquetIDs((prev) => {
-                          if (e.target.checked) {
-                            return prev.includes(opt.id) ? prev : [...prev, opt.id];
-                          }
-                          return prev.filter((id) => id !== opt.id);
-                        })
-                      }
-                    />
-                    <span>{opt.label}</span>
+          <form className="useredit-form" onSubmit={onSave}>
+            <section className="useredit-section">
+              <h3>{t("userEdit.sections.account")}</h3>
+              <div className="useredit-grid">
+                <label className="field">
+                  <span>{t("userEdit.fields.username")}</span>
+                  <input value={username} onChange={(e) => setUsername(e.target.value)} />
+                </label>
+                <label className="field">
+                  <span>{t("userEdit.fields.status")}</span>
+                  <select value={status} onChange={(e) => setStatus(e.target.value)}>
+                    <option value="ACTIVE">{t("userEdit.status.active")}</option>
+                    <option value="SUSPENDED">{t("userEdit.status.suspended")}</option>
+                    <option value="EXPIRED">{t("userEdit.status.expired")}</option>
+                    <option value="BANNED">{t("userEdit.status.banned")}</option>
+                  </select>
+                </label>
+                {canEditOwner ? (
+                  <label className="field">
+                    <span>{t("userEdit.fields.owner")}</span>
+                    <select value={selectedOwnerUserID} onChange={(e) => setSelectedOwnerUserID(Number(e.target.value) || 0)}>
+                      {ownerOptions.map((opt) => (
+                        <option key={`line-owner-${opt.value}`} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </label>
-                ))}
+                ) : null}
+                {canEditMaxConnections ? (
+                  <label className="field">
+                    <span>{t("userEdit.fields.maxConnections")}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={maxConnections}
+                      onChange={(e) => setMaxConnections(Number(e.target.value) || 1)}
+                    />
+                  </label>
+                ) : null}
+                {canEditExpirationDate ? (
+                  <label className="field">
+                    <span>{t("userEdit.fields.expirationDate")}</span>
+                    <input type="date" value={expiresAt} disabled={unlimitedNoExpiry} onChange={(e) => setExpiresAt(e.target.value)} />
+                  </label>
+                ) : null}
+                {canEditExpirationDate ? (
+                  <label className="field useredit-check-field">
+                    <span>{t("userEdit.fields.unlimitedNoExpiry")}</span>
+                    <span className="inline-check">
+                      <input
+                        type="checkbox"
+                        checked={unlimitedNoExpiry}
+                        onChange={(e) => setUnlimitedNoExpiry(e.target.checked)}
+                      />
+                      {t("userEdit.fields.unlimitedNoExpiryHint")}
+                    </span>
+                  </label>
+                ) : null}
               </div>
-            </label>
+            </section>
+
+            <section className="useredit-section">
+              <h3>{t("userEdit.sections.security")}</h3>
+              <div className="useredit-grid">
+                <label className="field lock-compact-field">
+                  <span className="lock-header-inline">
+                    <span>{t("userEdit.fields.firstAsn")}</span>
+                    <span className="lock-inline-check-mini">
+                      <input
+                        type="checkbox"
+                        checked={asnLockEnabled}
+                        disabled={restreamProfile}
+                        onChange={(e) => setASNLockEnabled(e.target.checked)}
+                      />{" "}
+                      {t("userEdit.actions.lock")}
+                    </span>
+                  </span>
+                  <input value={line.first_asn ?? "-"} readOnly />
+                </label>
+                <label className="field lock-compact-field useredit-field-span2">
+                  <span className="lock-header-inline">
+                    <span>{t("userEdit.fields.firstIsp")}</span>
+                    <span className="lock-inline-check-mini">
+                      <input
+                        type="checkbox"
+                        checked={ispLockEnabled}
+                        disabled={restreamProfile}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setISPLockEnabled(next);
+                          if (!next && playlistLockMode === "isp") setPlaylistLockMode("off");
+                          if (next && playlistLockMode === "off") setPlaylistLockMode("isp");
+                        }}
+                      />{" "}
+                      {t("userEdit.actions.lock")}
+                    </span>
+                  </span>
+                  <input value={line.first_isp ?? "-"} readOnly />
+                </label>
+                {canEditRestreamProfile ? (
+                  <label className="field useredit-check-field useredit-field-wide">
+                    <span>{t("userEdit.fields.restreamProfile")}</span>
+                    <span className="inline-check">
+                      <input
+                        type="checkbox"
+                        checked={restreamProfile}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setRestreamProfile(next);
+                          if (next) {
+                            setASNLockEnabled(false);
+                            setISPLockEnabled(false);
+                            setUALockMode("unlocked");
+                            setPlaylistLockMode("off");
+                          }
+                        }}
+                      />
+                      {t("userEdit.fields.restreamProfileHint")}
+                    </span>
+                  </label>
+                ) : null}
+                <label className="field">
+                  <span>{t("userEdit.fields.lastLogin")}</span>
+                  <input value={line.last_login_at ?? "-"} readOnly />
+                </label>
+                <label className="field">
+                  <span>{t("userEdit.fields.userAgentLock")}</span>
+                  <select value={uaLockMode} disabled={restreamProfile} onChange={(e) => setUALockMode(e.target.value as "locked" | "temp_unlock" | "unlocked")}>
+                    <option value="locked">{t("userEdit.uaLockMode.locked")}</option>
+                    <option value="temp_unlock">{t("userEdit.uaLockMode.tempUnlock")}</option>
+                    <option value="unlocked">{t("userEdit.uaLockMode.unlocked")}</option>
+                  </select>
+                </label>
+                <label className="field">
+                  <span>{t("userEdit.fields.playlistLockMode")}</span>
+                  <select
+                    value={playlistLockMode}
+                    disabled={restreamProfile}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as "off" | "soft" | "strict" | "isp";
+                      setPlaylistLockMode(nextMode);
+                      if (nextMode === "isp" && !ispLockEnabled) setISPLockEnabled(true);
+                      if (nextMode !== "isp" && ispLockEnabled) setISPLockEnabled(false);
+                    }}
+                  >
+                    <option value="off">{t("userEdit.playlistLock.off")}</option>
+                    <option value="soft">{t("userEdit.playlistLock.soft")}</option>
+                    <option value="strict">{t("userEdit.playlistLock.strict")}</option>
+                    <option value="isp">{t("userEdit.playlistLock.isp")}</option>
+                  </select>
+                </label>
+                <label className="field useredit-field-wide">
+                  <span>{t("userEdit.fields.firstUserAgent")}</span>
+                  <textarea className="useredit-ua-text" value={line.first_user_agent ?? "-"} readOnly rows={3} />
+                </label>
+                <label className="field useredit-field-wide">
+                  <span>{t("userEdit.fields.notes")}</span>
+                  <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+                </label>
+              </div>
+            </section>
+
+            <section className="useredit-section">
+              <h3>{t("userEdit.fields.bouquetsPackages")}</h3>
+              <label className="field useredit-bouquets-field">
+                <div className="actions" style={{ marginBottom: 8 }}>
+                  <button
+                    className="btn btn-secondary"
+                    type="button"
+                    disabled={busy || bouquetSelectionOptions.length <= 0}
+                    onClick={() => setSelectedBouquetIDs(bouquetSelectionOptions.map((opt) => opt.id))}
+                  >
+                    {t("common.selectAll")}
+                  </button>
+                  <button
+                    className="btn btn-secondary"
+                    type="button"
+                    disabled={busy || selectedBouquetIDs.length <= 0}
+                    onClick={() => setSelectedBouquetIDs([])}
+                  >
+                    {t("common.unselectAll")}
+                  </button>
+                </div>
+                <div className="useredit-bouquets-checklist">
+                  {bouquetSelectionOptions.map((opt) => (
+                    <label key={`line-edit-bq-${opt.id}`} className="useredit-bouquet-option">
+                      <input
+                        type="checkbox"
+                        checked={selectedBouquetIDs.includes(opt.id)}
+                        onChange={(e) =>
+                          setSelectedBouquetIDs((prev) => {
+                            if (e.target.checked) {
+                              return prev.includes(opt.id) ? prev : [...prev, opt.id];
+                            }
+                            return prev.filter((id) => id !== opt.id);
+                          })
+                        }
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </label>
+            </section>
 
             <div className="actions useredit-actions">
               <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword()} disabled={busy}>
