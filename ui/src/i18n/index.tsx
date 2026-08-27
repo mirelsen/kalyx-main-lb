@@ -2084,6 +2084,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     "resellers.tabs.subresellers": "Subresellers",
     "resellers.tabs.credits": "Credits",
     "resellers.tabs.packages": "Packages",
+    "resellers.columns.users": "Users",
     "resellers.sections.resellers": "Resellers",
     "resellers.sections.subresellers": "Subresellers",
     "resellers.sections.credits": "Credits",

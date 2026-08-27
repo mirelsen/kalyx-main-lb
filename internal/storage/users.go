@@ -34,6 +34,7 @@ type UserAccount struct {
 	Credits                 float64    `json:"credits"`
 	CreditExpirationEnabled bool       `json:"credit_expiration_enabled"`
 	CreditExpireAt          *time.Time `json:"credit_expire_at,omitempty"`
+	LinesCount              int        `json:"lines_count"`
 }
 
 func (r *Repository) AuthenticateUser(ctx context.Context, username, password string) (AuthUser, error) {
@@ -222,7 +223,8 @@ SELECT
 	u.status,
 	COALESCE(uc.balance, 0)::float8 AS credits,
 	COALESCE(rs.credit_expiration_enabled, FALSE) AS credit_expiration_enabled,
-	rs.credit_expire_at
+	rs.credit_expire_at,
+	COALESCE((SELECT COUNT(*)::int FROM lines l WHERE l.owner_reseller_id = u.id), 0) AS lines_count
 FROM users u
 LEFT JOIN user_credits uc ON uc.user_id = u.id
 LEFT JOIN reseller_settings rs ON rs.user_id = u.id
@@ -262,6 +264,7 @@ WHERE 1=1
 			&item.Credits,
 			&item.CreditExpirationEnabled,
 			&creditExpireAt,
+			&item.LinesCount,
 		); err != nil {
 			return nil, err
 		}

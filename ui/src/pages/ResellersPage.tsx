@@ -17,6 +17,7 @@ type ManagedUser = {
   credits?: number;
   credit_expiration_enabled?: boolean;
   credit_expire_at?: string;
+  lines_count?: number;
 };
 
 type CreditLedgerItem = {
@@ -782,7 +783,18 @@ export default function ResellersPage() {
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
-              <thead><tr><th>ID</th><th>Username</th><th>Credits</th><th>Credit Expire</th><th>Status</th><th>Owner</th><th>Action</th></tr></thead>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Username</th>
+                  <th>Credits</th>
+                  <th>Credit Expire</th>
+                  <th>Status</th>
+                  <th>Owner</th>
+                  <th>{t("resellers.columns.users")}</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
               <tbody>
                 {resellers.map((u) => (
                   <tr key={u.id}>
@@ -792,6 +804,7 @@ export default function ResellersPage() {
                     <td>{creditExpiryLabel(u)}</td>
                     <td>{u.status}</td>
                     <td>{u.owner_username_cache || u.owner_user_id || "-"}</td>
+                    <td>{Number(u.lines_count ?? 0)}</td>
                     <td style={{ display: "flex", gap: 8 }}>
                       {!(u.role === "ADMIN" && (!u.owner_user_id || u.owner_user_id <= 0)) ? (
                         <>
@@ -830,7 +843,18 @@ export default function ResellersPage() {
           </div>
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="table">
-              <thead><tr><th>ID</th><th>Username</th><th>Credits</th><th>Credit Expire</th><th>Owner</th><th>Status</th><th>Action</th></tr></thead>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Username</th>
+                  <th>Credits</th>
+                  <th>Credit Expire</th>
+                  <th>Owner</th>
+                  <th>Status</th>
+                  <th>{t("resellers.columns.users")}</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
               <tbody>
                 {subresellers.map((u) => (
                   <tr key={u.id}>
@@ -840,6 +864,7 @@ export default function ResellersPage() {
                     <td>{creditExpiryLabel(u)}</td>
                     <td>{u.owner_username_cache || u.owner_user_id || "-"}</td>
                     <td>{u.status}</td>
+                    <td>{Number(u.lines_count ?? 0)}</td>
                     <td style={{ display: "flex", gap: 8 }}>
                       {role === "RESELLER" ? (
                         <button className="btn btn-primary" onClick={() => onOpenCreditTransfer(u)} disabled={busy}>{t("resellers.actions.addCredits")}</button>
