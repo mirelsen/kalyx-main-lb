@@ -17,6 +17,7 @@ type Line = {
   first_asn?: number;
   first_isp?: string;
   first_user_agent?: string;
+  last_user_agent?: string;
   asn_lock_enabled?: boolean;
   isp_lock_enabled?: boolean;
   ua_lock_enabled?: boolean;
@@ -113,7 +114,7 @@ export default function UserEditPage() {
       }
       try {
         setError("");
-        const lineReq = apiGet<{ items: Line[] }>("/api/lines");
+        const lineReq = apiGet<{ items: Line[] }>("/api/lines?limit=all");
         const bouquetReq = apiGet<{ items: Bouquet[] }>("/api/bouquets");
         const lineBouquetReq = apiGet<{ bouquet_ids: number[]; super_bouquets?: { movies?: boolean; shows?: boolean } }>(`/api/lines/${userId}/bouquets`);
         const resellerReq = canEditOwner
@@ -497,8 +498,13 @@ export default function UserEditPage() {
                   </select>
                 </label>
                 <label className="field useredit-field-wide">
-                  <span>{t("userEdit.fields.firstUserAgent")}</span>
-                  <textarea className="useredit-ua-text" value={line.first_user_agent ?? "-"} readOnly rows={3} />
+                  <span>{t("userEdit.fields.userAgent")}</span>
+                  <textarea
+                    className="useredit-ua-text"
+                    value={String(line.last_user_agent || line.first_user_agent || "").trim() || "-"}
+                    readOnly
+                    rows={3}
+                  />
                 </label>
                 <label className="field useredit-field-wide">
                   <span>{t("userEdit.fields.notes")}</span>

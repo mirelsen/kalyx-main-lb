@@ -325,7 +325,8 @@ a {
 }
 
 input,
-select {
+select,
+textarea {
   background: #0c1423;
   border: 1px solid #2a3858;
   color: #d7def3;
@@ -1029,6 +1030,11 @@ input[type="number"]::-webkit-inner-spin-button {
   width: 100%;
   min-height: 72px;
   resize: vertical;
+  background: #0c1423;
+  border: 1px solid #2a3858;
+  color: #d7def3;
+  border-radius: 8px;
+  padding: 9px 10px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.35;
