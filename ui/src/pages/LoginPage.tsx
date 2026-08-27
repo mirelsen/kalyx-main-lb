@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { setSession, type Role } from "../lib/auth";
+import { getHomePathForUI } from "../lib/uiMode";
 import { useI18n } from "../i18n";
 
 export default function LoginPage() {
@@ -44,7 +45,7 @@ export default function LoginPage() {
         userId: data.user.id ?? 0,
         username: String(data.user.username ?? username).trim()
       });
-      navigate("/dashboard");
+      navigate(getHomePathForUI());
     } catch (err) {
       setError(err instanceof Error ? err.message : t("login.errors.generic"));
     } finally {

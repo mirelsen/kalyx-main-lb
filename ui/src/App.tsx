@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import AppShell from "./components/AppShell";
 import { getRole, getToken, type Role } from "./lib/auth";
+import { getHomePathForUI } from "./lib/uiMode";
 import CatalogPage from "./pages/CatalogPage";
 import BouquetsPage from "./pages/BouquetsPage";
 import ConnectionsPage from "./pages/ConnectionsPage";
@@ -183,7 +184,7 @@ function ProtectedApp() {
             </RequireRole>
           }
         />
-        <Route path="/" element={<Navigate to="/dashboard" replace />} />
+        <Route path="/" element={<Navigate to={getHomePathForUI()} replace />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </AppShell>

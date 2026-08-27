@@ -4,6 +4,8 @@ import { apiGet } from "../lib/api";
 import { clearSession, getAdminIconDataURL, getAdminLogoutTimeoutMinutes, getRole, getSession, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
 import { Locale, SUPPORTED_LOCALES, useI18n } from "../i18n";
 import { navItems } from "../lib/navigation";
+import { getHomePathForUI } from "../lib/uiMode";
+import { useUIMode } from "../hooks/useUIMode";
 import kalyxLogo from "../assets/kalyx-logo.png";
 
 type AppShellProps = {
@@ -15,7 +17,9 @@ export default function AppShell({ children }: AppShellProps) {
   const role = getRole();
   const navigate = useNavigate();
   const location = useLocation();
+  const { isMobileUI, forceDesktop, forceMobile, preference } = useUIMode();
   const visibleItems = navItems.filter((item) => item.roles.includes(role));
+  const mobilePrimaryItems = visibleItems.filter((item) => item.path === "/lines" || item.path === "/resellers");
   const navLabel = (path: string, labelKey: string) => {
     if (role === "RESELLER" && path === "/resellers") return t("nav.subresellers");
     return t(labelKey);
@@ -30,8 +34,24 @@ export default function AppShell({ children }: AppShellProps) {
     creditBalance == null || !Number.isFinite(creditBalance) ? t("common.credits", { value: "-" }) : t("common.credits", { value: creditBalance.toFixed(2) });
 
   useEffect(() => {
+    document.documentElement.classList.toggle("mobile-ui", isMobileUI);
+    document.body.classList.toggle("mobile-ui", isMobileUI);
+    return () => {
+      document.documentElement.classList.remove("mobile-ui");
+      document.body.classList.remove("mobile-ui");
+    };
+  }, [isMobileUI]);
+
+  useEffect(() => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (!isMobileUI) return;
+    if (location.pathname === "/" || location.pathname === "/dashboard") {
+      navigate(getHomePathForUI("mobile"), { replace: true });
+    }
+  }, [isMobileUI, location.pathname, navigate]);
 
   useEffect(() => {
     if (role !== "ADMIN") return;
@@ -113,6 +133,85 @@ export default function AppShell({ children }: AppShellProps) {
     navigate("/login");
   };
 
+  if (isMobileUI) {
+    return (
+      <div className="app-root mobile-ui">
+        <header className="mobile-topbar">
+          <div className="brand">
+            <img src={kalyxLogo} alt="Kalyx" className="brand-logo brand-logo-mobile" />
+          </div>
+          <div className="mobile-topbar-actions">
+            {isCreditRole ? <span className="role-badge">{creditLabel}</span> : null}
+            <button className="btn btn-secondary btn-mini" type="button" onClick={() => forceDesktop()}>
+              {t("app.switchToDesktop")}
+            </button>
+            <button className="btn btn-secondary btn-mini" type="button" onClick={onLogout}>
+              {t("common.logout")}
+            </button>
+          </div>
+        </header>
+        <main className="content mobile-content">{children}</main>
+        <nav className="mobile-bottom-nav" aria-label={t("app.mobileNav")}>
+          {mobilePrimaryItems.map((item) => (
+            <NavLink
+              key={`mb-${item.path}`}
+              to={item.path}
+              className={({ isActive }) => (isActive ? "mobile-bottom-link active" : "mobile-bottom-link")}
+            >
+              {navLabel(item.path, item.labelKey)}
+            </NavLink>
+          ))}
+          <button className="mobile-bottom-link" type="button" onClick={() => setMobileMenuOpen(true)}>
+            {t("app.more")}
+          </button>
+        </nav>
+        {mobileMenuOpen ? <button className="mobile-overlay" type="button" aria-label={t("app.closeMenu")} onClick={() => setMobileMenuOpen(false)} /> : null}
+        <aside className={`mobile-drawer ${mobileMenuOpen ? "open" : ""}`} aria-hidden={!mobileMenuOpen}>
+          <div className="mobile-drawer-header">
+            <strong>{accountLabel}</strong>
+            <button className="btn btn-secondary btn-mini" type="button" onClick={() => setMobileMenuOpen(false)}>
+              {t("common.close")}
+            </button>
+          </div>
+          <nav className="mobile-menu">
+            {visibleItems.map((item) => (
+              <NavLink
+                key={`mm-${item.path}`}
+                to={item.path}
+                className={({ isActive }) => (isActive ? "menu-link active" : "menu-link")}
+              >
+                {navLabel(item.path, item.labelKey)}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="mobile-drawer-footer">
+            <label className="field">
+              <span>{t("common.language")}</span>
+              <select className="input" value={locale} onChange={(e) => onLanguageChange(e.target.value)}>
+                {SUPPORTED_LOCALES.map((option) => (
+                  <option key={option} value={option}>
+                    {t(`common.language.${option}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="btn btn-primary" type="button" onClick={() => { forceDesktop(); setMobileMenuOpen(false); }}>
+              {t("app.switchToDesktop")}
+            </button>
+            {preference !== "auto" ? (
+              <button className="btn btn-secondary" type="button" onClick={() => { forceMobile(); setMobileMenuOpen(false); }}>
+                {t("app.keepMobile")}
+              </button>
+            ) : null}
+            <button className="btn btn-secondary" type="button" onClick={onLogout}>
+              {t("common.logout")}
+            </button>
+          </div>
+        </aside>
+      </div>
+    );
+  }
+
   return (
     <div className="app-root">
       <header className="top-nav">
@@ -141,6 +240,9 @@ export default function AppShell({ children }: AppShellProps) {
           ))}
         </nav>
         <div className="nav-actions">
+          <button className="btn btn-secondary btn-mini" type="button" onClick={() => forceMobile()}>
+            {t("app.switchToMobile")}
+          </button>
           <label className="field" style={{ marginBottom: 0 }}>
             <span style={{ display: "none" }}>{t("common.language")}</span>
             <select
@@ -189,6 +291,9 @@ export default function AppShell({ children }: AppShellProps) {
         <div className="mobile-drawer-footer">
           {isCreditRole ? <span className="role-badge">{creditLabel}</span> : null}
           {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{accountLabel}</NavLink> : <span className="role-badge">{accountLabel}</span>}
+          <button className="btn btn-primary" type="button" onClick={() => { forceMobile(); setMobileMenuOpen(false); }}>
+            {t("app.switchToMobile")}
+          </button>
           <button className="btn btn-secondary" onClick={onLogout}>
             {t("common.logout")}
           </button>

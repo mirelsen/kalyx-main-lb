@@ -100,6 +100,11 @@ const dictionaries: Record<Locale, Dictionary> = {
 
     "app.toggleMenu": "Toggle navigation menu",
     "app.closeMenu": "Close menu",
+    "app.switchToDesktop": "Desktop UI",
+    "app.switchToMobile": "Mobile UI",
+    "app.keepMobile": "Keep mobile UI",
+    "app.more": "More",
+    "app.mobileNav": "Mobile navigation",
 
     "dashboard.title": "Dashboard",
     "dashboard.errors.loadFailed": "Failed to load dashboard",
@@ -2203,6 +2208,11 @@ const dictionaries: Record<Locale, Dictionary> = {
 
     "app.toggleMenu": "Comută meniul de navigare",
     "app.closeMenu": "Închide meniul",
+    "app.switchToDesktop": "UI Desktop",
+    "app.switchToMobile": "UI Mobil",
+    "app.keepMobile": "Păstrează UI mobil",
+    "app.more": "Mai mult",
+    "app.mobileNav": "Navigare mobil",
 
     "dashboard.title": "Dashboard",
     "dashboard.errors.loadFailed": "Eroare la încărcarea dashboard-ului",

@@ -6,6 +6,7 @@ import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole, getSession } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
+import { useUIMode } from "../hooks/useUIMode";
 import { useI18n } from "../i18n";
 
 type Line = {
@@ -204,6 +205,7 @@ export default function LinesPage() {
   const canViewOwnerColumn = role !== "SUBRESELLER";
   const session = getSession();
   const currentUserID = Number(session?.userId ?? 0);
+  const { isMobileUI } = useUIMode();
   const [activeTab, setActiveTab] = useState<"lines" | "resellers" | "subresellers" | "credits">("lines");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
@@ -1333,7 +1335,7 @@ export default function LinesPage() {
             </section>
           ) : null}
 
-          <FilterBar>
+          <FilterBar className={isMobileUI ? "mobile-lines-filters" : undefined}>
             <input placeholder={t("lines.filters.searchUsername")} value={search} onChange={(e) => setSearch(e.target.value)} />
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="">{t("lines.filters.allStatuses")}</option><option value="ACTIVE">ACTIVE</option><option value="DEMO">DEMO</option><option value="SUSPENDED">SUSPENDED</option><option value="EXPIRED">EXPIRED</option><option value="BANNED">BANNED</option>
@@ -1343,7 +1345,7 @@ export default function LinesPage() {
               <option value="ONLINE">ONLINE</option>
               <option value="OFFLINE">OFFLINE</option>
             </select>
-            {canViewUserAgentFilter ? (
+            {!isMobileUI && canViewUserAgentFilter ? (
               <select value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)}>
                 <option value="">{t("lines.filters.allUserAgents")}</option>
                 {userAgentFilterOptions.map((ua) => (
@@ -1353,7 +1355,7 @@ export default function LinesPage() {
                 ))}
               </select>
             ) : null}
-            {canViewServedBy ? (
+            {!isMobileUI && canViewServedBy ? (
               <select value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)}>
                 <option value="">{t("lines.filters.allServedBy")}</option>
                 {servedByFilterOptions.map((servedBy) => (
@@ -1363,7 +1365,7 @@ export default function LinesPage() {
                 ))}
               </select>
             ) : null}
-            {canViewOwnerFilter ? (
+            {!isMobileUI && canViewOwnerFilter ? (
               <select value={ownerFilterUserID} onChange={(e) => setOwnerFilterUserID(Number(e.target.value) || 0)}>
                 <option value={0}>{t("lines.filters.allOwners")}</option>
                 {ownerFilterOptions.map((opt) => (
@@ -1373,7 +1375,7 @@ export default function LinesPage() {
                 ))}
               </select>
             ) : null}
-            <label className="field" style={{ marginLeft: "auto" }}>
+            <label className="field" style={{ marginLeft: isMobileUI ? 0 : "auto" }}>
               <span>{t("lines.filters.show")}</span>
               <select value={rowsPerPage} onChange={(e) => setRowsPerPage(e.target.value as "50" | "100" | "250" | "all")}>
                 <option value="50">50</option>
@@ -1383,7 +1385,63 @@ export default function LinesPage() {
               </select>
             </label>
           </FilterBar>
-          <section className="card">
+          {isMobileUI ? (
+            <section className="mobile-lines-list">
+              {pagedLines.length ? (
+                pagedLines.map((line) => {
+                  const online = isLineOnline(line);
+                  return (
+                    <article key={`m-line-${line.id}`} className="mobile-line-card">
+                      <div className="mobile-line-card-top">
+                        <div>
+                          <strong className="mobile-line-username">{line.username}</strong>
+                          <div className="mobile-line-meta">#{line.id}{canViewOwnerColumn ? ` · ${line.owner_username || `#${line.owner_reseller_id}`}` : ""}</div>
+                        </div>
+                        <span className={`status ${line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? "status-disabled" : line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
+                          {line.status === "SUSPENDED"
+                            ? t("lines.status.disabled")
+                            : line.status === "EXPIRED"
+                              ? t("lines.status.expired")
+                              : line.status === "BANNED"
+                                ? t("lines.status.banned")
+                                : line.status === "DEMO"
+                                  ? t("lines.status.demo")
+                                  : line.restream_profile
+                                    ? t("lines.status.restream")
+                                    : t("lines.status.paid")}
+                        </span>
+                      </div>
+                      <div className="mobile-line-grid">
+                        <div>
+                          <span className="muted-row">{t("lines.table.expires")}</span>
+                          <div>{line.expires_at ? formatDateTimeUniversal(line.expires_at) : t("lines.table.unlimited")}</div>
+                        </div>
+                        <div>
+                          <span className="muted-row">{t("lines.table.active")}</span>
+                          <div>{line.max_connections}</div>
+                        </div>
+                        <div>
+                          <span className="muted-row">{t("lines.table.status")}</span>
+                          <div className={online ? "status status-active" : "status status-disabled"}>{online ? "ONLINE" : "OFFLINE"}</div>
+                        </div>
+                      </div>
+                      <div className="mobile-line-actions">
+                        <button className="btn btn-primary" type="button" onClick={() => navigate(`/lines/${line.id}/edit`)}>
+                          {t("lines.menu.editUser")}
+                        </button>
+                        <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword(line.id)} disabled={busy}>
+                          {t("lines.actions.showPassword")}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })
+              ) : (
+                <p className="page-note">{pagedLines.length === 0 ? "—" : null}</p>
+              )}
+            </section>
+          ) : null}
+          <section className={`card ${isMobileUI ? "desktop-only" : ""}`}>
             <div className="table-wrap lines-table-wrap">
               <table className="table">
                 <thead>
