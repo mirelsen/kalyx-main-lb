@@ -2875,6 +2875,8 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(ffmpegSource)), "https://")
 
 	outDir := filepath.Join(m.cfg.FFMPEGOutputRoot, streamID)
+	// Always wipe leftovers before start (watchdog/manual restart safety).
+	cleanStreamOutputDir(outDir)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -3216,20 +3218,62 @@ func resolveFFMPEGBin(configured string) string {
 	return "ffmpeg"
 }
 
+func cleanStreamOutputDir(outDir string) {
+	outDir = strings.TrimSpace(outDir)
+	if outDir == "" || outDir == "." || outDir == string(filepath.Separator) {
+		return
+	}
+	for attempt := 0; attempt < 6; attempt++ {
+		_ = os.RemoveAll(outDir)
+		if _, err := os.Stat(outDir); os.IsNotExist(err) {
+			return
+		}
+		// Retry briefly: ffmpeg may still hold segment files right after Kill.
+		time.Sleep(time.Duration(40*(attempt+1)) * time.Millisecond)
+	}
+	// Best-effort file-level wipe if directory itself cannot be removed yet.
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		_ = os.RemoveAll(filepath.Join(outDir, entry.Name()))
+	}
+}
+
+func waitFFmpegProcessRelease(cmd *exec.Cmd, timeout time.Duration) {
+	if cmd == nil || cmd.Process == nil || timeout <= 0 {
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cmd.ProcessState != nil {
+			return
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+}
+
 func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, reason string) {
 	if proc != nil {
 		proc.suppressRestart = true
 	}
-	if proc.cancel != nil {
+	if proc != nil && proc.cancel != nil {
 		proc.cancel()
 	}
-	if proc.cmd != nil && proc.cmd.Process != nil {
+	if proc != nil && proc.cmd != nil && proc.cmd.Process != nil {
 		_ = proc.cmd.Process.Kill()
+		waitFFmpegProcessRelease(proc.cmd, 1500*time.Millisecond)
 	}
-	if proc.outDir != "" {
-		_ = os.RemoveAll(proc.outDir)
+	outDir := ""
+	if proc != nil {
+		outDir = strings.TrimSpace(proc.outDir)
 	}
-	log.Printf("stream stop stream_id=%s reason=%s", streamID, reason)
+	if outDir == "" && strings.TrimSpace(streamID) != "" {
+		outDir = filepath.Join(m.cfg.FFMPEGOutputRoot, strings.TrimSpace(streamID))
+	}
+	cleanStreamOutputDir(outDir)
+	log.Printf("stream stop stream_id=%s reason=%s out_dir_cleaned=%t", streamID, reason, outDir != "")
 }
 
 func (m *streamManager) runStartScheduler() {
