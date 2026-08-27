@@ -1375,8 +1375,13 @@ input[type="number"]::-webkit-inner-spin-button {
 }
 
 .line-user-agent-text {
-  display: inline-block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   max-width: 260px;
+  max-height: calc(1.2em * 2);
+  overflow: hidden;
   white-space: normal;
   word-break: break-word;
   overflow-wrap: anywhere;
