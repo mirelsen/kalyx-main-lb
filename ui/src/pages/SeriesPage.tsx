@@ -507,6 +507,7 @@ export default function SeriesPage() {
   const [fileBrowserPath, setFileBrowserPath] = useState("");
   const [fileBrowserParent, setFileBrowserParent] = useState("");
   const [fileBrowserEntries, setFileBrowserEntries] = useState<FileBrowserEntry[]>([]);
+  const [fileBrowserSearch, setFileBrowserSearch] = useState("");
   const [episodePickTarget, setEpisodePickTarget] = useState<{ seasonID: string; episodeID: string } | null>(null);
   const [importScope, setImportScope] = useState("main");
   const [importRootPath, setImportRootPath] = useState("/home");
@@ -530,7 +531,12 @@ export default function SeriesPage() {
   const seriesBouquets = useMemo(() => bouquets.filter((item) => item.content_type === "series"), [bouquets]);
   const fileBrowserScopeOptions = useMemo(() => [{ id: "main", name: "MAIN" }, ...lbNodes.map((item) => ({ id: item.id, name: item.name }))], [lbNodes]);
   const scopeLabelByID = useMemo(() => Object.fromEntries(fileBrowserScopeOptions.map((opt) => [opt.id, opt.name])), [fileBrowserScopeOptions]);
-  const visibleFileBrowserEntries = useMemo(() => fileBrowserEntries.filter((entry) => entry.is_dir || isVideoFileName(entry.name)), [fileBrowserEntries]);
+  const visibleFileBrowserEntries = useMemo(() => {
+    const q = String(fileBrowserSearch || "").trim().toLowerCase();
+    const eligible = fileBrowserEntries.filter((entry) => entry.is_dir || isVideoFileName(entry.name));
+    if (!q) return eligible;
+    return eligible.filter((entry) => String(entry.name || "").toLowerCase().includes(q) || String(entry.path || "").toLowerCase().includes(q));
+  }, [fileBrowserEntries, fileBrowserSearch]);
   const selectedTMDBItem = useMemo(() => tmdbItems.find((item) => Number(item.tmdb_id) === Number(tmdbSelectedID)) ?? null, [tmdbItems, tmdbSelectedID]);
   const fileBrowserBreadcrumbs = useMemo(() => {
     const normalized = String(fileBrowserPath || "").trim();
@@ -607,6 +613,7 @@ export default function SeriesPage() {
     const scope = String(preferredScope || (purpose === "import_root" ? importScope : editor.source_scope || editor.selected_servers[0]) || "main");
     setFileBrowserPurpose(purpose);
     setFileBrowserOpen(true);
+    setFileBrowserSearch("");
     await loadFileBrowser(scope, normalizeBrowsePath(String(preferredPath || "").trim()));
   };
 
@@ -2414,6 +2421,16 @@ export default function SeriesPage() {
                     {crumb.label}
                   </button>
                 ))}
+              </div>
+              <div className="inline-form" style={{ marginBottom: 8 }}>
+                <label className="field" style={{ minWidth: 260 }}>
+                  <span>{t("streams.filters.search")}</span>
+                  <input
+                    value={fileBrowserSearch}
+                    onChange={(e) => setFileBrowserSearch(e.target.value)}
+                    placeholder={t("seriesPage.placeholders.searchFiles")}
+                  />
+                </label>
               </div>
               {fileBrowserError ? <p className="error-text">{fileBrowserError}</p> : null}
               <div className="table-wrap" style={{ maxHeight: "52vh", overflowY: "auto" }}>
