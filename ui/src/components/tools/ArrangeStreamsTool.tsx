@@ -130,14 +130,7 @@ export default function ArrangeStreamsTool({ bouquets }: Props) {
     }
   };
 
-  const liveBouquets = useMemo(
-    () =>
-      bouquets.filter((bq) => {
-        const type = String(bq.content_type || "").toLowerCase();
-        return type === "live" || type === "radio" || type === "";
-      }),
-    [bouquets]
-  );
+  const bouquetOptions = useMemo(() => bouquets.slice().sort((a, b) => a.name.localeCompare(b.name)), [bouquets]);
 
   return (
     <section className="card">
@@ -153,7 +146,7 @@ export default function ArrangeStreamsTool({ bouquets }: Props) {
             disabled={loading}
           >
             <option value="">{t("tools.arrange.placeholders.selectBouquet")}</option>
-            {liveBouquets.map((bq) => (
+            {bouquetOptions.map((bq) => (
               <option key={`arrange-bq-${bq.id}`} value={bq.id}>
                 {bq.name}
               </option>
