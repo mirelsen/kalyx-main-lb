@@ -2359,6 +2359,9 @@ func (s *Server) renderLinePlaylistM3U(ctx context.Context, line storage.Line, o
 		if streams[i].BouquetID != streams[j].BouquetID {
 			return streams[i].BouquetID < streams[j].BouquetID
 		}
+		if streams[i].ListOrder != streams[j].ListOrder {
+			return streams[i].ListOrder < streams[j].ListOrder
+		}
 		return streams[i].ID < streams[j].ID
 	})
 	targets, err := s.getActiveDeliveryTargetsCached(ctx)

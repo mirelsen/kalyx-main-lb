@@ -7,6 +7,7 @@ import { formatLogTime } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useI18n } from "../i18n";
 import InfoChannelTool from "../components/tools/InfoChannelTool";
+import ArrangeStreamsTool from "../components/tools/ArrangeStreamsTool";
 
 type GeoIPResult = {
   id: string;
@@ -367,7 +368,7 @@ function scoreEPGManualCandidate(cand: EPGMatchCandidate, query: string): number
 export default function ToolsPage() {
   const { t } = useI18n();
   const defaultPrimaryLBSourceTemplate = "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}";
-  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "bulk_streams" | "epg" | "info_channel" | "stream_monitor" | "backup">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "arrange_streams" | "bulk_streams" | "epg" | "info_channel" | "stream_monitor" | "backup">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2642,6 +2643,9 @@ export default function ToolsPage() {
         <button className={`btn ${activeTab === "stream_tools" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("stream_tools")}>
           {t("tools.tabs.streamTools")}
         </button>
+        <button className={`btn ${activeTab === "arrange_streams" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("arrange_streams")}>
+          {t("tools.tabs.arrangeStreams")}
+        </button>
         <button className={`btn ${activeTab === "bulk_streams" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("bulk_streams")}>
           {t("tools.tabs.bulkStreams")}
         </button>
@@ -3125,6 +3129,7 @@ export default function ToolsPage() {
           ) : null}
         </section>
       ) : null}
+      {activeTab === "arrange_streams" ? <ArrangeStreamsTool bouquets={streamToolsBouquets} /> : null}
       {activeTab === "bulk_streams" ? (
         <section className="card">
           <h3 style={{ marginTop: 0 }}>{t("tools.bulk.title")}</h3>

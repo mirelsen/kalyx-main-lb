@@ -146,6 +146,7 @@ type xtreamLineStream struct {
 	LogoURL   string
 	EPGID     string
 	BouquetID int64
+	ListOrder int
 }
 
 func normalizeXtreamType(v string) string {
@@ -269,6 +270,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				LogoURL:   strings.TrimSpace(it.LogoURL),
 				EPGID:     strings.TrimSpace(it.EPGID),
 				BouquetID: it.BouquetID,
+				ListOrder: it.ListOrder,
 			}
 			lineStreams = append(lineStreams, row)
 			lineStreamByID[row.ID] = row
@@ -304,6 +306,9 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			if lineStreams[i].BouquetID != lineStreams[j].BouquetID {
 				return lineStreams[i].BouquetID < lineStreams[j].BouquetID
+			}
+			if lineStreams[i].ListOrder != lineStreams[j].ListOrder {
+				return lineStreams[i].ListOrder < lineStreams[j].ListOrder
 			}
 			return lineStreams[i].ID < lineStreams[j].ID
 		})
