@@ -150,9 +150,9 @@ LEFT JOIN dns_entries d ON d.id = l.stream_dns_entry_id
 		if limit > 5000 {
 			limit = 5000
 		}
-		query += fmt.Sprintf(" ORDER BY id DESC LIMIT %d", limit)
+		query += fmt.Sprintf(" ORDER BY l.id DESC LIMIT %d", limit)
 	} else {
-		query += " ORDER BY id DESC"
+		query += " ORDER BY l.id DESC"
 	}
 
 	rows, err := r.db.QueryContext(ctx, query, args...)

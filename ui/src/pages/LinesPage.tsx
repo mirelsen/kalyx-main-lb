@@ -212,6 +212,7 @@ export default function LinesPage() {
   const [servedByFilter, setServedByFilter] = useState("");
   const [ownerFilterUserID, setOwnerFilterUserID] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState<"50" | "100" | "250" | "all">("50");
+  const [linesPage, setLinesPage] = useState(0);
   const [items, setItems] = useState<Line[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -295,7 +296,8 @@ export default function LinesPage() {
     const silent = options?.silent === true;
     try {
       if (!silent) setError("");
-      const resp = await apiGet<{ items: Line[]; stream_dns_options?: StreamDNSOption[] }>(`/api/lines?limit=${rowsPerPage}`);
+      // Always load the full list; "Afișează N" paginates rows client-side (by count, not by ID window).
+      const resp = await apiGet<{ items: Line[]; stream_dns_options?: StreamDNSOption[] }>("/api/lines?limit=all");
       setItems(resp.items ?? []);
       if (Array.isArray(resp.stream_dns_options)) {
         setStreamDNSOptions(
@@ -381,7 +383,11 @@ export default function LinesPage() {
   useEffect(() => {
     if (activeTab !== "lines") return;
     void loadLines();
-  }, [rowsPerPage, activeTab]);
+  }, [activeTab]);
+
+  useEffect(() => {
+    setLinesPage(0);
+  }, [rowsPerPage, search, status, sessionState, agentFilter, servedByFilter, ownerFilterUserID]);
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -411,7 +417,7 @@ export default function LinesPage() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, streamDNSDialog, isDialogOpen, showCreate, rowsPerPage]);
+  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, streamDNSDialog, isDialogOpen, showCreate]);
 
   useEffect(() => {
     if (openActionId === null) {
@@ -459,6 +465,15 @@ export default function LinesPage() {
       }),
     [items, search, status, sessionState, agentFilter, servedByFilter, ownerFilterUserID, canViewUserAgentFilter, canViewServedBy]
   );
+  const pageSize = rowsPerPage === "all" ? 0 : Number(rowsPerPage) || 50;
+  const totalFiltered = filtered.length;
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(totalFiltered / pageSize)) : 1;
+  const safePage = Math.min(linesPage, totalPages - 1);
+  const pagedLines = useMemo(() => {
+    if (pageSize <= 0) return filtered;
+    const start = Math.max(0, safePage) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, pageSize, safePage]);
   const userAgentFilterOptions = useMemo(() => {
     const set = new Set<string>();
     for (const line of items) {
@@ -1391,7 +1406,7 @@ export default function LinesPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((line) => (
+                  {pagedLines.map((line) => (
                     <tr key={line.id}>
                       <td>{line.id}</td>
                       <td>{line.username}</td>
@@ -1580,6 +1595,32 @@ export default function LinesPage() {
                 </tbody>
               </table>
             </div>
+            {pageSize > 0 && totalFiltered > pageSize ? (
+              <div className="inline-form" style={{ marginTop: 10, alignItems: "center", justifyContent: "flex-end", gap: 10 }}>
+                <span>
+                  {Math.min(totalFiltered, safePage * pageSize + 1)}-{Math.min(totalFiltered, (safePage + 1) * pageSize)} / {totalFiltered}
+                </span>
+                <button
+                  className="btn btn-secondary"
+                  type="button"
+                  disabled={safePage <= 0}
+                  onClick={() => setLinesPage((p) => Math.max(0, Math.min(p, totalPages - 1) - 1))}
+                >
+                  {t("common.previous")}
+                </button>
+                <span>
+                  {safePage + 1} / {totalPages}
+                </span>
+                <button
+                  className="btn btn-secondary"
+                  type="button"
+                  disabled={safePage >= totalPages - 1}
+                  onClick={() => setLinesPage((p) => Math.min(totalPages - 1, Math.max(0, p) + 1))}
+                >
+                  {t("common.next")}
+                </button>
+              </div>
+            ) : null}
           </section>
         </>
       ) : null}
