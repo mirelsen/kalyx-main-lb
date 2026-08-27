@@ -480,6 +480,13 @@ input[type="number"]::-webkit-inner-spin-button {
   background: #ff6b6b;
 }
 
+.mono-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
 .actions {
   display: flex;
   gap: 6px;

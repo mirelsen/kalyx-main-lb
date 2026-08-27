@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import StatusBadge from "../components/StatusBadge";
 import { useI18n } from "../i18n";
@@ -93,6 +93,43 @@ function UsageRing({
   );
 }
 
+const NODES_ACTION_LOGS_KEY = "kalyx_nodes_action_logs_v1";
+const NODES_BULK_UPDATE_KEY = "kalyx_nodes_bulk_update_v1";
+
+type BulkUpdateState = {
+  running: boolean;
+  queue: Array<{ id: string; name: string }>;
+  index: number;
+  currentJobID?: string;
+  mirrored?: number;
+  results: Array<{ id: string; name: string; ok: boolean; error?: string }>;
+};
+
+function loadStoredActionLogs(): string[] {
+  try {
+    const raw = sessionStorage.getItem(NODES_ACTION_LOGS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map((x) => String(x)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadStoredBulkUpdate(): BulkUpdateState | null {
+  try {
+    const raw = sessionStorage.getItem(NODES_BULK_UPDATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as BulkUpdateState;
+    if (!parsed || typeof parsed !== "object") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+let nodesBulkQueueInFlight = false;
+
 export default function NodesPage() {
   const { t } = useI18n();
   const [items, setItems] = useState<Node[]>([]);
@@ -101,6 +138,7 @@ export default function NodesPage() {
   const [busyRebootServerID, setBusyRebootServerID] = useState("");
   const [busyRestartContainersServerID, setBusyRestartContainersServerID] = useState("");
   const [busyDeleteServerID, setBusyDeleteServerID] = useState("");
+  const [busyBulkUpdate, setBusyBulkUpdate] = useState(false);
   const [showAddLB, setShowAddLB] = useState(false);
   const [lbHost, setLBHost] = useState("");
   const [lbSSHPort, setLBSSHPort] = useState(22);
@@ -112,13 +150,37 @@ export default function NodesPage() {
   const [provisionStatus, setProvisionStatus] = useState("");
   const [provisionError, setProvisionError] = useState("");
   const [provisionMirroredCount, setProvisionMirroredCount] = useState(0);
-  const [actionLogs, setActionLogs] = useState<string[]>([]);
+  const [actionLogs, setActionLogs] = useState<string[]>(() => loadStoredActionLogs());
+  const bulkCancelRef = useRef(false);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
   const appendActionLog = (line: string) => {
     const stamp = formatLogTime();
-    setActionLogs((prev) => [...prev, `[${stamp}] ${line}`]);
+    const stamped = `[${stamp}] ${line}`;
+    setActionLogs((prev) => {
+      const next = [...prev, stamped];
+      const trimmed = next.length > 2500 ? next.slice(next.length - 2500) : next;
+      try {
+        sessionStorage.setItem(NODES_ACTION_LOGS_KEY, JSON.stringify(trimmed));
+      } catch {
+        // ignore quota / private mode
+      }
+      return trimmed;
+    });
   };
+
+  const persistBulkState = (state: BulkUpdateState | null) => {
+    if (!state) {
+      sessionStorage.removeItem(NODES_BULK_UPDATE_KEY);
+      return;
+    }
+    sessionStorage.setItem(NODES_BULK_UPDATE_KEY, JSON.stringify(state));
+  };
+
+  useEffect(() => {
+    sessionStorage.setItem(NODES_ACTION_LOGS_KEY, JSON.stringify(actionLogs));
+  }, [actionLogs]);
+
 
   useEffect(() => {
     let mounted = true;
@@ -187,42 +249,61 @@ export default function NodesPage() {
     };
   }, [provisionJobID, provisionMirroredCount]);
 
-  const onUpdateFFmpeg = async (serverID: string) => {
+  const pollUpdateJob = async (
+    jobID: string,
+    mirroredStart = 0,
+    onProgress?: (mirrored: number) => void
+  ): Promise<{ ok: boolean; error?: string }> => {
+    let mirrored = mirroredStart;
+    while (!bulkCancelRef.current) {
+      const job = await apiGet<{
+        id: string;
+        status: string;
+        logs: string[];
+        error?: string;
+      }>(`/api/admin/servers/ffmpeg/update/${encodeURIComponent(jobID)}`);
+      const lines = Array.isArray(job.logs) ? job.logs : [];
+      if (lines.length > mirrored) {
+        lines.slice(mirrored).forEach((line) => appendActionLog(line));
+        mirrored = lines.length;
+        onProgress?.(mirrored);
+      }
+      if (job.status === "success") {
+        appendActionLog(`LB update finished successfully (${jobID})`);
+        return { ok: true };
+      }
+      if (job.status === "failed") {
+        const err = job.error || "Update failed";
+        appendActionLog(`ERROR: ${err}`);
+        return { ok: false, error: err };
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 2000));
+    }
+    return { ok: false, error: "cancelled" };
+  };
+
+  const runServerUpdate = async (
+    serverID: string,
+    onJobStart?: (jobID: string) => void,
+    onProgress?: (mirrored: number) => void
+  ): Promise<{ ok: boolean; error?: string }> => {
+    appendActionLog(`Start update for ${serverID}`);
     try {
-      setBusyServerID(serverID);
-      appendActionLog(`Start update for ${serverID}`);
-      const resp = await apiPost<{ job_id?: string; status?: string; message?: string; mode?: string; command?: string; executed_command?: string; output?: string }>(
-        "/api/admin/servers/ffmpeg/update",
-        {
-          server_id: serverID
-        }
-      );
+      const resp = await apiPost<{
+        job_id?: string;
+        status?: string;
+        message?: string;
+        mode?: string;
+        command?: string;
+        executed_command?: string;
+        output?: string;
+      }>("/api/admin/servers/ffmpeg/update", {
+        server_id: serverID
+      });
       if (resp.job_id) {
         appendActionLog(`Update job started: ${resp.job_id}`);
-        let mirrored = 0;
-        while (true) {
-          const job = await apiGet<{
-            id: string;
-            status: string;
-            logs: string[];
-            error?: string;
-          }>(`/api/admin/servers/ffmpeg/update/${encodeURIComponent(resp.job_id)}`);
-          const lines = Array.isArray(job.logs) ? job.logs : [];
-          if (lines.length > mirrored) {
-            lines.slice(mirrored).forEach((line) => appendActionLog(line));
-            mirrored = lines.length;
-          }
-          if (job.status === "success") {
-            appendActionLog(`LB update finished successfully (${resp.job_id})`);
-            break;
-          }
-          if (job.status === "failed") {
-            appendActionLog(`ERROR: ${job.error || "Update failed"}`);
-            break;
-          }
-          await new Promise((resolve) => window.setTimeout(resolve, 2000));
-        }
-        return;
+        onJobStart?.(resp.job_id);
+        return await pollUpdateJob(resp.job_id, 0, onProgress);
       }
       if (resp.message) {
         appendActionLog(resp.message);
@@ -234,13 +315,141 @@ export default function NodesPage() {
       if (resp.output) {
         appendActionLog(resp.output);
       }
+      return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to prepare ffmpeg update";
       appendActionLog(`ERROR: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  };
+
+  const onUpdateFFmpeg = async (serverID: string) => {
+    if (busyBulkUpdate) return;
+    try {
+      setBusyServerID(serverID);
+      const result = await runServerUpdate(serverID);
+      if (!result.ok && result.error && result.error !== "cancelled") {
+        setError(result.error);
+      }
     } finally {
       setBusyServerID("");
     }
   };
+
+  const finishBulkSummary = (results: Array<{ id: string; name: string; ok: boolean; error?: string }>) => {
+    const okCount = results.filter((r) => r.ok).length;
+    const failCount = results.length - okCount;
+    appendActionLog("========== BULK UPDATE SUMMARY ==========");
+    results.forEach((r) => {
+      appendActionLog(`${r.ok ? "OK" : "FAIL"}  ${r.name} (${r.id})${r.error ? ` — ${r.error}` : ""}`);
+    });
+    appendActionLog(`TOTAL: ${results.length} | OK: ${okCount} | FAIL: ${failCount}`);
+    appendActionLog(failCount === 0 ? "All LBs updated successfully." : "Some LBs failed. Check logs above.");
+    persistBulkState(null);
+    setBusyBulkUpdate(false);
+    setBusyServerID("");
+  };
+
+  const runBulkQueue = async (state: BulkUpdateState) => {
+    if (nodesBulkQueueInFlight) return;
+    nodesBulkQueueInFlight = true;
+    setBusyBulkUpdate(true);
+    bulkCancelRef.current = false;
+    let results = [...(state.results || [])];
+    let index = Math.max(0, Number(state.index || 0));
+    const queue = Array.isArray(state.queue) ? state.queue : [];
+
+    try {
+      if (state.currentJobID && index < queue.length) {
+        const current = queue[index];
+        appendActionLog(`Resuming job ${state.currentJobID} for ${current.name} (${current.id})`);
+        setBusyServerID(current.id);
+        const resumed = await pollUpdateJob(state.currentJobID, Number(state.mirrored || 0), (mirrored) => {
+          persistBulkState({
+            running: true,
+            queue,
+            index,
+            currentJobID: state.currentJobID,
+            mirrored,
+            results
+          });
+        });
+        results = [...results, { id: current.id, name: current.name, ok: resumed.ok, error: resumed.error }];
+        index += 1;
+        persistBulkState({ running: true, queue, index, results });
+        setBusyServerID("");
+      }
+
+      for (; index < queue.length; index += 1) {
+        if (bulkCancelRef.current) break;
+        const current = queue[index];
+        appendActionLog(`=== [${index + 1}/${queue.length}] Updating ${current.name} (${current.id}) ===`);
+        persistBulkState({ running: true, queue, index, results });
+        setBusyServerID(current.id);
+        let outcome: { ok: boolean; error?: string };
+        try {
+          outcome = await runServerUpdate(
+            current.id,
+            (jobID) => {
+              persistBulkState({
+                running: true,
+                queue,
+                index,
+                currentJobID: jobID,
+                mirrored: 0,
+                results
+              });
+            },
+            (mirrored) => {
+              const stored = loadStoredBulkUpdate();
+              persistBulkState({
+                running: true,
+                queue,
+                index,
+                currentJobID: stored?.currentJobID,
+                mirrored,
+                results
+              });
+            }
+          );
+        } catch (err) {
+          outcome = { ok: false, error: err instanceof Error ? err.message : "Update failed" };
+          appendActionLog(`ERROR: ${outcome.error}`);
+        }
+        results = [...results, { id: current.id, name: current.name, ok: outcome.ok, error: outcome.error }];
+        persistBulkState({ running: true, queue, index: index + 1, results });
+        setBusyServerID("");
+      }
+      finishBulkSummary(results);
+    } finally {
+      nodesBulkQueueInFlight = false;
+    }
+  };
+
+  const onUpdateAllLBs = async () => {
+    if (busyBulkUpdate || busyServerID) return;
+    const lbs = items
+      .filter((node) => String(node.role || "").toUpperCase() === "LB" || String(node.id || "").startsWith("lb:"))
+      .map((node) => ({ id: node.id, name: node.name || node.id }));
+    if (lbs.length === 0) {
+      appendActionLog("No LB servers found to update.");
+      return;
+    }
+    const ok = await showConfirmDialog(t("nodes.confirm.updateAllLbs", { count: lbs.length }));
+    if (!ok) return;
+    appendActionLog(`Starting sequential update for ${lbs.length} LB(s)...`);
+    const state: BulkUpdateState = { running: true, queue: lbs, index: 0, results: [] };
+    persistBulkState(state);
+    await runBulkQueue(state);
+  };
+
+  useEffect(() => {
+    const stored = loadStoredBulkUpdate();
+    if (!stored?.running || !Array.isArray(stored.queue) || stored.queue.length === 0) return;
+    appendActionLog("Resuming unfinished bulk LB update...");
+    void runBulkQueue(stored);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const onProvisionLB = async () => {
     if (!lbHost.trim() || !lbRootPassword.trim()) {
@@ -357,6 +566,14 @@ export default function NodesPage() {
         rightSlot={
           <div className="actions">
             <span className="role-badge">{t("nodes.autoRefresh3s")}</span>
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => void onUpdateAllLBs()}
+              disabled={busyBulkUpdate || Boolean(busyServerID)}
+            >
+              {busyBulkUpdate ? t("nodes.actions.updatingAllLbs") : t("nodes.actions.updateAllLbs")}
+            </button>
             <button className="btn btn-primary" onClick={() => setShowAddLB(true)}>
               {t("nodes.actions.addLb")}
             </button>
@@ -370,6 +587,7 @@ export default function NodesPage() {
             <thead>
               <tr>
                 <th>{t("nodes.columns.server")}</th>
+                <th>{t("nodes.columns.id")}</th>
                 <th>{t("nodes.columns.dns")}</th>
                 <th>{t("nodes.columns.publicIp")}</th>
                 <th>{t("nodes.columns.status")}</th>
@@ -392,6 +610,9 @@ export default function NodesPage() {
               {items.map((node) => (
                 <tr key={node.id}>
                   <td>{node.name}</td>
+                  <td>
+                    <code className="mono-id">{node.id}</code>
+                  </td>
                   <td>
                     {String(node.role).toUpperCase() === "MAIN" ? (
                       <div className="dns-cell">
@@ -491,7 +712,7 @@ export default function NodesPage() {
                     <button
                       className="btn btn-primary"
                       onClick={() => void onUpdateFFmpeg(node.id)}
-                      disabled={busyServerID === node.id}
+                      disabled={busyBulkUpdate || busyServerID === node.id}
                     >
                       {t("common.update")}
                     </button>
@@ -586,7 +807,14 @@ export default function NodesPage() {
       <section className="card">
         <div className="page-header" style={{ marginBottom: 8 }}>
           <h2 style={{ margin: 0, fontSize: 18 }}>{t("nodes.executionConsole")}</h2>
-          <button className="btn btn-secondary" type="button" onClick={() => setActionLogs([])}>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => {
+              setActionLogs([]);
+              sessionStorage.removeItem(NODES_ACTION_LOGS_KEY);
+            }}
+          >
             {t("common.clear")}
           </button>
         </div>
