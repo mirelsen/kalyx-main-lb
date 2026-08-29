@@ -375,20 +375,84 @@ cleanup_stale_recreated_main_containers() {
   # When kalyx-api triggers reconcile from inside its own container,
   # docker may rename the old container to "<id>_kalyx-api" during replace.
   # Clean up stale leftovers to keep container list tidy.
-  local suffixes=("kalyx-api" "kalyx-ui" "kalyx-nginx" "kalyx-postgres" "kalyx-redis")
+  local suffixes=("kalyx-api" "kalyx-ui" "kalyx-nginx" "kalyx-postgres" "kalyx-redis" "kalyx-session-manager" "kalyx-worker" "kalyx-main-agent")
   local suffix
   local stale
   local stale_created
   for suffix in "${suffixes[@]}"; do
     stale="$(docker ps -aq --filter "name=_${suffix}" --filter "status=exited" || true)"
     if [[ -n "${stale}" ]]; then
+      # shellcheck disable=SC2086
       docker rm ${stale} >/dev/null 2>&1 || true
     fi
     stale_created="$(docker ps -aq --filter "name=_${suffix}" --filter "status=created" || true)"
     if [[ -n "${stale_created}" ]]; then
+      # shellcheck disable=SC2086
       docker rm ${stale_created} >/dev/null 2>&1 || true
     fi
   done
+}
+
+# Fixed container_name values can conflict when an old container is outside the
+# current compose project (or left behind after a failed recreate).
+resolve_fixed_container_name_conflicts() {
+  local names=("$@")
+  local name
+  local project
+  local status
+  for name in "${names[@]}"; do
+    [[ -n "${name}" ]] || continue
+    if ! docker inspect "${name}" >/dev/null 2>&1; then
+      continue
+    fi
+    project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "${name}" 2>/dev/null || true)"
+    status="$(docker inspect -f '{{.State.Status}}' "${name}" 2>/dev/null || true)"
+    if [[ -z "${project}" || "${project}" != "${COMPOSE_PROJECT_NAME}" ]]; then
+      echo "Removing name-conflict container (project='${project:-none}' != '${COMPOSE_PROJECT_NAME}'): ${name}"
+      docker rm -f "${name}" >/dev/null 2>&1 || true
+      continue
+    fi
+    # Same project but stuck in a non-running state still blocks recreate.
+    if [[ "${status}" == "created" || "${status}" == "exited" || "${status}" == "dead" || "${status}" == "removing" ]]; then
+      echo "Removing stuck container holding name: ${name} (status=${status})"
+      docker rm -f "${name}" >/dev/null 2>&1 || true
+    fi
+  done
+}
+
+prepare_main_compose_up() {
+  cleanup_stale_recreated_main_containers
+  resolve_fixed_container_name_conflicts \
+    kalyx-postgres kalyx-redis kalyx-api kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui kalyx-nginx
+}
+
+prepare_lb_compose_up() {
+  local suffixes=("kalyx-lb-agent" "kalyx-lb-nginx" "kalyx-lb-redis" "kalyx-stream-monitor" "kalyx-lb-placeholder")
+  local suffix stale stale_created
+  for suffix in "${suffixes[@]}"; do
+    stale="$(docker ps -aq --filter "name=_${suffix}" --filter "status=exited" || true)"
+    if [[ -n "${stale}" ]]; then
+      # shellcheck disable=SC2086
+      docker rm ${stale} >/dev/null 2>&1 || true
+    fi
+    stale_created="$(docker ps -aq --filter "name=_${suffix}" --filter "status=created" || true)"
+    if [[ -n "${stale_created}" ]]; then
+      # shellcheck disable=SC2086
+      docker rm ${stale_created} >/dev/null 2>&1 || true
+    fi
+  done
+  resolve_fixed_container_name_conflicts \
+    kalyx-lb-redis kalyx-lb-agent kalyx-stream-monitor kalyx-lb-placeholder kalyx-lb-nginx
+}
+
+# container_name + --force-recreate can fail with "name already in use".
+# Free the fixed name first; compose will create a clean replacement.
+force_free_container_name() {
+  local name="$1"
+  if docker inspect "${name}" >/dev/null 2>&1; then
+    echo "Freeing container name before recreate: ${name}"
+    docker rm -f "${name}" >/dev/null 2>&1 || true
+  fi
 }
 
 restore_certs_if_missing() {
@@ -1610,18 +1674,25 @@ main() {
       return 0
     fi
     if is_quick_reconcile; then
+      prepare_lb_compose_up
       if docker ps -a --format '{{.Names}}' | grep -qx 'kalyx-lb-nginx'; then
         if [[ "$(docker inspect -f '{{.State.Running}}' kalyx-lb-nginx 2>/dev/null || echo false)" == "true" ]]; then
-          docker exec kalyx-lb-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || compose_run -f docker-compose.lb.yml up -d nginx
+          docker exec kalyx-lb-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || {
+            force_free_container_name kalyx-lb-nginx
+            compose_run -f docker-compose.lb.yml up -d --remove-orphans nginx
+          }
         else
-          compose_run -f docker-compose.lb.yml up -d nginx
+          force_free_container_name kalyx-lb-nginx
+          compose_run -f docker-compose.lb.yml up -d --remove-orphans nginx
         fi
       else
-        compose_run -f docker-compose.lb.yml up -d nginx
+        compose_run -f docker-compose.lb.yml up -d --remove-orphans nginx
       fi
     else
-      compose_run -f docker-compose.lb.yml up -d --build redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
-      compose_run -f docker-compose.lb.yml up -d --build --force-recreate nginx
+      prepare_lb_compose_up
+      compose_run -f docker-compose.lb.yml up -d --build --remove-orphans redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
+      force_free_container_name kalyx-lb-nginx
+      compose_run -f docker-compose.lb.yml up -d --build --remove-orphans nginx
     fi
     ensure_lb_ffmpeg_executable
     wait_for_lb_upstreams
@@ -1705,18 +1776,25 @@ main() {
   fi
 
   if is_quick_reconcile; then
+    prepare_main_compose_up
     if docker ps -a --format '{{.Names}}' | grep -qx 'kalyx-nginx'; then
       if [[ "$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false)" == "true" ]]; then
-        docker exec kalyx-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || compose_run up -d nginx
+        docker exec kalyx-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || {
+          force_free_container_name kalyx-nginx
+          compose_run up -d --remove-orphans nginx
+        }
       else
-        compose_run up -d nginx
+        force_free_container_name kalyx-nginx
+        compose_run up -d --remove-orphans nginx
       fi
     else
-      compose_run up -d nginx
+      compose_run up -d --remove-orphans nginx
     fi
   else
-    compose_run up -d --build postgres redis kalyx-api kalyx-ui
-    compose_run up -d --build --force-recreate nginx
+    prepare_main_compose_up
+    compose_run up -d --build --remove-orphans postgres redis kalyx-api kalyx-ui
+    force_free_container_name kalyx-nginx
+    compose_run up -d --build --remove-orphans nginx
   fi
   wait_for_postgres_healthy
   wait_for_upstreams
