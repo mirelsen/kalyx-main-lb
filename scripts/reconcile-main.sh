@@ -445,14 +445,31 @@ prepare_lb_compose_up() {
     kalyx-lb-redis kalyx-lb-agent kalyx-stream-monitor kalyx-lb-placeholder kalyx-lb-nginx
 }
 
-# container_name + --force-recreate can fail with "name already in use".
-# Free the fixed name first; compose will create a clean replacement.
-force_free_container_name() {
-  local name="$1"
-  if docker inspect "${name}" >/dev/null 2>&1; then
-    echo "Freeing container name before recreate: ${name}"
-    docker rm -f "${name}" >/dev/null 2>&1 || true
+# Prefer normal compose recreate. Only rm -f a fixed name when Docker
+# reports a name conflict (avoids dropping UI/streams on every reconcile).
+safe_recreate_named_service() {
+  local conflict_name="$1"
+  shift
+  local log rc
+  log="$(mktemp)"
+  set +e
+  compose_run "$@" >"${log}" 2>&1
+  rc=$?
+  set -e
+  cat "${log}" || true
+  if [[ "${rc}" -eq 0 ]]; then
+    rm -f "${log}"
+    return 0
   fi
+  if grep -qiE 'already in use|Conflict' "${log}"; then
+    echo "Name conflict on ${conflict_name}; freeing and retrying once..."
+    docker rm -f "${conflict_name}" >/dev/null 2>&1 || true
+    rm -f "${log}"
+    compose_run "$@"
+    return $?
+  fi
+  rm -f "${log}"
+  return "${rc}"
 }
 
 restore_certs_if_missing() {
@@ -1677,13 +1694,10 @@ main() {
       prepare_lb_compose_up
       if docker ps -a --format '{{.Names}}' | grep -qx 'kalyx-lb-nginx'; then
         if [[ "$(docker inspect -f '{{.State.Running}}' kalyx-lb-nginx 2>/dev/null || echo false)" == "true" ]]; then
-          docker exec kalyx-lb-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || {
-            force_free_container_name kalyx-lb-nginx
-            compose_run -f docker-compose.lb.yml up -d --remove-orphans nginx
-          }
+          docker exec kalyx-lb-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || \
+            safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --remove-orphans nginx
         else
-          force_free_container_name kalyx-lb-nginx
-          compose_run -f docker-compose.lb.yml up -d --remove-orphans nginx
+          safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --remove-orphans nginx
         fi
       else
         compose_run -f docker-compose.lb.yml up -d --remove-orphans nginx
@@ -1691,8 +1705,7 @@ main() {
     else
       prepare_lb_compose_up
       compose_run -f docker-compose.lb.yml up -d --build --remove-orphans redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
-      force_free_container_name kalyx-lb-nginx
-      compose_run -f docker-compose.lb.yml up -d --build --remove-orphans nginx
+      safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --build --remove-orphans --force-recreate nginx
     fi
     ensure_lb_ffmpeg_executable
     wait_for_lb_upstreams
@@ -1779,13 +1792,10 @@ main() {
     prepare_main_compose_up
     if docker ps -a --format '{{.Names}}' | grep -qx 'kalyx-nginx'; then
       if [[ "$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false)" == "true" ]]; then
-        docker exec kalyx-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || {
-          force_free_container_name kalyx-nginx
-          compose_run up -d --remove-orphans nginx
-        }
+        docker exec kalyx-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || \
+          safe_recreate_named_service kalyx-nginx up -d --remove-orphans nginx
       else
-        force_free_container_name kalyx-nginx
-        compose_run up -d --remove-orphans nginx
+        safe_recreate_named_service kalyx-nginx up -d --remove-orphans nginx
       fi
     else
       compose_run up -d --remove-orphans nginx
@@ -1793,8 +1803,7 @@ main() {
   else
     prepare_main_compose_up
     compose_run up -d --build --remove-orphans postgres redis kalyx-api kalyx-ui
-    force_free_container_name kalyx-nginx
-    compose_run up -d --build --remove-orphans nginx
+    safe_recreate_named_service kalyx-nginx up -d --build --remove-orphans --force-recreate nginx
   fi
   wait_for_postgres_healthy
   wait_for_upstreams
