@@ -95,6 +95,10 @@ type desiredWatchdogConfig struct {
 	ToxicWindowSec           int    `json:"toxic_window_sec"`
 	ToxicCooldownSec         int    `json:"toxic_cooldown_sec"`
 	ToxicErrorNeedles        string `json:"toxic_error_needles"`
+	PlayabilityProbeEnabled  bool   `json:"playability_probe_enabled"`
+	PlayabilityEverySec      int    `json:"playability_every_sec"`
+	PlayabilityTimeoutMs     int    `json:"playability_timeout_ms"`
+	PlayabilityMaxAVSkewMs   int    `json:"playability_max_av_skew_ms"`
 	ApplyNonce               int64  `json:"apply_nonce"`
 }
 
@@ -115,6 +119,10 @@ func defaultWatchdogConfig() desiredWatchdogConfig {
 		ToxicWindowSec:           180,
 		ToxicCooldownSec:         300,
 		ToxicErrorNeedles:        "http 404,404 not found,http 403,403 forbidden,could not write header,dimensions not set,invalid argument,missing stream_source_template",
+		PlayabilityProbeEnabled:  true,
+		PlayabilityEverySec:      90,
+		PlayabilityTimeoutMs:     2000,
+		PlayabilityMaxAVSkewMs:   800,
 		ApplyNonce:               0,
 	}
 }
@@ -197,6 +205,13 @@ func normalizeWatchdogConfig(in desiredWatchdogConfig) desiredWatchdogConfig {
 	if strings.TrimSpace(out.ToxicErrorNeedles) == "" {
 		out.ToxicErrorNeedles = defaultWatchdogConfig().ToxicErrorNeedles
 	}
+	// Legacy configs without playability fields keep probe enabled by default.
+	if in.PlayabilityEverySec <= 0 && in.PlayabilityTimeoutMs <= 0 && in.PlayabilityMaxAVSkewMs <= 0 {
+		out.PlayabilityProbeEnabled = true
+	}
+	out.PlayabilityEverySec = clamp(out.PlayabilityEverySec, 60, 300, 90)
+	out.PlayabilityTimeoutMs = clamp(out.PlayabilityTimeoutMs, 500, 8000, 2000)
+	out.PlayabilityMaxAVSkewMs = clamp(out.PlayabilityMaxAVSkewMs, 200, 5000, 800)
 	return out
 }
 
@@ -2370,10 +2385,11 @@ type streamProc struct {
 	exhaustedBackoff  int
 	sourceCooldowns   map[int]time.Time
 	runtimeStatus     string
-	lastOKAt          time.Time
-	lastOutputAt      time.Time
-	lastSwitchAt      time.Time
-	lastError         string
+	lastOKAt                time.Time
+	lastOutputAt            time.Time
+	lastSwitchAt            time.Time
+	lastPlayabilityCheckAt  time.Time
+	lastError               string
 }
 
 type startRequest struct {
@@ -3218,6 +3234,36 @@ func resolveFFMPEGBin(configured string) string {
 	return "ffmpeg"
 }
 
+func resolveFFProbeBin() string {
+	ffmpegBin := resolveFFMPEGBin("")
+	dir := filepath.Dir(ffmpegBin)
+	candidates := []string{
+		filepath.Join(dir, "ffprobe"),
+		"/opt/kalyx/bin/ffprobe",
+		"/kalyx/bin/ffprobe",
+		"ffprobe",
+	}
+	for _, candidate := range candidates {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		if !strings.Contains(candidate, string(filepath.Separator)) && !strings.Contains(candidate, "/") {
+			if path, err := exec.LookPath(candidate); err == nil {
+				return path
+			}
+			continue
+		}
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if info.Mode()&0o111 != 0 {
+			return candidate
+		}
+	}
+	return "ffprobe"
+}
+
 func cleanStreamOutputDir(outDir string) {
 	outDir = strings.TrimSpace(outDir)
 	if outDir == "" || outDir == "." || outDir == string(filepath.Separator) {
@@ -3300,7 +3346,6 @@ func (m *streamManager) runWatchdog() {
 func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 	now := time.Now()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	stats := watchdogPassStats{
 		DryRun:    dryRun,
 		CheckedAt: now.UTC().Format(time.RFC3339),
@@ -3309,11 +3354,20 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 	stats.ReleasedForced = m.releaseExpiredForcedOnDemandLocked(now)
 	if !m.lastWatchdogRun.IsZero() && now.Sub(m.lastWatchdogRun) < time.Duration(cfg.CheckEverySec)*time.Second {
 		stats.Throttled = true
+		m.mu.Unlock()
 		return stats
 	}
 	m.lastWatchdogRun = now
 	staleAfter := time.Duration(cfg.StaleAfterSec) * time.Second
 	startupGrace := time.Duration(cfg.StartupGraceSec) * time.Second
+	playabilityEvery := time.Duration(cfg.PlayabilityEverySec) * time.Second
+	type playabilityCandidate struct {
+		streamID string
+		outDir   string
+	}
+	playabilityCandidates := make([]playabilityCandidate, 0, 8)
+	const maxPlayabilityProbesPerPass = 8
+
 	for streamID, proc := range m.streams {
 		if proc == nil {
 			continue
@@ -3389,6 +3443,60 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 		proc.hardFailCount = 0
 		proc.softFailCount = 0
 		proc.exhaustedBackoff = 0
+
+		if cfg.PlayabilityProbeEnabled && len(playabilityCandidates) < maxPlayabilityProbesPerPass {
+			due := proc.lastPlayabilityCheckAt.IsZero() || now.Sub(proc.lastPlayabilityCheckAt) >= playabilityEvery
+			if due && strings.TrimSpace(proc.outDir) != "" {
+				proc.lastPlayabilityCheckAt = now
+				playabilityCandidates = append(playabilityCandidates, playabilityCandidate{
+					streamID: streamID,
+					outDir:   proc.outDir,
+				})
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if len(playabilityCandidates) == 0 {
+		return stats
+	}
+
+	type playabilityResult struct {
+		streamID string
+		reason   string
+	}
+	failed := make([]playabilityResult, 0)
+	for _, candidate := range playabilityCandidates {
+		reason, bad := probeLatestSegmentPlayability(
+			candidate.outDir,
+			time.Duration(cfg.PlayabilityTimeoutMs)*time.Millisecond,
+			cfg.PlayabilityMaxAVSkewMs,
+		)
+		if bad && strings.TrimSpace(reason) != "" {
+			failed = append(failed, playabilityResult{streamID: candidate.streamID, reason: reason})
+		}
+	}
+	if len(failed) == 0 {
+		return stats
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, item := range failed {
+		proc := m.streams[item.streamID]
+		if proc == nil {
+			continue
+		}
+		if dryRun {
+			proc.runtimeStatus = "degraded"
+			proc.lastError = item.reason
+			stats.WouldRecover++
+			continue
+		}
+		if m.handleFailureLocked(item.streamID, proc, time.Now(), item.reason, false) {
+			stats.ForcedOnDemand++
+		}
+		stats.Recovered++
 	}
 	return stats
 }
@@ -3610,7 +3718,8 @@ func classifyWatchdogFailure(lastError string, dnsFallback bool) string {
 		strings.Contains(lower, "temporary timeout") ||
 		strings.Contains(lower, "timed out") ||
 		strings.Contains(lower, "output timestamp missing") ||
-		strings.Contains(lower, "hls sequence reset") {
+		strings.Contains(lower, "hls sequence reset") ||
+		strings.Contains(lower, "playability") {
 		return "soft"
 	}
 	return "soft"
@@ -3960,6 +4069,129 @@ func streamOutputState(outDir string) (latest time.Time, playlistUpdated bool, s
 		}
 	}
 	return latest, playlistUpdated, segmentUpdated
+}
+
+func newestSegmentPath(outDir string) string {
+	outDir = strings.TrimSpace(outDir)
+	if outDir == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		return ""
+	}
+	var bestPath string
+	var bestTime time.Time
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".ts") {
+			continue
+		}
+		info, statErr := entry.Info()
+		if statErr != nil {
+			continue
+		}
+		if bestPath == "" || info.ModTime().After(bestTime) {
+			bestPath = filepath.Join(outDir, entry.Name())
+			bestTime = info.ModTime()
+		}
+	}
+	return bestPath
+}
+
+type ffprobeStreamInfo struct {
+	CodecType string `json:"codec_type"`
+	CodecName string `json:"codec_name"`
+	Channels  int    `json:"channels"`
+	StartTime string `json:"start_time"`
+}
+
+type ffprobePayload struct {
+	Streams []ffprobeStreamInfo `json:"streams"`
+}
+
+func parseStartTimeSeconds(raw string) (float64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "N/A" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+// probeLatestSegmentPlayability returns (reason, bad).
+// On tool/timeout errors it returns ("", false) so we do not restart the fleet.
+func probeLatestSegmentPlayability(outDir string, timeout time.Duration, maxSkewMs int) (string, bool) {
+	segment := newestSegmentPath(outDir)
+	if segment == "" {
+		return "", false
+	}
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, resolveFFProbeBin(),
+		"-v", "quiet",
+		"-print_format", "json",
+		"-show_streams",
+		"-analyzeduration", "500000",
+		"-probesize", "500000",
+		segment,
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false
+	}
+	var payload ffprobePayload
+	if err := json.Unmarshal(out, &payload); err != nil {
+		return "", false
+	}
+	if len(payload.Streams) == 0 {
+		return "watchdog: playability no streams in latest segment", true
+	}
+
+	var hasVideo bool
+	var hasAudio bool
+	var audioStart float64
+	var videoStart float64
+	var audioStartOK bool
+	var videoStartOK bool
+	for _, st := range payload.Streams {
+		switch strings.ToLower(strings.TrimSpace(st.CodecType)) {
+		case "video":
+			hasVideo = true
+			if v, ok := parseStartTimeSeconds(st.StartTime); ok {
+				videoStart = v
+				videoStartOK = true
+			}
+			if strings.TrimSpace(st.CodecName) == "" {
+				return "watchdog: playability video codec missing", true
+			}
+		case "audio":
+			hasAudio = true
+			if st.Channels <= 0 {
+				codec := strings.TrimSpace(st.CodecName)
+				if codec == "" {
+					codec = "unknown"
+				}
+				return fmt.Sprintf("watchdog: playability toxic audio (%s, 0 channels)", codec), true
+			}
+			if v, ok := parseStartTimeSeconds(st.StartTime); ok {
+				audioStart = v
+				audioStartOK = true
+			}
+		}
+	}
+	if hasVideo && hasAudio && audioStartOK && videoStartOK {
+		skewMs := math.Abs(audioStart-videoStart) * 1000
+		if maxSkewMs > 0 && skewMs > float64(maxSkewMs) {
+			return fmt.Sprintf("watchdog: playability A/V desync (%.0fms)", skewMs), true
+		}
+	}
+	return "", false
 }
 
 func (m *streamManager) startRequestFromProc(proc *streamProc, readyAt time.Time) startRequest {

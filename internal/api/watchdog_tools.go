@@ -31,6 +31,10 @@ type streamMonitorSettingsState struct {
 	ToxicWindowSec           int    `json:"toxic_window_sec"`
 	ToxicCooldownSec         int    `json:"toxic_cooldown_sec"`
 	ToxicErrorNeedles        string `json:"toxic_error_needles"`
+	PlayabilityProbeEnabled  bool   `json:"playability_probe_enabled"`
+	PlayabilityEverySec      int    `json:"playability_every_sec"`
+	PlayabilityTimeoutMs     int    `json:"playability_timeout_ms"`
+	PlayabilityMaxAVSkewMs   int    `json:"playability_max_av_skew_ms"`
 	ApplyNonce               int64  `json:"apply_nonce"`
 }
 
@@ -53,6 +57,10 @@ type streamMonitorProfile struct {
 	ToxicWindowSec           int    `json:"toxic_window_sec"`
 	ToxicCooldownSec         int    `json:"toxic_cooldown_sec"`
 	ToxicErrorNeedles        string `json:"toxic_error_needles"`
+	PlayabilityProbeEnabled  bool   `json:"playability_probe_enabled"`
+	PlayabilityEverySec      int    `json:"playability_every_sec"`
+	PlayabilityTimeoutMs     int    `json:"playability_timeout_ms"`
+	PlayabilityMaxAVSkewMs   int    `json:"playability_max_av_skew_ms"`
 }
 
 type streamMonitorProfilesState struct {
@@ -76,6 +84,10 @@ func defaultStreamMonitorSettingsState() streamMonitorSettingsState {
 		ToxicWindowSec:           180,
 		ToxicCooldownSec:         300,
 		ToxicErrorNeedles:        "http 404,404 not found,http 403,403 forbidden,could not write header,dimensions not set,invalid argument,missing stream_source_template",
+		PlayabilityProbeEnabled:  true,
+		PlayabilityEverySec:      90,
+		PlayabilityTimeoutMs:     2000,
+		PlayabilityMaxAVSkewMs:   800,
 		ApplyNonce:               time.Now().UTC().UnixNano(),
 	}
 }
@@ -111,6 +123,12 @@ func normalizeStreamMonitorSettingsState(in streamMonitorSettingsState) streamMo
 	if out.ToxicErrorNeedles == "" {
 		out.ToxicErrorNeedles = defaultStreamMonitorSettingsState().ToxicErrorNeedles
 	}
+	if in.PlayabilityEverySec <= 0 && in.PlayabilityTimeoutMs <= 0 && in.PlayabilityMaxAVSkewMs <= 0 {
+		out.PlayabilityProbeEnabled = true
+	}
+	out.PlayabilityEverySec = clamp(out.PlayabilityEverySec, 60, 300, 90)
+	out.PlayabilityTimeoutMs = clamp(out.PlayabilityTimeoutMs, 500, 8000, 2000)
+	out.PlayabilityMaxAVSkewMs = clamp(out.PlayabilityMaxAVSkewMs, 200, 5000, 800)
 	if out.BackoffStep2Sec < out.BackoffStep1Sec {
 		out.BackoffStep2Sec = out.BackoffStep1Sec
 	}
@@ -147,6 +165,10 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			ToxicWindowSec:           300,
 			ToxicCooldownSec:         180,
 			ToxicErrorNeedles:        defaultStreamMonitorSettingsState().ToxicErrorNeedles,
+			PlayabilityProbeEnabled:  true,
+			PlayabilityEverySec:      120,
+			PlayabilityTimeoutMs:     2000,
+			PlayabilityMaxAVSkewMs:   800,
 		},
 		{
 			ID:                       "profile_less_ok",
@@ -167,6 +189,10 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			ToxicWindowSec:           180,
 			ToxicCooldownSec:         300,
 			ToxicErrorNeedles:        defaultStreamMonitorSettingsState().ToxicErrorNeedles,
+			PlayabilityProbeEnabled:  true,
+			PlayabilityEverySec:      90,
+			PlayabilityTimeoutMs:     2000,
+			PlayabilityMaxAVSkewMs:   800,
 		},
 		{
 			ID:                       "profile_problematic",
@@ -187,6 +213,10 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			ToxicWindowSec:           120,
 			ToxicCooldownSec:         600,
 			ToxicErrorNeedles:        defaultStreamMonitorSettingsState().ToxicErrorNeedles,
+			PlayabilityProbeEnabled:  true,
+			PlayabilityEverySec:      60,
+			PlayabilityTimeoutMs:     2000,
+			PlayabilityMaxAVSkewMs:   700,
 		},
 	}
 }
@@ -208,6 +238,10 @@ func normalizeStreamMonitorProfile(in streamMonitorProfile) streamMonitorProfile
 		ToxicWindowSec:           in.ToxicWindowSec,
 		ToxicCooldownSec:         in.ToxicCooldownSec,
 		ToxicErrorNeedles:        in.ToxicErrorNeedles,
+		PlayabilityProbeEnabled:  in.PlayabilityProbeEnabled,
+		PlayabilityEverySec:      in.PlayabilityEverySec,
+		PlayabilityTimeoutMs:     in.PlayabilityTimeoutMs,
+		PlayabilityMaxAVSkewMs:   in.PlayabilityMaxAVSkewMs,
 		ApplyNonce:               1,
 	})
 	out := in
@@ -229,6 +263,10 @@ func normalizeStreamMonitorProfile(in streamMonitorProfile) streamMonitorProfile
 	out.ToxicWindowSec = settings.ToxicWindowSec
 	out.ToxicCooldownSec = settings.ToxicCooldownSec
 	out.ToxicErrorNeedles = settings.ToxicErrorNeedles
+	out.PlayabilityProbeEnabled = settings.PlayabilityProbeEnabled
+	out.PlayabilityEverySec = settings.PlayabilityEverySec
+	out.PlayabilityTimeoutMs = settings.PlayabilityTimeoutMs
+	out.PlayabilityMaxAVSkewMs = settings.PlayabilityMaxAVSkewMs
 	return out
 }
 
@@ -249,6 +287,10 @@ func (p streamMonitorProfile) toSettings() streamMonitorSettingsState {
 		ToxicWindowSec:           p.ToxicWindowSec,
 		ToxicCooldownSec:         p.ToxicCooldownSec,
 		ToxicErrorNeedles:        p.ToxicErrorNeedles,
+		PlayabilityProbeEnabled:  p.PlayabilityProbeEnabled,
+		PlayabilityEverySec:      p.PlayabilityEverySec,
+		PlayabilityTimeoutMs:     p.PlayabilityTimeoutMs,
+		PlayabilityMaxAVSkewMs:   p.PlayabilityMaxAVSkewMs,
 		ApplyNonce:               1,
 	})
 }
@@ -396,6 +438,10 @@ func (s *Server) currentDesiredStreamMonitorConfigForLB(ctx context.Context, lbN
 		state.ToxicWindowSec = profState.ToxicWindowSec
 		state.ToxicCooldownSec = profState.ToxicCooldownSec
 		state.ToxicErrorNeedles = profState.ToxicErrorNeedles
+		state.PlayabilityProbeEnabled = profState.PlayabilityProbeEnabled
+		state.PlayabilityEverySec = profState.PlayabilityEverySec
+		state.PlayabilityTimeoutMs = profState.PlayabilityTimeoutMs
+		state.PlayabilityMaxAVSkewMs = profState.PlayabilityMaxAVSkewMs
 		selectedProfileID = strings.TrimSpace(prof.ID)
 		selectedProfileName = strings.TrimSpace(prof.Name)
 	}
@@ -416,6 +462,10 @@ func (s *Server) currentDesiredStreamMonitorConfigForLB(ctx context.Context, lbN
 		"toxic_window_sec":             state.ToxicWindowSec,
 		"toxic_cooldown_sec":           state.ToxicCooldownSec,
 		"toxic_error_needles":          state.ToxicErrorNeedles,
+		"playability_probe_enabled":    state.PlayabilityProbeEnabled,
+		"playability_every_sec":        state.PlayabilityEverySec,
+		"playability_timeout_ms":       state.PlayabilityTimeoutMs,
+		"playability_max_av_skew_ms":   state.PlayabilityMaxAVSkewMs,
 		"apply_nonce":                  state.ApplyNonce,
 		"profile_id":                   selectedProfileID,
 		"profile_name":                 selectedProfileName,

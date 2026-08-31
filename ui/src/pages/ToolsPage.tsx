@@ -146,6 +146,10 @@ type WatchdogSettingsState = {
   toxic_window_sec: number;
   toxic_cooldown_sec: number;
   toxic_error_needles: string;
+  playability_probe_enabled: boolean;
+  playability_every_sec: number;
+  playability_timeout_ms: number;
+  playability_max_av_skew_ms: number;
   apply_nonce?: number;
 };
 
@@ -170,6 +174,10 @@ type StreamMonitorProfile = {
   toxic_window_sec: number;
   toxic_cooldown_sec: number;
   toxic_error_needles: string;
+  playability_probe_enabled: boolean;
+  playability_every_sec: number;
+  playability_timeout_ms: number;
+  playability_max_av_skew_ms: number;
 };
 
 type BulkStreamItem = {
@@ -489,7 +497,11 @@ export default function ToolsPage() {
     toxic_error_threshold: 6,
     toxic_window_sec: 180,
     toxic_cooldown_sec: 300,
-    toxic_error_needles: "http 404,404 not found,http 403,403 forbidden,could not write header,dimensions not set,invalid argument,missing stream_source_template"
+    toxic_error_needles: "http 404,404 not found,http 403,403 forbidden,could not write header,dimensions not set,invalid argument,missing stream_source_template",
+    playability_probe_enabled: true,
+    playability_every_sec: 90,
+    playability_timeout_ms: 2000,
+    playability_max_av_skew_ms: 800
   });
   const [streamMonitorProfiles, setStreamMonitorProfiles] = useState<StreamMonitorProfile[]>([]);
   const [streamMonitorProfileID, setStreamMonitorProfileID] = useState("");
@@ -651,6 +663,10 @@ export default function ToolsPage() {
       toxic_window_sec: Number(resp.toxic_window_sec ?? prev.toxic_window_sec),
       toxic_cooldown_sec: Number(resp.toxic_cooldown_sec ?? prev.toxic_cooldown_sec),
       toxic_error_needles: String(resp.toxic_error_needles ?? prev.toxic_error_needles ?? ""),
+      playability_probe_enabled: Boolean(resp.playability_probe_enabled ?? prev.playability_probe_enabled),
+      playability_every_sec: Number(resp.playability_every_sec ?? prev.playability_every_sec),
+      playability_timeout_ms: Number(resp.playability_timeout_ms ?? prev.playability_timeout_ms),
+      playability_max_av_skew_ms: Number(resp.playability_max_av_skew_ms ?? prev.playability_max_av_skew_ms),
       apply_nonce: Number(resp.apply_nonce ?? 0)
     }));
   };
@@ -672,7 +688,11 @@ export default function ToolsPage() {
       toxic_error_threshold: Number(profile.toxic_error_threshold ?? prev.toxic_error_threshold),
       toxic_window_sec: Number(profile.toxic_window_sec ?? prev.toxic_window_sec),
       toxic_cooldown_sec: Number(profile.toxic_cooldown_sec ?? prev.toxic_cooldown_sec),
-      toxic_error_needles: String(profile.toxic_error_needles ?? prev.toxic_error_needles ?? "")
+      toxic_error_needles: String(profile.toxic_error_needles ?? prev.toxic_error_needles ?? ""),
+      playability_probe_enabled: Boolean(profile.playability_probe_enabled ?? prev.playability_probe_enabled),
+      playability_every_sec: Number(profile.playability_every_sec ?? prev.playability_every_sec),
+      playability_timeout_ms: Number(profile.playability_timeout_ms ?? prev.playability_timeout_ms),
+      playability_max_av_skew_ms: Number(profile.playability_max_av_skew_ms ?? prev.playability_max_av_skew_ms)
     }));
   };
 
@@ -2007,7 +2027,10 @@ export default function ToolsPage() {
       | "backoff_max_sec"
       | "toxic_error_threshold"
       | "toxic_window_sec"
-      | "toxic_cooldown_sec",
+      | "toxic_cooldown_sec"
+      | "playability_every_sec"
+      | "playability_timeout_ms"
+      | "playability_max_av_skew_ms",
     value: number
   ) => {
     setWatchdogSettings((prev) => ({ ...prev, [key]: Math.max(0, Number(value || 0)) }));
@@ -3945,6 +3968,50 @@ export default function ToolsPage() {
               <input type="number" min={30} max={21600} value={watchdogSettings.toxic_cooldown_sec} onChange={(e) => setWatchdogNumber("toxic_cooldown_sec", Number(e.target.value || 0))} />
             </label>
           </div>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 240 }}>
+              <span>{t("tools.watchdog.fields.playabilityProbeEnabled")}</span>
+              <input
+                type="checkbox"
+                checked={watchdogSettings.playability_probe_enabled}
+                onChange={(e) => setWatchdogSettings((prev) => ({ ...prev, playability_probe_enabled: e.target.checked }))}
+              />
+            </label>
+            <label className="field" style={{ minWidth: 200 }}>
+              <span>{t("tools.watchdog.fields.playabilityEverySec")}</span>
+              <input
+                type="number"
+                min={60}
+                max={300}
+                value={watchdogSettings.playability_every_sec}
+                onChange={(e) => setWatchdogNumber("playability_every_sec", Number(e.target.value || 0))}
+                disabled={!watchdogSettings.playability_probe_enabled}
+              />
+            </label>
+            <label className="field" style={{ minWidth: 200 }}>
+              <span>{t("tools.watchdog.fields.playabilityTimeoutMs")}</span>
+              <input
+                type="number"
+                min={500}
+                max={8000}
+                value={watchdogSettings.playability_timeout_ms}
+                onChange={(e) => setWatchdogNumber("playability_timeout_ms", Number(e.target.value || 0))}
+                disabled={!watchdogSettings.playability_probe_enabled}
+              />
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>{t("tools.watchdog.fields.playabilityMaxAvSkewMs")}</span>
+              <input
+                type="number"
+                min={200}
+                max={5000}
+                value={watchdogSettings.playability_max_av_skew_ms}
+                onChange={(e) => setWatchdogNumber("playability_max_av_skew_ms", Number(e.target.value || 0))}
+                disabled={!watchdogSettings.playability_probe_enabled}
+              />
+            </label>
+          </div>
+          <p className="page-note">{t("tools.watchdog.playabilityHint")}</p>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 760 }}>
               <span>{t("tools.watchdog.fields.toxicErrorNeedles")}</span>
