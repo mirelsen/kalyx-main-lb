@@ -3,6 +3,7 @@ import {
   getUIModePreference,
   resolveUIMode,
   setUIModePreference,
+  setUIModeSessionOverride,
   type ResolvedUIMode,
   type UIModePreference
 } from "../lib/uiMode";
@@ -34,6 +35,11 @@ export function useUIMode() {
   }, []);
 
   const setPreference = (next: UIModePreference) => {
+    if (next === "mobile" || next === "desktop") {
+      setUIModeSessionOverride(next);
+    } else {
+      setUIModeSessionOverride(null);
+    }
     setUIModePreference(next);
     setPreferenceState(next);
     setMode(resolveUIMode(next));
