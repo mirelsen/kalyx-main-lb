@@ -114,7 +114,8 @@ a {
 .news-ticker-track {
   display: inline-flex;
   white-space: nowrap;
-  gap: 48px;
+  width: max-content;
+  padding-left: 100%;
   animation: news-ticker-scroll var(--news-ticker-duration, 28s) linear infinite;
   will-change: transform;
 }
@@ -135,7 +136,7 @@ a {
     transform: translateX(0);
   }
   to {
-    transform: translateX(-50%);
+    transform: translateX(-100%);
   }
 }
 

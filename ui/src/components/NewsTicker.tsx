@@ -67,9 +67,6 @@ export default function NewsTicker({ compact = false }: Props) {
       <div className="news-ticker-viewport">
         <div className="news-ticker-track">
           <span className="news-ticker-text">{text}</span>
-          <span className="news-ticker-text" aria-hidden="true">
-            {text}
-          </span>
         </div>
       </div>
     </div>
