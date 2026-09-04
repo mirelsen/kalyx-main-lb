@@ -232,6 +232,33 @@ export default function AppShell({ children }: AppShellProps) {
         </div>
         <div className="nav-main">
           <NewsTicker />
+          <div className="nav-actions">
+            <button className="btn btn-secondary btn-mini" type="button" onClick={() => forceMobile()}>
+              {t("app.switchToMobile")}
+            </button>
+            <label className="field" style={{ marginBottom: 0 }}>
+              <span style={{ display: "none" }}>{t("common.language")}</span>
+              <select
+                className="input"
+                value={locale}
+                onChange={(e) => onLanguageChange(e.target.value)}
+                aria-label={t("common.language")}
+                style={{ minWidth: 120 }}
+              >
+                {SUPPORTED_LOCALES.map((option) => (
+                  <option key={option} value={option}>
+                    {t(`common.language.${option}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {role === "ADMIN" && adminIcon ? <img src={adminIcon} alt="admin icon" style={{ width: 26, height: 26, borderRadius: 6, objectFit: "cover" }} /> : null}
+            {isCreditRole ? <span className="role-badge">{creditLabel}</span> : null}
+            {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{accountLabel}</NavLink> : <span className="role-badge">{accountLabel}</span>}
+            <button className="btn btn-secondary" onClick={onLogout}>
+              {t("common.logout")}
+            </button>
+          </div>
           <nav className="menu">
             {visibleItems.map((item) => (
               <NavLink
@@ -243,33 +270,6 @@ export default function AppShell({ children }: AppShellProps) {
               </NavLink>
             ))}
           </nav>
-        </div>
-        <div className="nav-actions">
-          <button className="btn btn-secondary btn-mini" type="button" onClick={() => forceMobile()}>
-            {t("app.switchToMobile")}
-          </button>
-          <label className="field" style={{ marginBottom: 0 }}>
-            <span style={{ display: "none" }}>{t("common.language")}</span>
-            <select
-              className="input"
-              value={locale}
-              onChange={(e) => onLanguageChange(e.target.value)}
-              aria-label={t("common.language")}
-              style={{ minWidth: 120 }}
-            >
-              {SUPPORTED_LOCALES.map((option) => (
-                <option key={option} value={option}>
-                  {t(`common.language.${option}`)}
-                </option>
-              ))}
-            </select>
-          </label>
-          {role === "ADMIN" && adminIcon ? <img src={adminIcon} alt="admin icon" style={{ width: 26, height: 26, borderRadius: 6, objectFit: "cover" }} /> : null}
-          {isCreditRole ? <span className="role-badge">{creditLabel}</span> : null}
-          {role === "ADMIN" ? <NavLink to="/admin/settings" className="role-badge">{accountLabel}</NavLink> : <span className="role-badge">{accountLabel}</span>}
-          <button className="btn btn-secondary" onClick={onLogout}>
-            {t("common.logout")}
-          </button>
         </div>
       </header>
       {mobileMenuOpen ? <button className="mobile-overlay" type="button" aria-label={t("app.closeMenu")} onClick={() => setMobileMenuOpen(false)} /> : null}
