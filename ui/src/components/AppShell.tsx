@@ -7,6 +7,7 @@ import { navItems } from "../lib/navigation";
 import { getHomePathForUI } from "../lib/uiMode";
 import { useUIMode } from "../hooks/useUIMode";
 import kalyxLogo from "../assets/kalyx-logo.png";
+import NewsTicker from "./NewsTicker";
 
 type AppShellProps = {
   children: React.ReactNode;
@@ -140,6 +141,7 @@ export default function AppShell({ children }: AppShellProps) {
           <div className="brand">
             <img src={kalyxLogo} alt="Kalyx" className="brand-logo brand-logo-mobile" />
           </div>
+          <NewsTicker compact />
           <div className="mobile-topbar-actions">
             {isCreditRole ? <span className="role-badge">{creditLabel}</span> : null}
             <button className="btn btn-secondary btn-mini" type="button" onClick={() => forceDesktop()}>
@@ -228,6 +230,7 @@ export default function AppShell({ children }: AppShellProps) {
         <div className="brand">
           <img src={kalyxLogo} alt="Kalyx" className="brand-logo" />
         </div>
+        <NewsTicker />
         <nav className="menu">
           {visibleItems.map((item) => (
             <NavLink

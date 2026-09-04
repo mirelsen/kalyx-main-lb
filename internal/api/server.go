@@ -363,6 +363,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/tools/info-channel/upload-logo", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelUploadLogo)))
 	s.mux.Handle("/api/admin/tools/info-channel/upload-background", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsInfoChannelUploadBackground)))
 	s.mux.HandleFunc("/info-channel-logo/", s.handleInfoChannelLogo)
+	s.mux.Handle("/api/admin/tools/news", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsNews)))
+	s.mux.Handle("/api/panel/news", s.authMiddleware(http.HandlerFunc(s.handlePanelNews)))
 	s.mux.Handle("/api/admin/tools/stream-monitor/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorSettings)))
 	s.mux.Handle("/api/admin/tools/stream-monitor/apply-all", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorApplyAll)))
 	s.mux.Handle("/api/admin/tools/stream-monitor/profiles", s.authMiddleware(http.HandlerFunc(s.handleAdminToolsStreamMonitorProfiles)))
