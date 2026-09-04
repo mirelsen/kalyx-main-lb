@@ -21,7 +21,9 @@ type panelNewsItem struct {
 }
 
 type panelNewsState struct {
-	Items []panelNewsItem `json:"items"`
+	Items      []panelNewsItem `json:"items"`
+	ScrollSec  int             `json:"scroll_sec"`
+	RefreshSec int             `json:"refresh_sec"`
 }
 
 func newPanelNewsID() string {
@@ -33,11 +35,32 @@ func newPanelNewsID() string {
 }
 
 func defaultPanelNewsState() panelNewsState {
-	return panelNewsState{Items: []panelNewsItem{}}
+	return panelNewsState{
+		Items:      []panelNewsItem{},
+		ScrollSec:  28,
+		RefreshSec: 60,
+	}
+}
+
+func clampNewsSetting(v, minV, maxV, defV int) int {
+	if v <= 0 {
+		v = defV
+	}
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
 }
 
 func normalizePanelNewsState(in panelNewsState) panelNewsState {
-	out := panelNewsState{Items: make([]panelNewsItem, 0, len(in.Items))}
+	out := panelNewsState{
+		Items:      make([]panelNewsItem, 0, len(in.Items)),
+		ScrollSec:  clampNewsSetting(in.ScrollSec, 8, 120, 28),
+		RefreshSec: clampNewsSetting(in.RefreshSec, 15, 600, 60),
+	}
 	seen := map[string]bool{}
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, item := range in.Items {
@@ -129,7 +152,12 @@ func (s *Server) handlePanelNews(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load news", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	state, _ := s.loadPanelNewsState(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":       items,
+		"scroll_sec":  state.ScrollSec,
+		"refresh_sec": state.RefreshSec,
+	})
 }
 
 func (s *Server) handleAdminToolsNews(w http.ResponseWriter, r *http.Request) {
@@ -148,13 +176,21 @@ func (s *Server) handleAdminToolsNews(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, state)
 	case http.MethodPost:
 		var req struct {
-			Items []panelNewsItem `json:"items"`
+			Items      []panelNewsItem `json:"items"`
+			ScrollSec  int             `json:"scroll_sec"`
+			RefreshSec int             `json:"refresh_sec"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
 		prev, _ := s.loadPanelNewsState(r.Context())
+		if req.ScrollSec <= 0 {
+			req.ScrollSec = prev.ScrollSec
+		}
+		if req.RefreshSec <= 0 {
+			req.RefreshSec = prev.RefreshSec
+		}
 		prevByID := map[string]panelNewsItem{}
 		for _, item := range prev.Items {
 			prevByID[item.ID] = item
@@ -184,12 +220,21 @@ func (s *Server) handleAdminToolsNews(w http.ResponseWriter, r *http.Request) {
 				UpdatedAt: now,
 			})
 		}
-		if err := s.savePanelNewsState(r.Context(), panelNewsState{Items: nextItems}); err != nil {
+		if err := s.savePanelNewsState(r.Context(), panelNewsState{
+			Items:      nextItems,
+			ScrollSec:  req.ScrollSec,
+			RefreshSec: req.RefreshSec,
+		}); err != nil {
 			http.Error(w, "failed to save news", http.StatusInternalServerError)
 			return
 		}
 		state, _ := s.loadPanelNewsState(r.Context())
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "items": state.Items})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":      "ok",
+			"items":       state.Items,
+			"scroll_sec":  state.ScrollSec,
+			"refresh_sec": state.RefreshSec,
+		})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

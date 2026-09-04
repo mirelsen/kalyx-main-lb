@@ -230,18 +230,20 @@ export default function AppShell({ children }: AppShellProps) {
         <div className="brand">
           <img src={kalyxLogo} alt="Kalyx" className="brand-logo" />
         </div>
-        <NewsTicker />
-        <nav className="menu">
-          {visibleItems.map((item) => (
-            <NavLink
-              key={item.path}
-              to={item.path}
-              className={({ isActive }) => (isActive ? "menu-link active" : "menu-link")}
-            >
-              {navLabel(item.path, item.labelKey)}
-            </NavLink>
-          ))}
-        </nav>
+        <div className="nav-main">
+          <NewsTicker />
+          <nav className="menu">
+            {visibleItems.map((item) => (
+              <NavLink
+                key={item.path}
+                to={item.path}
+                className={({ isActive }) => (isActive ? "menu-link active" : "menu-link")}
+              >
+                {navLabel(item.path, item.labelKey)}
+              </NavLink>
+            ))}
+          </nav>
+        </div>
         <div className="nav-actions">
           <button className="btn btn-secondary btn-mini" type="button" onClick={() => forceMobile()}>
             {t("app.switchToMobile")}

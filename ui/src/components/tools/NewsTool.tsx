@@ -14,12 +14,14 @@ export default function NewsTool() {
   const { t } = useI18n();
   const [items, setItems] = useState<NewsItem[]>([]);
   const [draft, setDraft] = useState("");
+  const [scrollSec, setScrollSec] = useState(28);
+  const [refreshSec, setRefreshSec] = useState(60);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedNote, setSavedNote] = useState("");
 
   const load = async () => {
-    const resp = await apiGet<{ items: NewsItem[] }>("/api/admin/tools/news");
+    const resp = await apiGet<{ items: NewsItem[]; scroll_sec?: number; refresh_sec?: number }>("/api/admin/tools/news");
     const next = Array.isArray(resp.items) ? resp.items : [];
     setItems(
       next.map((item) => ({
@@ -30,6 +32,10 @@ export default function NewsTool() {
         updated_at: item.updated_at
       }))
     );
+    const nextScroll = Number(resp.scroll_sec || 0);
+    const nextRefresh = Number(resp.refresh_sec || 0);
+    if (Number.isFinite(nextScroll) && nextScroll > 0) setScrollSec(nextScroll);
+    if (Number.isFinite(nextRefresh) && nextRefresh > 0) setRefreshSec(nextRefresh);
   };
 
   useEffect(() => {
@@ -66,14 +72,20 @@ export default function NewsTool() {
       setBusy(true);
       setError("");
       setSavedNote("");
-      const resp = await apiPost<{ status: string; items: NewsItem[] }>("/api/admin/tools/news", {
+      const resp = await apiPost<{ status: string; items: NewsItem[]; scroll_sec?: number; refresh_sec?: number }>("/api/admin/tools/news", {
         items: items.map((item) => ({
           id: item.id.startsWith("tmp-") ? "" : item.id,
           message: item.message,
           enabled: item.enabled
-        }))
+        })),
+        scroll_sec: scrollSec,
+        refresh_sec: refreshSec
       });
       setItems(Array.isArray(resp.items) ? resp.items : []);
+      const nextScroll = Number(resp.scroll_sec || 0);
+      const nextRefresh = Number(resp.refresh_sec || 0);
+      if (Number.isFinite(nextScroll) && nextScroll > 0) setScrollSec(nextScroll);
+      if (Number.isFinite(nextRefresh) && nextRefresh > 0) setRefreshSec(nextRefresh);
       setSavedNote(t("tools.news.saved"));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tools.news.errors.save"));
@@ -88,6 +100,31 @@ export default function NewsTool() {
       <p className="page-note">{t("tools.news.hint")}</p>
       {error ? <p className="error-text">{error}</p> : null}
       {savedNote ? <p className="page-note">{savedNote}</p> : null}
+      <div className="inline-form">
+        <label className="field" style={{ minWidth: 220 }}>
+          <span>{t("tools.news.fields.scrollSec")}</span>
+          <input
+            type="number"
+            min={8}
+            max={120}
+            value={scrollSec}
+            disabled={busy}
+            onChange={(e) => setScrollSec(Number(e.target.value || 0))}
+          />
+        </label>
+        <label className="field" style={{ minWidth: 220 }}>
+          <span>{t("tools.news.fields.refreshSec")}</span>
+          <input
+            type="number"
+            min={15}
+            max={600}
+            value={refreshSec}
+            disabled={busy}
+            onChange={(e) => setRefreshSec(Number(e.target.value || 0))}
+          />
+        </label>
+      </div>
+      <p className="page-note">{t("tools.news.speedHint")}</p>
       <div className="inline-form">
         <label className="field" style={{ flex: 1, minWidth: 280 }}>
           <span>{t("tools.news.fields.newMessage")}</span>

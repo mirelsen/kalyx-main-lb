@@ -15,6 +15,8 @@ type Props = {
 export default function NewsTicker({ compact = false }: Props) {
   const role = getRole();
   const [items, setItems] = useState<PanelNewsItem[]>([]);
+  const [scrollSec, setScrollSec] = useState(28);
+  const [refreshSec, setRefreshSec] = useState(60);
 
   useEffect(() => {
     if (role !== "ADMIN" && role !== "RESELLER" && role !== "SUBRESELLER") {
@@ -24,20 +26,25 @@ export default function NewsTicker({ compact = false }: Props) {
     let cancelled = false;
     const load = async () => {
       try {
-        const resp = await apiGet<{ items: PanelNewsItem[] }>("/api/panel/news");
+        const resp = await apiGet<{ items: PanelNewsItem[]; scroll_sec?: number; refresh_sec?: number }>("/api/panel/news");
         if (cancelled) return;
         setItems(Array.isArray(resp.items) ? resp.items : []);
+        const nextScroll = Number(resp.scroll_sec || 0);
+        const nextRefresh = Number(resp.refresh_sec || 0);
+        if (Number.isFinite(nextScroll) && nextScroll > 0) setScrollSec(nextScroll);
+        if (Number.isFinite(nextRefresh) && nextRefresh > 0) setRefreshSec(nextRefresh);
       } catch {
         if (!cancelled) setItems([]);
       }
     };
     void load();
-    const id = window.setInterval(() => void load(), 60000);
+    const intervalMs = Math.max(15, refreshSec) * 1000;
+    const id = window.setInterval(() => void load(), intervalMs);
     return () => {
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [role]);
+  }, [role, refreshSec]);
 
   const text = useMemo(() => {
     const messages = items
@@ -49,8 +56,14 @@ export default function NewsTicker({ compact = false }: Props) {
 
   if (!text) return null;
 
+  const duration = Math.max(8, Math.min(120, scrollSec));
+
   return (
-    <div className={`news-ticker ${compact ? "news-ticker-compact" : ""}`} title={text}>
+    <div
+      className={`news-ticker ${compact ? "news-ticker-compact" : ""}`}
+      title={text}
+      style={{ ["--news-ticker-duration" as string]: `${duration}s` }}
+    >
       <div className="news-ticker-viewport">
         <div className="news-ticker-track">
           <span className="news-ticker-text">{text}</span>
