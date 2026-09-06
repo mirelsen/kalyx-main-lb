@@ -6,6 +6,7 @@ import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { getRole } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
+import { isDisplayDemoLine } from "../lib/lineDisplay";
 import type { CSSProperties } from "react";
 
 type Line = {
@@ -337,7 +338,7 @@ export default function DashboardPage() {
   }, [canViewRestreamingTab, overviewTab]);
 
   const metricCards = useMemo<MetricCard[]>(() => {
-    const demoLines = lines.filter((line) => String(line.status || "").toUpperCase() === "DEMO").length;
+    const demoLines = lines.filter((line) => isDisplayDemoLine(line.status, line.expires_at)).length;
     const lineOnlineFallback = lines.filter((line) => Number(line.active_sessions ?? 0) > 0).length;
     const lineConnectionsFallback = lines.reduce((sum, line) => sum + Math.max(0, Number(line.active_sessions ?? 0)), 0);
     const mainServer = servers.find((server) => server.id === "main");
@@ -494,7 +495,7 @@ export default function DashboardPage() {
         return expires != null && expires < now;
       });
     } else if (overviewTab === "trial") {
-      filtered = lines.filter((line) => normalizeStatus(line) === "DEMO");
+      filtered = lines.filter((line) => isDisplayDemoLine(line.status, line.expires_at));
     } else if (overviewTab === "restreaming") {
       filtered = [];
     } else {
@@ -541,8 +542,9 @@ export default function DashboardPage() {
     return Number(line.active_sessions ?? 0) > 0 ? "ONLINE" : "OFFLINE";
   };
 
+  const isDemoBadge = (line: Line) => isDisplayDemoLine(line.status, line.expires_at);
   const lineTypeLabel = (line: Line) => {
-    return String(line.status || "").toUpperCase() === "DEMO" ? t("dashboard.lineType.demo") : t("dashboard.lineType.paid");
+    return isDemoBadge(line) ? t("dashboard.lineType.demo") : t("dashboard.lineType.paid");
   };
 
   const lineOwnerLabel = (line: Line) => {
@@ -760,7 +762,7 @@ export default function DashboardPage() {
                       <StatusBadge value={linePlaybackStatus(line)} />
                     </td>
                     <td>
-                      <span className={`status ${lineTypeLabel(line) === "DEMO" ? "status-suspended" : "status-active"}`}>
+                      <span className={`status ${isDemoBadge(line) ? "status-suspended" : "status-active"}`}>
                         {lineTypeLabel(line)}
                       </span>
                     </td>

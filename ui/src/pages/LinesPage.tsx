@@ -5,6 +5,7 @@ import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole, getSession } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
+import { isDisplayDemoLine } from "../lib/lineDisplay";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useUIMode } from "../hooks/useUIMode";
 import { useI18n } from "../i18n";
@@ -271,6 +272,20 @@ export default function LinesPage() {
   };
   const isLineOnline = (line: Line) => {
     return Number(line.active_sessions ?? 0) > 0;
+  };
+  const isDemoBadge = (line: Line) => isDisplayDemoLine(line.status, line.expires_at);
+  const lineTypeClass = (line: Line) => {
+    if (line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED") return "status-disabled";
+    if (isDemoBadge(line)) return "status-suspended";
+    return "status-active";
+  };
+  const lineTypeLabel = (line: Line) => {
+    if (line.status === "SUSPENDED") return t("lines.status.disabled");
+    if (line.status === "EXPIRED") return t("lines.status.expired");
+    if (line.status === "BANNED") return t("lines.status.banned");
+    if (isDemoBadge(line)) return t("lines.status.demo");
+    if (line.restream_profile) return t("lines.status.restream");
+    return t("lines.status.paid");
   };
   const resetCreateLineForm = () => {
     setNewUsername("");
@@ -1397,19 +1412,7 @@ export default function LinesPage() {
                           <strong className="mobile-line-username">{line.username}</strong>
                           <div className="mobile-line-meta">#{line.id}{canViewOwnerColumn ? ` · ${line.owner_username || `#${line.owner_reseller_id}`}` : ""}</div>
                         </div>
-                        <span className={`status ${line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? "status-disabled" : line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
-                          {line.status === "SUSPENDED"
-                            ? t("lines.status.disabled")
-                            : line.status === "EXPIRED"
-                              ? t("lines.status.expired")
-                              : line.status === "BANNED"
-                                ? t("lines.status.banned")
-                                : line.status === "DEMO"
-                                  ? t("lines.status.demo")
-                                  : line.restream_profile
-                                    ? t("lines.status.restream")
-                                    : t("lines.status.paid")}
-                        </span>
+                        <span className={`status ${lineTypeClass(line)}`}>{lineTypeLabel(line)}</span>
                       </div>
                       <div className="mobile-line-grid">
                         <div>
@@ -1469,19 +1472,7 @@ export default function LinesPage() {
                       <td>{line.id}</td>
                       <td>{line.username}</td>
                       <td>
-                        <span className={`status ${line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? "status-disabled" : line.status === "DEMO" ? "status-suspended" : "status-active"}`}>
-                          {line.status === "SUSPENDED"
-                            ? t("lines.status.disabled")
-                            : line.status === "EXPIRED"
-                              ? t("lines.status.expired")
-                              : line.status === "BANNED"
-                                ? t("lines.status.banned")
-                                : line.status === "DEMO"
-                                  ? t("lines.status.demo")
-                                  : line.restream_profile
-                                    ? t("lines.status.restream")
-                                    : t("lines.status.paid")}
-                        </span>
+                        <span className={`status ${lineTypeClass(line)}`}>{lineTypeLabel(line)}</span>
                       </td>
                       <td>{line.expires_at ? formatDateTimeUniversal(line.expires_at) : t("lines.table.unlimited")}</td>
                       <td>{line.max_connections}</td>
