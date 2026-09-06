@@ -20,6 +20,7 @@ type Line = {
   created_at?: string;
   last_login_at?: string;
   active_sessions?: number;
+  restream_profile?: boolean;
 };
 type IPPoolEntry = { state: string };
 type DNSEntry = { state?: string };
@@ -497,7 +498,7 @@ export default function DashboardPage() {
     } else if (overviewTab === "trial") {
       filtered = lines.filter((line) => isDisplayDemoLine(line.status, line.expires_at));
     } else if (overviewTab === "restreaming") {
-      filtered = [];
+      filtered = lines.filter((line) => Boolean(line.restream_profile));
     } else {
       filtered = lines.filter((line) => {
         if (!line.expires_at) return false;
@@ -544,6 +545,7 @@ export default function DashboardPage() {
 
   const isDemoBadge = (line: Line) => isDisplayDemoLine(line.status, line.expires_at);
   const lineTypeLabel = (line: Line) => {
+    if (line.restream_profile) return t("dashboard.lineType.restream");
     return isDemoBadge(line) ? t("dashboard.lineType.demo") : t("dashboard.lineType.paid");
   };
 
