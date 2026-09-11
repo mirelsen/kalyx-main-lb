@@ -7594,6 +7594,48 @@ func gatewayBanRedisKey(ip string) string {
 	return "gateway:ban:ip:" + strings.TrimSpace(ip)
 }
 
+type gatewayTempBanInfo struct {
+	Why   string `json:"why"`
+	Scope string `json:"scope,omitempty"`
+	Limit string `json:"limit,omitempty"`
+	Ban   int    `json:"ban,omitempty"`
+}
+
+func compactGatewayBanWhy(reason string) string {
+	switch strings.TrimSpace(reason) {
+	case "", "ip_temporarily_banned":
+		return "rate_limit"
+	case "rate_limit_exceeded":
+		return "rate_limit"
+	default:
+		return strings.TrimSpace(reason)
+	}
+}
+
+func formatGatewayTempBanReason(info gatewayTempBanInfo) string {
+	why := compactGatewayBanWhy(info.Why)
+	parts := []string{"temp_ban:" + why}
+	if scope := strings.TrimSpace(info.Scope); scope != "" && scope != "/" {
+		parts = append(parts, scope)
+	}
+	if limit := strings.TrimSpace(info.Limit); limit != "" {
+		parts = append(parts, limit)
+	}
+	return strings.Join(parts, " ")
+}
+
+func parseGatewayTempBanInfo(raw string) gatewayTempBanInfo {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "1" {
+		return gatewayTempBanInfo{}
+	}
+	var info gatewayTempBanInfo
+	if err := json.Unmarshal([]byte(raw), &info); err != nil {
+		return gatewayTempBanInfo{}
+	}
+	return info
+}
+
 func gatewayRateRedisKey(ruleID int64, ip string) string {
 	return fmt.Sprintf("gateway:rate:%d:%s", ruleID, strings.TrimSpace(ip))
 }
@@ -7648,13 +7690,29 @@ func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, us
 	}
 
 	if s.gatewayRedis != nil {
-		exists, err := s.gatewayRedis.Exists(ctx, gatewayBanRedisKey(ip)).Result()
-		if err == nil && exists > 0 {
+		banRaw, banErr := s.gatewayRedis.Get(ctx, gatewayBanRedisKey(ip)).Result()
+		if banErr == nil && strings.TrimSpace(banRaw) != "" {
+			info := parseGatewayTempBanInfo(banRaw)
+			if strings.TrimSpace(info.Why) == "" {
+				if stored, lookupErr := s.repo.GetActiveSecurityBanByIP(ctx, ip); lookupErr == nil && stored != nil {
+					info.Why = compactGatewayBanWhy(stored.Reason)
+					if strings.TrimSpace(info.Scope) == "" {
+						info.Scope = stored.Scope
+					}
+				}
+			}
+			if strings.TrimSpace(info.Why) == "" {
+				info.Why = "rate_limit"
+			}
+			reason := formatGatewayTempBanReason(info)
 			geo := s.lookupGeoIPInfo(ip)
-			s.logGatewayDeny(ctx, "ban", "ip_temporarily_banned", ip, path, method, userAgent, geo, nil, map[string]any{
+			s.logGatewayDeny(ctx, "ban", reason, ip, path, method, userAgent, geo, nil, map[string]any{
 				"source": source,
+				"why":    info.Why,
+				"scope":  info.Scope,
+				"limit":  info.Limit,
 			})
-			return gatewayDecision{Allowed: false, Reason: "ip_temporarily_banned"}, nil
+			return gatewayDecision{Allowed: false, Reason: reason}, nil
 		}
 	}
 
@@ -7731,7 +7789,17 @@ func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, us
 				banTTL = 5 * time.Minute
 			}
 			banKey := gatewayBanRedisKey(ip)
-			_ = s.gatewayRedis.Set(ctx, banKey, "1", banTTL).Err()
+			banInfo := gatewayTempBanInfo{
+				Why:   "rate_limit",
+				Scope: scope,
+				Limit: fmt.Sprintf("%d/%ds", rule.Threshold, rule.WindowSeconds),
+				Ban:   int(banTTL / time.Second),
+			}
+			banPayload := `{"why":"rate_limit"}`
+			if encoded, encErr := json.Marshal(banInfo); encErr == nil {
+				banPayload = string(encoded)
+			}
+			_ = s.gatewayRedis.Set(ctx, banKey, banPayload, banTTL).Err()
 			var asnPtr *int64
 			if geo.ASN > 0 {
 				v := geo.ASN
@@ -7750,7 +7818,9 @@ func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, us
 				ExpiresAt:    time.Now().UTC().Add(banTTL),
 				Active:       true,
 			})
-			s.logGatewayDeny(ctx, "rate_limit", "rate_limit_exceeded", ip, path, method, userAgent, geo, &ruleID, map[string]any{
+			limitLabel := fmt.Sprintf("%d/%ds", rule.Threshold, rule.WindowSeconds)
+			firstReason := strings.TrimSpace("rate_limit_exceeded " + strings.TrimSpace(scope) + " " + limitLabel)
+			s.logGatewayDeny(ctx, "rate_limit", firstReason, ip, path, method, userAgent, geo, &ruleID, map[string]any{
 				"source":         source,
 				"scope":          scope,
 				"threshold":      rule.Threshold,
@@ -7758,7 +7828,7 @@ func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, us
 				"ban_seconds":    rule.BanSeconds,
 				"count":          count,
 			})
-			return gatewayDecision{Allowed: false, Reason: "rate_limit_exceeded"}, nil
+			return gatewayDecision{Allowed: false, Reason: firstReason}, nil
 		}
 	}
 	return gatewayDecision{Allowed: true}, nil

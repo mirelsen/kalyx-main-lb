@@ -244,6 +244,57 @@ WHERE id = $1
 	return &it, nil
 }
 
+func (r *Repository) GetActiveSecurityBanByIP(ctx context.Context, ip string) (*SecurityBan, error) {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return nil, nil
+	}
+	var it SecurityBan
+	var asn sql.NullInt64
+	var sourceRuleID sql.NullInt64
+	var liftedAt sql.NullTime
+	err := r.db.QueryRowContext(ctx, `
+SELECT id, ip, scope, reason, country, asn, isp, user_agent, source_rule_id, expires_at, active, created_at, lifted_at
+FROM security_bans
+WHERE active = TRUE AND expires_at > NOW() AND ip = $1
+ORDER BY created_at DESC
+LIMIT 1
+`, ip).Scan(
+		&it.ID,
+		&it.IP,
+		&it.Scope,
+		&it.Reason,
+		&it.Country,
+		&asn,
+		&it.ISP,
+		&it.UserAgent,
+		&sourceRuleID,
+		&it.ExpiresAt,
+		&it.Active,
+		&it.CreatedAt,
+		&liftedAt,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if asn.Valid {
+		v := asn.Int64
+		it.ASN = &v
+	}
+	if sourceRuleID.Valid {
+		v := sourceRuleID.Int64
+		it.SourceRuleID = &v
+	}
+	if liftedAt.Valid {
+		v := liftedAt.Time
+		it.LiftedAt = &v
+	}
+	return &it, nil
+}
+
 func (r *Repository) DeactivateSecurityBan(ctx context.Context, id int64) error {
 	_, err := r.db.ExecContext(ctx, `
 UPDATE security_bans
