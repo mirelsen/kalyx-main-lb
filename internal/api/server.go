@@ -45,57 +45,57 @@ import (
 )
 
 type Server struct {
-	cfg               config.Config
-	mux               *http.ServeMux
-	repo              *storage.Repository
-	provisionMu       sync.Mutex
-	provisionJobs     map[string]*ProvisionJob
-	ffmpegUpdateMu    sync.Mutex
-	ffmpegUpdateJobs  map[string]*ProvisionJob
-	provisionSSHKey   string
-	networkMu         sync.Mutex
-	networkPrevRx     uint64
-	networkPrevTx     uint64
-	networkPrevAt     time.Time
-	dnsRotateMu       sync.Mutex
-	geoIPUpdateMu     sync.Mutex
-	geoIPReadersMu    sync.RWMutex
-	geoIPReaders      map[string]*geoip2.Reader
-	geoIPCacheMu      sync.RWMutex
-	geoIPCache        map[string]geoIPLookupInfo
-	geoCatalogMu      sync.RWMutex
-	geoCountryCatalog []gatewayGeoContinent
-	geoCatalogLoaded  time.Time
-	playbackAuthz     *edge.PlaybackAuthorizer
-	gatewayRedis      *redis.Client
-	gatewayPolicyMu   sync.RWMutex
-	gatewayPolicy     gatewayPolicyCache
-	xtreamAuthMu      sync.RWMutex
-	xtreamAuthCache   map[string]xtreamAuthSession
-	deliveryMu        sync.RWMutex
-	deliveryCache     []storage.DeliveryTarget
-	deliveryLoadedAt  time.Time
-	liveRedirectMu    sync.RWMutex
-	liveRedirectCache map[string]liveRedirectTargetCacheEntry
-	streamViewersMu   sync.RWMutex
-	streamViewers     map[int64]int
-	streamViewersAt   time.Time
-	sessionCountsMu   sync.RWMutex
-	sessionCounts     map[int64]int
-	sessionCountsAt   map[int64]time.Time
-	slotSyncMu        sync.Mutex
-	lbSlotSnapshots   map[string]map[string]slotSyncSnapshotEntry
-	statusMonitor     *monitor.Engine
-	userMonitor       *monitor.UserPresenceEngine
-	sessionClient     *sessionmanager.Client
-	epgMu             sync.Mutex
-	epgRunning        map[int64]bool
-	diskCleanupMu     sync.Mutex
+	cfg                 config.Config
+	mux                 *http.ServeMux
+	repo                *storage.Repository
+	provisionMu         sync.Mutex
+	provisionJobs       map[string]*ProvisionJob
+	ffmpegUpdateMu      sync.Mutex
+	ffmpegUpdateJobs    map[string]*ProvisionJob
+	provisionSSHKey     string
+	networkMu           sync.Mutex
+	networkPrevRx       uint64
+	networkPrevTx       uint64
+	networkPrevAt       time.Time
+	dnsRotateMu         sync.Mutex
+	geoIPUpdateMu       sync.Mutex
+	geoIPReadersMu      sync.RWMutex
+	geoIPReaders        map[string]*geoip2.Reader
+	geoIPCacheMu        sync.RWMutex
+	geoIPCache          map[string]geoIPLookupInfo
+	geoCatalogMu        sync.RWMutex
+	geoCountryCatalog   []gatewayGeoContinent
+	geoCatalogLoaded    time.Time
+	playbackAuthz       *edge.PlaybackAuthorizer
+	gatewayRedis        *redis.Client
+	gatewayPolicyMu     sync.RWMutex
+	gatewayPolicy       gatewayPolicyCache
+	xtreamAuthMu        sync.RWMutex
+	xtreamAuthCache     map[string]xtreamAuthSession
+	deliveryMu          sync.RWMutex
+	deliveryCache       []storage.DeliveryTarget
+	deliveryLoadedAt    time.Time
+	liveRedirectMu      sync.RWMutex
+	liveRedirectCache   map[string]liveRedirectTargetCacheEntry
+	streamViewersMu     sync.RWMutex
+	streamViewers       map[int64]int
+	streamViewersAt     time.Time
+	sessionCountsMu     sync.RWMutex
+	sessionCounts       map[int64]int
+	sessionCountsAt     map[int64]time.Time
+	slotSyncMu          sync.Mutex
+	lbSlotSnapshots     map[string]map[string]slotSyncSnapshotEntry
+	statusMonitor       *monitor.Engine
+	userMonitor         *monitor.UserPresenceEngine
+	sessionClient       *sessionmanager.Client
+	epgMu               sync.Mutex
+	epgRunning          map[int64]bool
+	diskCleanupMu       sync.Mutex
 	sslCertTimerMu      sync.Mutex
 	sslCertTimerRunning bool
-	backupMu          sync.Mutex
-	backupJobsMu      sync.Mutex
-	backupRestoreJobs map[string]*ProvisionJob
+	backupMu            sync.Mutex
+	backupJobsMu        sync.Mutex
+	backupRestoreJobs   map[string]*ProvisionJob
 }
 
 type gatewayPolicyCache struct {
@@ -7856,8 +7856,30 @@ func addKnownIPToSet(set map[string]struct{}, raw string) {
 	if set == nil {
 		return
 	}
-	if ip := normalizeKnownIP(raw); ip != "" {
-		set[ip] = struct{}{}
+	v := strings.TrimSpace(raw)
+	if slash := strings.Index(v, "/"); slash > 0 {
+		v = strings.TrimSpace(v[:slash])
+	}
+	ip := normalizeKnownIP(v)
+	if ip == "" || ip == "0.0.0.0" || ip == "::" || ip == "127.0.0.1" || ip == "::1" {
+		return
+	}
+	set[ip] = struct{}{}
+}
+
+func addKnownIPsFromLBMetadata(set map[string]struct{}, raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "{}" {
+		return
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return
+	}
+	for _, key := range []string{"detected_public_ip", "public_ip"} {
+		if value, ok := meta[key]; ok {
+			addKnownIPToSet(set, fmt.Sprint(value))
+		}
 	}
 }
 
@@ -7881,7 +7903,28 @@ func (s *Server) collectGatewayKnownIPs(ctx context.Context) (map[string]struct{
 	} else {
 		for _, node := range nodes {
 			addKnownIPToSet(known, node.PublicIP)
+			addKnownIPsFromLBMetadata(known, node.Metadata)
 		}
+	}
+
+	poolEntries, err := s.repo.ListIPPoolEntries(ctx)
+	if err != nil {
+		warnings = append(warnings, "known_ips ip_pool: "+err.Error())
+	} else {
+		for _, entry := range poolEntries {
+			addKnownIPToSet(known, entry.IP)
+		}
+	}
+
+	mainDNS := strings.TrimSpace(s.cfg.PublicDomain)
+	if snap := s.readMainSettingsSnapshot(); strings.TrimSpace(snap.PublicDomain) != "" {
+		mainDNS = strings.TrimSpace(snap.PublicDomain)
+	}
+	if mainDNS != "" {
+		addKnownIPToSet(known, resolveHostIPv4(mainDNS))
+	}
+	for _, ip := range extractIPsFromNetplan(readAllNetplanLocal()) {
+		addKnownIPToSet(known, ip)
 	}
 
 	proxies, err := s.repo.ListProxyNodes(ctx)
