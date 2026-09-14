@@ -20,6 +20,8 @@ type LogItem = {
 
 type LogsResponse = {
   items: LogItem[];
+  has_more?: boolean;
+  page_size?: number;
 };
 
 type LogScope = "geoip" | "auth" | "credits" | "clients" | "endusers" | "system";
@@ -53,6 +55,11 @@ export default function LogsPage() {
   const [systemTail, setSystemTail] = useState(250);
   const [systemErrorsOnly, setSystemErrorsOnly] = useState(true);
   const [systemOutput, setSystemOutput] = useState("");
+  const [enduserUsername, setEnduserUsername] = useState("");
+  const [enduserQuery, setEnduserQuery] = useState("");
+  const [enduserBeforeID, setEnduserBeforeID] = useState(0);
+  const [enduserHasMore, setEnduserHasMore] = useState(false);
+  const [enduserCursorStack, setEnduserCursorStack] = useState<number[]>([]);
   const systemFetchInFlightRef = useRef(false);
   const { showConfirmDialog, dialogElement } = usePanelDialogs();
 
@@ -82,7 +89,34 @@ export default function LogsPage() {
     }
   };
 
+  const loadEnduserLogs = async (opts?: { beforeID?: number; query?: string; silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    const beforeID = opts?.beforeID ?? enduserBeforeID;
+    const query = (opts?.query ?? enduserQuery).trim();
+    if (!silent) setBusy(true);
+    try {
+      const params = new URLSearchParams();
+      params.set("limit", "100");
+      if (beforeID > 0) params.set("before_id", String(beforeID));
+      if (query) params.set("username", query);
+      const resp = await apiGet<LogsResponse>(`/api/admin/logs/endusers?${params.toString()}`);
+      setItems(Array.isArray(resp.items) ? resp.items : []);
+      setEnduserHasMore(Boolean(resp.has_more));
+      setEnduserBeforeID(beforeID);
+      setEnduserQuery(query);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("logs.errors.load"));
+    } finally {
+      if (!silent) setBusy(false);
+    }
+  };
+
   const loadLogs = async (tab: LogScope, silent = false) => {
+    if (tab === "endusers") {
+      await loadEnduserLogs({ silent });
+      return;
+    }
     if (!silent) setBusy(true);
     try {
       if (tab === "system") {
@@ -96,9 +130,7 @@ export default function LogsPage() {
             ? "/api/admin/logs/auth?limit=400"
             : tab === "credits"
               ? "/api/admin/logs/credits?limit=500"
-              : tab === "clients"
-                ? "/api/admin/logs/clients?limit=500"
-                : "/api/admin/logs/endusers?limit=500";
+              : "/api/admin/logs/clients?limit=500";
       const resp = await apiGet<LogsResponse>(path);
       setItems(Array.isArray(resp.items) ? resp.items : []);
       setError("");
@@ -109,7 +141,34 @@ export default function LogsPage() {
     }
   };
 
+  const onSearchEndusers = () => {
+    setEnduserCursorStack([]);
+    void loadEnduserLogs({ beforeID: 0, query: enduserUsername });
+  };
+
+  const onEnduserPrev = () => {
+    if (!enduserCursorStack.length) return;
+    const stack = [...enduserCursorStack];
+    const prevBefore = stack.pop() ?? 0;
+    setEnduserCursorStack(stack);
+    void loadEnduserLogs({ beforeID: prevBefore, query: enduserQuery });
+  };
+
+  const onEnduserNext = () => {
+    if (!enduserHasMore || !items.length) return;
+    const lastID = Number(items[items.length - 1]?.id || 0);
+    if (lastID <= 0) return;
+    setEnduserCursorStack((prev) => [...prev, enduserBeforeID]);
+    void loadEnduserLogs({ beforeID: lastID, query: enduserQuery });
+  };
+
   useEffect(() => {
+    if (activeTab === "endusers") {
+      setEnduserCursorStack([]);
+      setEnduserBeforeID(0);
+      void loadEnduserLogs({ beforeID: 0, query: enduserQuery, silent: false });
+      return;
+    }
     void loadLogs(activeTab);
   }, [activeTab]);
 
@@ -152,10 +211,20 @@ export default function LogsPage() {
     const interval = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
       if (activeTab === "system") return;
+      if (activeTab === "endusers") {
+        if (enduserBeforeID > 0) return;
+        void loadEnduserLogs({ beforeID: 0, query: enduserQuery, silent: true });
+        return;
+      }
       void loadLogs(activeTab, true);
     }, 10000);
     const onFocus = () => {
       if (activeTab === "system") return;
+      if (activeTab === "endusers") {
+        if (enduserBeforeID > 0) return;
+        void loadEnduserLogs({ beforeID: 0, query: enduserQuery, silent: true });
+        return;
+      }
       void loadLogs(activeTab, true);
     };
     window.addEventListener("focus", onFocus);
@@ -165,7 +234,7 @@ export default function LogsPage() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [activeTab, systemKind, systemLBID, systemTail, systemErrorsOnly]);
+  }, [activeTab, systemKind, systemLBID, systemTail, systemErrorsOnly, enduserBeforeID, enduserQuery]);
 
   const fmt = (raw: string) => {
     const d = new Date(raw);
@@ -469,6 +538,29 @@ export default function LogsPage() {
       {activeTab === "endusers" ? (
         <section className="card">
           {error ? <p className="error-text">{error}</p> : null}
+          <div className="inline-form" style={{ marginBottom: 10, alignItems: "flex-end" }}>
+            <label className="field" style={{ minWidth: 240 }}>
+              <span>{t("logs.searchUsername")}</span>
+              <input
+                value={enduserUsername}
+                onChange={(e) => setEnduserUsername(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") onSearchEndusers();
+                }}
+                placeholder={t("logs.searchUsernamePlaceholder")}
+              />
+            </label>
+            <button className="btn btn-primary" type="button" onClick={onSearchEndusers} disabled={busy}>
+              {t("logs.actions.search")}
+            </button>
+            <span className="page-note">{t("logs.pagination.page", { page: enduserCursorStack.length + 1 })}</span>
+            <button className="btn btn-secondary" type="button" onClick={onEnduserPrev} disabled={busy || enduserCursorStack.length === 0}>
+              {t("common.previous")}
+            </button>
+            <button className="btn btn-secondary" type="button" onClick={onEnduserNext} disabled={busy || !enduserHasMore}>
+              {t("common.next")}
+            </button>
+          </div>
           <div className="table-wrap">
             <table className="table">
               <thead>

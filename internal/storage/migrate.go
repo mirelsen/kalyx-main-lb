@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		}
 
 		// Generous timeout per migration in case a schema change is heavy.
-		migCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		migCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		_, execErr := tx.ExecContext(migCtx, string(sqlBytes))
 		cancel()
 		if execErr != nil {

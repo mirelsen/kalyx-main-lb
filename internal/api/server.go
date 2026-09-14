@@ -9401,19 +9401,29 @@ func (s *Server) handleAdminLogsEndUsers(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	limit := 500
+	limit := 100
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {
 			limit = n
 		}
 	}
 	if limit <= 0 {
-		limit = 500
+		limit = 100
 	}
-	if limit > 1000 {
-		limit = 1000
+	if limit > 200 {
+		limit = 200
 	}
-	items, err := s.repo.ListAuditLogsByActionPrefix(r.Context(), "ENDUSER_", limit)
+	beforeID := int64(0)
+	if raw := strings.TrimSpace(r.URL.Query().Get("before_id")); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+			beforeID = n
+		}
+	}
+	username := strings.TrimSpace(r.URL.Query().Get("username"))
+	if len(username) > 80 {
+		username = username[:80]
+	}
+	items, hasMore, err := s.repo.ListAuditLogsByActionPrefixPaged(r.Context(), "ENDUSER_", username, beforeID, limit)
 	if err != nil {
 		http.Error(w, "failed to list end-user logs", http.StatusInternalServerError)
 		return
@@ -9488,8 +9498,6 @@ func (s *Server) handleAdminLogsEndUsers(w http.ResponseWriter, r *http.Request)
 			return 0
 		}
 	}
-	lastActionAt := map[string]time.Time{}
-	deduped := make([]storage.AuditLogEntry, 0, len(items))
 	for i := range items {
 		meta := items[i].Metadata
 		if meta == nil {
@@ -9521,24 +9529,14 @@ func (s *Server) handleAdminLogsEndUsers(w http.ResponseWriter, r *http.Request)
 				meta["last_stream"] = streamName
 			}
 		}
-		createdAt, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(items[i].CreatedAt))
-		if parseErr != nil {
-			deduped = append(deduped, items[i])
-			continue
-		}
-		actionKey := strings.TrimSpace(items[i].Action)
-		if actionKey == "" {
-			deduped = append(deduped, items[i])
-			continue
-		}
-		if prev, ok := lastActionAt[actionKey]; ok && prev.Sub(createdAt) <= 10*time.Second {
-			continue
-		}
-		lastActionAt[actionKey] = createdAt
-		deduped = append(deduped, items[i])
 	}
-	items = deduped
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":     items,
+		"has_more":  hasMore,
+		"page_size": limit,
+		"before_id": beforeID,
+		"username":  username,
+	})
 }
 
 type auditLogsSettings struct {
