@@ -3695,12 +3695,17 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r)
 	geo := s.lookupGeoIPInfo(ip)
+	username := ""
+	if n, err := s.repo.GetUsernameByID(r.Context(), user.ID); err == nil {
+		username = strings.TrimSpace(n)
+	}
 	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "PANEL_LOGIN", "user", fmt.Sprintf("%d", user.ID), ip, r.UserAgent(), map[string]any{
-		"role":    user.Role,
-		"city":    geo.City,
-		"country": geo.Country,
-		"asn":     geo.ASN,
-		"isp":     geo.ISP,
+		"username": username,
+		"role":     user.Role,
+		"city":     geo.City,
+		"country":  geo.Country,
+		"asn":      geo.ASN,
+		"isp":      geo.ISP,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
@@ -9255,6 +9260,45 @@ func (s *Server) handleAdminLogsAuth(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "failed to list auth logs", http.StatusInternalServerError)
 		return
+	}
+	usernameByID := map[int64]string{}
+	resolveName := func(id int64) string {
+		if id <= 0 {
+			return ""
+		}
+		if cached, ok := usernameByID[id]; ok {
+			return cached
+		}
+		name := ""
+		if n, getErr := s.repo.GetUsernameByID(r.Context(), id); getErr == nil {
+			name = strings.TrimSpace(n)
+		}
+		usernameByID[id] = name
+		return name
+	}
+	for i := range items {
+		meta := items[i].Metadata
+		if meta == nil {
+			meta = map[string]any{}
+			items[i].Metadata = meta
+		}
+		existing := ""
+		if raw, ok := meta["username"]; ok && raw != nil {
+			existing = strings.TrimSpace(fmt.Sprintf("%v", raw))
+			if strings.EqualFold(existing, "<nil>") {
+				existing = ""
+			}
+		}
+		if existing != "" {
+			continue
+		}
+		userID, _ := strconv.ParseInt(strings.TrimSpace(items[i].TargetID), 10, 64)
+		if userID <= 0 && items[i].ActorUserID != nil {
+			userID = *items[i].ActorUserID
+		}
+		if name := resolveName(userID); name != "" {
+			meta["username"] = name
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

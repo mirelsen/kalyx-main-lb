@@ -427,7 +427,7 @@ export default function LogsPage() {
                       <tr key={`auth-log-${row.id}`}>
                         <td>{fmt(row.created_at)}</td>
                         <td>{row.action}</td>
-                        <td>{row.target_id || "-"}</td>
+                        <td>{String(meta.username ?? row.target_id ?? "-")}</td>
                         <td>{String(meta.role ?? "-")}</td>
                         <td>{String(meta.city ?? "-")}</td>
                         <td>{String(meta.country ?? "-")}</td>
