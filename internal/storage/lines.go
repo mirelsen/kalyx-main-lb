@@ -658,7 +658,15 @@ UPDATE lines
 SET
     owner_reseller_id = COALESCE($17, owner_reseller_id),
     username = COALESCE($2, username),
-    status = COALESCE($3, status),
+    status = CASE
+        WHEN UPPER(COALESCE($3, status)) = 'DEMO'
+         AND (
+            (CASE WHEN $16::boolean THEN $4 ELSE expires_at END) IS NULL
+            OR (CASE WHEN $16::boolean THEN $4 ELSE expires_at END) > NOW() + INTERVAL '24 hours'
+         )
+        THEN 'ACTIVE'
+        ELSE COALESCE($3, status)
+    END,
     expires_at = CASE
         WHEN $16::boolean THEN $4
         ELSE expires_at

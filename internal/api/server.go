@@ -16139,6 +16139,20 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, streamDNSErr.Error(), http.StatusBadRequest)
 			return
 		}
+		if current, lineErr := s.repo.GetLineByID(r.Context(), lineID); lineErr == nil {
+			nextStatus := strings.TrimSpace(current.Status)
+			if req.Status != nil {
+				nextStatus = strings.TrimSpace(*req.Status)
+			}
+			nextExpire := current.ExpiresAt
+			if req.SetExpiresAt {
+				nextExpire = req.ExpiresAt
+			}
+			if shouldPromoteDemoToActive(nextStatus, nextExpire, time.Now()) {
+				active := "ACTIVE"
+				req.Status = &active
+			}
+		}
 		if err := s.repo.UpdateLine(r.Context(), lineID, storage.UpdateLineInput{
 			OwnerResellerID:   targetOwnerID,
 			Username:          req.Username,
@@ -17394,6 +17408,16 @@ func isAllowedExpiry(expiresAt time.Time) bool {
 		return false
 	}
 	return true
+}
+
+func shouldPromoteDemoToActive(status string, expiresAt *time.Time, now time.Time) bool {
+	if !strings.EqualFold(strings.TrimSpace(status), "DEMO") {
+		return false
+	}
+	if expiresAt == nil {
+		return true
+	}
+	return expiresAt.After(now.Add(24 * time.Hour))
 }
 
 func isAllowedMonths(v int) bool {
