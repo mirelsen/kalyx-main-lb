@@ -2907,6 +2907,9 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	if n := killLeftoverFFmpegForOutputDir(outDir, nil); n > 0 {
 		log.Printf("stream start killed leftover ffmpeg stream_id=%s count=%d", streamID, n)
 	}
+	if left := waitNoFFmpegForOutputDir(outDir, 3*time.Second); left > 0 {
+		return nil, fmt.Errorf("refusing start stream_id=%s leftover ffmpeg=%d", streamID, left)
+	}
 	// Always wipe leftovers before start (watchdog/manual restart safety).
 	cleanStreamOutputDir(outDir)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
@@ -3361,6 +3364,84 @@ func killLeftoverFFmpegForOutputDir(outDir string, keepPIDs map[int]bool) int {
 	return killed
 }
 
+func ffmpegPIDsForOutputDir(outDir string, keepPIDs map[int]bool) []int {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	outDir = filepath.Clean(strings.TrimSpace(outDir))
+	if outDir == "" || outDir == "." || outDir == "/" {
+		return nil
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	out := make([]int, 0, 4)
+	for _, ent := range entries {
+		pid, convErr := strconv.Atoi(ent.Name())
+		if convErr != nil || pid <= 1 {
+			continue
+		}
+		if keepPIDs[pid] {
+			continue
+		}
+		comm, _ := os.ReadFile("/proc/" + ent.Name() + "/comm")
+		if !strings.Contains(strings.ToLower(string(comm)), "ffmpeg") {
+			continue
+		}
+		cmdline, readErr := os.ReadFile("/proc/" + ent.Name() + "/cmdline")
+		if readErr != nil {
+			continue
+		}
+		args := strings.ReplaceAll(string(cmdline), "\x00", " ")
+		if !strings.Contains(args, outDir) {
+			continue
+		}
+		out = append(out, pid)
+	}
+	return out
+}
+
+func waitNoFFmpegForOutputDir(outDir string, timeout time.Duration) int {
+	deadline := time.Now().Add(timeout)
+	for {
+		pids := ffmpegPIDsForOutputDir(outDir, nil)
+		if len(pids) == 0 {
+			return 0
+		}
+		if time.Now().After(deadline) {
+			return len(pids)
+		}
+		for _, pid := range pids {
+			if proc, err := os.FindProcess(pid); err == nil {
+				_ = proc.Kill()
+			}
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+}
+
+func countAllFFmpegProcesses() int {
+	if runtime.GOOS != "linux" {
+		return 0
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, ent := range entries {
+		if _, convErr := strconv.Atoi(ent.Name()); convErr != nil {
+			continue
+		}
+		comm, _ := os.ReadFile("/proc/" + ent.Name() + "/comm")
+		if strings.TrimSpace(strings.ToLower(string(comm))) == "ffmpeg" {
+			n++
+		}
+	}
+	return n
+}
+
 func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, reason string) {
 	if proc != nil {
 		proc.suppressRestart = true
@@ -3593,6 +3674,10 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 
 func (m *streamManager) dispatchStartQueue() {
 	if hostOverloaded() {
+		return
+	}
+	if n := countAllFFmpegProcesses(); n > 320 {
+		log.Printf("lb-agent start queue paused ffmpeg_count=%d", n)
 		return
 	}
 	m.mu.Lock()
