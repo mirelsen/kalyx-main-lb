@@ -3421,7 +3421,14 @@ func waitNoFFmpegForOutputDir(outDir string, timeout time.Duration) int {
 	}
 }
 
-func countAllFFmpegProcesses() int {
+func isKalyxFFmpegCmdline(args string) bool {
+	args = strings.ToLower(args)
+	return strings.Contains(args, "/kalyx-streams") ||
+		strings.Contains(args, "kalyx-streams/") ||
+		strings.Contains(args, "/tmp/kalyx-streams")
+}
+
+func countKalyxFFmpegProcesses() int {
 	if runtime.GOOS != "linux" {
 		return 0
 	}
@@ -3435,7 +3442,15 @@ func countAllFFmpegProcesses() int {
 			continue
 		}
 		comm, _ := os.ReadFile("/proc/" + ent.Name() + "/comm")
-		if strings.TrimSpace(strings.ToLower(string(comm))) == "ffmpeg" {
+		if strings.TrimSpace(strings.ToLower(string(comm))) != "ffmpeg" {
+			continue
+		}
+		cmdline, readErr := os.ReadFile("/proc/" + ent.Name() + "/cmdline")
+		if readErr != nil {
+			continue
+		}
+		args := strings.ReplaceAll(string(cmdline), "\x00", " ")
+		if isKalyxFFmpegCmdline(args) {
 			n++
 		}
 	}
@@ -3673,11 +3688,8 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 }
 
 func (m *streamManager) dispatchStartQueue() {
-	if hostOverloaded() {
-		return
-	}
-	if n := countAllFFmpegProcesses(); n > 320 {
-		log.Printf("lb-agent start queue paused ffmpeg_count=%d", n)
+	if n := countKalyxFFmpegProcesses(); n > 320 {
+		log.Printf("lb-agent start queue paused kalyx_ffmpeg_count=%d", n)
 		return
 	}
 	m.mu.Lock()

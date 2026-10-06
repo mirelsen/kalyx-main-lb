@@ -20261,7 +20261,7 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 	if _, stopErr := s.runLBSSH(
 		context.Background(),
 		lbID,
-		"bash -lc 'pkill -9 ffmpeg >/dev/null 2>&1 || true; docker stop kalyx-stream-monitor kalyx-lb-agent >/dev/null 2>&1 || true'",
+		"bash -lc 'docker stop kalyx-stream-monitor kalyx-lb-agent >/dev/null 2>&1 || true; for d in /proc/[0-9]*; do comm=$(cat \"$d/comm\" 2>/dev/null || true); [ \"$comm\" = ffmpeg ] || continue; tr \"\\0\" \" \" < \"$d/cmdline\" 2>/dev/null | grep -q /tmp/kalyx-streams || continue; kill -9 \"${d#/proc/}\" >/dev/null 2>&1 || true; done'",
 		2*time.Minute,
 	); stopErr != nil {
 		s.appendFFmpegUpdateLog(jobID, "Warning: pre-sync stream stop failed: "+stopErr.Error())
@@ -20351,7 +20351,7 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		"if ! command -v openssl >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y openssl >/dev/null 2>&1 || true; fi; " +
 		"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
 		"fi; " +
-		"echo STOP_FFMPEG_BEFORE_UPDATE=1; pkill -9 ffmpeg >/dev/null 2>&1 || true; " +
+		"echo STOP_FFMPEG_BEFORE_UPDATE=1; for d in /proc/[0-9]*; do comm=$(cat \"$d/comm\" 2>/dev/null || true); [ \"$comm\" = ffmpeg ] || continue; tr \"\\0\" \" \" < \"$d/cmdline\" 2>/dev/null | grep -q /tmp/kalyx-streams || continue; kill -9 \"${d#/proc/}\" >/dev/null 2>&1 || true; done; " +
 		"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
 		"if [ -d .git ]; then echo LB_HEAD=$(git rev-parse --short HEAD); else echo LB_HEAD=source_bundle; fi; " +
 		"echo UPDATE_OK'"
