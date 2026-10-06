@@ -20257,11 +20257,11 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("invalid lb server id"))
 		return
 	}
-	s.appendFFmpegUpdateLog(jobID, "Stopping LB agent before source sync")
+	s.appendFFmpegUpdateLog(jobID, "Stopping leftover ffmpeg and LB agent before source sync")
 	if _, stopErr := s.runLBSSH(
 		context.Background(),
 		lbID,
-		"bash -lc 'docker stop kalyx-lb-agent >/dev/null 2>&1 || true; docker exec kalyx-lb-agent sh -lc \"pkill -f ffmpeg || true\" >/dev/null 2>&1 || true'",
+		"bash -lc 'pkill -9 ffmpeg >/dev/null 2>&1 || true; docker stop kalyx-stream-monitor kalyx-lb-agent >/dev/null 2>&1 || true'",
 		2*time.Minute,
 	); stopErr != nil {
 		s.appendFFmpegUpdateLog(jobID, "Warning: pre-sync stream stop failed: "+stopErr.Error())
@@ -20351,7 +20351,7 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		"if ! command -v openssl >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y openssl >/dev/null 2>&1 || true; fi; " +
 		"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
 		"fi; " +
-		"echo STOP_FFMPEG_BEFORE_UPDATE=1; docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc \"pkill -f ffmpeg || true\" >/dev/null 2>&1 || true; " +
+		"echo STOP_FFMPEG_BEFORE_UPDATE=1; pkill -9 ffmpeg >/dev/null 2>&1 || true; " +
 		"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
 		"if [ -d .git ]; then echo LB_HEAD=$(git rev-parse --short HEAD); else echo LB_HEAD=source_bundle; fi; " +
 		"echo UPDATE_OK'"

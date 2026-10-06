@@ -2188,6 +2188,14 @@ func readLoadAverage1() float64 {
 	return v
 }
 
+func hostOverloaded() bool {
+	cores := float64(runtime.NumCPU())
+	if cores < 1 {
+		cores = 1
+	}
+	return readLoadAverage1() >= cores
+}
+
 func readMemInfoMB() (used int, total int) {
 	b, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
@@ -3431,11 +3439,7 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 	staleAfter := time.Duration(cfg.StaleAfterSec) * time.Second
 	startupGrace := time.Duration(cfg.StartupGraceSec) * time.Second
 	playabilityEvery := time.Duration(cfg.PlayabilityEverySec) * time.Second
-	cores := float64(runtime.NumCPU())
-	if cores < 1 {
-		cores = 1
-	}
-	overload := readLoadAverage1() >= cores
+	overload := hostOverloaded()
 	type playabilityCandidate struct {
 		streamID string
 		outDir   string
@@ -3450,13 +3454,17 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 		stats.Checked++
 		hasProc := proc.cmd != nil && proc.cmd.Process != nil
 		processExited := hasProc && proc.cmd.ProcessState != nil && proc.cmd.ProcessState.Exited()
-		if !hasProc || processExited {
+				if !hasProc || processExited {
 			reason := strings.TrimSpace(proc.lastError)
 			if reason == "" {
 				reason = "ffmpeg process missing"
 				if processExited {
 					reason = "ffmpeg process exited"
 				}
+			}
+			if overload {
+				stats.Throttled = true
+				continue
 			}
 			if dryRun {
 				proc.runtimeStatus = "offline"
@@ -3584,6 +3592,9 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 }
 
 func (m *streamManager) dispatchStartQueue() {
+	if hostOverloaded() {
+		return
+	}
 	m.mu.Lock()
 	now := time.Now()
 	type candidate struct {
