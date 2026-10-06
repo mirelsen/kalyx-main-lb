@@ -12840,18 +12840,32 @@ func isPublicFacingInterface(iface string) bool {
 	}
 }
 
+func (s *Server) lbSSHTarget(node storage.LBNode) (host string, sshPort int, err error) {
+	md := parseServerMetadata(node.Metadata)
+	host = strings.TrimSpace(node.PublicIP)
+	if md.SSHUseDDNS {
+		if ddns := strings.TrimSpace(md.SSHDDNSHost); ddns != "" {
+			host = ddns
+		}
+	}
+	if host == "" {
+		return "", 0, fmt.Errorf("lb ssh target is missing")
+	}
+	sshPort = node.SSHPort
+	if sshPort <= 0 {
+		sshPort = 22
+	}
+	return host, sshPort, nil
+}
+
 func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 	node, err := s.repo.GetLBNodeByID(ctx, lbID)
 	if err != nil {
 		return fmt.Errorf("failed to find lb node")
 	}
-	host := strings.TrimSpace(node.PublicIP)
-	if host == "" {
-		return fmt.Errorf("lb public ip is missing")
-	}
-	sshPort := node.SSHPort
-	if sshPort <= 0 {
-		sshPort = 22
+	host, sshPort, err := s.lbSSHTarget(node)
+	if err != nil {
+		return err
 	}
 	if _, err := os.Stat(s.provisionSSHKey); err != nil {
 		return fmt.Errorf("missing provisioning ssh key on main")
@@ -12891,6 +12905,10 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 		"-O",
 		"-i", s.provisionSSHKey,
 		"-o", "StrictHostKeyChecking=no",
+		"-o", "BatchMode=yes",
+		"-o", "PreferredAuthentications=publickey",
+		"-o", "PasswordAuthentication=no",
+		"-o", "ConnectTimeout=15",
 		"-P", strconv.Itoa(sshPort),
 		bundlePath,
 		sshTarget+":/root/kalyx-bundle.tar.gz",
@@ -12902,7 +12920,7 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 		} else if !strings.Contains(strings.ToLower(msg), strings.ToLower(err.Error())) {
 			msg = msg + " | " + err.Error()
 		}
-		return fmt.Errorf("upload source bundle failed: %s", msg)
+		return fmt.Errorf("upload source bundle failed host=%s port=%d: %s", host, sshPort, msg)
 	}
 
 	extractCmd := exec.CommandContext(
@@ -12910,6 +12928,10 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 		"ssh",
 		"-i", s.provisionSSHKey,
 		"-o", "StrictHostKeyChecking=no",
+		"-o", "BatchMode=yes",
+		"-o", "PreferredAuthentications=publickey",
+		"-o", "PasswordAuthentication=no",
+		"-o", "ConnectTimeout=15",
 		"-p", strconv.Itoa(sshPort),
 		sshTarget,
 		"bash -lc 'mkdir -p /root/kalyx && tar -xzf /root/kalyx-bundle.tar.gz -C /root/kalyx && rm -f /root/kalyx-bundle.tar.gz'",
@@ -12925,19 +12947,9 @@ func (s *Server) runLBSSH(ctx context.Context, lbID int64, remoteCmd string, tim
 	if err != nil {
 		return "", fmt.Errorf("failed to find lb node")
 	}
-	md := parseServerMetadata(node.Metadata)
-	host := strings.TrimSpace(node.PublicIP)
-	if md.SSHUseDDNS {
-		if ddns := strings.TrimSpace(md.SSHDDNSHost); ddns != "" {
-			host = ddns
-		}
-	}
-	if host == "" {
-		return "", fmt.Errorf("lb ssh target is missing")
-	}
-	sshPort := node.SSHPort
-	if sshPort <= 0 {
-		sshPort = 22
+	host, sshPort, err := s.lbSSHTarget(node)
+	if err != nil {
+		return "", err
 	}
 	if _, err := os.Stat(s.provisionSSHKey); err != nil {
 		return "", fmt.Errorf("missing provisioning ssh key on main")
@@ -20298,7 +20310,8 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		bundleSyncUsed = true
 		s.appendFFmpegUpdateLog(jobID, "LB source bundle sync completed")
 	} else {
-		s.appendFFmpegUpdateLog(jobID, "LB source bundle sync skipped: "+bundleSyncErr.Error())
+		s.appendFFmpegUpdateLog(jobID, "WARNING: LB source bundle sync failed: "+bundleSyncErr.Error())
+		s.appendFFmpegUpdateLog(jobID, "Continuing only if the LB already has a git checkout of the repo")
 	}
 	mainHeartbeatTargets := s.computeLBMainHeartbeatTargets(context.Background())
 	mainHeartbeatURL := ""
@@ -20378,7 +20391,6 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		"if [ -d .git ]; then echo LB_HEAD=$(git rev-parse --short HEAD); else echo LB_HEAD=source_bundle; fi; " +
 		"echo UPDATE_OK'"
 	s.appendFFmpegUpdateLog(jobID, "Executing LB update + reconcile via SSH")
-	s.appendFFmpegUpdateLog(jobID, "$ "+remoteCmd)
 	out, err := s.runLBSSH(context.Background(), lbID, remoteCmd, 12*time.Minute)
 	if err != nil {
 		_ = s.repo.MergeLBNodeMetadataByID(context.Background(), lbID, map[string]any{
@@ -20388,9 +20400,6 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("lb update via ssh failed: %w", err))
 		return
 	}
-	_ = s.repo.MergeLBNodeMetadataByID(context.Background(), lbID, map[string]any{
-		"last_error": "",
-	})
 	if strings.TrimSpace(out) != "" {
 		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 			line = strings.TrimSpace(line)
@@ -20399,10 +20408,29 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 			}
 		}
 	}
+	noGitRepo := strings.Contains(out, "INFO_NO_GIT_REPO=1")
+	headFromBundle := strings.Contains(out, "LB_HEAD=source_bundle")
+	if !bundleSyncUsed && (noGitRepo || headFromBundle) {
+		msg := "source bundle failed and LB has no git repo; docker rebuild used old files (cached). Update did not apply new code."
+		if bundleSyncErr != nil {
+			msg += " bundle error: " + bundleSyncErr.Error()
+		}
+		_ = s.repo.MergeLBNodeMetadataByID(context.Background(), lbID, map[string]any{
+			"last_error": msg,
+		})
+		s.appendFFmpegUpdateLog(jobID, "ERROR: "+msg)
+		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("%s", msg))
+		return
+	}
+	versionPatch := map[string]any{"last_error": ""}
+	if ver := strings.TrimSpace(buildinfo.CodeVersion()); ver != "" {
+		versionPatch["code_version"] = ver
+	}
+	_ = s.repo.MergeLBNodeMetadataByID(context.Background(), lbID, versionPatch)
 	if bundleSyncUsed {
 		s.appendFFmpegUpdateLog(jobID, "Source bundle sync: used")
-	} else if bundleSyncErr != nil {
-		s.appendFFmpegUpdateLog(jobID, "Source bundle sync: skipped ("+bundleSyncErr.Error()+")")
+	} else {
+		s.appendFFmpegUpdateLog(jobID, "Source bundle sync: skipped; git checkout used")
 	}
 	s.appendFFmpegUpdateLog(jobID, "LB updated and reconciled successfully")
 	s.finalizeFFmpegUpdateJob(jobID, nil)
