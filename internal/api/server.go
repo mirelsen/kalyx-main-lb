@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"kalyx/internal/buildinfo"
 	"kalyx/internal/config"
 	"kalyx/internal/edge"
 	"kalyx/internal/monitor"
@@ -205,6 +206,9 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		sessionURL = "http://kalyx-session-manager:8091/internal/sessions"
 	}
 	s.sessionClient = sessionmanager.NewClient(sessionURL, sessionToken, sessionTimeout)
+	if ver := buildinfo.CodeVersion(); ver != "" {
+		buildinfo.PersistVersionFile("/app/VERSION", ver)
+	}
 	s.routes()
 	go s.runDNSRotateScheduler()
 	go s.runGeoIPUpdateScheduler()
@@ -4008,6 +4012,8 @@ type AdminServerItem struct {
 	StreamMonitorApplyNonce int64  `json:"stream_monitor_apply_nonce,omitempty"`
 	WatchdogApplyNonce      int64  `json:"watchdog_apply_nonce,omitempty"`
 	LastHeartbeatAt         string `json:"last_heartbeat_at,omitempty"`
+	CodeVersion             string `json:"code_version,omitempty"`
+	UpdateNeeded            bool   `json:"update_needed,omitempty"`
 }
 
 func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
@@ -4177,6 +4183,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		mainSlotsFree = 0
 	}
 	mainPingMS := probePingMs("127.0.0.1")
+	mainVersion := buildinfo.CodeVersion()
 
 	items := []AdminServerItem{
 		{
@@ -4217,6 +4224,8 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			StreamMonitorApplyNonce: 0,
 			WatchdogApplyNonce:      0,
 			LastHeartbeatAt:         "local",
+			CodeVersion:             mainVersion,
+			UpdateNeeded:            false,
 		},
 	}
 
@@ -4310,6 +4319,8 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			StreamMonitorApplyNonce: md.StreamMonitorApplyNonce,
 			WatchdogApplyNonce:      md.WatchdogApplyNonce,
 			LastHeartbeatAt:         n.LastHeartbeatAt,
+			CodeVersion:             md.CodeVersion,
+			UpdateNeeded:            mainVersion != "" && !buildinfo.SameVersion(md.CodeVersion, mainVersion),
 		})
 	}
 
@@ -12858,6 +12869,10 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 	_ = tmpBundle.Close()
 	defer os.Remove(bundlePath)
 
+	if ver := buildinfo.CodeVersion(); ver != "" {
+		buildinfo.PersistVersionFile("/app/VERSION", ver)
+	}
+
 	tarCmd := exec.CommandContext(
 		cctx,
 		"tar", "-czf", bundlePath, "-C", "/app",
@@ -19318,6 +19333,7 @@ type serverMetadata struct {
 	StreamMonitorProfileID   string
 	WatchdogApplyNonce       int64
 	LastError                string
+	CodeVersion              string
 }
 
 func parseServerMetadata(raw string) serverMetadata {
@@ -19458,6 +19474,11 @@ func parseServerMetadata(raw string) serverMetadata {
 	}
 	if s, ok := stringFromAny(v["last_error"]); ok {
 		out.LastError = strings.TrimSpace(s)
+	}
+	if s, ok := stringFromAny(v["code_version"]); ok {
+		out.CodeVersion = strings.TrimSpace(s)
+	} else if s, ok := stringFromAny(v["git_head"]); ok {
+		out.CodeVersion = strings.TrimSpace(s)
 	}
 	return out
 }
@@ -20338,6 +20359,7 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		"upsert MAIN_HEARTBEAT_URLS \"" + mainHeartbeatURLs + "\"; " +
 		"upsert INTERNAL_API_TOKEN \"" + internalAPIToken + "\"; " +
 		"upsert JWT_SIGN_KEY \"" + jwtSignKey + "\"; " +
+		"upsert KALYX_VERSION \"" + strings.ReplaceAll(buildinfo.CodeVersion(), "'", "") + "\"; " +
 		"upsert LB_ID \"" + lbIDValue + "\"; " +
 		"upsert LB_NODE_NAME \"" + lbNodeName + "\"; " +
 		"upsert LB_PUBLIC_IP \"" + lbPublicIP + "\"; " +

@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"kalyx/internal/buildinfo"
 	"kalyx/internal/config"
 	"kalyx/internal/edge"
 	"kalyx/internal/sessionmanager"
@@ -1819,6 +1820,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		"network_in_mbps":  math.Round(networkInMbps*10) / 10,
 		"network_out_mbps": math.Round(networkOutMbps*10) / 10,
 		"cpu_percent":      math.Round(cpuPct*10) / 10,
+		"code_version":     buildinfo.CodeVersion(),
 	}
 	if syncMode == "fast" && liveSessions != nil {
 		sessions := liveSessions.Snapshot(time.Now().UTC())

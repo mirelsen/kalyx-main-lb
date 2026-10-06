@@ -39,6 +39,9 @@ private.ppk
 # Runtime-generated nginx config (reconcile-main.sh)
 deploy/nginx/main.generated.conf
 
+# Runtime code version stamp copied to LBs
+VERSION
+
 # UI build/typecheck generated artifacts
 ui/*.tsbuildinfo
 ui/vite.config.js

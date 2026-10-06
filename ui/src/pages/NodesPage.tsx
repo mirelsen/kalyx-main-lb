@@ -42,6 +42,8 @@ type Node = {
   offline_reason?: string;
   last_error?: string;
   last_heartbeat_at?: string;
+  code_version?: string;
+  update_needed?: boolean;
 };
 
 type UsageRingTone = "cpu" | "ram" | "disk" | "slots" | "connections";
@@ -591,6 +593,7 @@ export default function NodesPage() {
                 <th>{t("nodes.columns.dns")}</th>
                 <th>{t("nodes.columns.publicIp")}</th>
                 <th>{t("nodes.columns.status")}</th>
+                <th>{t("nodes.columns.version")}</th>
                 <th>{t("nodes.columns.cores")}</th>
                 <th>{t("nodes.columns.cpu")}</th>
                 <th>{t("nodes.columns.ram")}</th>
@@ -626,6 +629,14 @@ export default function NodesPage() {
                   <td>{node.public_ip || "-"}</td>
                   <td>
                     <StatusBadge value={node.status} />
+                  </td>
+                  <td>
+                    <div className="code-version-cell">
+                      <code className="mono-id">{node.code_version || "-"}</code>
+                      {node.update_needed ? (
+                        <span className="code-version-stale">{t("nodes.version.updateNeeded")}</span>
+                      ) : null}
+                    </div>
                   </td>
                   <td>{node.cpu_cores > 0 ? node.cpu_cores : "-"}</td>
                   <td>
