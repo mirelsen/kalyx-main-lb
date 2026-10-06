@@ -3088,10 +3088,16 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to save heartbeat", http.StatusInternalServerError)
 		return
 	}
+	ctx := r.Context()
+	if syncMode != "fast" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), 45*time.Second)
+		defer cancel()
+	}
 	currentLBNodeID := int64(0)
 	currentLBNodeName := strings.TrimSpace(req.Name)
 	if lbNodeID > 0 {
-		if node, nodeErr := s.repo.GetLBNodeByID(r.Context(), lbNodeID); nodeErr == nil {
+		if node, nodeErr := s.repo.GetLBNodeByID(ctx, lbNodeID); nodeErr == nil {
 			currentLBNodeID = node.ID
 			if name := strings.TrimSpace(node.Name); name != "" {
 				currentLBNodeName = name
@@ -3099,7 +3105,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	if currentLBNodeID == 0 {
-		if node, nodeErr := s.repo.GetLBNodeByName(r.Context(), strings.TrimSpace(req.Name)); nodeErr == nil {
+		if node, nodeErr := s.repo.GetLBNodeByName(ctx, strings.TrimSpace(req.Name)); nodeErr == nil {
 			currentLBNodeID = node.ID
 			if name := strings.TrimSpace(node.Name); name != "" {
 				currentLBNodeName = name
@@ -3107,7 +3113,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	if currentLBNodeID > 0 {
-		if syncErr := s.syncLBPublicIPFromActivePoolByLBNodeID(r.Context(), currentLBNodeID); syncErr != nil {
+		if syncErr := s.syncLBPublicIPFromActivePoolByLBNodeID(ctx, currentLBNodeID); syncErr != nil {
 			log.Printf("warning: failed to sync lb public ip from active pool lb_node_id=%d err=%v", currentLBNodeID, syncErr)
 		}
 	}
@@ -3141,7 +3147,12 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 					u := t.UTC()
 					return &u
 				}
+				runtimeComplete := true
 				for _, row := range rtRows {
+					if ctx.Err() != nil {
+						runtimeComplete = false
+						break
+					}
 					streamID, convErr := strconv.ParseInt(strings.TrimSpace(row.StreamID), 10, 64)
 					if convErr != nil || streamID <= 0 {
 						continue
@@ -3164,7 +3175,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 					if lastSeenAt == nil {
 						lastSeenAt = parseTime(row.LastOKAt)
 					}
-					if rtErr := s.repo.UpsertNodeStreamRuntime(r.Context(), currentLBNodeID, storage.StreamRuntimeInput{
+					if rtErr := s.repo.UpsertNodeStreamRuntime(ctx, currentLBNodeID, storage.StreamRuntimeInput{
 						NodeID:          currentLBNodeID,
 						CurrentSourceID: currentSourcePtr,
 						IsRunning:       status == "running",
@@ -3177,10 +3188,18 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 						LastError:       strings.TrimSpace(row.LastError),
 						LastSeenAt:      lastSeenAt,
 					}, streamID); rtErr != nil {
+						if ctx.Err() != nil {
+							runtimeComplete = false
+							break
+						}
 						log.Printf("warning: failed runtime upsert lb_node_id=%d stream_id=%d err=%v", currentLBNodeID, streamID, rtErr)
 					}
 				}
-				_ = s.repo.MarkNodeRuntimeOfflineExcept(r.Context(), currentLBNodeID, keep, "missing in lb runtime heartbeat")
+				if runtimeComplete && ctx.Err() == nil {
+					_ = s.repo.MarkNodeRuntimeOfflineExcept(ctx, currentLBNodeID, keep, "missing in lb runtime heartbeat")
+				} else {
+					log.Printf("warning: skipped mark-missing runtime because full heartbeat was interrupted lb_node_id=%d kept=%d err=%v", currentLBNodeID, len(keep), ctx.Err())
+				}
 			}
 		}
 	}
@@ -3206,24 +3225,24 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			bouquetType := ""
 			streamNotes := ""
 
-			if stream, streamErr := s.repo.GetStreamByID(r.Context(), id); streamErr != nil {
+			if stream, streamErr := s.repo.GetStreamByID(ctx, id); streamErr != nil {
 				log.Printf("warning: failed to read stream for stream_id=%d err=%v", id, streamErr)
 			} else {
 				streamType = normalizeContentType(stream.StreamType)
 				streamNotes = strings.TrimSpace(stream.Notes)
 				if stream.BouquetID > 0 {
-					if bq, bqErr := s.repo.GetBouquetByID(r.Context(), stream.BouquetID); bqErr == nil {
+					if bq, bqErr := s.repo.GetBouquetByID(ctx, stream.BouquetID); bqErr == nil {
 						bouquetType = normalizeContentType(bq.ContentType)
 					}
 				}
 			}
 
 			if currentLBNodeID > 0 {
-				if override, hasOverride, ovErr := s.repo.GetActiveStreamNodeSourceOverride(r.Context(), id, currentLBNodeID); ovErr == nil && hasOverride {
-					overrideURL := s.resolveDynamicRelaySourceURL(r.Context(), strings.TrimSpace(override.SourceURL), id)
+				if override, hasOverride, ovErr := s.repo.GetActiveStreamNodeSourceOverride(ctx, id, currentLBNodeID); ovErr == nil && hasOverride {
+					overrideURL := s.resolveDynamicRelaySourceURL(ctx, strings.TrimSpace(override.SourceURL), id)
 					if strings.Contains(strings.ToLower(overrideURL), "/cluster-live/") && !strings.Contains(overrideURL, "{lb_host}") {
-						sourceLBNodeID := s.resolveSourceLBNodeForStream(r.Context(), id, currentLBNodeID)
-						if sourceLBHost := s.resolveLBRelayHostByID(r.Context(), sourceLBNodeID); sourceLBHost != "" {
+						sourceLBNodeID := s.resolveSourceLBNodeForStream(ctx, id, currentLBNodeID)
+						if sourceLBHost := s.resolveLBRelayHostByID(ctx, sourceLBNodeID); sourceLBHost != "" {
 							overrideURL = rewriteURLHost(overrideURL, sourceLBHost)
 						}
 					}
@@ -3241,13 +3260,13 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 				}
 			}
 			if len(activeSources) == 0 {
-				sources, srcErr := s.repo.ListStreamSources(r.Context(), id)
+				sources, srcErr := s.repo.ListStreamSources(ctx, id)
 				if srcErr != nil {
 					log.Printf("warning: failed to list stream sources for stream_id=%d err=%v", id, srcErr)
 				} else {
 					for _, src := range sources {
 						if src.IsActive && strings.TrimSpace(src.SourceURL) != "" {
-							srcURL := s.resolveDynamicRelaySourceURL(r.Context(), strings.TrimSpace(src.SourceURL), id)
+							srcURL := s.resolveDynamicRelaySourceURL(ctx, strings.TrimSpace(src.SourceURL), id)
 							activeSources = append(activeSources, map[string]any{
 								"id":         src.ID,
 								"source_url": srcURL,
@@ -3260,7 +3279,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 					}
 				}
 			}
-			settings, settingsErr := s.repo.GetStreamSettings(r.Context(), id)
+			settings, settingsErr := s.repo.GetStreamSettings(ctx, id)
 			if settingsErr != nil {
 				log.Printf("warning: failed to read stream settings for stream_id=%d err=%v", id, settingsErr)
 			} else {
@@ -3371,9 +3390,9 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		desiredErr error
 	)
 	if currentLBNodeID > 0 {
-		desiredIDs, desiredErr = s.repo.ListAutoStartStreamIDsByLBNodeID(r.Context(), currentLBNodeID)
+		desiredIDs, desiredErr = s.repo.ListAutoStartStreamIDsByLBNodeID(ctx, currentLBNodeID)
 	} else {
-		desiredIDs, desiredErr = s.repo.ListAutoStartStreamIDsByLBName(r.Context(), strings.TrimSpace(currentLBNodeName))
+		desiredIDs, desiredErr = s.repo.ListAutoStartStreamIDsByLBName(ctx, strings.TrimSpace(currentLBNodeName))
 	}
 	if desiredErr != nil {
 		log.Printf("warning: failed to list autostart streams for lb=%s err=%v", strings.TrimSpace(currentLBNodeName), desiredErr)
@@ -3390,17 +3409,17 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		catalogErr error
 	)
 	if currentLBNodeID > 0 {
-		catalogIDs, catalogErr = s.repo.ListSourceBackedStreamIDsByLBNodeID(r.Context(), currentLBNodeID)
+		catalogIDs, catalogErr = s.repo.ListSourceBackedStreamIDsByLBNodeID(ctx, currentLBNodeID)
 	} else {
-		catalogIDs, catalogErr = s.repo.ListSourceBackedStreamIDsByLBName(r.Context(), strings.TrimSpace(currentLBNodeName))
+		catalogIDs, catalogErr = s.repo.ListSourceBackedStreamIDsByLBName(ctx, strings.TrimSpace(currentLBNodeName))
 	}
 	if catalogErr != nil {
 		log.Printf("warning: failed to list source-backed streams for lb=%s err=%v", strings.TrimSpace(currentLBNodeName), catalogErr)
 	}
 	desiredCatalog := buildDesiredStreamPayloads(catalogIDs)
-	desiredFFmpeg := s.currentDesiredFFmpegConfig(r.Context())
+	desiredFFmpeg := s.currentDesiredFFmpegConfig(ctx)
 	if currentLBNodeID > 0 {
-		if node, nodeErr := s.repo.GetLBNodeByID(r.Context(), currentLBNodeID); nodeErr == nil {
+		if node, nodeErr := s.repo.GetLBNodeByID(ctx, currentLBNodeID); nodeErr == nil {
 			if md := parseServerMetadata(node.Metadata); md.FFmpegDebugLogs != nil {
 				desiredFFmpeg["debug_logs"] = *md.FFmpegDebugLogs
 			}
@@ -3413,8 +3432,8 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		"desired_autostart_streams":    desiredStreams,
 		"desired_stream_catalog":       desiredCatalog,
 		"desired_ffmpeg":               desiredFFmpeg,
-		"desired_stream_monitor":       s.currentDesiredStreamMonitorConfigForLB(r.Context(), currentLBNodeID),
-		"desired_watchdog":             s.currentDesiredWatchdogConfigForLB(r.Context(), currentLBNodeID),
+		"desired_stream_monitor":       s.currentDesiredStreamMonitorConfigForLB(ctx, currentLBNodeID),
+		"desired_watchdog":             s.currentDesiredWatchdogConfigForLB(ctx, currentLBNodeID),
 	})
 }
 

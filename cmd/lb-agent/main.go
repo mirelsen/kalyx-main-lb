@@ -285,7 +285,9 @@ type trackedLiveSession struct {
 func main() {
 	cfg := config.Load()
 	log.Printf("kalyx-lb-agent started env=%s", cfg.Env)
-	httpClient := &http.Client{Timeout: 5 * time.Second}
+	fastHTTPClient := &http.Client{Timeout: 5 * time.Second}
+	fullHTTPClient := &http.Client{Timeout: 45 * time.Second}
+	httpClient := fastHTTPClient
 	streams := newStreamManager(cfg)
 	// Keep enforcement strict while smoothing UI presence visibility.
 	enforcementTTL := 15 * time.Second
@@ -988,23 +990,30 @@ func main() {
 	cleanupTicker := time.NewTicker(10 * time.Second)
 	defer cleanupTicker.Stop()
 	socketMissCountBySession := map[string]int{}
-
-	// Send initial full sync immediately to prime desired streams/config.
-	if desired, err := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "full"); err != nil {
-		log.Printf("lb-agent initial full sync failed: %v", err)
-	} else {
+	var desiredSyncRunning atomic.Bool
+	applyDesiredSync := func(reason string) {
+		if !desiredSyncRunning.CompareAndSwap(false, true) {
+			log.Printf("lb-agent desired sync skipped reason=%s previous still running", reason)
+			return
+		}
+		defer desiredSyncRunning.Store(false)
+		desired, err := sendHeartbeat(fullHTTPClient, cfg, authz, streams, liveSessions, "full")
+		if err != nil {
+			log.Printf("lb-agent desired sync failed reason=%s err=%v", reason, err)
+			return
+		}
 		streams.SetFFmpegConfig(desired.FFmpeg)
 		streams.SetWatchdogConfig(desired.StreamMonitor)
 		streams.SetDesiredCatalog(desired.Catalog)
 		streams.ReconcileDesired(desired.Streams)
-		// Emit a second full heartbeat right after reconcile so MAIN receives
-		// fresh runtime rows (running/restarting) instead of keeping stale
-		// "missing in lb runtime heartbeat" statuses until next full interval.
-		if _, postErr := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "full"); postErr != nil {
-			log.Printf("lb-agent post-reconcile full sync failed: %v", postErr)
+		if _, postErr := sendHeartbeat(fullHTTPClient, cfg, authz, streams, liveSessions, "full"); postErr != nil {
+			log.Printf("lb-agent post-reconcile full sync failed reason=%s err=%v", reason, postErr)
 		}
 	}
-	if _, err := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "fast"); err != nil {
+
+	// Send initial full sync immediately to prime desired streams/config.
+	applyDesiredSync("startup")
+	if _, err := sendHeartbeat(fastHTTPClient, cfg, authz, streams, liveSessions, "fast"); err != nil {
 		log.Printf("lb-agent initial fast heartbeat failed: %v", err)
 	}
 	if err := sendSlotSync(httpClient, cfg, liveSessions, authz, setDeniedSession); err != nil {
@@ -1012,22 +1021,18 @@ func main() {
 	}
 	maintainActiveSessionKeepalive(sessionClient, authz, liveSessions, cfg, enforcementTTL, setDeniedSession, socketMissCountBySession)
 
+	go func() {
+		for range desiredSyncTicker.C {
+			applyDesiredSync("interval")
+		}
+	}()
+
 	for {
 		select {
 		case <-heartbeatTicker.C:
-			if _, err := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "fast"); err != nil {
+			if _, err := sendHeartbeat(fastHTTPClient, cfg, authz, streams, liveSessions, "fast"); err != nil {
 				log.Printf("lb-agent fast heartbeat failed: %v", err)
 			}
-		case <-desiredSyncTicker.C:
-			desired, err := sendHeartbeat(httpClient, cfg, authz, streams, liveSessions, "full")
-			if err != nil {
-				log.Printf("lb-agent desired sync failed: %v", err)
-				continue
-			}
-			streams.SetFFmpegConfig(desired.FFmpeg)
-			streams.SetWatchdogConfig(desired.StreamMonitor)
-			streams.SetDesiredCatalog(desired.Catalog)
-			streams.ReconcileDesired(desired.Streams)
 		case <-slotSyncTicker.C:
 			if err := sendSlotSync(httpClient, cfg, liveSessions, authz, setDeniedSession); err != nil {
 				log.Printf("lb-agent slot sync failed: %v", err)
@@ -3307,9 +3312,10 @@ func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, rea
 	if proc != nil && proc.cancel != nil {
 		proc.cancel()
 	}
+	var cmd *exec.Cmd
 	if proc != nil && proc.cmd != nil && proc.cmd.Process != nil {
 		_ = proc.cmd.Process.Kill()
-		waitFFmpegProcessRelease(proc.cmd, 1500*time.Millisecond)
+		cmd = proc.cmd
 	}
 	outDir := ""
 	if proc != nil {
@@ -3318,8 +3324,11 @@ func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, rea
 	if outDir == "" && strings.TrimSpace(streamID) != "" {
 		outDir = filepath.Join(m.cfg.FFMPEGOutputRoot, strings.TrimSpace(streamID))
 	}
-	cleanStreamOutputDir(outDir)
-	log.Printf("stream stop stream_id=%s reason=%s out_dir_cleaned=%t", streamID, reason, outDir != "")
+	go func() {
+		waitFFmpegProcessRelease(cmd, 1500*time.Millisecond)
+		cleanStreamOutputDir(outDir)
+	}()
+	log.Printf("stream stop stream_id=%s reason=%s out_dir_cleanup_queued=%t", streamID, reason, outDir != "")
 }
 
 func (m *streamManager) runStartScheduler() {
