@@ -2896,6 +2896,9 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(ffmpegSource)), "https://")
 
 	outDir := filepath.Join(m.cfg.FFMPEGOutputRoot, streamID)
+	if n := killLeftoverFFmpegForOutputDir(outDir, nil); n > 0 {
+		log.Printf("stream start killed leftover ffmpeg stream_id=%s count=%d", streamID, n)
+	}
 	// Always wipe leftovers before start (watchdog/manual restart safety).
 	cleanStreamOutputDir(outDir)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
@@ -2933,6 +2936,7 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	args = append(args, buildFFmpegPostInputArgs(activeCfg, listFile, segmentPattern)...)
 	ffmpegBin := resolveFFMPEGBin(m.cfg.FFMPEGBin)
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
+	configureFFmpegCmd(cmd)
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		cancel()
@@ -3305,6 +3309,50 @@ func waitFFmpegProcessRelease(cmd *exec.Cmd, timeout time.Duration) {
 	}
 }
 
+func killLeftoverFFmpegForOutputDir(outDir string, keepPIDs map[int]bool) int {
+	if runtime.GOOS != "linux" {
+		return 0
+	}
+	outDir = filepath.Clean(strings.TrimSpace(outDir))
+	if outDir == "" || outDir == "." || outDir == "/" {
+		return 0
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0
+	}
+	killed := 0
+	for _, ent := range entries {
+		pid, convErr := strconv.Atoi(ent.Name())
+		if convErr != nil || pid <= 1 {
+			continue
+		}
+		if keepPIDs[pid] {
+			continue
+		}
+		comm, _ := os.ReadFile("/proc/" + ent.Name() + "/comm")
+		if !strings.Contains(strings.ToLower(string(comm)), "ffmpeg") {
+			continue
+		}
+		cmdline, readErr := os.ReadFile("/proc/" + ent.Name() + "/cmdline")
+		if readErr != nil {
+			continue
+		}
+		args := strings.ReplaceAll(string(cmdline), "\x00", " ")
+		if !strings.Contains(args, outDir) {
+			continue
+		}
+		proc, findErr := os.FindProcess(pid)
+		if findErr != nil {
+			continue
+		}
+		if killErr := proc.Kill(); killErr == nil {
+			killed++
+		}
+	}
+	return killed
+}
+
 func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, reason string) {
 	if proc != nil {
 		proc.suppressRestart = true
@@ -3314,7 +3362,7 @@ func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, rea
 	}
 	var cmd *exec.Cmd
 	if proc != nil && proc.cmd != nil && proc.cmd.Process != nil {
-		_ = proc.cmd.Process.Kill()
+		killFFmpegCmd(proc.cmd)
 		cmd = proc.cmd
 	}
 	outDir := ""
@@ -3325,10 +3373,23 @@ func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, rea
 		outDir = filepath.Join(m.cfg.FFMPEGOutputRoot, strings.TrimSpace(streamID))
 	}
 	go func() {
-		waitFFmpegProcessRelease(cmd, 1500*time.Millisecond)
-		cleanStreamOutputDir(outDir)
+		waitFFmpegProcessRelease(cmd, 2*time.Second)
+		keepPIDs := map[int]bool{}
+		m.mu.Lock()
+		current := m.streams[strings.TrimSpace(streamID)]
+		skipClean := current != nil && current.cmd != nil && current.cmd != cmd
+		if skipClean && current.cmd.Process != nil {
+			keepPIDs[current.cmd.Process.Pid] = true
+		}
+		m.mu.Unlock()
+		if n := killLeftoverFFmpegForOutputDir(outDir, keepPIDs); n > 0 {
+			log.Printf("stream stop killed leftover ffmpeg stream_id=%s count=%d", streamID, n)
+		}
+		if !skipClean {
+			cleanStreamOutputDir(outDir)
+		}
 	}()
-	log.Printf("stream stop stream_id=%s reason=%s out_dir_cleanup_queued=%t", streamID, reason, outDir != "")
+	log.Printf("stream stop stream_id=%s reason=%s", streamID, reason)
 }
 
 func (m *streamManager) runStartScheduler() {
@@ -3370,6 +3431,11 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 	staleAfter := time.Duration(cfg.StaleAfterSec) * time.Second
 	startupGrace := time.Duration(cfg.StartupGraceSec) * time.Second
 	playabilityEvery := time.Duration(cfg.PlayabilityEverySec) * time.Second
+	cores := float64(runtime.NumCPU())
+	if cores < 1 {
+		cores = 1
+	}
+	overload := readLoadAverage1() >= cores
 	type playabilityCandidate struct {
 		streamID string
 		outDir   string
@@ -3433,6 +3499,10 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 			failureReason = "watchdog: stale output/segment freeze"
 		}
 		if failureReason != "" {
+			if overload {
+				stats.Throttled = true
+				continue
+			}
 			if dryRun {
 				proc.runtimeStatus = "degraded"
 				proc.lastError = failureReason
@@ -3453,7 +3523,7 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 		proc.softFailCount = 0
 		proc.exhaustedBackoff = 0
 
-		if cfg.PlayabilityProbeEnabled && len(playabilityCandidates) < maxPlayabilityProbesPerPass {
+		if !overload && cfg.PlayabilityProbeEnabled && len(playabilityCandidates) < maxPlayabilityProbesPerPass {
 			due := proc.lastPlayabilityCheckAt.IsZero() || now.Sub(proc.lastPlayabilityCheckAt) >= playabilityEvery
 			if due && strings.TrimSpace(proc.outDir) != "" {
 				proc.lastPlayabilityCheckAt = now
@@ -3467,6 +3537,9 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 	m.mu.Unlock()
 
 	if len(playabilityCandidates) == 0 {
+		return stats
+	}
+	if overload {
 		return stats
 	}
 
