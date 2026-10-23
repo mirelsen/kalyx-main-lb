@@ -219,6 +219,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	go s.runSSLCertTimerScheduler()
 	go s.resetStuckSSLCertTimerStatus()
 	go s.runBackupScheduler()
+	go s.runDatacenterASNTimerScheduler()
 	s.statusMonitor = monitor.NewEngine(
 		monitor.EngineConfig{
 			PollInterval:   2 * time.Second,
@@ -421,6 +422,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/reblock", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNReblock)))
 	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/firewall", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNFirewall)))
 	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/unblock-all", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNUnblockAll)))
+	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/timer", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNTimer)))
 	s.mux.Handle("/api/admin/security/gateway/traffic", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayTraffic)))
 	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
 	s.mux.Handle("/api/admin/security/gateway/bans/", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBanByID)))

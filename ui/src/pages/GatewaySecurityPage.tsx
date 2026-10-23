@@ -148,6 +148,11 @@ type DatacenterASNState = {
   firewall_allow_count?: number;
   firewall_skipped_asns?: number[];
   firewall_nodes?: DatacenterFirewallNode[];
+  timer_enabled?: boolean;
+  timer_minutes?: number;
+  timer_last_run_at?: string;
+  timer_last_added?: number;
+  timer_last_status?: string;
   scanned_at?: string;
   source?: string;
   blocked_count: number;
@@ -325,6 +330,11 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       firewall_allow_count: Number(resp.firewall_allow_count || 0),
       firewall_skipped_asns: Array.isArray(resp.firewall_skipped_asns) ? resp.firewall_skipped_asns : [],
       firewall_nodes: Array.isArray(resp.firewall_nodes) ? resp.firewall_nodes : [],
+      timer_enabled: Boolean(resp.timer_enabled),
+      timer_minutes: Number(resp.timer_minutes || 30),
+      timer_last_run_at: resp.timer_last_run_at,
+      timer_last_added: Number(resp.timer_last_added || 0),
+      timer_last_status: resp.timer_last_status,
       scanned_at: resp.scanned_at,
       source: resp.source,
       blocked_count: Number(resp.blocked_count || 0),
@@ -498,6 +508,24 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       applyDatacenterASNState(resp);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.datacenterToggle"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDatacenterASNTimer = async (payload: { enabled?: boolean; interval_minutes?: number }) => {
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<DatacenterASNState>("/api/admin/security/gateway/datacenter-asn/timer", payload);
+      applyDatacenterASNState(resp);
+      appendExecLog(
+        payload.enabled === false
+          ? "Datacenter ASN timer off"
+          : `Datacenter ASN timer ${payload.enabled ? "on" : "updated"} every ${Number(resp.timer_minutes || payload.interval_minutes || 30)} min`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.datacenterTimer"));
     } finally {
       setBusy(false);
     }
@@ -1165,6 +1193,56 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </button>
         </div>
         <p className="page-note">{t("gatewaySecurity.datacenter.unblockAllHint")}</p>
+        <div className="inline-form" style={{ marginBottom: 10 }}>
+          <label className="field">
+            <span>{t("gatewaySecurity.datacenter.timer")}</span>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={Boolean(datacenterASN.timer_enabled)}
+                disabled={busy}
+                onChange={(e) => {
+                  void onDatacenterASNTimer({
+                    enabled: e.target.checked,
+                    interval_minutes: Number(datacenterASN.timer_minutes || 30)
+                  });
+                }}
+              />
+              <span>{t("gatewaySecurity.datacenter.timerEnable")}</span>
+            </label>
+          </label>
+          <label className="field">
+            <span>{t("gatewaySecurity.datacenter.timerMinutes")}</span>
+            <input
+              type="number"
+              min={5}
+              max={180}
+              value={Number(datacenterASN.timer_minutes || 30)}
+              disabled={busy}
+              onChange={(e) => {
+                const minutes = Math.min(180, Math.max(5, Number(e.target.value || 30)));
+                setDatacenterASN((prev) => ({ ...prev, timer_minutes: minutes }));
+              }}
+              onBlur={(e) => {
+                const minutes = Math.min(180, Math.max(5, Number(e.target.value || 30)));
+                void onDatacenterASNTimer({
+                  enabled: Boolean(datacenterASN.timer_enabled),
+                  interval_minutes: minutes
+                });
+              }}
+            />
+          </label>
+        </div>
+        <p className="page-note">
+          {t("gatewaySecurity.datacenter.timerHint")}
+          {datacenterASN.timer_last_run_at
+            ? ` · ${t("gatewaySecurity.datacenter.timerLast", {
+                added: String(datacenterASN.timer_last_added || 0),
+                status: datacenterASN.timer_last_status || "-",
+                at: formatDateTimeUniversal(datacenterASN.timer_last_run_at)
+              })}`
+            : ""}
+        </p>
         <div className="inline-form" style={{ marginBottom: 10 }}>
           <label className="field">
             <span>{t("gatewaySecurity.datacenter.firewall")}</span>

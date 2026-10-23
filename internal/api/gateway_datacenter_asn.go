@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,9 +33,28 @@ type datacenterASNSettings struct {
 	FirewallAllowCount  int                      `json:"firewall_allow_count,omitempty"`
 	FirewallSkippedASNs []int64                  `json:"firewall_skipped_asns,omitempty"`
 	FirewallNodes       []datacenterFirewallNode `json:"firewall_nodes,omitempty"`
+	TimerEnabled        bool                     `json:"timer_enabled"`
+	TimerMinutes        int                      `json:"timer_minutes"`
+	TimerLastRunAt      string                   `json:"timer_last_run_at,omitempty"`
+	TimerLastAdded      int                      `json:"timer_last_added,omitempty"`
+	TimerLastStatus     string                   `json:"timer_last_status,omitempty"`
 	ScannedAt           string                   `json:"scanned_at,omitempty"`
 	Source              string                   `json:"source,omitempty"`
 	Items               []datacenterASNItem      `json:"items"`
+}
+
+var datacenterASNScanMu sync.Mutex
+
+func normalizeDatacenterASNTimer(cfg *datacenterASNSettings) {
+	if cfg.TimerMinutes <= 0 {
+		cfg.TimerMinutes = 30
+	}
+	if cfg.TimerMinutes < 5 {
+		cfg.TimerMinutes = 5
+	}
+	if cfg.TimerMinutes > 180 {
+		cfg.TimerMinutes = 180
+	}
 }
 
 func (s *Server) loadDatacenterASNSettings(ctx context.Context) datacenterASNSettings {
@@ -55,6 +76,7 @@ func (s *Server) loadDatacenterASNSettings(ctx context.Context) datacenterASNSet
 	if out.Items == nil {
 		out.Items = []datacenterASNItem{}
 	}
+	normalizeDatacenterASNTimer(&out)
 	return out
 }
 
@@ -65,6 +87,7 @@ func (s *Server) saveDatacenterASNSettings(ctx context.Context, cfg datacenterAS
 	if cfg.Items == nil {
 		cfg.Items = []datacenterASNItem{}
 	}
+	normalizeDatacenterASNTimer(&cfg)
 	sort.SliceStable(cfg.Items, func(i, j int) bool {
 		oi := strings.ToLower(strings.TrimSpace(cfg.Items[i].Org))
 		oj := strings.ToLower(strings.TrimSpace(cfg.Items[j].Org))
@@ -233,6 +256,11 @@ func (s *Server) writeDatacenterASNResponse(w http.ResponseWriter, cfg datacente
 		"firewall_allow_count":  cfg.FirewallAllowCount,
 		"firewall_skipped_asns": skipped,
 		"firewall_nodes":        cfg.FirewallNodes,
+		"timer_enabled":         cfg.TimerEnabled,
+		"timer_minutes":         cfg.TimerMinutes,
+		"timer_last_run_at":     cfg.TimerLastRunAt,
+		"timer_last_added":      cfg.TimerLastAdded,
+		"timer_last_status":     cfg.TimerLastStatus,
 		"scanned_at":            cfg.ScannedAt,
 		"source":                cfg.Source,
 		"blocked_count":         blocked,
@@ -313,6 +341,71 @@ func (s *Server) scanDatacenterASNsFromInspector(ctx context.Context) ([]datacen
 	return out, warnings
 }
 
+func datacenterASNTimerDue(lastRunAt string, minutes int, now time.Time) bool {
+	if minutes <= 0 {
+		return false
+	}
+	if strings.TrimSpace(lastRunAt) == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(lastRunAt))
+	if err != nil {
+		return true
+	}
+	return now.Sub(t.UTC()) >= time.Duration(minutes)*time.Minute
+}
+
+func (s *Server) applyDatacenterASNInspectorScan(ctx context.Context, reason string) (datacenterASNSettings, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	datacenterASNScanMu.Lock()
+	defer datacenterASNScanMu.Unlock()
+
+	scanned, warnings := s.scanDatacenterASNsFromInspector(ctx)
+	current := s.loadDatacenterASNSettings(ctx)
+	before := map[int64]struct{}{}
+	for _, item := range current.Items {
+		if item.ASN > 0 {
+			before[item.ASN] = struct{}{}
+		}
+	}
+	added := 0
+	for _, item := range scanned {
+		if _, ok := before[item.ASN]; !ok {
+			added++
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	current.Enabled = true
+	current.ScannedAt = now
+	current.Source = "inspector"
+	current.Items = mergeInspectorDatacenterASNs(current.Items, scanned)
+	if current.FirewallEnabled {
+		current.FirewallStale = true
+	}
+	if reason == "timer" {
+		current.TimerLastRunAt = now
+		current.TimerLastAdded = added
+		current.TimerLastStatus = "ok"
+	}
+	if err := s.saveDatacenterASNSettings(ctx, current); err != nil {
+		return current, added, err
+	}
+	s.invalidateGatewayPolicyCache()
+	_ = s.repo.InsertAuditEvent(ctx, nil, "UPDATE_GATEWAY_DATACENTER_ASN", "security", "gateway", "", "", map[string]any{
+		"action":   "scan_inspector",
+		"reason":   reason,
+		"found":    len(scanned),
+		"added":    added,
+		"warnings": warnings,
+	})
+	if added > 0 {
+		log.Printf("datacenter ASN inspector scan reason=%s found=%d added=%d", reason, len(scanned), added)
+	}
+	return current, added, nil
+}
+
 func (s *Server) handleAdminSecurityGatewayDatacenterASNScan(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -323,27 +416,84 @@ func (s *Server) handleAdminSecurityGatewayDatacenterASNScan(w http.ResponseWrit
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	scanned, warnings := s.scanDatacenterASNsFromInspector(r.Context())
-	current := s.loadDatacenterASNSettings(r.Context())
-	current.Enabled = true
-	current.ScannedAt = time.Now().UTC().Format(time.RFC3339)
-	current.Source = "inspector"
-	current.Items = mergeInspectorDatacenterASNs(current.Items, scanned)
-	if current.FirewallEnabled {
-		current.FirewallStale = true
-	}
-	if err := s.saveDatacenterASNSettings(r.Context(), current); err != nil {
-		http.Error(w, "failed to save datacenter ASN list", http.StatusInternalServerError)
+	current, added, err := s.applyDatacenterASNInspectorScan(r.Context(), "manual")
+	if err != nil {
+		http.Error(w, "failed to scan inspector logs: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.invalidateGatewayPolicyCache()
+	_ = added
+	s.writeDatacenterASNResponse(w, current)
+}
+
+func (s *Server) handleAdminSecurityGatewayDatacenterASNTimer(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Enabled         *bool `json:"enabled"`
+		IntervalMinutes *int  `json:"interval_minutes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	current := s.loadDatacenterASNSettings(r.Context())
+	if req.Enabled != nil {
+		current.TimerEnabled = *req.Enabled
+		if current.TimerEnabled {
+			current.TimerLastRunAt = ""
+			current.TimerLastStatus = "pending"
+		}
+	}
+	if req.IntervalMinutes != nil {
+		current.TimerMinutes = *req.IntervalMinutes
+	}
+	normalizeDatacenterASNTimer(&current)
+	if !current.TimerEnabled {
+		current.TimerLastStatus = "idle"
+	}
+	if err := s.saveDatacenterASNSettings(r.Context(), current); err != nil {
+		http.Error(w, "failed to save datacenter ASN timer", http.StatusInternalServerError)
+		return
+	}
 	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "UPDATE_GATEWAY_DATACENTER_ASN", "security", "gateway", clientIP(r), r.UserAgent(), map[string]any{
-		"action":   "scan_inspector",
-		"count":    len(scanned),
-		"source":   "inspector",
-		"warnings": warnings,
+		"action":           "timer",
+		"timer_enabled":    current.TimerEnabled,
+		"interval_minutes": current.TimerMinutes,
 	})
 	s.writeDatacenterASNResponse(w, current)
+}
+
+func (s *Server) runDatacenterASNTimerScheduler() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	s.runDatacenterASNTimerPass()
+	for range ticker.C {
+		s.runDatacenterASNTimerPass()
+	}
+}
+
+func (s *Server) runDatacenterASNTimerPass() {
+	ctx := context.Background()
+	cfg := s.loadDatacenterASNSettings(ctx)
+	if !cfg.TimerEnabled {
+		return
+	}
+	if !datacenterASNTimerDue(cfg.TimerLastRunAt, cfg.TimerMinutes, time.Now().UTC()) {
+		return
+	}
+	if _, _, err := s.applyDatacenterASNInspectorScan(ctx, "timer"); err != nil {
+		log.Printf("datacenter ASN timer failed: %v", err)
+		cfg = s.loadDatacenterASNSettings(ctx)
+		cfg.TimerLastStatus = "error"
+		_ = s.saveDatacenterASNSettings(ctx, cfg)
+	}
 }
 
 func (s *Server) setDatacenterASNBlocked(w http.ResponseWriter, r *http.Request, blocked bool) {
