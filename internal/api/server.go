@@ -15339,6 +15339,11 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				}
 				lines[i].ActiveChannels = resolved
 			}
+			for j := range lines[i].ConnectionSlots {
+				if name := resolveStreamName(lines[i].ConnectionSlots[j].StreamID); name != "" {
+					lines[i].ConnectionSlots[j].StreamID = name
+				}
+			}
 		}
 		mainCfg := s.readMainSettingsSnapshot()
 		defaultStreamDNS := strings.TrimSpace(mainCfg.PublicDomain)

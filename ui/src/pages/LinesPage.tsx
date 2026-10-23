@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
@@ -37,6 +37,13 @@ type Line = {
   active_channels?: string[];
   last_user_agent?: string;
   last_served_by?: string;
+  connection_slots?: Array<{
+    session_id?: string;
+    stream_id?: string;
+    client_ip?: string;
+    user_agent?: string;
+    served_by_lb?: string;
+  }>;
   notes?: string;
   active_sessions?: number;
   playlist_lock_mode?: "off" | "soft" | "strict" | "isp";
@@ -138,21 +145,22 @@ type CreatePackageCode = string;
 function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
   const { rows } = props;
   const [idx, setIdx] = useState(0);
+  const distinct = Array.from(new Map(rows.map((row) => [`${String(row.ip || "").trim()}|${String(row.isp || "").trim()}`, row])).values()).filter((row) => String(row.ip || "").trim() !== "" || String(row.isp || "").trim() !== "");
   const maxISPChars = rows.reduce((max, row) => Math.max(max, String(row.isp || "").trim().length), 0);
   const maxIPChars = rows.reduce((max, row) => Math.max(max, String(row.ip || "").trim().length), 0);
   const ispWidthCh = Math.min(34, Math.max(12, maxISPChars));
   const ipWidthCh = Math.min(24, Math.max(9, maxIPChars));
   useEffect(() => {
-    if (rows.length <= 1) {
+    if (distinct.length <= 1) {
       setIdx(0);
       return;
     }
     const timerID = window.setInterval(() => {
-      setIdx((prev) => (prev + 1) % rows.length);
-    }, 1000);
+      setIdx((prev) => (prev + 1) % distinct.length);
+    }, 8000);
     return () => window.clearInterval(timerID);
-  }, [rows.length]);
-  const current = rows[idx % rows.length] ?? rows[0] ?? { ip: "-", isp: "-" };
+  }, [distinct.length]);
+  const current = (distinct.length ? distinct[idx % distinct.length] : null) ?? rows[0] ?? { ip: "-", isp: "-" };
   return (
     <div className="line-isp-ip-list" title={rows.map((r) => `${r.isp} | ${r.ip}`).join("\n")}>
       <div className="line-isp-ip-item">
@@ -171,19 +179,20 @@ function RotatingISPIP(props: { rows: Array<{ ip: string; isp: string }> }) {
 function RotatingText(props: { values: string[] }) {
   const { values } = props;
   const [idx, setIdx] = useState(0);
+  const distinct = Array.from(new Set(values.map((value) => String(value || "").trim()).filter((value) => value !== "")));
   const maxChars = values.reduce((max, value) => Math.max(max, String(value || "").trim().length), 0);
   const widthCh = Math.min(42, Math.max(14, maxChars));
   useEffect(() => {
-    if (values.length <= 1) {
+    if (distinct.length <= 1) {
       setIdx(0);
       return;
     }
     const timerID = window.setInterval(() => {
-      setIdx((prev) => (prev + 1) % values.length);
-    }, 1200);
+      setIdx((prev) => (prev + 1) % distinct.length);
+    }, 8000);
     return () => window.clearInterval(timerID);
-  }, [values.length]);
-  const current = values[idx % values.length] ?? values[0] ?? "-";
+  }, [distinct.length]);
+  const current = distinct[idx % Math.max(distinct.length, 1)] ?? values[0] ?? "-";
   return (
     <span
       title={values.join("\n")}
@@ -192,6 +201,35 @@ function RotatingText(props: { values: string[] }) {
       {current}
     </span>
   );
+}
+
+function lineConnectionDetails(line: Line): Array<{ key: string; channel: string; ip: string; userAgent: string }> {
+  const slots = Array.isArray(line.connection_slots) ? line.connection_slots : [];
+  if (slots.length > 0) {
+    return slots.map((slot, idx) => ({
+      key: String(slot.session_id || `${line.id}-${idx}`),
+      channel: String(slot.stream_id || "").trim() || String(line.last_channel || "").trim() || "-",
+      ip: String(slot.client_ip || "").trim() || String(line.last_ip || "").trim() || "-",
+      userAgent: String(slot.user_agent || "").trim() || String(line.last_user_agent || "").trim() || "-"
+    }));
+  }
+  const channels = Array.isArray(line.active_channels)
+    ? line.active_channels.map((value) => String(value || "").trim()).filter((value) => value !== "")
+    : [];
+  const ips = Array.isArray(line.active_ips)
+    ? line.active_ips.map((value) => String(value || "").trim()).filter((value) => value !== "")
+    : [];
+  const count = Math.max(channels.length, ips.length, Number(line.active_sessions || 0), 0);
+  const rows: Array<{ key: string; channel: string; ip: string; userAgent: string }> = [];
+  for (let idx = 0; idx < count; idx += 1) {
+    rows.push({
+      key: `${line.id}-${idx}`,
+      channel: channels[idx] || channels[0] || String(line.last_channel || "").trim() || "-",
+      ip: ips[idx] || ips[0] || String(line.last_ip || "").trim() || "-",
+      userAgent: String(line.last_user_agent || "").trim() || "-"
+    });
+  }
+  return rows;
 }
 
 export default function LinesPage() {
@@ -217,6 +255,7 @@ export default function LinesPage() {
   const [rowsPerPage, setRowsPerPage] = useState<"50" | "100" | "250" | "all">("50");
   const [linesPage, setLinesPage] = useState(0);
   const [items, setItems] = useState<Line[]>([]);
+  const [expandedLineIds, setExpandedLineIds] = useState<number[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
@@ -273,6 +312,12 @@ export default function LinesPage() {
   const isLineOnline = (line: Line) => {
     return Number(line.active_sessions ?? 0) > 0;
   };
+  const lineSessionCount = (line: Line) => Math.max(0, Number(line.active_sessions ?? 0) || 0);
+  const isMultiConnectionLine = (line: Line) => isLineOnline(line) && lineSessionCount(line) > 1;
+  const toggleLineSessions = (lineId: number) => {
+    setExpandedLineIds((prev) => (prev.includes(lineId) ? prev.filter((id) => id !== lineId) : [...prev, lineId]));
+  };
+  const tableColCount = 13 + (canViewOwnerColumn ? 1 : 0) + (canViewServedBy ? 1 : 0);
   const isDemoBadge = (line: Line) => isDisplayDemoLine(line.status, line.expires_at);
   const lineTypeClass = (line: Line) => {
     if (line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED") return "status-disabled";
@@ -314,7 +359,7 @@ export default function LinesPage() {
     try {
       if (!silent) setError("");
       // Always load the full list; "Afișează N" paginates rows client-side (by count, not by ID window).
-      const resp = await apiGet<{ items: Line[]; stream_dns_options?: StreamDNSOption[] }>("/api/lines?limit=all");
+      const resp = await apiGet<{ items: Line[]; stream_dns_options?: StreamDNSOption[] }>("/api/lines?limit=all&include_connection_slots=1");
       setItems(resp.items ?? []);
       if (Array.isArray(resp.stream_dns_options)) {
         setStreamDNSOptions(
@@ -1468,7 +1513,8 @@ export default function LinesPage() {
                 </thead>
                 <tbody>
                   {pagedLines.map((line) => (
-                    <tr key={line.id}>
+                    <Fragment key={line.id}>
+                    <tr>
                       <td>{line.id}</td>
                       <td>{line.username}</td>
                       <td>
@@ -1579,11 +1625,22 @@ export default function LinesPage() {
                       </td>
                       {canViewServedBy ? <td>{line.last_served_by || "-"}</td> : null}
                       <td>
-                        <span className={`status ${isLineOnline(line) ? "status-online" : "status-offline"}`}>
-                          {isLineOnline(line)
-                            ? `${t("lines.online")}${Number(line.active_sessions ?? 0) > 0 ? ` (${Number(line.active_sessions ?? 0)})` : ""}`
-                            : t("lines.offline")}
-                        </span>
+                        {isMultiConnectionLine(line) ? (
+                          <button
+                            type="button"
+                            className={`status status-online line-online-toggle${expandedLineIds.includes(line.id) ? " is-open" : ""}`}
+                            onClick={() => toggleLineSessions(line.id)}
+                            aria-expanded={expandedLineIds.includes(line.id)}
+                          >
+                            {`${t("lines.online")} (${lineSessionCount(line)})`}
+                          </button>
+                        ) : (
+                          <span className={`status ${isLineOnline(line) ? "status-online" : "status-offline"}`}>
+                            {isLineOnline(line)
+                              ? `${t("lines.online")}${lineSessionCount(line) > 0 ? ` (${lineSessionCount(line)})` : ""}`
+                              : t("lines.offline")}
+                          </span>
+                        )}
                       </td>
                       <td>
                         <span
@@ -1640,6 +1697,22 @@ export default function LinesPage() {
                         <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword(line.id)} style={{ marginLeft: 6 }}>{t("lines.actions.showPassword")}</button>
                       </td>
                     </tr>
+                    {isMultiConnectionLine(line) && expandedLineIds.includes(line.id) ? (
+                      <tr className="line-sessions-row">
+                        <td colSpan={tableColCount}>
+                          <div className="line-sessions-expand">
+                            {lineConnectionDetails(line).map((session) => (
+                              <div key={session.key} className="line-sessions-item">
+                                <span><strong>{t("lines.table.watching")}:</strong> {session.channel}</span>
+                                <span><strong>{t("lines.sessions.ip")}:</strong> {session.ip}</span>
+                                <span><strong>{t("lines.table.userAgent")}:</strong> {session.userAgent}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    ) : null}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
