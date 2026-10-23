@@ -420,6 +420,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/unblock", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNUnblock)))
 	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/reblock", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNReblock)))
 	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/firewall", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNFirewall)))
+	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/unblock-all", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNUnblockAll)))
 	s.mux.Handle("/api/admin/security/gateway/traffic", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayTraffic)))
 	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
 	s.mux.Handle("/api/admin/security/gateway/bans/", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBanByID)))

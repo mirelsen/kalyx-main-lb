@@ -365,6 +365,95 @@ func (s *Server) runMainHostNetApply(ctx context.Context, hostCmd string, timeou
 	return s.runMainLocalApply(ctx, cmd, timeout)
 }
 
+const datacenterFirewallFlushShell = `
+iptables -D INPUT -j KALYX-DC 2>/dev/null || true
+iptables -D FORWARD -j KALYX-DC 2>/dev/null || true
+iptables -D DOCKER-USER -j KALYX-DC 2>/dev/null || true
+iptables -F KALYX-DC 2>/dev/null || true
+iptables -X KALYX-DC 2>/dev/null || true
+ipset destroy kalyx-dc-asn 2>/dev/null || true
+ipset destroy kalyx-dc-allow 2>/dev/null || true
+ipset destroy kalyx-dc-asn-new 2>/dev/null || true
+ipset destroy kalyx-dc-allow-new 2>/dev/null || true
+systemctl disable --now kalyx-dc-asn-firewall.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/kalyx-dc-asn-firewall.service /etc/kalyx/apply-dc-asn-firewall.sh /etc/kalyx/dc-asn.ipset /etc/kalyx/dc-asn-allow.ips /etc/kalyx/dc-asn-deny.prefixes
+echo KALYX_DC_FW_REMOVED
+`
+
+func (s *Server) flushDatacenterFirewallOnMain(ctx context.Context) (string, error) {
+	out, err := s.runMainHostNetApply(ctx, datacenterFirewallFlushShell, 45*time.Second)
+	if err != nil {
+		// Host apply can fail if docker/chroot is unavailable; still try inside the API container.
+		localOut, localErr := s.runMainLocalApply(ctx, datacenterFirewallFlushShell, 20*time.Second)
+		if localErr == nil {
+			return localOut, nil
+		}
+		if strings.TrimSpace(out) != "" {
+			return out, err
+		}
+		return localOut, localErr
+	}
+	return out, nil
+}
+
+func (s *Server) flushDatacenterFirewallEverywhere(ctx context.Context) []datacenterFirewallNode {
+	results := make([]datacenterFirewallNode, 0, 16)
+	mainOut, mainErr := s.flushDatacenterFirewallOnMain(ctx)
+	mainNode := datacenterFirewallNode{Name: "MAIN", Role: "main", Status: "ok", Detail: strings.TrimSpace(mainOut)}
+	if mainErr != nil {
+		mainNode.Status = "error"
+		mainNode.Detail = mainErr.Error()
+	}
+	results = append(results, mainNode)
+
+	flushCmd := "bash -lc " + shellSingleQuote(datacenterFirewallFlushShell)
+	if nodes, err := s.repo.ListLBNodes(ctx); err == nil {
+		for _, node := range nodes {
+			if node.ID <= 0 {
+				continue
+			}
+			name := strings.TrimSpace(node.Name)
+			if name == "" {
+				name = fmt.Sprintf("LB-%d", node.ID)
+			}
+			res := datacenterFirewallNode{Name: name, Role: "lb", Status: "ok"}
+			out, runErr := s.runLBSSH(ctx, node.ID, flushCmd, 15*time.Second)
+			if runErr != nil {
+				res.Status = "error"
+				res.Detail = runErr.Error()
+			} else {
+				res.Detail = strings.TrimSpace(out)
+			}
+			results = append(results, res)
+		}
+	}
+	if proxies, err := s.repo.ListProxyNodes(ctx); err == nil {
+		for _, node := range proxies {
+			name := strings.TrimSpace(node.Name)
+			if name == "" {
+				name = fmt.Sprintf("PROXY-%d", node.ID)
+			}
+			res := datacenterFirewallNode{Name: name, Role: "proxy", Status: "ok"}
+			out, runErr := s.runProxySSH(ctx, node, flushCmd, 15*time.Second)
+			if runErr != nil {
+				res.Status = "error"
+				res.Detail = runErr.Error()
+			} else {
+				res.Detail = strings.TrimSpace(out)
+			}
+			results = append(results, res)
+		}
+	}
+	sort.SliceStable(results, func(i, j int) bool {
+		if results[i].Role != results[j].Role {
+			order := map[string]int{"main": 0, "lb": 1, "proxy": 2}
+			return order[results[i].Role] < order[results[j].Role]
+		}
+		return results[i].Name < results[j].Name
+	})
+	return results
+}
+
 func (s *Server) applyDatacenterFirewallOnMain(ctx context.Context, action, allowPath, prefixPath, restorePath, sshPorts string) (string, error) {
 	hostApp := s.mainHostAppPath(ctx)
 	script := filepath.ToSlash(filepath.Join(hostApp, datacenterFirewallScriptRel))
@@ -537,16 +626,7 @@ func (s *Server) syncDatacenterFirewall(ctx context.Context, cfg *datacenterASNS
 	sshPorts := sshPortsCSV(protect.SSHPorts)
 
 	if !enable {
-		if err := writeLinesFile(allowPath, nil); err != nil {
-			return err
-		}
-		if err := writeLinesFile(prefixPath, nil); err != nil {
-			return err
-		}
-		if err := writeIPSetRestoreFile(restorePath, nil, nil); err != nil {
-			return err
-		}
-		nodes := s.applyDatacenterFirewallToNodes(ctx, "remove", allowPath, prefixPath, restorePath, scriptPath, sshPorts)
+		nodes := s.flushDatacenterFirewallEverywhere(ctx)
 		cfg.FirewallEnabled = false
 		cfg.FirewallStale = false
 		cfg.FirewallAppliedAt = time.Now().UTC().Format(time.RFC3339)
@@ -639,6 +719,42 @@ func (s *Server) handleAdminSecurityGatewayDatacenterASNFirewall(w http.Response
 		"allow_count":  current.FirewallAllowCount,
 		"skipped_asns": current.FirewallSkippedASNs,
 		"nodes":        current.FirewallNodes,
+	})
+	s.writeDatacenterASNResponse(w, current)
+}
+
+func (s *Server) handleAdminSecurityGatewayDatacenterASNUnblockAll(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	current := s.loadDatacenterASNSettings(r.Context())
+	current.Enabled = false
+	current.FirewallEnabled = false
+	current.FirewallStale = false
+	for i := range current.Items {
+		current.Items[i].Blocked = false
+	}
+	if err := s.saveDatacenterASNSettings(r.Context(), current); err != nil {
+		http.Error(w, "failed to save datacenter ASN list", http.StatusInternalServerError)
+		return
+	}
+	s.invalidateGatewayPolicyCache()
+	nodes := s.flushDatacenterFirewallEverywhere(r.Context())
+	current.FirewallNodes = nodes
+	current.FirewallPrefixCount = 0
+	current.FirewallAllowCount = 0
+	current.FirewallAppliedAt = time.Now().UTC().Format(time.RFC3339)
+	_ = s.saveDatacenterASNSettings(r.Context(), current)
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "UPDATE_GATEWAY_DATACENTER_ASN", "security", "gateway", clientIP(r), r.UserAgent(), map[string]any{
+		"action": "unblock_all",
+		"count":  len(current.Items),
+		"nodes":  nodes,
 	})
 	s.writeDatacenterASNResponse(w, current)
 }

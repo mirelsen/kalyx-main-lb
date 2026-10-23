@@ -501,6 +501,26 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     }
   };
 
+  const onUnblockAllDatacenterASN = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      appendExecLog("Unblock all datacenter ASNs + flush host firewall");
+      const resp = await apiPost<DatacenterASNState>("/api/admin/security/gateway/datacenter-asn/unblock-all", {});
+      applyDatacenterASNState(resp);
+      const nodes = Array.isArray(resp.firewall_nodes) ? resp.firewall_nodes : [];
+      const failed = nodes.filter((node) => node.status !== "ok");
+      appendExecLog(`Datacenter ASN disabled. Firewall flush nodes: ${nodes.length}, errors: ${failed.length}`);
+      failed.forEach((node) => appendExecLog(`ERROR ${node.role} ${node.name}: ${node.detail || node.status}`));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t("gatewaySecurity.errors.datacenterUnblockAll");
+      setError(message);
+      appendExecLog(`ERROR: ${message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onDatacenterFirewall = async (payload: { enabled?: boolean; apply?: boolean; remove?: boolean }) => {
     try {
       setBusy(true);
@@ -1138,7 +1158,11 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           <button className="btn btn-primary" type="button" onClick={() => void onScanDatacenterASN()} disabled={busy}>
             {t("gatewaySecurity.datacenter.blockAll")}
           </button>
+          <button className="btn btn-secondary" type="button" onClick={() => void onUnblockAllDatacenterASN()} disabled={busy}>
+            {t("gatewaySecurity.datacenter.unblockAll")}
+          </button>
         </div>
+        <p className="page-note">{t("gatewaySecurity.datacenter.unblockAllHint")}</p>
         <div className="inline-form" style={{ marginBottom: 10 }}>
           <label className="field">
             <span>{t("gatewaySecurity.datacenter.firewall")}</span>
