@@ -127,10 +127,25 @@ type DatacenterASNItem = {
   asn: number;
   org: string;
   blocked: boolean;
+  protected?: boolean;
+};
+
+type DatacenterFirewallNode = {
+  name: string;
+  role: string;
+  status: string;
+  detail?: string;
 };
 
 type DatacenterASNState = {
   enabled: boolean;
+  firewall_enabled?: boolean;
+  firewall_stale?: boolean;
+  firewall_applied_at?: string;
+  firewall_prefix_count?: number;
+  firewall_allow_count?: number;
+  firewall_skipped_asns?: number[];
+  firewall_nodes?: DatacenterFirewallNode[];
   scanned_at?: string;
   source?: string;
   blocked_count: number;
@@ -301,6 +316,13 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   const applyDatacenterASNState = (resp: Partial<DatacenterASNState>) => {
     setDatacenterASN({
       enabled: Boolean(resp.enabled),
+      firewall_enabled: Boolean(resp.firewall_enabled),
+      firewall_stale: Boolean(resp.firewall_stale),
+      firewall_applied_at: resp.firewall_applied_at,
+      firewall_prefix_count: Number(resp.firewall_prefix_count || 0),
+      firewall_allow_count: Number(resp.firewall_allow_count || 0),
+      firewall_skipped_asns: Array.isArray(resp.firewall_skipped_asns) ? resp.firewall_skipped_asns : [],
+      firewall_nodes: Array.isArray(resp.firewall_nodes) ? resp.firewall_nodes : [],
       scanned_at: resp.scanned_at,
       source: resp.source,
       blocked_count: Number(resp.blocked_count || 0),
@@ -474,6 +496,26 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       applyDatacenterASNState(resp);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.datacenterToggle"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDatacenterFirewall = async (payload: { enabled?: boolean; apply?: boolean; remove?: boolean }) => {
+    try {
+      setBusy(true);
+      setError("");
+      appendExecLog(payload.remove ? "Remove datacenter ASN firewall" : "Apply datacenter ASN firewall on MAIN + LBs");
+      const resp = await apiPost<DatacenterASNState>("/api/admin/security/gateway/datacenter-asn/firewall", payload);
+      applyDatacenterASNState(resp);
+      const nodes = Array.isArray(resp.firewall_nodes) ? resp.firewall_nodes : [];
+      const failed = nodes.filter((node) => node.status !== "ok");
+      appendExecLog(`Firewall prefixes: ${Number(resp.firewall_prefix_count || 0)}, allow IPs: ${Number(resp.firewall_allow_count || 0)}, nodes: ${nodes.length}, errors: ${failed.length}`);
+      failed.forEach((node) => appendExecLog(`ERROR ${node.role} ${node.name}: ${node.detail || node.status}`));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t("gatewaySecurity.errors.datacenterFirewall");
+      setError(message);
+      appendExecLog(`ERROR: ${message}`);
     } finally {
       setBusy(false);
     }
@@ -1091,9 +1133,35 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.datacenterAsn")}</h3>
         <p className="page-note">{t("gatewaySecurity.datacenter.hint")}</p>
+        <p className="page-note">{t("gatewaySecurity.datacenter.firewallHint")}</p>
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-primary" type="button" onClick={() => void onScanDatacenterASN()} disabled={busy}>
             {t("gatewaySecurity.datacenter.blockAll")}
+          </button>
+        </div>
+        <div className="inline-form" style={{ marginBottom: 10 }}>
+          <label className="field">
+            <span>{t("gatewaySecurity.datacenter.firewall")}</span>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={Boolean(datacenterASN.firewall_enabled)}
+                disabled={busy}
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  void onDatacenterFirewall(enabled ? { enabled: true, apply: true } : { enabled: false, remove: true });
+                }}
+              />
+              <span>{t("gatewaySecurity.datacenter.firewallEnable")}</span>
+            </label>
+          </label>
+        </div>
+        <div className="actions" style={{ marginBottom: 10 }}>
+          <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => void onDatacenterFirewall({ apply: true })}>
+            {t("gatewaySecurity.datacenter.firewallApply")}
+          </button>
+          <button className="btn btn-secondary" type="button" disabled={busy || !datacenterASN.firewall_enabled} onClick={() => void onDatacenterFirewall({ remove: true })}>
+            {t("gatewaySecurity.datacenter.firewallRemove")}
           </button>
         </div>
         <p className="page-note">
@@ -1103,6 +1171,27 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           })}
           {datacenterASN.scanned_at ? ` · ${formatDateTimeUniversal(datacenterASN.scanned_at)}` : ""}
         </p>
+        <p className="page-note">
+          {t("gatewaySecurity.datacenter.firewallSummary", {
+            prefixes: String(datacenterASN.firewall_prefix_count || 0),
+            allows: String(datacenterASN.firewall_allow_count || 0),
+            skipped: String((datacenterASN.firewall_skipped_asns || []).length)
+          })}
+          {datacenterASN.firewall_applied_at ? ` · ${formatDateTimeUniversal(datacenterASN.firewall_applied_at)}` : ""}
+        </p>
+        {datacenterASN.firewall_stale ? <p className="page-note">{t("gatewaySecurity.datacenter.firewallStale")}</p> : null}
+        {(datacenterASN.firewall_skipped_asns || []).length > 0 ? (
+          <p className="page-note">
+            {t("gatewaySecurity.datacenter.firewallSkipped", {
+              asns: (datacenterASN.firewall_skipped_asns || []).map((asn) => `AS${asn}`).join(", ")
+            })}
+          </p>
+        ) : null}
+        {(datacenterASN.firewall_nodes || []).length > 0 ? (
+          <p className="page-note">
+            {(datacenterASN.firewall_nodes || []).map((node) => `${node.role}:${node.name}=${node.status}`).join(" · ")}
+          </p>
+        ) : null}
         <div className="inline-form">
           <label className="field">
             <span>{t("gatewaySecurity.datacenter.search")}</span>
@@ -1140,6 +1229,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
                     <span className={`status ${item.blocked ? "status-offline" : "status-online"}`}>
                       {item.blocked ? t("gatewaySecurity.datacenter.status.blocked") : t("gatewaySecurity.datacenter.status.unblocked")}
                     </span>
+                    {item.protected ? ` · ${t("gatewaySecurity.datacenter.status.protected")}` : ""}
                   </td>
                   <td>
                     {item.blocked ? (

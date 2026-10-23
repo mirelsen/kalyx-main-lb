@@ -16,16 +16,24 @@ import (
 const gatewayDatacenterASNSecret = "gateway_datacenter_asn"
 
 type datacenterASNItem struct {
-	ASN     int64  `json:"asn"`
-	Org     string `json:"org"`
-	Blocked bool   `json:"blocked"`
+	ASN       int64  `json:"asn"`
+	Org       string `json:"org"`
+	Blocked   bool   `json:"blocked"`
+	Protected bool   `json:"protected,omitempty"`
 }
 
 type datacenterASNSettings struct {
-	Enabled   bool                `json:"enabled"`
-	ScannedAt string              `json:"scanned_at,omitempty"`
-	Source    string              `json:"source,omitempty"`
-	Items     []datacenterASNItem `json:"items"`
+	Enabled             bool                     `json:"enabled"`
+	FirewallEnabled     bool                     `json:"firewall_enabled"`
+	FirewallStale       bool                     `json:"firewall_stale,omitempty"`
+	FirewallAppliedAt   string                   `json:"firewall_applied_at,omitempty"`
+	FirewallPrefixCount int                      `json:"firewall_prefix_count,omitempty"`
+	FirewallAllowCount  int                      `json:"firewall_allow_count,omitempty"`
+	FirewallSkippedASNs []int64                  `json:"firewall_skipped_asns,omitempty"`
+	FirewallNodes       []datacenterFirewallNode `json:"firewall_nodes,omitempty"`
+	ScannedAt           string                   `json:"scanned_at,omitempty"`
+	Source              string                   `json:"source,omitempty"`
+	Items               []datacenterASNItem      `json:"items"`
 }
 
 func (s *Server) loadDatacenterASNSettings(ctx context.Context) datacenterASNSettings {
@@ -234,13 +242,30 @@ func datacenterASNCounts(items []datacenterASNItem) (blocked, unblocked int) {
 
 func (s *Server) writeDatacenterASNResponse(w http.ResponseWriter, cfg datacenterASNSettings) {
 	blocked, unblocked := datacenterASNCounts(cfg.Items)
+	protect := s.collectDatacenterFirewallProtect(context.Background())
+	items := annotateDatacenterASNItems(cfg.Items, protect.SkipASNs)
+	skipped := cfg.FirewallSkippedASNs
+	if len(skipped) == 0 && len(protect.SkipASNs) > 0 {
+		skipped = make([]int64, 0, len(protect.SkipASNs))
+		for asn := range protect.SkipASNs {
+			skipped = append(skipped, asn)
+		}
+		sort.Slice(skipped, func(i, j int) bool { return skipped[i] < skipped[j] })
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":         cfg.Enabled,
-		"scanned_at":      cfg.ScannedAt,
-		"source":          cfg.Source,
-		"blocked_count":   blocked,
-		"unblocked_count": unblocked,
-		"items":           cfg.Items,
+		"enabled":               cfg.Enabled,
+		"firewall_enabled":      cfg.FirewallEnabled,
+		"firewall_stale":        cfg.FirewallStale,
+		"firewall_applied_at":   cfg.FirewallAppliedAt,
+		"firewall_prefix_count": cfg.FirewallPrefixCount,
+		"firewall_allow_count":  cfg.FirewallAllowCount,
+		"firewall_skipped_asns": skipped,
+		"firewall_nodes":        cfg.FirewallNodes,
+		"scanned_at":            cfg.ScannedAt,
+		"source":                cfg.Source,
+		"blocked_count":         blocked,
+		"unblocked_count":       unblocked,
+		"items":                 items,
 	})
 }
 
@@ -286,6 +311,12 @@ func (s *Server) handleAdminSecurityGatewayDatacenterASNScan(w http.ResponseWrit
 		http.Error(w, "failed to save datacenter ASN list", http.StatusInternalServerError)
 		return
 	}
+	if current.FirewallEnabled {
+		if fwErr := s.syncDatacenterFirewall(r.Context(), &current, true); fwErr != nil {
+			current.FirewallStale = true
+		}
+		_ = s.saveDatacenterASNSettings(r.Context(), current)
+	}
 	s.invalidateGatewayPolicyCache()
 	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "UPDATE_GATEWAY_DATACENTER_ASN", "security", "gateway", clientIP(r), r.UserAgent(), map[string]any{
 		"action": "scan_block",
@@ -324,6 +355,9 @@ func (s *Server) setDatacenterASNBlocked(w http.ResponseWriter, r *http.Request,
 	if !found {
 		http.Error(w, "asn not found in datacenter list", http.StatusNotFound)
 		return
+	}
+	if current.FirewallEnabled {
+		current.FirewallStale = true
 	}
 	if err := s.saveDatacenterASNSettings(r.Context(), current); err != nil {
 		http.Error(w, "failed to save datacenter ASN list", http.StatusInternalServerError)
