@@ -123,7 +123,22 @@ type GatewaySecurityPageProps = {
   embedded?: boolean;
 };
 
-type GatewaySecurityTab = "countries" | "asnIsp" | "userAgents" | "rateLimits" | "activeBans" | "pathRedirect";
+type DatacenterASNItem = {
+  asn: number;
+  org: string;
+  blocked: boolean;
+};
+
+type DatacenterASNState = {
+  enabled: boolean;
+  scanned_at?: string;
+  source?: string;
+  blocked_count: number;
+  unblocked_count: number;
+  items: DatacenterASNItem[];
+};
+
+type GatewaySecurityTab = "countries" | "asnIsp" | "datacenterAsn" | "userAgents" | "rateLimits" | "activeBans" | "pathRedirect";
 
 export default function GatewaySecurityPage({ embedded = false }: GatewaySecurityPageProps = {}) {
   const { t } = useI18n();
@@ -164,6 +179,14 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
   const [pathRedirectEnabled, setPathRedirectEnabled] = useState(false);
   const [pathRedirectURL, setPathRedirectURL] = useState("");
   const [pathRedirectPaths, setPathRedirectPaths] = useState("");
+  const [datacenterASN, setDatacenterASN] = useState<DatacenterASNState>({
+    enabled: false,
+    blocked_count: 0,
+    unblocked_count: 0,
+    items: []
+  });
+  const [datacenterASNSearch, setDatacenterASNSearch] = useState("");
+  const [datacenterASNFilter, setDatacenterASNFilter] = useState<"blocked" | "unblocked" | "all">("blocked");
 
   const appendExecLog = (line: string) => {
     const stamp = formatLogTime();
@@ -275,8 +298,24 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     }
   };
 
+  const applyDatacenterASNState = (resp: Partial<DatacenterASNState>) => {
+    setDatacenterASN({
+      enabled: Boolean(resp.enabled),
+      scanned_at: resp.scanned_at,
+      source: resp.source,
+      blocked_count: Number(resp.blocked_count || 0),
+      unblocked_count: Number(resp.unblocked_count || 0),
+      items: Array.isArray(resp.items) ? resp.items : []
+    });
+  };
+
+  const loadDatacenterASN = async () => {
+    const resp = await apiGet<DatacenterASNState>("/api/admin/security/gateway/datacenter-asn");
+    applyDatacenterASNState(resp);
+  };
+
   useEffect(() => {
-    void Promise.all([load(), loadCountryCatalog(), loadPathRedirectSettings()]);
+    void Promise.all([load(), loadCountryCatalog(), loadPathRedirectSettings(), loadDatacenterASN().catch(() => undefined)]);
   }, []);
 
   const rulesPayload = useMemo(() => {
@@ -408,6 +447,47 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       setBusy(false);
     }
   };
+
+  const onScanDatacenterASN = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      appendExecLog("Start datacenter ASN scan + block");
+      const resp = await apiPost<DatacenterASNState>("/api/admin/security/gateway/datacenter-asn/scan", {});
+      applyDatacenterASNState(resp);
+      appendExecLog(`Datacenter ASN blocked: ${Number(resp.blocked_count || 0)}, unblocked kept: ${Number(resp.unblocked_count || 0)}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t("gatewaySecurity.errors.datacenterScan");
+      setError(message);
+      appendExecLog(`ERROR: ${message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onToggleDatacenterASN = async (asn: number, blocked: boolean) => {
+    try {
+      setBusy(true);
+      setError("");
+      const path = blocked ? "/api/admin/security/gateway/datacenter-asn/reblock" : "/api/admin/security/gateway/datacenter-asn/unblock";
+      const resp = await apiPost<DatacenterASNState>(path, { asn });
+      applyDatacenterASNState(resp);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.datacenterToggle"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const filteredDatacenterASNItems = useMemo(() => {
+    const q = datacenterASNSearch.trim().toLowerCase();
+    return (datacenterASN.items || []).filter((item) => {
+      if (datacenterASNFilter === "blocked" && !item.blocked) return false;
+      if (datacenterASNFilter === "unblocked" && item.blocked) return false;
+      if (!q) return true;
+      return String(item.asn).includes(q) || String(item.org || "").toLowerCase().includes(q);
+    });
+  }, [datacenterASN.items, datacenterASNSearch, datacenterASNFilter]);
 
   const onUnban = async (id: number) => {
     try {
@@ -601,6 +681,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </button>
           <button className={`btn ${activeTab === "asnIsp" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("asnIsp")}>
             {t("gatewaySecurity.sections.asnIsp")}
+          </button>
+          <button className={`btn ${activeTab === "datacenterAsn" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("datacenterAsn")}>
+            {t("gatewaySecurity.sections.datacenterAsn")}
           </button>
           <button className={`btn ${activeTab === "userAgents" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("userAgents")}>
             {t("gatewaySecurity.sections.userAgents")}
@@ -1004,6 +1087,84 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       </section>
       ) : null}
 
+      {activeTab === "datacenterAsn" ? (
+      <section className="card">
+        <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.datacenterAsn")}</h3>
+        <p className="page-note">{t("gatewaySecurity.datacenter.hint")}</p>
+        <div className="actions" style={{ marginBottom: 10 }}>
+          <button className="btn btn-primary" type="button" onClick={() => void onScanDatacenterASN()} disabled={busy}>
+            {t("gatewaySecurity.datacenter.blockAll")}
+          </button>
+        </div>
+        <p className="page-note">
+          {t("gatewaySecurity.datacenter.summary", {
+            blocked: String(datacenterASN.blocked_count || 0),
+            unblocked: String(datacenterASN.unblocked_count || 0)
+          })}
+          {datacenterASN.scanned_at ? ` · ${formatDateTimeUniversal(datacenterASN.scanned_at)}` : ""}
+        </p>
+        <div className="inline-form">
+          <label className="field">
+            <span>{t("gatewaySecurity.datacenter.search")}</span>
+            <input
+              value={datacenterASNSearch}
+              onChange={(e) => setDatacenterASNSearch(e.target.value)}
+              placeholder={t("gatewaySecurity.datacenter.searchPlaceholder")}
+            />
+          </label>
+          <label className="field">
+            <span>{t("gatewaySecurity.datacenter.filter")}</span>
+            <select value={datacenterASNFilter} onChange={(e) => setDatacenterASNFilter(e.target.value as "blocked" | "unblocked" | "all")}>
+              <option value="blocked">{t("gatewaySecurity.datacenter.filter.blocked")}</option>
+              <option value="unblocked">{t("gatewaySecurity.datacenter.filter.unblocked")}</option>
+              <option value="all">{t("gatewaySecurity.datacenter.filter.all")}</option>
+            </select>
+          </label>
+        </div>
+        <div className="table-wrap" style={{ maxHeight: 480, marginTop: 10 }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>{t("gatewaySecurity.columns.asn")}</th>
+                <th>{t("gatewaySecurity.datacenter.org")}</th>
+                <th>{t("gatewaySecurity.columns.status")}</th>
+                <th>{t("gatewaySecurity.datacenter.action")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredDatacenterASNItems.map((item) => (
+                <tr key={`dc-asn-${item.asn}`}>
+                  <td>AS{item.asn}</td>
+                  <td>{item.org || "-"}</td>
+                  <td>
+                    <span className={`status ${item.blocked ? "status-offline" : "status-online"}`}>
+                      {item.blocked ? t("gatewaySecurity.datacenter.status.blocked") : t("gatewaySecurity.datacenter.status.unblocked")}
+                    </span>
+                  </td>
+                  <td>
+                    {item.blocked ? (
+                      <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => void onToggleDatacenterASN(item.asn, false)}>
+                        {t("gatewaySecurity.datacenter.unblock")}
+                      </button>
+                    ) : (
+                      <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => void onToggleDatacenterASN(item.asn, true)}>
+                        {t("gatewaySecurity.datacenter.reblock")}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {filteredDatacenterASNItems.length <= 0 ? (
+                <tr>
+                  <td colSpan={4} className="muted-row">{t("gatewaySecurity.datacenter.empty")}</td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      ) : null}
+
       {activeTab === "userAgents" ? (
       <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.userAgents")}</h3>
@@ -1226,6 +1387,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       </section>
       ) : null}
 
+      {activeTab !== "datacenterAsn" ? (
       <section className="card">
         <div className="actions">
           {activeTab === "countries" || activeTab === "pathRedirect" || activeTab === "userAgents" ? (
@@ -1244,6 +1406,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           {savedAt ? <span className="page-note">{t("gatewaySecurity.savedAt", { value: formatDateTimeUniversal(savedAt) })}</span> : null}
         </div>
       </section>
+      ) : null}
       <section className="card">
         <div className="page-header" style={{ marginBottom: 8 }}>
           <h2 style={{ margin: 0, fontSize: 18 }}>{t("gatewaySecurity.executionConsole")}</h2>

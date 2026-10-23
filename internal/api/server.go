@@ -415,6 +415,10 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/gateway/deploy-path-redirect", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployPathRedirect)))
 	s.mux.Handle("/api/admin/security/gateway/deploy-user-agents", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployUserAgents)))
 	s.mux.Handle("/api/admin/security/gateway/country-catalog", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayCountryCatalog)))
+	s.mux.Handle("/api/admin/security/gateway/datacenter-asn", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASN)))
+	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/scan", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNScan)))
+	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/unblock", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNUnblock)))
+	s.mux.Handle("/api/admin/security/gateway/datacenter-asn/reblock", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDatacenterASNReblock)))
 	s.mux.Handle("/api/admin/security/gateway/traffic", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayTraffic)))
 	s.mux.Handle("/api/admin/security/gateway/bans", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBans)))
 	s.mux.Handle("/api/admin/security/gateway/bans/", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayBanByID)))
@@ -7448,15 +7452,16 @@ func (s *Server) handleAdminProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 type gatewayPolicy struct {
-	CountryAllow []storage.SecurityRule
-	CountryDeny  []storage.SecurityRule
-	ASNAllow     []storage.SecurityRule
-	ASNDeny      []storage.SecurityRule
-	ISPAllow     []storage.SecurityRule
-	ISPDeny      []storage.SecurityRule
-	UAAllow      []storage.SecurityRule
-	UADeny       []storage.SecurityRule
-	RateRules    []storage.SecurityRule
+	CountryAllow       []storage.SecurityRule
+	CountryDeny        []storage.SecurityRule
+	ASNAllow           []storage.SecurityRule
+	ASNDeny            []storage.SecurityRule
+	DatacenterASNDeny  map[string]struct{}
+	ISPAllow           []storage.SecurityRule
+	ISPDeny            []storage.SecurityRule
+	UAAllow            []storage.SecurityRule
+	UADeny             []storage.SecurityRule
+	RateRules          []storage.SecurityRule
 }
 
 func (s *Server) invalidateGatewayPolicyCache() {
@@ -7554,6 +7559,7 @@ func (s *Server) loadGatewayPolicyCached(ctx context.Context, force bool) (gatew
 			next.RateRules = append(next.RateRules, rule)
 		}
 	}
+	next.DatacenterASNDeny = s.datacenterASNDenySet(ctx)
 	s.gatewayPolicyMu.Lock()
 	s.gatewayPolicy = gatewayPolicyCache{
 		LoadedAt: time.Now(),
@@ -7776,9 +7782,15 @@ func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, us
 		s.logGatewayDeny(ctx, "asn", "asn_not_allowed", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
 		return gatewayDecision{Allowed: false, Reason: "asn_not_allowed"}, nil
 	}
-	if asn != "" && rulesContainsExactValue(policy.ASNDeny, asn, source) {
-		s.logGatewayDeny(ctx, "asn", "asn_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
-		return gatewayDecision{Allowed: false, Reason: "asn_denied"}, nil
+	if asn != "" && !rulesContainsExactValue(policy.ASNAllow, asn, source) {
+		if _, ok := policy.DatacenterASNDeny[asn]; ok {
+			s.logGatewayDeny(ctx, "asn", "asn_datacenter_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+			return gatewayDecision{Allowed: false, Reason: "asn_datacenter_denied"}, nil
+		}
+		if rulesContainsExactValue(policy.ASNDeny, asn, source) {
+			s.logGatewayDeny(ctx, "asn", "asn_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+			return gatewayDecision{Allowed: false, Reason: "asn_denied"}, nil
+		}
 	}
 	if hasApplicableRules(policy.ISPAllow, source) && !rulesContainsSubstringAny(policy.ISPAllow, isp, source) {
 		s.logGatewayDeny(ctx, "isp", "isp_not_allowed", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
