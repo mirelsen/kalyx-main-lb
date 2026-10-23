@@ -226,7 +226,7 @@ func isScannerDatacenterASN(asn int64, org string) bool {
 	return isDatacenterASNOrg(org)
 }
 
-func mergeInspectorDatacenterASNs(existing []datacenterASNItem, scanned []datacenterASNItem) []datacenterASNItem {
+func mergeInspectorDatacenterASNs(existing []datacenterASNItem, scanned []datacenterASNItem, forceBlockFound bool) []datacenterASNItem {
 	prev := map[int64]datacenterASNItem{}
 	for _, item := range existing {
 		if item.ASN > 0 {
@@ -237,11 +237,12 @@ func mergeInspectorDatacenterASNs(existing []datacenterASNItem, scanned []datace
 	seen := map[int64]struct{}{}
 	for _, item := range scanned {
 		if old, ok := prev[item.ASN]; ok {
-			// Keep a real inspector exception. Ignore leftover GeoLite2 unblocks (hits=0).
-			if !old.Blocked && old.Hits > 0 {
-				item.Blocked = false
-			} else {
+			if forceBlockFound {
 				item.Blocked = true
+			} else if old.Blocked {
+				item.Blocked = true
+			} else {
+				item.Blocked = false
 			}
 			if strings.TrimSpace(old.Org) != "" && strings.TrimSpace(item.Org) == "" {
 				item.Org = old.Org
@@ -417,15 +418,20 @@ func (s *Server) applyDatacenterASNInspectorScan(ctx context.Context, reason str
 
 	scanned, warnings := s.scanDatacenterASNsFromInspector(ctx)
 	current := s.loadDatacenterASNSettings(ctx)
-	before := map[int64]struct{}{}
+	wasBlocked := map[int64]bool{}
 	for _, item := range current.Items {
 		if item.ASN > 0 {
-			before[item.ASN] = struct{}{}
+			wasBlocked[item.ASN] = item.Blocked
 		}
 	}
+	forceBlockFound := reason != "timer"
+	merged := mergeInspectorDatacenterASNs(current.Items, scanned, forceBlockFound)
 	added := 0
-	for _, item := range scanned {
-		if _, ok := before[item.ASN]; !ok {
+	for _, item := range merged {
+		if !item.Blocked {
+			continue
+		}
+		if !wasBlocked[item.ASN] {
 			added++
 		}
 	}
@@ -436,7 +442,7 @@ func (s *Server) applyDatacenterASNInspectorScan(ctx context.Context, reason str
 	current.LastScanFound = len(scanned)
 	current.LastScanAdded = added
 	current.LastScanWarnings = warnings
-	current.Items = mergeInspectorDatacenterASNs(current.Items, scanned)
+	current.Items = merged
 	if current.FirewallEnabled {
 		current.FirewallStale = true
 	}
