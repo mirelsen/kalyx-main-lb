@@ -7454,16 +7454,16 @@ func (s *Server) handleAdminProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 type gatewayPolicy struct {
-	CountryAllow       []storage.SecurityRule
-	CountryDeny        []storage.SecurityRule
-	ASNAllow           []storage.SecurityRule
-	ASNDeny            []storage.SecurityRule
-	DatacenterASNDeny  map[string]struct{}
-	ISPAllow           []storage.SecurityRule
-	ISPDeny            []storage.SecurityRule
-	UAAllow            []storage.SecurityRule
-	UADeny             []storage.SecurityRule
-	RateRules          []storage.SecurityRule
+	CountryAllow      []storage.SecurityRule
+	CountryDeny       []storage.SecurityRule
+	ASNAllow          []storage.SecurityRule
+	ASNDeny           []storage.SecurityRule
+	DatacenterASNDeny map[string]struct{}
+	ISPAllow          []storage.SecurityRule
+	ISPDeny           []storage.SecurityRule
+	UAAllow           []storage.SecurityRule
+	UADeny            []storage.SecurityRule
+	RateRules         []storage.SecurityRule
 }
 
 func (s *Server) invalidateGatewayPolicyCache() {
@@ -8901,25 +8901,21 @@ func (s *Server) handleAdminSecurityGatewayCountryCatalog(w http.ResponseWriter,
 	})
 }
 
-func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *http.Request) {
-	user, ok := userFromContext(r.Context())
-	if !ok || !isAdmin(user) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
+type gatewayInspectorQuery struct {
+	Scope          string
+	OnlySuspicious bool
+	HideKnownIPs   bool
+	Limit          int
+	SSHTimeout     time.Duration
+}
 
-	limit := 200
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			limit = n
-		}
+func (s *Server) collectGatewayInspectorRows(ctx context.Context, q gatewayInspectorQuery) (items []gatewayTrafficRow, warnings []string) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
+	limit := q.Limit
 	if limit < 1 {
-		limit = 1
+		limit = 200
 	}
 	if limit > 5000 {
 		limit = 5000
@@ -8931,24 +8927,24 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 	if tailN > 20000 {
 		tailN = 20000
 	}
-
-	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	scope := strings.ToLower(strings.TrimSpace(q.Scope))
 	switch scope {
 	case "main", "lb", "lbs", "both":
 	default:
 		scope = "both"
 	}
-	onlySuspicious := gatewayTruthy(r.URL.Query().Get("only_suspicious"))
-	hideKnownIPs := gatewayTruthy(r.URL.Query().Get("hide_known_ips"))
+	sshTimeout := q.SSHTimeout
+	if sshTimeout <= 0 {
+		sshTimeout = 45 * time.Second
+	}
 
 	includeMain := scope == "main" || scope == "both"
 	includeLBs := scope == "lb" || scope == "lbs" || scope == "both"
-
 	rows := make([]gatewayTrafficRowInternal, 0, limit*2)
-	warnings := make([]string, 0, 4)
+	warnings = make([]string, 0, 4)
 	knownIPs := make(map[string]struct{})
-	if hideKnownIPs {
-		collected, knownWarnings := s.collectGatewayKnownIPs(r.Context())
+	if q.HideKnownIPs {
+		collected, knownWarnings := s.collectGatewayKnownIPs(ctx)
 		knownIPs = collected
 		if len(knownWarnings) > 0 {
 			warnings = append(warnings, knownWarnings...)
@@ -8957,23 +8953,21 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 
 	if includeMain {
 		mainBody := fmt.Sprintf("set -e; cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; n=%d; for c in kalyx-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
-		mainCmd := "bash -lc " + shellSingleQuote(mainBody)
-		out, runErr := s.runMainLocalApply(r.Context(), mainCmd, 45*time.Second)
+		out, runErr := s.runMainLocalApply(ctx, "bash -lc "+shellSingleQuote(mainBody), sshTimeout)
 		if runErr != nil {
 			warnings = append(warnings, "main: "+runErr.Error())
 		} else {
 			rows = append(rows, s.parseGatewayTrafficFromOutput(out, "main", "MAIN")...)
 		}
 	}
-
 	if includeLBs {
-		nodes, err := s.repo.ListLBNodes(r.Context())
+		nodes, err := s.repo.ListLBNodes(ctx)
 		if err != nil {
 			warnings = append(warnings, "failed to list lb nodes: "+err.Error())
 		} else {
 			for _, node := range nodes {
 				remoteBody := fmt.Sprintf("set -e; cd /root/kalyx; n=%d; for c in kalyx-lb-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
-				out, runErr := s.runLBSSH(r.Context(), node.ID, "bash -lc "+shellSingleQuote(remoteBody), 45*time.Second)
+				out, runErr := s.runLBSSH(ctx, node.ID, "bash -lc "+shellSingleQuote(remoteBody), sshTimeout)
 				if runErr != nil {
 					warnings = append(warnings, fmt.Sprintf("lb %s: %v", strings.TrimSpace(node.Name), runErr))
 					continue
@@ -8981,18 +8975,6 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 				rows = append(rows, s.parseGatewayTrafficFromOutput(out, "lb", strings.TrimSpace(node.Name))...)
 			}
 		}
-	}
-
-	if len(rows) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"limit":           limit,
-			"scope":           scope,
-			"only_suspicious": onlySuspicious,
-			"hide_known_ips":  hideKnownIPs,
-			"items":           []gatewayTrafficRow{},
-			"warnings":        warnings,
-		})
-		return
 	}
 
 	sort.SliceStable(rows, func(i, j int) bool {
@@ -9008,9 +8990,11 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 		return rows[i].row.ID > rows[j].row.ID
 	})
 	seen := make(map[string]struct{}, len(rows))
-	uniq := make([]gatewayTrafficRowInternal, 0, len(rows))
+	items = make([]gatewayTrafficRow, 0, limit)
+	geoCache := make(map[string]geoIPLookupInfo)
 	for _, wrapped := range rows {
-		id := strings.TrimSpace(wrapped.row.ID)
+		row := wrapped.row
+		id := strings.TrimSpace(row.ID)
 		if id == "" {
 			continue
 		}
@@ -9018,18 +9002,10 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 			continue
 		}
 		seen[id] = struct{}{}
-		uniq = append(uniq, wrapped)
-	}
-	rows = uniq
-
-	geoCache := make(map[string]geoIPLookupInfo)
-	items := make([]gatewayTrafficRow, 0, limit)
-	for _, wrapped := range rows {
-		row := wrapped.row
-		if onlySuspicious && (row.IsStreamPath || isGatewayKnownControlPlaneTraffic(row.Path, row.UserAgent)) {
+		if q.OnlySuspicious && (row.IsStreamPath || isGatewayKnownControlPlaneTraffic(row.Path, row.UserAgent)) {
 			continue
 		}
-		if hideKnownIPs {
+		if q.HideKnownIPs {
 			if ip := normalizeKnownIP(row.IP); ip != "" {
 				if _, ok := knownIPs[ip]; ok {
 					continue
@@ -9053,6 +9029,39 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 		if len(items) >= limit {
 			break
 		}
+	}
+	return items, warnings
+}
+
+func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	limit := 200
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	onlySuspicious := gatewayTruthy(r.URL.Query().Get("only_suspicious"))
+	hideKnownIPs := gatewayTruthy(r.URL.Query().Get("hide_known_ips"))
+	items, warnings := s.collectGatewayInspectorRows(r.Context(), gatewayInspectorQuery{
+		Scope:          scope,
+		OnlySuspicious: onlySuspicious,
+		HideKnownIPs:   hideKnownIPs,
+		Limit:          limit,
+		SSHTimeout:     45 * time.Second,
+	})
+	if items == nil {
+		items = []gatewayTrafficRow{}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

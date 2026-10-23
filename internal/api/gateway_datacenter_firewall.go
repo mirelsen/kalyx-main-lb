@@ -737,9 +737,7 @@ func (s *Server) handleAdminSecurityGatewayDatacenterASNUnblockAll(w http.Respon
 	current.Enabled = false
 	current.FirewallEnabled = false
 	current.FirewallStale = false
-	for i := range current.Items {
-		current.Items[i].Blocked = false
-	}
+	current.Items = []datacenterASNItem{}
 	if err := s.saveDatacenterASNSettings(r.Context(), current); err != nil {
 		http.Error(w, "failed to save datacenter ASN list", http.StatusInternalServerError)
 		return

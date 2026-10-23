@@ -128,6 +128,8 @@ type DatacenterASNItem = {
   org: string;
   blocked: boolean;
   protected?: boolean;
+  hits?: number;
+  ips?: number;
 };
 
 type DatacenterFirewallNode = {
@@ -1240,6 +1242,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               <tr>
                 <th>{t("gatewaySecurity.columns.asn")}</th>
                 <th>{t("gatewaySecurity.datacenter.org")}</th>
+                <th>{t("gatewaySecurity.datacenter.hits")}</th>
                 <th>{t("gatewaySecurity.columns.status")}</th>
                 <th>{t("gatewaySecurity.datacenter.action")}</th>
               </tr>
@@ -1249,6 +1252,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
                 <tr key={`dc-asn-${item.asn}`}>
                   <td>AS{item.asn}</td>
                   <td>{item.org || "-"}</td>
+                  <td>{Number(item.hits || 0)} / {Number(item.ips || 0)}</td>
                   <td>
                     <span className={`status ${item.blocked ? "status-offline" : "status-online"}`}>
                       {item.blocked ? t("gatewaySecurity.datacenter.status.blocked") : t("gatewaySecurity.datacenter.status.unblocked")}
@@ -1270,7 +1274,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
               ))}
               {filteredDatacenterASNItems.length <= 0 ? (
                 <tr>
-                  <td colSpan={4} className="muted-row">{t("gatewaySecurity.datacenter.empty")}</td>
+                  <td colSpan={5} className="muted-row">{t("gatewaySecurity.datacenter.empty")}</td>
                 </tr>
               ) : null}
             </tbody>

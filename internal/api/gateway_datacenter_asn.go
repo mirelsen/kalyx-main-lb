@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/oschwald/maxminddb-golang"
 )
 
 const gatewayDatacenterASNSecret = "gateway_datacenter_asn"
@@ -20,6 +18,8 @@ type datacenterASNItem struct {
 	Org       string `json:"org"`
 	Blocked   bool   `json:"blocked"`
 	Protected bool   `json:"protected,omitempty"`
+	Hits      int    `json:"hits,omitempty"`
+	IPs       int    `json:"ips,omitempty"`
 }
 
 type datacenterASNSettings struct {
@@ -162,59 +162,15 @@ func isDatacenterASNOrg(org string) bool {
 	return false
 }
 
-func scanDatacenterASNsFromMMDB(path string) ([]datacenterASNItem, error) {
-	db, err := maxminddb.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-
-	type asnRec struct {
-		Number uint   `maxminddb:"autonomous_system_number"`
-		Org    string `maxminddb:"autonomous_system_organization"`
-	}
-	seen := map[int64]string{}
-	networks := db.Networks()
-	for networks.Next() {
-		var rec asnRec
-		if _, err := networks.Network(&rec); err != nil {
-			continue
-		}
-		asn := int64(rec.Number)
-		org := strings.TrimSpace(rec.Org)
-		if asn <= 0 || org == "" || !isDatacenterASNOrg(org) {
-			continue
-		}
-		if _, ok := seen[asn]; !ok {
-			seen[asn] = org
-		}
-	}
-	if err := networks.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]datacenterASNItem, 0, len(seen))
-	for asn, org := range seen {
-		out = append(out, datacenterASNItem{ASN: asn, Org: org, Blocked: true})
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		oi := strings.ToLower(out[i].Org)
-		oj := strings.ToLower(out[j].Org)
-		if oi == oj {
-			return out[i].ASN < out[j].ASN
-		}
-		return oi < oj
-	})
-	return out, nil
-}
-
-func mergeDatacenterASNScan(existing []datacenterASNItem, scanned []datacenterASNItem) []datacenterASNItem {
+func mergeInspectorDatacenterASNs(existing []datacenterASNItem, scanned []datacenterASNItem) []datacenterASNItem {
 	prev := map[int64]datacenterASNItem{}
 	for _, item := range existing {
 		if item.ASN > 0 {
 			prev[item.ASN] = item
 		}
 	}
-	out := make([]datacenterASNItem, 0, len(scanned))
+	out := make([]datacenterASNItem, 0, len(scanned)+len(existing))
+	seen := map[int64]struct{}{}
 	for _, item := range scanned {
 		if old, ok := prev[item.ASN]; ok {
 			item.Blocked = old.Blocked
@@ -225,6 +181,22 @@ func mergeDatacenterASNScan(existing []datacenterASNItem, scanned []datacenterAS
 			item.Blocked = true
 		}
 		out = append(out, item)
+		seen[item.ASN] = struct{}{}
+	}
+	for _, old := range existing {
+		if old.ASN <= 0 {
+			continue
+		}
+		if _, ok := seen[old.ASN]; ok {
+			continue
+		}
+		if old.Blocked {
+			continue
+		}
+		old.Hits = 0
+		old.IPs = 0
+		out = append(out, old)
+		seen[old.ASN] = struct{}{}
 	}
 	return out
 }
@@ -282,6 +254,65 @@ func (s *Server) handleAdminSecurityGatewayDatacenterASN(w http.ResponseWriter, 
 	s.writeDatacenterASNResponse(w, s.loadDatacenterASNSettings(r.Context()))
 }
 
+func (s *Server) scanDatacenterASNsFromInspector(ctx context.Context) ([]datacenterASNItem, []string) {
+	rows, warnings := s.collectGatewayInspectorRows(ctx, gatewayInspectorQuery{
+		Scope:          "both",
+		OnlySuspicious: true,
+		HideKnownIPs:   true,
+		Limit:          3000,
+		SSHTimeout:     20 * time.Second,
+	})
+	protect := s.collectDatacenterFirewallProtect(ctx)
+	type agg struct {
+		org  string
+		hits int
+		ips  map[string]struct{}
+	}
+	byASN := map[int64]*agg{}
+	for _, row := range rows {
+		asn := row.ASN
+		if asn <= 0 {
+			continue
+		}
+		if _, skip := protect.SkipASNs[asn]; skip {
+			continue
+		}
+		org := strings.TrimSpace(row.ISP)
+		if isResidentialASNOrg(org) || !isDatacenterASNOrg(org) {
+			continue
+		}
+		cur, ok := byASN[asn]
+		if !ok {
+			cur = &agg{org: org, ips: map[string]struct{}{}}
+			byASN[asn] = cur
+		}
+		if cur.org == "" && org != "" {
+			cur.org = org
+		}
+		cur.hits++
+		if ip := normalizeKnownIP(row.IP); ip != "" {
+			cur.ips[ip] = struct{}{}
+		}
+	}
+	out := make([]datacenterASNItem, 0, len(byASN))
+	for asn, cur := range byASN {
+		out = append(out, datacenterASNItem{
+			ASN:     asn,
+			Org:     cur.org,
+			Blocked: true,
+			Hits:    cur.hits,
+			IPs:     len(cur.ips),
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Hits != out[j].Hits {
+			return out[i].Hits > out[j].Hits
+		}
+		return out[i].ASN < out[j].ASN
+	})
+	return out, warnings
+}
+
 func (s *Server) handleAdminSecurityGatewayDatacenterASNScan(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
@@ -292,36 +323,25 @@ func (s *Server) handleAdminSecurityGatewayDatacenterASNScan(w http.ResponseWrit
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	path := findDatacenterASNMMDB()
-	if path == "" {
-		http.Error(w, "GeoLite2-ASN.mmdb not found", http.StatusBadRequest)
-		return
-	}
-	scanned, err := scanDatacenterASNsFromMMDB(path)
-	if err != nil {
-		http.Error(w, "failed to scan GeoLite2-ASN: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
+	scanned, warnings := s.scanDatacenterASNsFromInspector(r.Context())
 	current := s.loadDatacenterASNSettings(r.Context())
 	current.Enabled = true
 	current.ScannedAt = time.Now().UTC().Format(time.RFC3339)
-	current.Source = path
-	current.Items = mergeDatacenterASNScan(current.Items, scanned)
+	current.Source = "inspector"
+	current.Items = mergeInspectorDatacenterASNs(current.Items, scanned)
+	if current.FirewallEnabled {
+		current.FirewallStale = true
+	}
 	if err := s.saveDatacenterASNSettings(r.Context(), current); err != nil {
 		http.Error(w, "failed to save datacenter ASN list", http.StatusInternalServerError)
 		return
 	}
-	if current.FirewallEnabled {
-		if fwErr := s.syncDatacenterFirewall(r.Context(), &current, true); fwErr != nil {
-			current.FirewallStale = true
-		}
-		_ = s.saveDatacenterASNSettings(r.Context(), current)
-	}
 	s.invalidateGatewayPolicyCache()
 	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "UPDATE_GATEWAY_DATACENTER_ASN", "security", "gateway", clientIP(r), r.UserAgent(), map[string]any{
-		"action": "scan_block",
-		"count":  len(current.Items),
-		"source": path,
+		"action":   "scan_inspector",
+		"count":    len(scanned),
+		"source":   "inspector",
+		"warnings": warnings,
 	})
 	s.writeDatacenterASNResponse(w, current)
 }
