@@ -4278,7 +4278,8 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 		if streamErr != nil {
 			streamCounts = storage.LBStreamRuntimeCounts{}
 		}
-		pingTarget := firstNonEmpty(strings.TrimSpace(n.PublicIP), strings.TrimSpace(dns), strings.TrimSpace(n.Name))
+		publicIP := s.lbPublicIPForDisplay(n)
+		pingTarget := firstNonEmpty(publicIP, strings.TrimSpace(dns), strings.TrimSpace(n.Name))
 		pingMS := probePingMs(pingTarget)
 		items = append(items, AdminServerItem{
 			ID:                      fmt.Sprintf("lb:%d", n.ID),
@@ -4286,7 +4287,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			Role:                    "LB",
 			DNS:                     dns,
 			DNSActive:               dns,
-			PublicIP:                n.PublicIP,
+			PublicIP:                publicIP,
 			Status:                  effectiveStatus,
 			HeartbeatOnline:         heartbeatOnline,
 			OfflineReason:           offlineReason,
@@ -8008,6 +8009,7 @@ func (s *Server) collectGatewayKnownIPs(ctx context.Context) (map[string]struct{
 	} else {
 		for _, node := range nodes {
 			addKnownIPToSet(known, node.PublicIP)
+			addKnownIPToSet(known, s.lbPublicIPForDisplay(node))
 			addKnownIPsFromLBMetadata(known, node.Metadata)
 		}
 	}
@@ -12838,6 +12840,26 @@ func isPublicFacingInterface(iface string) bool {
 	default:
 		return true
 	}
+}
+
+func (s *Server) lbPublicIPForDisplay(node storage.LBNode) string {
+	stored := strings.TrimSpace(node.PublicIP)
+	md := parseServerMetadata(node.Metadata)
+	if !md.SSHUseDDNS {
+		return stored
+	}
+	host := strings.TrimSpace(md.SSHDDNSHost)
+	if host == "" {
+		return stored
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	resolved := strings.TrimSpace(resolveHostIPv4(host))
+	if resolved == "" || resolved == "-" {
+		return stored
+	}
+	return resolved
 }
 
 func (s *Server) lbSSHTarget(node storage.LBNode) (host string, sshPort int, err error) {
