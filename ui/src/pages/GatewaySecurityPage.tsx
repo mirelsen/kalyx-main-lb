@@ -153,6 +153,9 @@ type DatacenterASNState = {
   timer_last_run_at?: string;
   timer_last_added?: number;
   timer_last_status?: string;
+  last_scan_found?: number;
+  last_scan_added?: number;
+  last_scan_warnings?: string[];
   scanned_at?: string;
   source?: string;
   blocked_count: number;
@@ -335,6 +338,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       timer_last_run_at: resp.timer_last_run_at,
       timer_last_added: Number(resp.timer_last_added || 0),
       timer_last_status: resp.timer_last_status,
+      last_scan_found: Number(resp.last_scan_found || 0),
+      last_scan_added: Number(resp.last_scan_added || 0),
+      last_scan_warnings: Array.isArray(resp.last_scan_warnings) ? resp.last_scan_warnings : [],
       scanned_at: resp.scanned_at,
       source: resp.source,
       blocked_count: Number(resp.blocked_count || 0),
@@ -489,7 +495,8 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       appendExecLog("Start datacenter ASN scan + block");
       const resp = await apiPost<DatacenterASNState>("/api/admin/security/gateway/datacenter-asn/scan", {});
       applyDatacenterASNState(resp);
-      appendExecLog(`Datacenter ASN blocked: ${Number(resp.blocked_count || 0)}, unblocked kept: ${Number(resp.unblocked_count || 0)}`);
+      appendExecLog(`Datacenter ASN found in logs: ${Number(resp.last_scan_found || 0)}, newly added: ${Number(resp.last_scan_added || 0)}, blocked now: ${Number(resp.blocked_count || 0)}, exceptions: ${Number(resp.unblocked_count || 0)}`);
+      (resp.last_scan_warnings || []).slice(0, 8).forEach((line) => appendExecLog(`WARN: ${line}`));
     } catch (err) {
       const message = err instanceof Error ? err.message : t("gatewaySecurity.errors.datacenterScan");
       setError(message);

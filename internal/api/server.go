@@ -8908,7 +8908,9 @@ type gatewayInspectorQuery struct {
 	OnlySuspicious bool
 	HideKnownIPs   bool
 	Limit          int
+	TailN          int
 	SSHTimeout     time.Duration
+	ApplyLimit     bool
 }
 
 func (s *Server) collectGatewayInspectorRows(ctx context.Context, q gatewayInspectorQuery) (items []gatewayTrafficRow, warnings []string) {
@@ -8922,7 +8924,10 @@ func (s *Server) collectGatewayInspectorRows(ctx context.Context, q gatewayInspe
 	if limit > 5000 {
 		limit = 5000
 	}
-	tailN := limit * 4
+	tailN := q.TailN
+	if tailN <= 0 {
+		tailN = limit * 4
+	}
 	if tailN < 100 {
 		tailN = 100
 	}
@@ -8954,7 +8959,7 @@ func (s *Server) collectGatewayInspectorRows(ctx context.Context, q gatewayInspe
 	}
 
 	if includeMain {
-		mainBody := fmt.Sprintf("set -e; cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; n=%d; for c in kalyx-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
+		mainBody := fmt.Sprintf("set +e; cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; n=%d; for c in kalyx-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
 		out, runErr := s.runMainLocalApply(ctx, "bash -lc "+shellSingleQuote(mainBody), sshTimeout)
 		if runErr != nil {
 			warnings = append(warnings, "main: "+runErr.Error())
@@ -8967,14 +8972,40 @@ func (s *Server) collectGatewayInspectorRows(ctx context.Context, q gatewayInspe
 		if err != nil {
 			warnings = append(warnings, "failed to list lb nodes: "+err.Error())
 		} else {
+			type lbLogResult struct {
+				name string
+				rows []gatewayTrafficRowInternal
+				err  error
+			}
+			outCh := make(chan lbLogResult, len(nodes))
+			var wg sync.WaitGroup
 			for _, node := range nodes {
-				remoteBody := fmt.Sprintf("set -e; cd /root/kalyx; n=%d; for c in kalyx-lb-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
-				out, runErr := s.runLBSSH(ctx, node.ID, "bash -lc "+shellSingleQuote(remoteBody), sshTimeout)
-				if runErr != nil {
-					warnings = append(warnings, fmt.Sprintf("lb %s: %v", strings.TrimSpace(node.Name), runErr))
+				if node.ID <= 0 {
 					continue
 				}
-				rows = append(rows, s.parseGatewayTrafficFromOutput(out, "lb", strings.TrimSpace(node.Name))...)
+				wg.Add(1)
+				go func(node storage.LBNode) {
+					defer wg.Done()
+					name := strings.TrimSpace(node.Name)
+					remoteBody := fmt.Sprintf("set +e; cd /root/kalyx; n=%d; for c in kalyx-lb-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
+					out, runErr := s.runLBSSH(ctx, node.ID, "bash -lc "+shellSingleQuote(remoteBody), sshTimeout)
+					if runErr != nil {
+						outCh <- lbLogResult{name: name, err: runErr}
+						return
+					}
+					outCh <- lbLogResult{name: name, rows: s.parseGatewayTrafficFromOutput(out, "lb", name)}
+				}(node)
+			}
+			go func() {
+				wg.Wait()
+				close(outCh)
+			}()
+			for item := range outCh {
+				if item.err != nil {
+					warnings = append(warnings, fmt.Sprintf("lb %s: %v", item.name, item.err))
+					continue
+				}
+				rows = append(rows, item.rows...)
 			}
 		}
 	}
@@ -9028,7 +9059,7 @@ func (s *Server) collectGatewayInspectorRows(ctx context.Context, q gatewayInspe
 			}
 		}
 		items = append(items, row)
-		if len(items) >= limit {
+		if q.ApplyLimit && len(items) >= limit {
 			break
 		}
 	}
@@ -9061,6 +9092,7 @@ func (s *Server) handleAdminSecurityGatewayTraffic(w http.ResponseWriter, r *htt
 		HideKnownIPs:   hideKnownIPs,
 		Limit:          limit,
 		SSHTimeout:     45 * time.Second,
+		ApplyLimit:     true,
 	})
 	if items == nil {
 		items = []gatewayTrafficRow{}

@@ -38,6 +38,9 @@ type datacenterASNSettings struct {
 	TimerLastRunAt      string                   `json:"timer_last_run_at,omitempty"`
 	TimerLastAdded      int                      `json:"timer_last_added,omitempty"`
 	TimerLastStatus     string                   `json:"timer_last_status,omitempty"`
+	LastScanFound       int                      `json:"last_scan_found,omitempty"`
+	LastScanAdded       int                      `json:"last_scan_added,omitempty"`
+	LastScanWarnings    []string                 `json:"last_scan_warnings,omitempty"`
 	ScannedAt           string                   `json:"scanned_at,omitempty"`
 	Source              string                   `json:"source,omitempty"`
 	Items               []datacenterASNItem      `json:"items"`
@@ -155,6 +158,29 @@ func isResidentialASNOrg(org string) bool {
 	return false
 }
 
+func isKnownDatacenterASN(asn int64) bool {
+	switch asn {
+	case 16509, 14618, 8987, 38895, // Amazon
+		15169, 396982, 36040, // Google
+		8075, 8068, // Microsoft / Azure
+		14061, 399629, // DigitalOcean
+		24940, 213230, // Hetzner
+		16276, 35540, // OVH
+		63949,         // Linode
+		13335, 209242, // Cloudflare
+		20473, 53667, // Choopa / PCH
+		51167, 197540, // Contabo
+		16247, 49532, // M247
+		50304, 49788, // Blix
+		60068, 212238, // Datacamp
+		12876, // Scaleway
+		8560:  // IONOS
+		return true
+	default:
+		return false
+	}
+}
+
 func isDatacenterASNOrg(org string) bool {
 	o := strings.ToLower(strings.TrimSpace(org))
 	if o == "" || isResidentialASNOrg(o) {
@@ -166,7 +192,8 @@ func isDatacenterASNOrg(org string) bool {
 		"hosting", "hoster", "vps", "dedicated server", "server farm",
 		"cloud computing", "cloud services", "cloud platform",
 		"cdn", "anycast", "vpn", "proxy",
-		"amazon", "aws", "google llc", "google cloud", "microsoft", "azure",
+		"amazon", "aws", "google llc", "google cloud", "google",
+		"microsoft", "azure",
 		"digitalocean", "hetzner", "ovh", "linode", "akamai", "cloudflare",
 		"fastly", "contabo", "vultr", "oracle", "alibaba", "aliyun",
 		"tencent", "huawei cloud", "leaseweb", "choopa", "psychz", "m247",
@@ -174,6 +201,7 @@ func isDatacenterASNOrg(org string) bool {
 		"softlayer", "constant", "dreamhost", "upcloud", "kamatera",
 		"hivelocity", "phoenixnap", "quadranet", "serverius", "time4vps",
 		"hostinger", "ovhcloud", "amazon.com", "amazon-02", "amazon-aes",
+		"blix", "palo alto",
 	} {
 		if strings.Contains(o, needle) {
 			return true
@@ -183,6 +211,19 @@ func isDatacenterASNOrg(org string) bool {
 		return true
 	}
 	return false
+}
+
+func isScannerDatacenterASN(asn int64, org string) bool {
+	if asn <= 0 {
+		return false
+	}
+	if isResidentialASNOrg(org) {
+		return false
+	}
+	if isKnownDatacenterASN(asn) {
+		return true
+	}
+	return isDatacenterASNOrg(org)
 }
 
 func mergeInspectorDatacenterASNs(existing []datacenterASNItem, scanned []datacenterASNItem) []datacenterASNItem {
@@ -196,7 +237,12 @@ func mergeInspectorDatacenterASNs(existing []datacenterASNItem, scanned []datace
 	seen := map[int64]struct{}{}
 	for _, item := range scanned {
 		if old, ok := prev[item.ASN]; ok {
-			item.Blocked = old.Blocked
+			// Keep a real inspector exception. Ignore leftover GeoLite2 unblocks (hits=0).
+			if !old.Blocked && old.Hits > 0 {
+				item.Blocked = false
+			} else {
+				item.Blocked = true
+			}
 			if strings.TrimSpace(old.Org) != "" && strings.TrimSpace(item.Org) == "" {
 				item.Org = old.Org
 			}
@@ -214,12 +260,14 @@ func mergeInspectorDatacenterASNs(existing []datacenterASNItem, scanned []datace
 			continue
 		}
 		if old.Blocked {
+			out = append(out, old)
+			seen[old.ASN] = struct{}{}
 			continue
 		}
-		old.Hits = 0
-		old.IPs = 0
-		out = append(out, old)
-		seen[old.ASN] = struct{}{}
+		if old.Hits > 0 {
+			out = append(out, old)
+			seen[old.ASN] = struct{}{}
+		}
 	}
 	return out
 }
@@ -261,6 +309,9 @@ func (s *Server) writeDatacenterASNResponse(w http.ResponseWriter, cfg datacente
 		"timer_last_run_at":     cfg.TimerLastRunAt,
 		"timer_last_added":      cfg.TimerLastAdded,
 		"timer_last_status":     cfg.TimerLastStatus,
+		"last_scan_found":       cfg.LastScanFound,
+		"last_scan_added":       cfg.LastScanAdded,
+		"last_scan_warnings":    cfg.LastScanWarnings,
 		"scanned_at":            cfg.ScannedAt,
 		"source":                cfg.Source,
 		"blocked_count":         blocked,
@@ -287,8 +338,10 @@ func (s *Server) scanDatacenterASNsFromInspector(ctx context.Context) ([]datacen
 		Scope:          "both",
 		OnlySuspicious: true,
 		HideKnownIPs:   true,
-		Limit:          3000,
-		SSHTimeout:     20 * time.Second,
+		Limit:          5000,
+		TailN:          4000,
+		SSHTimeout:     45 * time.Second,
+		ApplyLimit:     false,
 	})
 	protect := s.collectDatacenterFirewallProtect(ctx)
 	type agg struct {
@@ -306,7 +359,7 @@ func (s *Server) scanDatacenterASNsFromInspector(ctx context.Context) ([]datacen
 			continue
 		}
 		org := strings.TrimSpace(row.ISP)
-		if isResidentialASNOrg(org) || !isDatacenterASNOrg(org) {
+		if !isScannerDatacenterASN(asn, org) {
 			continue
 		}
 		cur, ok := byASN[asn]
@@ -380,6 +433,9 @@ func (s *Server) applyDatacenterASNInspectorScan(ctx context.Context, reason str
 	current.Enabled = true
 	current.ScannedAt = now
 	current.Source = "inspector"
+	current.LastScanFound = len(scanned)
+	current.LastScanAdded = added
+	current.LastScanWarnings = warnings
 	current.Items = mergeInspectorDatacenterASNs(current.Items, scanned)
 	if current.FirewallEnabled {
 		current.FirewallStale = true
