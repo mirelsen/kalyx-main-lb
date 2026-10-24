@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -222,6 +223,11 @@ func (s *Server) collectDatacenterFirewallProtect(ctx context.Context, live bool
 	}
 	if mainDNS != "" {
 		b.addInfraIP(resolveHostIPv4(mainDNS), "main")
+	}
+	for _, host := range []string{"api.themoviedb.org", "image.tmdb.org"} {
+		for _, ip := range resolveHostIPv4All(host) {
+			b.addAllowIP(ip)
+		}
 	}
 	for _, target := range s.computeLBMainHeartbeatTargets(ctx) {
 		host := parseHeartbeatHost(target)
@@ -460,6 +466,21 @@ func writeIPSetRestoreFile(path string, allowIPs, prefixes []string) error {
 	return w.Flush()
 }
 
+func (s *Server) datacenterFirewallWebPortsCSV() string {
+	ports := map[int]struct{}{80: {}, 443: {}}
+	if snap := s.readMainSettingsSnapshot(); snap.UIPort != "" {
+		if p, err := strconv.Atoi(strings.TrimSpace(snap.UIPort)); err == nil && p > 0 && p <= 65535 {
+			ports[p] = struct{}{}
+		}
+	}
+	list := make([]int, 0, len(ports))
+	for p := range ports {
+		list = append(list, p)
+	}
+	sort.Ints(list)
+	return sshPortsCSV(list)
+}
+
 func sshPortsCSV(ports []int) string {
 	if len(ports) == 0 {
 		return "22"
@@ -530,6 +551,36 @@ func (s *Server) runMainHostNetApply(ctx context.Context, hostCmd string, timeou
 	cmd := "docker run --rm --privileged --network host -v /:/host --entrypoint /bin/bash " +
 		shellSingleQuote(img) + " -lc " + shellSingleQuote(inner)
 	return s.runMainLocalApply(ctx, cmd, timeout)
+}
+
+const datacenterFirewallRepairShell = `
+if ! iptables -nL KALYX-DC >/dev/null 2>&1; then
+  echo KALYX_DC_FW_ABSENT
+  exit 0
+fi
+if ! iptables -C KALYX-DC -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN >/dev/null 2>&1; then
+  iptables -I KALYX-DC 1 -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN 2>/dev/null || \
+    iptables -I KALYX-DC 1 -m state --state ESTABLISHED,RELATED -j RETURN
+fi
+iptables -D KALYX-DC -m set --match-set kalyx-dc-asn src -j DROP 2>/dev/null || true
+if ! iptables -C KALYX-DC -p tcp -m conntrack --ctstate NEW -m multiport --dports 80,443 -m set --match-set kalyx-dc-asn src -j DROP >/dev/null 2>&1; then
+  iptables -A KALYX-DC -p tcp -m conntrack --ctstate NEW -m multiport --dports 80,443 -m set --match-set kalyx-dc-asn src -j DROP 2>/dev/null || \
+    iptables -A KALYX-DC -p tcp -m state --state NEW -m multiport --dports 80,443 -m set --match-set kalyx-dc-asn src -j DROP
+fi
+echo KALYX_DC_FW_REPAIRED
+`
+
+func (s *Server) repairDatacenterFirewallIfEnabled() {
+	cfg := s.loadDatacenterASNSettings(context.Background())
+	if !cfg.FirewallEnabled {
+		return
+	}
+	out, err := s.runMainHostNetApply(context.Background(), datacenterFirewallRepairShell, 30*time.Second)
+	if err != nil {
+		log.Printf("datacenter firewall repair failed: %v", err)
+		return
+	}
+	log.Printf("datacenter firewall repair: %s", strings.TrimSpace(out))
 }
 
 const datacenterFirewallFlushShell = `
@@ -671,6 +722,7 @@ func (s *Server) applyDatacenterFirewallOnMain(ctx context.Context, action, allo
 	prefixHost := strings.Replace(prefixPath, "/app", hostApp, 1)
 	restoreHost := strings.Replace(restorePath, "/app", hostApp, 1)
 	hostCmd := "export KALYX_DC_SSH_PORTS=" + shellSingleQuote(sshPorts) +
+		"; export KALYX_DC_WEB_PORTS=" + shellSingleQuote(s.datacenterFirewallWebPortsCSV()) +
 		"; bash " + shellSingleQuote(script) + " " + shellSingleQuote(action) +
 		" " + shellSingleQuote(allowHost) +
 		" " + shellSingleQuote(prefixHost) +

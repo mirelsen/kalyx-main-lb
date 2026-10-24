@@ -220,6 +220,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	go s.resetStuckSSLCertTimerStatus()
 	go s.runBackupScheduler()
 	go s.runDatacenterASNTimerScheduler()
+	go s.repairDatacenterFirewallIfEnabled()
 	s.statusMonitor = monitor.NewEngine(
 		monitor.EngineConfig{
 			PollInterval:   2 * time.Second,
@@ -6984,7 +6985,7 @@ func (s *Server) handleAdminToolsTMDBTest(w http.ResponseWriter, r *http.Request
 	}
 	body, status, err := callTMDB(r.Context(), key, "/configuration", nil)
 	if err != nil {
-		http.Error(w, "tmdb request failed: "+err.Error(), http.StatusBadGateway)
+		http.Error(w, "tmdb request failed: "+redactSecretURL(err), http.StatusBadGateway)
 		return
 	}
 	if status < 200 || status >= 300 {
@@ -7076,7 +7077,7 @@ func (s *Server) handleAdminToolsTMDBSearch(w http.ResponseWriter, r *http.Reque
 
 	body, status, err := callTMDB(r.Context(), key, fmt.Sprintf("/search/%s", mediaType), values)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		http.Error(w, "tmdb search failed: "+redactSecretURL(err), http.StatusBadGateway)
 		return
 	}
 	if status < 200 || status >= 300 {
@@ -7208,7 +7209,7 @@ func (s *Server) handleAdminToolsTMDBDetails(w http.ResponseWriter, r *http.Requ
 
 	body, status, err := callTMDB(r.Context(), key, fmt.Sprintf("/%s/%d", mediaType, req.TMDBID), values)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		http.Error(w, "tmdb details failed: "+redactSecretURL(err), http.StatusBadGateway)
 		return
 	}
 	if status < 200 || status >= 300 {
@@ -7354,6 +7355,29 @@ func (s *Server) handleAdminToolsTMDBDetails(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+var secretURLQueryRe = regexp.MustCompile(`(?i)(api_key|access_token|token|authorization)=[^&\s"]+`)
+
+func redactSecretURL(err error) string {
+	if err == nil {
+		return ""
+	}
+	return secretURLQueryRe.ReplaceAllString(err.Error(), "${1}=REDACTED")
+}
+
+var tmdbHTTPClient = &http.Client{
+	Timeout: 12 * time.Second,
+	Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			d := net.Dialer{Timeout: 8 * time.Second}
+			return d.DialContext(ctx, "tcp4", addr)
+		},
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 8 * time.Second,
+		ForceAttemptHTTP2:     false,
+	},
+}
+
 func callTMDB(ctx context.Context, apiKey, endpointPath string, params neturl.Values) ([]byte, int, error) {
 	values := neturl.Values{}
 	for key, v := range params {
@@ -7365,10 +7389,9 @@ func callTMDB(ctx context.Context, apiKey, endpointPath string, params neturl.Va
 	if err != nil {
 		return nil, 0, err
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := tmdbHTTPClient.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("%s", redactSecretURL(err))
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
@@ -20188,6 +20211,34 @@ func resolveHostIPv4(host string) string {
 		}
 	}
 	return ips[0].String()
+}
+
+func resolveHostIPv4All(host string) []string {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return nil
+	}
+	if ip := ipv4Only(h); ip != "" {
+		return []string{ip}
+	}
+	ips, err := net.LookupIP(h)
+	if err != nil || len(ips) == 0 {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		v := ipv4Only(ip.String())
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
 }
 
 var pingTimeRegex = regexp.MustCompile(`time[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms`)

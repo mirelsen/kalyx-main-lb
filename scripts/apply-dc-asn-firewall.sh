@@ -8,6 +8,7 @@ ALLOW_FILE="${2:-/etc/kalyx/dc-asn-allow.ips}"
 PREFIX_FILE="${3:-/etc/kalyx/dc-asn-deny.prefixes}"
 RESTORE_FILE="${4:-}"
 SSH_PORTS="${KALYX_DC_SSH_PORTS:-22}"
+WEB_PORTS="${KALYX_DC_WEB_PORTS:-80,443}"
 
 SET_ALLOW="kalyx-dc-allow"
 SET_DENY="kalyx-dc-asn"
@@ -85,7 +86,24 @@ install_chain() {
     fi
   done
   iptables -A "$CHAIN" -m set --match-set "$SET_ALLOW" src -j RETURN
-  iptables -A "$CHAIN" -m set --match-set "$SET_DENY" src -j DROP
+  # Drop only NEW inbound hits on public web ports. Blanket source-DROP
+  # also killed replies from TMDB/AWS to container ephemeral ports.
+  local web_csv=""
+  for port in ${WEB_PORTS//,/ }; do
+    port="$(printf '%s' "$port" | tr -cd '0-9')"
+    if [ -n "$port" ] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ]; then
+      if [ -n "$web_csv" ]; then
+        web_csv="${web_csv},"
+      fi
+      web_csv="${web_csv}${port}"
+    fi
+  done
+  if [ -z "$web_csv" ]; then
+    web_csv="80,443"
+  fi
+  if ! iptables -A "$CHAIN" -p tcp -m conntrack --ctstate NEW -m multiport --dports "$web_csv" -m set --match-set "$SET_DENY" src -j DROP 2>/dev/null; then
+    iptables -A "$CHAIN" -p tcp -m state --state NEW -m multiport --dports "$web_csv" -m set --match-set "$SET_DENY" src -j DROP
+  fi
   ensure_jump INPUT
   ensure_jump FORWARD
   ensure_jump DOCKER-USER
@@ -144,6 +162,7 @@ Wants=network-online.target
 Type=oneshot
 RemainAfterExit=yes
 Environment=KALYX_DC_SSH_PORTS=${SSH_PORTS}
+Environment=KALYX_DC_WEB_PORTS=${WEB_PORTS}
 ExecStart=/bin/bash ${STATE_DIR}/apply-dc-asn-firewall.sh restore ${STATE_DIR}/dc-asn-allow.ips ${STATE_DIR}/dc-asn-deny.prefixes ${STATE_DIR}/dc-asn.ipset
 
 [Install]
