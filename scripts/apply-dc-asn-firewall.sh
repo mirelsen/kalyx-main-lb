@@ -72,6 +72,11 @@ ensure_jump() {
 
 install_chain() {
   iptables -N "$CHAIN" 2>/dev/null || iptables -F "$CHAIN"
+  # Replies to connections we opened (TMDB, GeoIP, git, Docker pulls) must
+  # pass even when the peer sits on a blocked datacenter ASN.
+  if ! iptables -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN 2>/dev/null; then
+    iptables -A "$CHAIN" -m state --state ESTABLISHED,RELATED -j RETURN 2>/dev/null || true
+  fi
   local port
   for port in ${SSH_PORTS//,/ }; do
     port="$(printf '%s' "$port" | tr -cd '0-9')"

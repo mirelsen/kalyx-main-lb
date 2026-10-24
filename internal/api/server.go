@@ -6984,7 +6984,7 @@ func (s *Server) handleAdminToolsTMDBTest(w http.ResponseWriter, r *http.Request
 	}
 	body, status, err := callTMDB(r.Context(), key, "/configuration", nil)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		http.Error(w, "tmdb request failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	if status < 200 || status >= 300 {

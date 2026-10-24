@@ -396,6 +396,7 @@ export default function ToolsPage() {
   const [tmdbHasKey, setTmdbHasKey] = useState(false);
   const [tmdbKeyHint, setTmdbKeyHint] = useState("");
   const [tmdbTestResult, setTmdbTestResult] = useState<TMDBTestResponse | null>(null);
+  const [tmdbTesting, setTmdbTesting] = useState(false);
   const [ffmpegState, setFFmpegState] = useState<FFmpegProfilesState | null>(null);
   const [selectedFFmpegProfileID, setSelectedFFmpegProfileID] = useState("");
   const [ffmpegLBID, setFFmpegLBID] = useState("");
@@ -1105,6 +1106,7 @@ export default function ToolsPage() {
   const onTestTMDBKey = async () => {
     try {
       setBusy(true);
+      setTmdbTesting(true);
       setError("");
       setTmdbTestResult(null);
       const resp = await apiPost<TMDBTestResponse>("/api/admin/tools/tmdb/test", {
@@ -1115,6 +1117,7 @@ export default function ToolsPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tools.errors.tmdbTestFailed"));
     } finally {
+      setTmdbTesting(false);
       setBusy(false);
     }
   };
@@ -4582,7 +4585,7 @@ export default function ToolsPage() {
               />
             </label>
             <button className="btn btn-secondary" onClick={() => void onTestTMDBKey()} disabled={busy || (!tmdbApiKey.trim() && !tmdbHasKey)}>
-              {t("tools.tmdb.actions.test")}
+              {tmdbTesting ? t("tools.tmdb.actions.testing") : t("tools.tmdb.actions.test")}
             </button>
             <button className="btn btn-primary" onClick={() => void onSaveTMDBKey()} disabled={busy || !tmdbApiKey.trim()}>
               {t("tools.tmdb.actions.saveKey")}
