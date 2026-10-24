@@ -7461,6 +7461,7 @@ type gatewayPolicy struct {
 	ASNAllow          []storage.SecurityRule
 	ASNDeny           []storage.SecurityRule
 	DatacenterASNDeny map[string]struct{}
+	InfraAllowIPs     map[string]struct{}
 	ISPAllow          []storage.SecurityRule
 	ISPDeny           []storage.SecurityRule
 	UAAllow           []storage.SecurityRule
@@ -7564,6 +7565,12 @@ func (s *Server) loadGatewayPolicyCached(ctx context.Context, force bool) (gatew
 		}
 	}
 	next.DatacenterASNDeny = s.datacenterASNDenySet(ctx)
+	next.InfraAllowIPs = map[string]struct{}{}
+	for _, ip := range s.collectDatacenterFirewallProtectCached(ctx).AllowIPs {
+		if v := ipv4Only(ip); v != "" {
+			next.InfraAllowIPs[v] = struct{}{}
+		}
+	}
 	s.gatewayPolicyMu.Lock()
 	s.gatewayPolicy = gatewayPolicyCache{
 		LoadedAt: time.Now(),
@@ -7787,9 +7794,11 @@ func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, us
 		return gatewayDecision{Allowed: false, Reason: "asn_not_allowed"}, nil
 	}
 	if asn != "" && !rulesContainsExactValue(policy.ASNAllow, asn, source) {
-		if _, ok := policy.DatacenterASNDeny[asn]; ok {
-			s.logGatewayDeny(ctx, "asn", "asn_datacenter_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
-			return gatewayDecision{Allowed: false, Reason: "asn_datacenter_denied"}, nil
+		if _, infra := policy.InfraAllowIPs[ipv4Only(ip)]; !infra {
+			if _, ok := policy.DatacenterASNDeny[asn]; ok {
+				s.logGatewayDeny(ctx, "asn", "asn_datacenter_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+				return gatewayDecision{Allowed: false, Reason: "asn_datacenter_denied"}, nil
+			}
 		}
 		if rulesContainsExactValue(policy.ASNDeny, asn, source) {
 			s.logGatewayDeny(ctx, "asn", "asn_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
@@ -8090,6 +8099,88 @@ func isGatewayStreamPath(path string) bool {
 	return false
 }
 
+func gatewayPathOnly(path string) string {
+	p := strings.ToLower(strings.TrimSpace(path))
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		p = p[:i]
+	}
+	return p
+}
+
+func isGatewayControlPlanePath(path string) bool {
+	p := gatewayPathOnly(path)
+	if p == "" {
+		return false
+	}
+	if strings.HasPrefix(p, "/api/internal/") || strings.HasPrefix(p, "/internal/") {
+		return true
+	}
+	return isGatewayKnownControlPlaneTraffic(p, "")
+}
+
+func isGatewayPanelPath(path string) bool {
+	p := gatewayPathOnly(path)
+	if p == "" || p == "/" || p == "/login" || p == "/index.html" || p == "/favicon.ico" {
+		return true
+	}
+	if strings.HasPrefix(p, "/api/admin") || strings.HasPrefix(p, "/assets/") || strings.HasPrefix(p, "/static/") {
+		return true
+	}
+	if strings.HasPrefix(p, "/.") || strings.Contains(p, "..") {
+		return false
+	}
+	if strings.HasSuffix(p, ".php") || strings.HasSuffix(p, ".json") || strings.HasSuffix(p, ".env") {
+		return false
+	}
+	if strings.HasPrefix(p, "/api/") {
+		return false
+	}
+	return true
+}
+
+func isGatewayDatacenterProbePath(path string) bool {
+	p := gatewayPathOnly(path)
+	switch p {
+	case "/cloud_ips", "/.env", "/.git", "/.git/config", "/wp-login.php", "/xmlrpc.php",
+		"/actuator", "/server-status", "/phpmyadmin", "/admin.php", "/config.json":
+		return true
+	}
+	if strings.HasPrefix(p, "/.") {
+		return true
+	}
+	if strings.Contains(p, "wp-admin") || strings.Contains(p, "phpmyadmin") {
+		return true
+	}
+	return false
+}
+
+func (s *Server) denyDatacenterASNOnly(ctx context.Context, ip, path, method, userAgent, source string) bool {
+	policy, err := s.loadGatewayPolicyCached(ctx, false)
+	if err != nil || len(policy.DatacenterASNDeny) == 0 {
+		return false
+	}
+	ip = ipv4Only(ip)
+	if ip == "" {
+		return false
+	}
+	if _, ok := policy.InfraAllowIPs[ip]; ok {
+		return false
+	}
+	geo := s.lookupGeoIPInfo(ip)
+	if geo.ASN <= 0 {
+		return false
+	}
+	asn := strconv.FormatInt(geo.ASN, 10)
+	if rulesContainsExactValue(policy.ASNAllow, asn, source) {
+		return false
+	}
+	if _, ok := policy.DatacenterASNDeny[asn]; !ok {
+		return false
+	}
+	s.logGatewayDeny(ctx, "asn", "asn_datacenter_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source, "scope": "probe"})
+	return true
+}
+
 func isGatewayKnownControlPlaneTraffic(path string, userAgent string) bool {
 	pathLower := strings.ToLower(strings.TrimSpace(path))
 	uaLower := strings.ToLower(strings.TrimSpace(userAgent))
@@ -8223,19 +8314,22 @@ func (s *Server) handleInternalSecurityAuthz(w http.ResponseWriter, r *http.Requ
 	if path == "" {
 		path = strings.TrimSpace(r.URL.Query().Get("path"))
 	}
-	pathLower := strings.ToLower(path)
+	if isGatewayControlPlanePath(path) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
+		return
+	}
 	// Keep panel UI and panel API reachable even if gateway security rules/temporary bans trigger.
-	// Apply gateway policy only to public delivery routes.
-	requiresGatewayCheck := strings.HasPrefix(pathLower, "/live/") ||
-		strings.HasPrefix(pathLower, "/movie/") ||
-		strings.HasPrefix(pathLower, "/series/") ||
-		pathLower == "/player_api.php" ||
-		pathLower == "/panel_api.php" ||
-		pathLower == "/get.php" ||
-		pathLower == "/get_xtream.php" ||
-		pathLower == "/xmltv.php" ||
-		(strings.HasPrefix(pathLower, "/") && (strings.HasSuffix(pathLower, ".m3u8") || strings.HasSuffix(pathLower, ".ts")))
-	if !requiresGatewayCheck {
+	// Apply full gateway policy only to public delivery routes. Probe paths from
+	// datacenter ASNs (including the same ASN as an LB) are denied here.
+	if !isGatewayStreamPath(path) {
+		if isGatewayPanelPath(path) && !isGatewayDatacenterProbePath(path) {
+			writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
+			return
+		}
+		if s.denyDatacenterASNOnly(r.Context(), ip, path, r.Method, r.UserAgent(), "main") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
 		return
 	}
@@ -8279,10 +8373,31 @@ func (s *Server) handleInternalSecurityLBAuthz(w http.ResponseWriter, r *http.Re
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
+	if isGatewayControlPlanePath(req.Path) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"allow":  true,
+			"reason": "control_plane",
+		})
+		return
+	}
 	if s.shouldBypassGatewayForRestreamPath(r.Context(), req.Path) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"allow":  true,
 			"reason": "restream_profile",
+		})
+		return
+	}
+	if !isGatewayStreamPath(req.Path) {
+		if s.denyDatacenterASNOnly(r.Context(), req.IP, req.Path, req.Method, req.UserAgent, "lb") {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"allow":  false,
+				"reason": "asn_datacenter_denied",
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"allow":  true,
+			"reason": "not_delivery_path",
 		})
 		return
 	}

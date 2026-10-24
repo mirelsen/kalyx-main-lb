@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,59 @@ type datacenterFirewallProtect struct {
 	AllowIPs []string
 	SkipASNs map[int64]string
 	SSHPorts []int
+}
+
+type datacenterProtectBuilder struct {
+	s     *Server
+	allow map[string]struct{}
+	skip  map[int64]string
+	ports map[int]struct{}
+}
+
+var (
+	datacenterProtectCacheMu sync.Mutex
+	datacenterProtectCache   datacenterFirewallProtect
+	datacenterProtectCacheAt time.Time
+)
+
+func (b *datacenterProtectBuilder) addInfraIP(raw, reason string) {
+	ip := ipv4Only(raw)
+	if ip == "" {
+		return
+	}
+	b.allow[ip] = struct{}{}
+	parsed := net.ParseIP(ip)
+	if parsed == nil || parsed.IsPrivate() {
+		return
+	}
+	info := b.s.lookupGeoIPInfo(ip)
+	if info.ASN <= 0 {
+		return
+	}
+	label := strings.TrimSpace(info.ISP)
+	if label == "" {
+		label = reason
+	}
+	b.skip[info.ASN] = label
+}
+
+func (b *datacenterProtectBuilder) addAllowIP(raw string) {
+	if ip := ipv4Only(raw); ip != "" {
+		b.allow[ip] = struct{}{}
+	}
+}
+
+func (b *datacenterProtectBuilder) result() datacenterFirewallProtect {
+	portList := make([]int, 0, len(b.ports))
+	for p := range b.ports {
+		portList = append(portList, p)
+	}
+	sort.Ints(portList)
+	return datacenterFirewallProtect{
+		AllowIPs: sortedIPs(b.allow),
+		SkipASNs: b.skip,
+		SSHPorts: portList,
+	}
 }
 
 func parseASNNumber(raw string) int64 {
@@ -84,75 +138,134 @@ func sortedIPs(set map[string]struct{}) []string {
 	return out
 }
 
-func (s *Server) collectDatacenterFirewallProtect(ctx context.Context) datacenterFirewallProtect {
+var ipv4ExtractPattern = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+
+func extractIPv4sFromText(raw string) []string {
+	matches := ipv4ExtractPattern.FindAllString(raw, -1)
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(matches))
+	for _, match := range matches {
+		ip := ipv4Only(match)
+		if ip == "" {
+			continue
+		}
+		if _, ok := seen[ip]; ok {
+			continue
+		}
+		seen[ip] = struct{}{}
+		out = append(out, ip)
+	}
+	return out
+}
+
+func filterPrefixesAvoidingAllowIPs(prefixes, allowIPs []string) []string {
+	parsed := make([]net.IP, 0, len(allowIPs))
+	for _, raw := range allowIPs {
+		ip := net.ParseIP(raw)
+		if ip == nil {
+			continue
+		}
+		parsed = append(parsed, ip)
+	}
+	if len(parsed) == 0 {
+		return prefixes
+	}
+	out := make([]string, 0, len(prefixes))
+	for _, cidr := range prefixes {
+		_, ipnet, err := net.ParseCIDR(strings.TrimSpace(cidr))
+		if err != nil || ipnet == nil {
+			continue
+		}
+		hit := false
+		for _, ip := range parsed {
+			if ipnet.Contains(ip) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			out = append(out, cidr)
+		}
+	}
+	return out
+}
+
+func (s *Server) collectDatacenterFirewallProtectCached(ctx context.Context) datacenterFirewallProtect {
+	datacenterProtectCacheMu.Lock()
+	defer datacenterProtectCacheMu.Unlock()
+	if datacenterProtectCache.SkipASNs != nil && time.Since(datacenterProtectCacheAt) < 30*time.Second {
+		return datacenterProtectCache
+	}
+	protect := s.collectDatacenterFirewallProtect(ctx, false)
+	datacenterProtectCache = protect
+	datacenterProtectCacheAt = time.Now()
+	return protect
+}
+
+func (s *Server) collectDatacenterFirewallProtect(ctx context.Context, live bool) datacenterFirewallProtect {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	allow := map[string]struct{}{}
-	skip := map[int64]string{}
-	ports := map[int]struct{}{22: {}}
-
-	addInfraIP := func(raw, reason string) {
-		ip := ipv4Only(raw)
-		if ip == "" {
-			return
-		}
-		allow[ip] = struct{}{}
-		info := s.lookupGeoIPInfo(ip)
-		if info.ASN > 0 {
-			label := strings.TrimSpace(info.ISP)
-			if label == "" {
-				label = reason
-			}
-			skip[info.ASN] = label
-		}
-	}
-	addAllowIP := func(raw string) {
-		if ip := ipv4Only(raw); ip != "" {
-			allow[ip] = struct{}{}
-		}
+	b := &datacenterProtectBuilder{
+		s:     s,
+		allow: map[string]struct{}{},
+		skip:  map[int64]string{},
+		ports: map[int]struct{}{22: {}},
 	}
 
 	for _, ip := range extractIPsFromNetplan(readAllNetplanLocal()) {
-		addInfraIP(ip, "main")
+		b.addInfraIP(ip, "main")
 	}
 	mainDNS := strings.TrimSpace(s.cfg.PublicDomain)
 	if snap := s.readMainSettingsSnapshot(); strings.TrimSpace(snap.PublicDomain) != "" {
 		mainDNS = strings.TrimSpace(snap.PublicDomain)
 	}
 	if mainDNS != "" {
-		addInfraIP(resolveHostIPv4(mainDNS), "main")
+		b.addInfraIP(resolveHostIPv4(mainDNS), "main")
+	}
+	for _, target := range s.computeLBMainHeartbeatTargets(ctx) {
+		host := parseHeartbeatHost(target)
+		if host == "" {
+			continue
+		}
+		if ip := ipv4Only(host); ip != "" {
+			b.addInfraIP(ip, "heartbeat")
+			continue
+		}
+		b.addInfraIP(resolveHostIPv4(host), "heartbeat")
 	}
 
-	if nodes, err := s.repo.ListLBNodes(ctx); err == nil {
-		for _, node := range nodes {
-			addInfraIP(node.PublicIP, "lb")
-			addInfraIP(s.lbPublicIPForDisplay(node), "lb")
+	var nodes []storage.LBNode
+	if listed, err := s.repo.ListLBNodes(ctx); err == nil {
+		nodes = listed
+		for _, node := range listed {
+			b.addInfraIP(node.PublicIP, "lb")
+			b.addInfraIP(s.lbPublicIPForDisplay(node), "lb")
 			tmp := map[string]struct{}{}
 			addKnownIPsFromLBMetadata(tmp, node.Metadata)
 			for ip := range tmp {
-				addInfraIP(ip, "lb")
+				b.addInfraIP(ip, "lb")
 			}
 			if node.SSHPort > 0 && node.SSHPort <= 65535 {
-				ports[node.SSHPort] = struct{}{}
+				b.ports[node.SSHPort] = struct{}{}
 			}
 		}
 	}
 	if entries, err := s.repo.ListIPPoolEntries(ctx); err == nil {
 		for _, entry := range entries {
-			addInfraIP(entry.IP, "ip_pool")
+			b.addInfraIP(entry.IP, "ip_pool")
 		}
 	}
 	if proxies, err := s.repo.ListProxyNodes(ctx); err == nil {
 		for _, node := range proxies {
-			addInfraIP(node.PublicIP, "proxy")
+			b.addInfraIP(node.PublicIP, "proxy")
 			if hostIP := ipv4Only(node.Host); hostIP != "" {
-				addInfraIP(hostIP, "proxy")
+				b.addInfraIP(hostIP, "proxy")
 			} else if strings.TrimSpace(node.Host) != "" && net.ParseIP(strings.TrimSpace(node.Host)) == nil {
-				addInfraIP(resolveHostIPv4(node.Host), "proxy")
+				b.addInfraIP(resolveHostIPv4(node.Host), "proxy")
 			}
 			if node.SSHPort > 0 && node.SSHPort <= 65535 {
-				ports[node.SSHPort] = struct{}{}
+				b.ports[node.SSHPort] = struct{}{}
 			}
 		}
 	}
@@ -162,13 +275,13 @@ func (s *Server) collectDatacenterFirewallProtect(ctx context.Context) datacente
 			if !ln.RestreamProfile {
 				continue
 			}
-			addAllowIP(ln.FirstIP)
-			addAllowIP(ln.LastIP)
+			b.addAllowIP(ln.FirstIP)
+			b.addAllowIP(ln.LastIP)
 		}
 	}
 	if panelIPs, err := s.repo.ListKnownLoginIPsByRoles(ctx, []string{"ADMIN", "RESELLER", "SUBRESELLER"}, 10000); err == nil {
 		for _, ip := range panelIPs {
-			addAllowIP(ip)
+			b.addAllowIP(ip)
 		}
 	}
 	if rows, err := s.repo.ListSecurityRules(ctx); err == nil {
@@ -183,20 +296,74 @@ func (s *Server) collectDatacenterFirewallProtect(ctx context.Context) datacente
 				continue
 			}
 			if asn := parseASNNumber(rule.Value); asn > 0 {
-				skip[asn] = "asn_allow"
+				b.skip[asn] = "asn_allow"
 			}
 		}
 	}
 
-	portList := make([]int, 0, len(ports))
-	for p := range ports {
-		portList = append(portList, p)
+	if live {
+		s.harvestLiveInfrastructureIPs(ctx, b, nodes)
 	}
-	sort.Ints(portList)
-	return datacenterFirewallProtect{
-		AllowIPs: sortedIPs(allow),
-		SkipASNs: skip,
-		SSHPorts: portList,
+	return b.result()
+}
+
+const liveInfraIPProbeCmd = `bash -lc 'for f in /etc/netplan/*.yaml /etc/netplan/*.yml; do [ -f "$f" ] && cat "$f"; done; echo; ip -4 -o addr show 2>/dev/null || true'`
+
+func (s *Server) harvestLiveInfrastructureIPs(ctx context.Context, b *datacenterProtectBuilder, nodes []storage.LBNode) {
+	if out, err := s.runMainHostNetApply(ctx, "ip -4 -o addr show 2>/dev/null || true", 8*time.Second); err == nil {
+		for _, ip := range extractIPv4sFromText(out) {
+			b.addInfraIP(ip, "main_live")
+		}
+	} else if out, err := s.runMainLocalApply(ctx, "ip -4 -o addr show 2>/dev/null || true", 8*time.Second); err == nil {
+		for _, ip := range extractIPv4sFromText(out) {
+			b.addInfraIP(ip, "main_live")
+		}
+	}
+
+	if len(nodes) == 0 {
+		return
+	}
+	type found struct {
+		ips []string
+	}
+	jobs := make(chan storage.LBNode)
+	outCh := make(chan found, len(nodes))
+	workers := 6
+	if len(nodes) < workers {
+		workers = len(nodes)
+	}
+	if workers < 1 {
+		return
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for node := range jobs {
+				if node.ID <= 0 {
+					continue
+				}
+				out, err := s.runLBSSH(ctx, node.ID, liveInfraIPProbeCmd, 8*time.Second)
+				if err != nil {
+					continue
+				}
+				outCh <- found{ips: extractIPv4sFromText(out)}
+			}
+		}()
+	}
+	go func() {
+		for _, node := range nodes {
+			jobs <- node
+		}
+		close(jobs)
+		wg.Wait()
+		close(outCh)
+	}()
+	for item := range outCh {
+		for _, ip := range item.ips {
+			b.addInfraIP(ip, "lb_live")
+		}
 	}
 }
 
@@ -406,24 +573,67 @@ func (s *Server) flushDatacenterFirewallEverywhere(ctx context.Context) []datace
 	}
 	results = append(results, mainNode)
 
+	results = append(results, s.flushDatacenterFirewallOnRemoteNodes(ctx)...)
+	sort.SliceStable(results, func(i, j int) bool {
+		if results[i].Role != results[j].Role {
+			order := map[string]int{"main": 0, "lb": 1, "proxy": 2}
+			return order[results[i].Role] < order[results[j].Role]
+		}
+		return results[i].Name < results[j].Name
+	})
+	return results
+}
+
+func (s *Server) flushDatacenterFirewallOnRemoteNodes(ctx context.Context) []datacenterFirewallNode {
+	results := make([]datacenterFirewallNode, 0, 16)
 	flushCmd := "bash -lc " + shellSingleQuote(datacenterFirewallFlushShell)
 	if nodes, err := s.repo.ListLBNodes(ctx); err == nil {
-		for _, node := range nodes {
-			if node.ID <= 0 {
-				continue
+		type job struct {
+			node storage.LBNode
+		}
+		jobs := make(chan job)
+		outCh := make(chan datacenterFirewallNode, len(nodes))
+		workers := 6
+		if len(nodes) < workers {
+			workers = len(nodes)
+		}
+		if workers < 1 {
+			workers = 1
+		}
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for item := range jobs {
+					name := strings.TrimSpace(item.node.Name)
+					if name == "" {
+						name = fmt.Sprintf("LB-%d", item.node.ID)
+					}
+					res := datacenterFirewallNode{Name: name, Role: "lb", Status: "ok"}
+					out, runErr := s.runLBSSH(ctx, item.node.ID, flushCmd, 8*time.Second)
+					if runErr != nil {
+						res.Status = "error"
+						res.Detail = runErr.Error()
+					} else {
+						res.Detail = "skipped host drop; leftover flushed " + strings.TrimSpace(out)
+					}
+					outCh <- res
+				}
+			}()
+		}
+		go func() {
+			for _, node := range nodes {
+				if node.ID <= 0 {
+					continue
+				}
+				jobs <- job{node: node}
 			}
-			name := strings.TrimSpace(node.Name)
-			if name == "" {
-				name = fmt.Sprintf("LB-%d", node.ID)
-			}
-			res := datacenterFirewallNode{Name: name, Role: "lb", Status: "ok"}
-			out, runErr := s.runLBSSH(ctx, node.ID, flushCmd, 15*time.Second)
-			if runErr != nil {
-				res.Status = "error"
-				res.Detail = runErr.Error()
-			} else {
-				res.Detail = strings.TrimSpace(out)
-			}
+			close(jobs)
+			wg.Wait()
+			close(outCh)
+		}()
+		for res := range outCh {
 			results = append(results, res)
 		}
 	}
@@ -434,12 +644,12 @@ func (s *Server) flushDatacenterFirewallEverywhere(ctx context.Context) []datace
 				name = fmt.Sprintf("PROXY-%d", node.ID)
 			}
 			res := datacenterFirewallNode{Name: name, Role: "proxy", Status: "ok"}
-			out, runErr := s.runProxySSH(ctx, node, flushCmd, 15*time.Second)
+			out, runErr := s.runProxySSH(ctx, node, flushCmd, 8*time.Second)
 			if runErr != nil {
 				res.Status = "error"
 				res.Detail = runErr.Error()
 			} else {
-				res.Detail = strings.TrimSpace(out)
+				res.Detail = "skipped host drop; leftover flushed " + strings.TrimSpace(out)
 			}
 			results = append(results, res)
 		}
@@ -493,6 +703,8 @@ func (s *Server) deployDatacenterFirewallToSSHHost(ctx context.Context, host str
 func (s *Server) applyDatacenterFirewallToNodes(ctx context.Context, action string, allowPath, prefixPath, restorePath, scriptPath, sshPorts string) []datacenterFirewallNode {
 	results := make([]datacenterFirewallNode, 0, 16)
 
+	// Host DROP stays on MAIN only. Pushing the same ASN set onto LBs drops MAIN's
+	// heartbeat replies (and any missed MAIN IP) even when SSH still works.
 	mainOut, mainErr := s.applyDatacenterFirewallOnMain(ctx, action, allowPath, prefixPath, restorePath, sshPorts)
 	mainNode := datacenterFirewallNode{Name: "MAIN", Role: "main", Status: "ok", Detail: strings.TrimSpace(mainOut)}
 	if mainErr != nil {
@@ -500,100 +712,7 @@ func (s *Server) applyDatacenterFirewallToNodes(ctx context.Context, action stri
 		mainNode.Detail = mainErr.Error()
 	}
 	results = append(results, mainNode)
-
-	if nodes, err := s.repo.ListLBNodes(ctx); err == nil {
-		type job struct {
-			node storage.LBNode
-		}
-		jobs := make(chan job)
-		outCh := make(chan datacenterFirewallNode, len(nodes))
-		workers := 3
-		if len(nodes) < workers {
-			workers = len(nodes)
-		}
-		if workers < 1 {
-			workers = 1
-		}
-		var wg sync.WaitGroup
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for item := range jobs {
-					host, port, err := s.lbSSHTarget(item.node)
-					name := strings.TrimSpace(item.node.Name)
-					if name == "" {
-						name = fmt.Sprintf("LB-%d", item.node.ID)
-					}
-					res := datacenterFirewallNode{Name: name, Role: "lb", Status: "ok"}
-					if err != nil {
-						res.Status = "error"
-						res.Detail = err.Error()
-						outCh <- res
-						continue
-					}
-					out, runErr := s.deployDatacenterFirewallToSSHHost(ctx, host, port, func(remoteCmd string, timeout time.Duration) (string, error) {
-						return s.runLBSSH(ctx, item.node.ID, remoteCmd, timeout)
-					}, allowPath, prefixPath, restorePath, scriptPath, sshPorts, action)
-					if runErr != nil {
-						res.Status = "error"
-						res.Detail = runErr.Error()
-					} else {
-						res.Detail = strings.TrimSpace(out)
-					}
-					outCh <- res
-				}
-			}()
-		}
-		go func() {
-			for _, node := range nodes {
-				if node.ID <= 0 {
-					continue
-				}
-				jobs <- job{node: node}
-			}
-			close(jobs)
-			wg.Wait()
-			close(outCh)
-		}()
-		for res := range outCh {
-			results = append(results, res)
-		}
-	}
-
-	if proxies, err := s.repo.ListProxyNodes(ctx); err == nil {
-		for _, node := range proxies {
-			host := strings.TrimSpace(node.PublicIP)
-			if host == "" {
-				host = strings.TrimSpace(node.Host)
-			}
-			name := strings.TrimSpace(node.Name)
-			if name == "" {
-				name = fmt.Sprintf("PROXY-%d", node.ID)
-			}
-			res := datacenterFirewallNode{Name: name, Role: "proxy", Status: "ok"}
-			if host == "" {
-				res.Status = "error"
-				res.Detail = "proxy host is missing"
-				results = append(results, res)
-				continue
-			}
-			port := node.SSHPort
-			if port <= 0 {
-				port = 22
-			}
-			out, runErr := s.deployDatacenterFirewallToSSHHost(ctx, host, port, func(remoteCmd string, timeout time.Duration) (string, error) {
-				return s.runProxySSH(ctx, node, remoteCmd, timeout)
-			}, allowPath, prefixPath, restorePath, scriptPath, sshPorts, action)
-			if runErr != nil {
-				res.Status = "error"
-				res.Detail = runErr.Error()
-			} else {
-				res.Detail = strings.TrimSpace(out)
-			}
-			results = append(results, res)
-		}
-	}
+	results = append(results, s.flushDatacenterFirewallOnRemoteNodes(ctx)...)
 
 	sort.SliceStable(results, func(i, j int) bool {
 		if results[i].Role != results[j].Role {
@@ -612,7 +731,11 @@ func (s *Server) syncDatacenterFirewall(ctx context.Context, cfg *datacenterASNS
 	datacenterFirewallMu.Lock()
 	defer datacenterFirewallMu.Unlock()
 
-	protect := s.collectDatacenterFirewallProtect(ctx)
+	protect := s.collectDatacenterFirewallProtect(ctx, enable)
+	datacenterProtectCacheMu.Lock()
+	datacenterProtectCache = protect
+	datacenterProtectCacheAt = time.Now()
+	datacenterProtectCacheMu.Unlock()
 	skipASNs := make([]int64, 0, len(protect.SkipASNs))
 	for asn := range protect.SkipASNs {
 		skipASNs = append(skipASNs, asn)
@@ -651,6 +774,7 @@ func (s *Server) syncDatacenterFirewall(ctx context.Context, cfg *datacenterASNS
 	if err != nil {
 		return err
 	}
+	prefixes = filterPrefixesAvoidingAllowIPs(prefixes, protect.AllowIPs)
 	if err := writeLinesFile(allowPath, protect.AllowIPs); err != nil {
 		return err
 	}

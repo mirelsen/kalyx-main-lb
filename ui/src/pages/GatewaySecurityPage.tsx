@@ -562,7 +562,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     try {
       setBusy(true);
       setError("");
-      appendExecLog(payload.remove ? "Remove datacenter ASN firewall" : "Apply datacenter ASN firewall on MAIN + LBs");
+      appendExecLog(payload.remove ? "Remove datacenter ASN firewall" : "Apply datacenter ASN firewall on MAIN only (flush leftover LB rules)");
       const resp = await apiPost<DatacenterASNState>("/api/admin/security/gateway/datacenter-asn/firewall", payload);
       applyDatacenterASNState(resp);
       const nodes = Array.isArray(resp.firewall_nodes) ? resp.firewall_nodes : [];

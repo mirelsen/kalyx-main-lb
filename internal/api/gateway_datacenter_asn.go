@@ -286,7 +286,7 @@ func datacenterASNCounts(items []datacenterASNItem) (blocked, unblocked int) {
 
 func (s *Server) writeDatacenterASNResponse(w http.ResponseWriter, cfg datacenterASNSettings) {
 	blocked, unblocked := datacenterASNCounts(cfg.Items)
-	protect := s.collectDatacenterFirewallProtect(context.Background())
+	protect := s.collectDatacenterFirewallProtectCached(context.Background())
 	items := annotateDatacenterASNItems(cfg.Items, protect.SkipASNs)
 	skipped := cfg.FirewallSkippedASNs
 	if len(skipped) == 0 && len(protect.SkipASNs) > 0 {
@@ -344,7 +344,6 @@ func (s *Server) scanDatacenterASNsFromInspector(ctx context.Context) ([]datacen
 		SSHTimeout:     45 * time.Second,
 		ApplyLimit:     false,
 	})
-	protect := s.collectDatacenterFirewallProtect(ctx)
 	type agg struct {
 		org  string
 		hits int
@@ -354,9 +353,6 @@ func (s *Server) scanDatacenterASNsFromInspector(ctx context.Context) ([]datacen
 	for _, row := range rows {
 		asn := row.ASN
 		if asn <= 0 {
-			continue
-		}
-		if _, skip := protect.SkipASNs[asn]; skip {
 			continue
 		}
 		org := strings.TrimSpace(row.ISP)
