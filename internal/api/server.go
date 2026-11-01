@@ -1698,6 +1698,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		s.prewarmLBLiveStream(target, xtreamStreamID)
 		leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), jwt.MapClaims{}, line.ID, xtreamStreamID, target, ip, r.UserAgent())
 		if leaseErr != nil || strings.TrimSpace(leasedToken) == "" {
 			log.Printf("enduser reject: max connections line_id=%d stream_id=%s ip=%s err=%v source=xtream", line.ID, xtreamStreamID, ip, leaseErr)
@@ -1841,6 +1842,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	s.prewarmLBLiveStream(target, streamID)
 	tokenForTarget := token
 	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, ip, r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
 		tokenForTarget = leasedToken
@@ -1899,6 +1901,32 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, redirectURL, http.StatusFound)
+}
+
+func (s *Server) prewarmLBLiveStream(target, streamID string) {
+	target = strings.TrimRight(strings.TrimSpace(target), "/")
+	streamID = strings.TrimSpace(streamID)
+	token := strings.TrimSpace(s.cfg.InternalAPIToken)
+	if target == "" || streamID == "" || token == "" {
+		return
+	}
+	wakeURL := target + "/cluster-live/" + streamID + "/index.m3u8?internal_token=" + neturl.QueryEscape(token)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, wakeURL, nil)
+		if err != nil {
+			return
+		}
+		resp, err := (&http.Client{Timeout: 1500 * time.Millisecond}).Do(req)
+		if resp != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
+			_ = resp.Body.Close()
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Printf("lb on-demand prewarm failed stream_id=%s err=%v", streamID, err)
+		}
+	}()
 }
 
 func (s *Server) proxyHLSAsMPEGTS(w http.ResponseWriter, r *http.Request, manifestURL string) error {

@@ -687,13 +687,18 @@ func main() {
 				return
 			}
 		}
+		if !streams.IsDirectPlaybackStream(streamIDClaim) {
+			_ = streams.Touch(streamIDClaim, claims)
+		}
 		streamDir := filepath.Join(cfg.FFMPEGOutputRoot, streamIDClaim)
 		target := filepath.Join(streamDir, asset)
-		if strings.HasSuffix(asset, ".m3u8") {
+		if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
 			target = filepath.Join(streamDir, "index.m3u8")
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			// First request may arrive before ffmpeg writes the playlist.
-			deadline := time.Now().Add(8 * time.Second)
+			// On-demand first play on foreign LBs: probe + first HLS segment
+			// routinely exceeds 8s. Match /cluster-live so the player does not
+			// get 404 while ffmpeg is still starting.
+			deadline := time.Now().Add(25 * time.Second)
 			for {
 				if _, err := os.Stat(target); err == nil {
 					break
@@ -3730,8 +3735,12 @@ func (m *streamManager) dispatchStartQueue() {
 		if hostKey == "" {
 			hostKey = "_default"
 		}
-		if nextAt, ok := m.hostNextStart[hostKey]; ok && now.Before(nextAt) {
-			continue
+		// Viewer-triggered (on-demand) starts skip the per-host stagger so the
+		// player is not stuck behind autostart/reconcile from the same provider.
+		if req.auto {
+			if nextAt, ok := m.hostNextStart[hostKey]; ok && now.Before(nextAt) {
+				continue
+			}
 		}
 		candidates = append(candidates, candidate{streamID: streamID, req: req})
 	}
@@ -3740,6 +3749,9 @@ func (m *streamManager) dispatchStartQueue() {
 		return
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].req.auto != candidates[j].req.auto {
+			return !candidates[i].req.auto
+		}
 		if candidates[i].req.readyAt.Equal(candidates[j].req.readyAt) {
 			return candidates[i].streamID < candidates[j].streamID
 		}
@@ -3753,7 +3765,9 @@ func (m *streamManager) dispatchStartQueue() {
 	if host == "" {
 		host = "_default"
 	}
-	m.hostNextStart[host] = now.Add(1500 * time.Millisecond)
+	if selected.req.auto {
+		m.hostNextStart[host] = now.Add(1500 * time.Millisecond)
+	}
 	m.mu.Unlock()
 	go m.startQueuedStream(selected.req)
 }
