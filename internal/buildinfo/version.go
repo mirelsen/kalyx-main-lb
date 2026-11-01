@@ -7,6 +7,14 @@ import (
 )
 
 func CodeVersion() string {
+	// Prefer live git HEAD so a stale KALYX_VERSION / VERSION stamp cannot
+	// hide that MAIN moved forward. LBs usually have no .git and keep using
+	// the version stamped at their last UI update.
+	for _, dir := range []string{"/app", "/root/kalyx", "."} {
+		if v := gitHead(dir); v != "" {
+			return v
+		}
+	}
 	if v := normalizeVersion(os.Getenv("KALYX_VERSION")); v != "" {
 		return v
 	}
@@ -16,11 +24,6 @@ func CodeVersion() string {
 			continue
 		}
 		if v := normalizeVersion(string(b)); v != "" {
-			return v
-		}
-	}
-	for _, dir := range []string{"/app", "/root/kalyx", "."} {
-		if v := gitHead(dir); v != "" {
 			return v
 		}
 	}
