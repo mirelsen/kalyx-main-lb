@@ -35,6 +35,13 @@ private.ppk
 *.ppk
 *.pem
 *.key
+*.pub
+
+# Host runtime: TLS, ACME, MAIN→LB provisioning key (never git clean)
+deploy/acme/
+deploy/letsencrypt/
+deploy/ssh/
+public_domain
 
 # Runtime-generated nginx config (reconcile-main.sh)
 deploy/nginx/main.generated.conf
