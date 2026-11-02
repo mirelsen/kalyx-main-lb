@@ -556,9 +556,9 @@ func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string, renewBef
 
 func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 	// IMPORTANT:
-	// - work_dir is the path inside the API container (/app)
-	// - host_dir is the host bind source used by Docker daemon for -v mounts
-	// List renewal confs from work_dir; mount host_dir into certbot.
+	// - work_dir is the path inside the API container (/app) — compose file and .env are read here
+	// - host_dir is the host bind source used by Docker daemon for volume mounts
+	// Compose CLI cannot read /root/kalyx/... from inside the API container.
 	return "set -e; " +
 		"host_dir=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination \"/app\"}}{{.Source}}{{end}}{{end}}' kalyx-api 2>/dev/null || true); " +
 		"if [ -z \"$host_dir\" ]; then host_dir=/root/kalyx; fi; " +
@@ -571,17 +571,19 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
 		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
 		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +
-		"compose_nginx(){ docker compose --project-directory \"$host_dir\" -f \"$host_dir/docker-compose.yml\" \"$@\"; }; " +
+		"compose_nginx(){ docker compose --project-name kalyx --project-directory \"$host_dir\" --env-file \"$work_dir/.env\" -f \"$work_dir/docker-compose.yml\" \"$@\"; }; " +
 		"reload_nginx(){ docker exec kalyx-nginx nginx -s reload >/dev/null 2>&1 || compose_nginx exec -T nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
 		"recreate_nginx(){ " +
 		"conf=\"$work_dir/deploy/nginx/main.generated.conf\"; " +
 		"if [ -d \"$conf\" ]; then echo ERROR_NGINX_CONF_IS_DIR=\"$conf\"; return 1; fi; " +
 		"if [ ! -f \"$conf\" ]; then echo ERROR_NGINX_CONF_MISSING=\"$conf work=$work_dir host=$host_dir\"; return 1; fi; " +
-		"compose_nginx stop nginx >/dev/null 2>&1 || true; " +
-		"docker rm -f kalyx-nginx >/dev/null 2>&1 || true; " +
-		"compose_nginx up -d --no-deps --no-build nginx; " +
+		"if ! compose_nginx up -d --no-deps --force-recreate --no-build nginx; then " +
+		"echo WARN_NGINX_NO_BUILD_FAILED=1; " +
+		"compose_nginx up -d --no-deps --force-recreate nginx || true; " +
+		"fi; " +
 		"sleep 3; " +
 		"running=$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false); " +
+		"if [ \"$running\" != \"true\" ]; then docker start kalyx-nginx >/dev/null 2>&1 || true; sleep 2; running=$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false); fi; " +
 		"if [ \"$running\" != \"true\" ]; then echo ERROR_NGINX_NOT_RUNNING=1; docker logs --tail=40 kalyx-nginx 2>/dev/null || true; return 1; fi; " +
 		"}; " +
 		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx; reload_nginx; }; " +
