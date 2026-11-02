@@ -716,7 +716,7 @@ func (s *Server) runSSLCertRenewCycle(ctx context.Context, trigger string) (sslC
 	var runErrors []string
 
 	appendLog("MAIN renew starting")
-	mainOut, mainErr := s.runMainLocalApply(ctx, buildMainSSLCertRenewCommand(state.RenewBeforeDays), 12*time.Minute)
+	mainOut, mainErr := s.runMainLocalApply(ctx, buildMainSSLCertRenewCommand(state.RenewBeforeDays), 45*time.Minute)
 	if mainErr != nil {
 		msg := strings.TrimSpace(mainErr.Error())
 		runErrors = append(runErrors, "main: "+msg)
