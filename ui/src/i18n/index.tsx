@@ -784,6 +784,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     "security.sslCertTimer.columns.error": "Error",
     "security.sslCertTimer.emptyCerts": "No certificates detected yet.",
     "security.sslCertTimer.refreshNow": "Refresh expiry now",
+    "security.sslCertTimer.clearLogs": "Clear logs",
     "security.sslCertTimer.logs": "Execution logs",
     "security.sslCertTimer.runNow": "Run renew now",
     "security.sslCertTimer.running": "Running renew...",
@@ -793,6 +794,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     "security.sslCertTimer.errors.run": "Failed to run SSL renew cycle.",
     "security.sslCertTimer.errors.alreadyRunning": "SSL renew is already running. Logs will refresh automatically.",
     "security.sslCertTimer.errors.refresh": "Failed to refresh SSL certificate expiries.",
+    "security.sslCertTimer.errors.clearLogs": "Failed to clear SSL cert timer logs.",
     "security.errors.emptyQuery": "Provide a line/URL/channel for search.",
     "security.errors.searchFailed": "Search failed.",
 
@@ -2991,6 +2993,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     "security.sslCertTimer.columns.error": "Eroare",
     "security.sslCertTimer.emptyCerts": "Nu sunt certificate detectate încă.",
     "security.sslCertTimer.refreshNow": "Verifică expirări acum",
+    "security.sslCertTimer.clearLogs": "Golește loguri",
     "security.sslCertTimer.logs": "Loguri execuție",
     "security.sslCertTimer.runNow": "Rulează renew acum",
     "security.sslCertTimer.running": "Rulez renew...",
@@ -3000,6 +3003,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     "security.sslCertTimer.errors.run": "Eroare la rularea ciclului SSL renew.",
     "security.sslCertTimer.errors.alreadyRunning": "SSL renew rulează deja. Logurile se reîncarcă automat.",
     "security.sslCertTimer.errors.refresh": "Eroare la verificarea expirărilor SSL.",
+    "security.sslCertTimer.errors.clearLogs": "Eroare la golirea logurilor SSL cert timer.",
     "security.errors.emptyQuery": "Pune o linie/URL/canal pentru căutare.",
     "security.errors.searchFailed": "Căutarea a eșuat.",
 

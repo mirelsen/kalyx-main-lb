@@ -238,6 +238,19 @@ export default function SecurityPage() {
     }
   };
 
+  const onClearSSLCertTimerLogs = async () => {
+    try {
+      setSSlTimerBusy(true);
+      setSSlTimerError("");
+      const resp = await apiPost<SSLCertTimerSettings>("/api/admin/security/ssl-cert-timer/clear-logs", {});
+      applySSLCertTimerState(resp);
+    } catch (err) {
+      setSSlTimerError(err instanceof Error ? err.message : t("security.sslCertTimer.errors.clearLogs"));
+    } finally {
+      setSSlTimerBusy(false);
+    }
+  };
+
   const onRefreshSSLCertExpiries = async () => {
     try {
       setSSlTimerBusy(true);
@@ -562,6 +575,11 @@ export default function SecurityPage() {
           <label className="field" style={{ marginTop: 10 }}>
             <span>{t("security.sslCertTimer.logs")}</span>
             <textarea className="log-view" readOnly value={sslTimerLogs.join("\n")} />
+            <div className="actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-secondary" type="button" onClick={() => void onClearSSLCertTimerLogs()} disabled={sslTimerBusy || sslTimerLogs.length <= 0}>
+                {t("security.sslCertTimer.clearLogs")}
+              </button>
+            </div>
           </label>
         </section>
       ) : null}

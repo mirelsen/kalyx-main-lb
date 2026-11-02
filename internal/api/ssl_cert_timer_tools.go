@@ -991,6 +991,55 @@ func (s *Server) handleAdminSecuritySSLCertTimerRefresh(w http.ResponseWriter, r
 	})
 }
 
+func (s *Server) handleAdminSecuritySSLCertTimerClearLogs(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.sslCertTimerMu.TryLock() {
+		http.Error(w, "ssl renew is running", http.StatusConflict)
+		return
+	}
+	defer s.sslCertTimerMu.Unlock()
+	if s.sslCertTimerRunning {
+		http.Error(w, "ssl renew is running", http.StatusConflict)
+		return
+	}
+	state, err := s.loadSSLCertTimerSettingsState(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load ssl cert timer settings", http.StatusInternalServerError)
+		return
+	}
+	state = normalizeSSLCertTimerSettingsState(state)
+	state.Logs = []string{}
+	if err := s.saveSSLCertTimerSettingsState(r.Context(), state); err != nil {
+		http.Error(w, "failed to save ssl cert timer settings", http.StatusInternalServerError)
+		return
+	}
+	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "CLEAR_SSL_CERT_TIMER_LOGS", "security", "ssl_cert_timer", clientIP(r), r.UserAgent(), map[string]any{})
+	effectiveIntervalDays := effectiveSSLCertTimerIntervalDays(state, time.Now().UTC(), state.CertExpiries)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":                   state.Enabled,
+		"interval_days":             state.IntervalDays,
+		"include_lbs":               state.IncludeLBs,
+		"auto_interval_from_expiry": state.AutoIntervalFromExpiry,
+		"renew_before_days":         state.RenewBeforeDays,
+		"effective_interval_days":   effectiveIntervalDays,
+		"last_expiry_check_at":      state.LastExpiryCheckAt,
+		"last_run_at":               state.LastRunAt,
+		"last_status":               state.LastStatus,
+		"last_duration_sec":         state.LastDurationSec,
+		"logs":                      state.Logs,
+		"cert_expiries":             state.CertExpiries,
+		"nearest_expiry_at":         nearestCertExpiry(state.CertExpiries),
+	})
+}
+
 func (s *Server) handleAdminSecuritySSLCertTimerRun(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
