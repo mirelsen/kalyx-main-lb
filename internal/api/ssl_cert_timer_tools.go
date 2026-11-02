@@ -246,7 +246,7 @@ func isJunkCertLineageName(name string) bool {
 	}
 	// Dead / leftover lineages that skew "nearest expiry" and waste ACME attempts.
 	switch n {
-	case "panou.kalyx.click", "foxpanel.ddns.me":
+	case "panou.kalyx.click":
 		return true
 	}
 	return false
@@ -525,7 +525,7 @@ func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string, renewBef
 		"for conf in \"" + listDir + "/renewal\"/*.conf; do " +
 		"[ -f \"$conf\" ] || continue; " +
 		"name=$(basename \"$conf\" .conf); " +
-		"case \"$name\" in *bak*|*\".expired\"*|*-0001|*-0002|panou.kalyx.click|foxpanel.ddns.me) echo \"CERT_SKIP name=$name reason=junk_lineage\"; skip=$((skip+1)); continue ;; esac; " +
+		"case \"$name\" in *bak*|*\".expired\"*|*-0001|*-0002|panou.kalyx.click) echo \"CERT_SKIP name=$name reason=junk_lineage\"; skip=$((skip+1)); continue ;; esac; " +
 		mainOnlySkip +
 		"live=\"" + listDir + "/live/$name/fullchain.pem\"; " +
 		"if [ ! -e \"$live\" ]; then echo \"CERT_SKIP name=$name reason=missing_live\"; skip=$((skip+1)); continue; fi; " +
@@ -617,12 +617,18 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		"if [ \"$running\" != \"true\" ]; then echo ERROR_NGINX_NOT_RUNNING=1; docker logs --tail=40 kalyx-nginx 2>/dev/null || true; return 1; fi; " +
 		"return 1; " +
 		"}; " +
-		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx || true; reload_nginx; }; " +
+		"acme_fw_img(){ { docker inspect -f '{{.Image}}' kalyx-nginx 2>/dev/null || docker inspect -f '{{.Image}}' kalyx-lb-nginx 2>/dev/null; } | head -n1 | tr -d '[:space:]'; }; " +
+		"open_acme_fw(){ img=$(acme_fw_img); if [ -z \"$img\" ]; then echo ACME_FW_OPEN_SKIP=no_image; return 0; fi; " +
+		"docker run --rm --privileged --pid=host --network=host --entrypoint /bin/sh \"$img\" -c 'nsenter -t 1 -m -n iptables -C KALYX-DC -p tcp --dport 80 -j RETURN 2>/dev/null || nsenter -t 1 -m -n iptables -I KALYX-DC 1 -p tcp --dport 80 -j RETURN' >/tmp/kalyx-acme-fw.log 2>&1 && echo ACME_FW_OPEN=1 || echo ACME_FW_OPEN_SKIP=1; }; " +
+		"close_acme_fw(){ img=$(acme_fw_img); if [ -z \"$img\" ]; then return 0; fi; " +
+		"docker run --rm --privileged --pid=host --network=host --entrypoint /bin/sh \"$img\" -c 'while nsenter -t 1 -m -n iptables -D KALYX-DC -p tcp --dport 80 -j RETURN 2>/dev/null; do :; done' >/dev/null 2>&1 || true; echo ACME_FW_CLOSED=1; }; " +
+		"restore_bind(){ close_acme_fw; upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx || true; reload_nginx; }; " +
 		"trap restore_bind EXIT; " +
 		"upsert STREAM_HTTP_BIND 0.0.0.0; recreate_nginx; " +
 		"echo \"HTTP80_BIND=$(docker port kalyx-nginx 80 2>/dev/null || true)\"; " +
 		"http80=$(docker port kalyx-nginx 80 2>/dev/null || true); " +
 		"case \"$http80\" in 0.0.0.0:*|[::]:*|:::*) ;; *) echo ERROR_HTTP80_NOT_PUBLIC=\"$http80\"; exit 1 ;; esac; " +
+		"open_acme_fw; " +
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p \"$work_dir/deploy/letsencrypt\" \"$work_dir/deploy/acme\"; " +
 		"rm -f \"$work_dir/deploy/letsencrypt/cli.ini\" \"$host_dir/deploy/letsencrypt/cli.ini\" 2>/dev/null || true; " +
@@ -645,10 +651,13 @@ func buildLBSSLCertRenewRemoteBody(renewBeforeDays int) string {
 		"docker compose -f docker-compose.lb.yml up -d --no-deps nginx; " +
 		"sleep 3; " +
 		"}; " +
-		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx; reload_nginx; }; " +
+		"open_acme_fw(){ iptables -C KALYX-DC -p tcp --dport 80 -j RETURN 2>/dev/null || iptables -I KALYX-DC 1 -p tcp --dport 80 -j RETURN 2>/dev/null || true; echo ACME_FW_OPEN=1; }; " +
+		"close_acme_fw(){ while iptables -D KALYX-DC -p tcp --dport 80 -j RETURN 2>/dev/null; do :; done; echo ACME_FW_CLOSED=1; }; " +
+		"restore_bind(){ close_acme_fw; upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx; reload_nginx; }; " +
 		"trap restore_bind EXIT; " +
 		"upsert STREAM_HTTP_BIND 0.0.0.0; recreate_nginx; " +
 		"echo \"HTTP80_BIND=$(docker port kalyx-lb-nginx 80 2>/dev/null || docker port nginx 80 2>/dev/null || true)\"; " +
+		"open_acme_fw; " +
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
 		"rm -f deploy/letsencrypt/cli.ini; " +
