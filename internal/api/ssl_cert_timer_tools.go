@@ -505,12 +505,17 @@ func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string, renewBef
 	}
 	// listDir: path visible to this shell (/app/... inside API, or $PWD on LB)
 	// mount*: host paths for docker -v (must be real host paths when run from API container)
-	return "docker pull certbot/certbot:latest >/tmp/kalyx-certbot-pull.log 2>&1 || { echo CERTBOT_PULL_FAILED=1; tail -n 30 /tmp/kalyx-certbot-pull.log; exit 1; }; " +
-		"echo CERTBOT_IMAGE_READY=1; " +
+	dnsMismatch := "if [ \"$matched\" != 1 ]; then echo \"CERT_WARN name=$name reason=dns_not_this_host days_left=$days_left trying_anyway=1\"; fi; "
+	if skipMainOnly {
+		dnsMismatch = "if [ \"$matched\" != 1 ]; then echo \"CERT_SKIP name=$name reason=dns_not_this_host days_left=$days_left\"; skip=$((skip+1)); continue; fi; "
+	}
+	return "if docker image inspect certbot/certbot:latest >/dev/null 2>&1; then echo CERTBOT_IMAGE_READY=1; " +
+		"else timeout 90s docker pull certbot/certbot:latest >/tmp/kalyx-certbot-pull.log 2>&1 || { echo CERTBOT_PULL_FAILED=1; tail -n 30 /tmp/kalyx-certbot-pull.log 2>/dev/null || true; exit 1; }; echo CERTBOT_IMAGE_READY=1; fi; " +
 		"rm -f \"" + listDir + "/cli.ini\" \"" + mountLetsencrypt + "/cli.ini\" 2>/dev/null || true; " +
 		"ok=0; fail=0; skip=0; " +
-		"host_net_img=$(docker inspect -f '{{.Config.Image}}' kalyx-nginx 2>/dev/null || docker inspect -f '{{.Config.Image}}' kalyx-lb-nginx 2>/dev/null || true); " +
-		"host_net_ips=$(if [ -n \"$host_net_img\" ]; then docker run --rm --network host --entrypoint /bin/sh \"$host_net_img\" -c 'ip -4 -o addr show scope global 2>/dev/null | awk \"{print $4}\" | cut -d/ -f1; wget -qO- --timeout=3 http://ifconfig.me 2>/dev/null; echo; wget -qO- --timeout=3 http://api.ipify.org 2>/dev/null; echo'; fi); " +
+		"host_net_img=$(docker inspect -f '{{.Image}}' kalyx-lb-nginx 2>/dev/null || docker inspect -f '{{.Image}}' kalyx-nginx 2>/dev/null || true); " +
+		"host_net_img=$(printf '%s' \"$host_net_img\" | head -n1 | tr -d '[:space:]'); " +
+		"host_net_ips=$(if [ -n \"$host_net_img\" ]; then docker run --rm --network host --entrypoint /bin/sh \"$host_net_img\" -c 'ip -4 -o addr show scope global 2>/dev/null | awk \"{print $4}\" | cut -d/ -f1; wget -qO- --timeout=3 http://ifconfig.me 2>/dev/null; echo; wget -qO- --timeout=3 http://api.ipify.org 2>/dev/null; echo' 2>/dev/null || true; fi); " +
 		"local_ips=$( (hostname -I 2>/dev/null; ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1; " +
 		"curl -4 -fsS --max-time 3 https://ifconfig.me 2>/dev/null; curl -4 -fsS --max-time 3 https://api.ipify.org 2>/dev/null; " +
 		"printf '%s\\n' \"$host_net_ips\") " +
@@ -536,7 +541,7 @@ func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string, renewBef
 		"done; " +
 		"[ \"$matched\" = 1 ] && break; " +
 		"done; " +
-		"if [ \"$matched\" != 1 ]; then echo \"CERT_WARN name=$name reason=dns_not_this_host days_left=$days_left trying_anyway=1\"; fi; " +
+		dnsMismatch +
 		"echo \"CERT_RENEW_START name=$name days_left=$days_left\"; " +
 		"rm -f \"" + mountLetsencrypt + "/cli.ini\" 2>/dev/null || true; " +
 		"if timeout 90s docker run --rm " +
@@ -572,31 +577,52 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		"else echo ERROR_MAIN_REPO_DIR_NOT_FOUND=1; exit 1; fi; " +
 		"cd \"$work_dir\"; f=.env; " +
 		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
+		"envget(){ grep -E \"^[[:space:]]*$1[[:space:]]*=\" \"$f\" 2>/dev/null | head -n1 | sed 's/^[^=]*=//;s/^[[:space:]]*//;s/[[:space:]]*$//'; }; " +
+		"orig_bind=$(envget STREAM_HTTP_BIND); " +
 		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +
-		"compose_nginx(){ " +
-		"yml=/tmp/kalyx-compose-host.yml; " +
-		"sed -e \"s#\\\\./deploy/#${host_dir}/deploy/#g\" -e \"s#\\\\./data/#${host_dir}/data/#g\" -e \"s#\\\\./:/app#${host_dir}:/app#g\" \"$work_dir/docker-compose.yml\" > \"$yml\"; " +
-		"docker compose --project-name kalyx --env-file \"$work_dir/.env\" -f \"$yml\" \"$@\"; " +
-		"}; " +
-		"reload_nginx(){ docker exec kalyx-nginx nginx -s reload >/dev/null 2>&1 || compose_nginx exec -T nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
+		"reload_nginx(){ docker exec kalyx-nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
 		"recreate_nginx(){ " +
 		"conf=\"$work_dir/deploy/nginx/main.generated.conf\"; " +
 		"if [ -d \"$conf\" ]; then echo ERROR_NGINX_CONF_IS_DIR=\"$conf\"; return 1; fi; " +
 		"if [ ! -f \"$conf\" ]; then echo ERROR_NGINX_CONF_MISSING=\"$conf work=$work_dir host=$host_dir\"; return 1; fi; " +
-		"if ! compose_nginx up -d --no-deps --force-recreate --no-build nginx; then " +
-		"echo WARN_NGINX_NO_BUILD_FAILED=1; " +
-		"compose_nginx up -d --no-deps --force-recreate nginx || true; " +
-		"fi; " +
+		"bind=$(envget STREAM_HTTP_BIND); if [ -z \"$bind\" ]; then bind=0.0.0.0; fi; " +
+		"http_port=$(envget STREAM_HTTP_PORT); if [ -z \"$http_port\" ]; then http_port=80; fi; " +
+		"https_bind=$(envget STREAM_HTTPS_BIND); if [ -z \"$https_bind\" ]; then https_bind=0.0.0.0; fi; " +
+		"https_port=$(envget STREAM_HTTPS_PORT); if [ -z \"$https_port\" ]; then https_port=443; fi; " +
+		"ui_port=$(envget UI_PORT); if [ -z \"$ui_port\" ]; then ui_port=8443; fi; " +
+		"image=$(docker inspect -f '{{.Image}}' kalyx-nginx 2>/dev/null | head -n1 | tr -d '[:space:]'); " +
+		"net=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{println $k}}{{end}}' kalyx-nginx 2>/dev/null | head -n1 | tr -d '[:space:]'); " +
+		"if [ -z \"$image\" ]; then echo ERROR_NGINX_IMAGE_MISSING=1; return 1; fi; " +
+		"if [ -z \"$net\" ]; then net=kalyx_default; fi; " +
+		"docker rm -f kalyx-nginx-old >/dev/null 2>&1 || true; " +
+		"docker rename kalyx-nginx kalyx-nginx-old >/dev/null 2>&1 || true; " +
+		"docker stop kalyx-nginx-old >/dev/null 2>&1 || true; " +
+		"docker rm -f kalyx-nginx >/dev/null 2>&1 || true; " +
+		"if docker run -d --name kalyx-nginx --restart unless-stopped --network \"$net\" " +
+		"-p \"${bind}:${http_port}:80\" -p \"${https_bind}:${https_port}:443\" -p \"0.0.0.0:${ui_port}:8443\" " +
+		"-v \"$host_dir/deploy/nginx/main.generated.conf:/etc/nginx/http.d/default.conf:ro\" " +
+		"-v \"$host_dir/data/geoip:/etc/nginx/geoip:ro\" " +
+		"-v \"$host_dir/deploy/letsencrypt:/etc/letsencrypt\" " +
+		"-v \"$host_dir/deploy/acme:/var/www/certbot\" " +
+		"\"$image\" >/tmp/kalyx-nginx-recreate.log 2>&1; then " +
 		"sleep 3; " +
 		"running=$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false); " +
-		"if [ \"$running\" != \"true\" ]; then docker start kalyx-nginx >/dev/null 2>&1 || true; sleep 2; running=$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false); fi; " +
+		"if [ \"$running\" = \"true\" ]; then docker rm -f kalyx-nginx-old >/dev/null 2>&1 || true; echo \"NGINX_RECREATED bind=$bind\"; return 0; fi; " +
+		"fi; " +
+		"echo WARN_NGINX_RECREATE_FAILED=1; cat /tmp/kalyx-nginx-recreate.log 2>/dev/null || true; " +
+		"docker rm -f kalyx-nginx >/dev/null 2>&1 || true; " +
+		"docker rename kalyx-nginx-old kalyx-nginx >/dev/null 2>&1 || true; " +
+		"docker start kalyx-nginx >/dev/null 2>&1 || true; " +
+		"running=$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false); " +
 		"if [ \"$running\" != \"true\" ]; then echo ERROR_NGINX_NOT_RUNNING=1; docker logs --tail=40 kalyx-nginx 2>/dev/null || true; return 1; fi; " +
+		"return 1; " +
 		"}; " +
-		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx; reload_nginx; }; " +
+		"restore_bind(){ upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx || true; reload_nginx; }; " +
 		"trap restore_bind EXIT; " +
 		"upsert STREAM_HTTP_BIND 0.0.0.0; recreate_nginx; " +
 		"echo \"HTTP80_BIND=$(docker port kalyx-nginx 80 2>/dev/null || true)\"; " +
+		"http80=$(docker port kalyx-nginx 80 2>/dev/null || true); " +
+		"case \"$http80\" in 0.0.0.0:*|[::]:*|:::*) ;; *) echo ERROR_HTTP80_NOT_PUBLIC=\"$http80\"; exit 1 ;; esac; " +
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p \"$work_dir/deploy/letsencrypt\" \"$work_dir/deploy/acme\"; " +
 		"rm -f \"$work_dir/deploy/letsencrypt/cli.ini\" \"$host_dir/deploy/letsencrypt/cli.ini\" 2>/dev/null || true; " +
