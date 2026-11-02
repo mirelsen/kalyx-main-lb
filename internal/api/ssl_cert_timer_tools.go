@@ -763,6 +763,7 @@ func (s *Server) runSSLCertRenewCycle(ctx context.Context, trigger string) (sslC
 		appendLog("LB renew skipped by settings")
 	}
 
+	s.refreshSSLCertExpirySnapshot(ctx, &state, "renew-cycle-done")
 	finishedAt := time.Now().UTC()
 	state.LastRunAt = finishedAt.Format(time.RFC3339)
 	state.LastDurationSec = int(finishedAt.Sub(startedAt).Seconds())
