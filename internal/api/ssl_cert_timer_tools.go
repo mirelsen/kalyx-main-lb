@@ -509,8 +509,11 @@ func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string, renewBef
 		"echo CERTBOT_IMAGE_READY=1; " +
 		"rm -f \"" + listDir + "/cli.ini\" \"" + mountLetsencrypt + "/cli.ini\" 2>/dev/null || true; " +
 		"ok=0; fail=0; skip=0; " +
+		"host_net_img=$(docker inspect -f '{{.Config.Image}}' kalyx-nginx 2>/dev/null || docker inspect -f '{{.Config.Image}}' kalyx-lb-nginx 2>/dev/null || true); " +
+		"host_net_ips=$(if [ -n \"$host_net_img\" ]; then docker run --rm --network host --entrypoint /bin/sh \"$host_net_img\" -c 'ip -4 -o addr show scope global 2>/dev/null | awk \"{print $4}\" | cut -d/ -f1; wget -qO- --timeout=3 http://ifconfig.me 2>/dev/null; echo; wget -qO- --timeout=3 http://api.ipify.org 2>/dev/null; echo'; fi); " +
 		"local_ips=$( (hostname -I 2>/dev/null; ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1; " +
-		"curl -4 -fsS --max-time 3 https://ifconfig.me 2>/dev/null; curl -4 -fsS --max-time 3 https://api.ipify.org 2>/dev/null) " +
+		"curl -4 -fsS --max-time 3 https://ifconfig.me 2>/dev/null; curl -4 -fsS --max-time 3 https://api.ipify.org 2>/dev/null; " +
+		"printf '%s\\n' \"$host_net_ips\") " +
 		"| tr ' \\t' '\\n' | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$' | sort -u ); " +
 		"echo \"LOCAL_IPS=$(echo \"$local_ips\" | tr '\\n' ' ')\"; " +
 		"shopt -s nullglob 2>/dev/null || true; " +
@@ -533,7 +536,7 @@ func certbotRenewLoopShell(listDir, mountLetsencrypt, mountAcme string, renewBef
 		"done; " +
 		"[ \"$matched\" = 1 ] && break; " +
 		"done; " +
-		"if [ \"$matched\" != 1 ]; then echo \"CERT_SKIP name=$name reason=dns_not_this_host days_left=$days_left\"; skip=$((skip+1)); continue; fi; " +
+		"if [ \"$matched\" != 1 ]; then echo \"CERT_WARN name=$name reason=dns_not_this_host days_left=$days_left trying_anyway=1\"; fi; " +
 		"echo \"CERT_RENEW_START name=$name days_left=$days_left\"; " +
 		"rm -f \"" + mountLetsencrypt + "/cli.ini\" 2>/dev/null || true; " +
 		"if timeout 90s docker run --rm " +
@@ -571,7 +574,11 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
 		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
 		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +
-		"compose_nginx(){ docker compose --project-name kalyx --project-directory \"$host_dir\" --env-file \"$work_dir/.env\" -f \"$work_dir/docker-compose.yml\" \"$@\"; }; " +
+		"compose_nginx(){ " +
+		"yml=/tmp/kalyx-compose-host.yml; " +
+		"sed -e \"s#\\\\./deploy/#${host_dir}/deploy/#g\" -e \"s#\\\\./data/#${host_dir}/data/#g\" -e \"s#\\\\./:/app#${host_dir}:/app#g\" \"$work_dir/docker-compose.yml\" > \"$yml\"; " +
+		"docker compose --project-name kalyx --env-file \"$work_dir/.env\" -f \"$yml\" \"$@\"; " +
+		"}; " +
 		"reload_nginx(){ docker exec kalyx-nginx nginx -s reload >/dev/null 2>&1 || compose_nginx exec -T nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
 		"recreate_nginx(){ " +
 		"conf=\"$work_dir/deploy/nginx/main.generated.conf\"; " +
@@ -702,9 +709,7 @@ func (s *Server) runSSLCertRenewCycle(ctx context.Context, trigger string) (sslC
 					label += " " + strings.TrimSpace(node.Name)
 				}
 				if !meta.EnableSSL {
-					skippedLBs++
-					appendLog(label + " skipped: SSL disabled in LB settings")
-					continue
+					appendLog(label + " SSL disabled in LB settings; renewing cert anyway")
 				}
 				appendLog(label + " renew starting")
 				out, runErr := s.runLBSSH(ctx, node.ID, lbCommand, 10*time.Minute)
