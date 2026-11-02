@@ -574,12 +574,12 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		"compose_nginx(){ docker compose --project-directory \"$host_dir\" -f \"$host_dir/docker-compose.yml\" \"$@\"; }; " +
 		"reload_nginx(){ docker exec kalyx-nginx nginx -s reload >/dev/null 2>&1 || compose_nginx exec -T nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
 		"recreate_nginx(){ " +
-		"conf=\"$host_dir/deploy/nginx/main.generated.conf\"; " +
-		"if [ ! -f \"$conf\" ]; then echo ERROR_NGINX_CONF_MISSING=\"$conf\"; return 1; fi; " +
-		"if [ -d /app/deploy/nginx/main.generated.conf ]; then echo WARN_STALE_HOST_APP_NGINX_CONF=1; fi; " +
+		"conf=\"$work_dir/deploy/nginx/main.generated.conf\"; " +
+		"if [ -d \"$conf\" ]; then echo ERROR_NGINX_CONF_IS_DIR=\"$conf\"; return 1; fi; " +
+		"if [ ! -f \"$conf\" ]; then echo ERROR_NGINX_CONF_MISSING=\"$conf work=$work_dir host=$host_dir\"; return 1; fi; " +
 		"compose_nginx stop nginx >/dev/null 2>&1 || true; " +
 		"docker rm -f kalyx-nginx >/dev/null 2>&1 || true; " +
-		"compose_nginx up -d --no-deps nginx; " +
+		"compose_nginx up -d --no-deps --no-build nginx; " +
 		"sleep 3; " +
 		"running=$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false); " +
 		"if [ \"$running\" != \"true\" ]; then echo ERROR_NGINX_NOT_RUNNING=1; docker logs --tail=40 kalyx-nginx 2>/dev/null || true; return 1; fi; " +
