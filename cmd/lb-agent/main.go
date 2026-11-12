@@ -1006,11 +1006,14 @@ func main() {
 		desired, err := sendHeartbeat(fullHTTPClient, cfg, authz, streams, liveSessions, "full")
 		if err != nil {
 			log.Printf("lb-agent desired sync failed reason=%s err=%v", reason, err)
+			streams.EnsureDesiredAutostart()
 			return
 		}
 		streams.SetFFmpegConfig(desired.FFmpeg)
 		streams.SetWatchdogConfig(desired.StreamMonitor)
-		streams.SetDesiredCatalog(desired.Catalog)
+		if len(desired.Catalog) > 0 {
+			streams.SetDesiredCatalog(desired.Catalog)
+		}
 		streams.ReconcileDesired(desired.Streams)
 		if _, postErr := sendHeartbeat(fullHTTPClient, cfg, authz, streams, liveSessions, "full"); postErr != nil {
 			log.Printf("lb-agent post-reconcile full sync failed reason=%s err=%v", reason, postErr)
@@ -2335,6 +2338,7 @@ type streamManager struct {
 	idleTimeout         time.Duration
 	streams             map[string]*streamProc
 	desiredMeta         map[string]desiredAutoStartStream
+	desiredAutoStart    map[string]desiredAutoStartStream
 	pendingStarts       map[string]startRequest
 	startingStreams     map[string]bool
 	restartBlockedUntil map[string]time.Time
@@ -2447,6 +2451,7 @@ func newStreamManager(cfg config.Config) *streamManager {
 		idleTimeout:         idle,
 		streams:             map[string]*streamProc{},
 		desiredMeta:         map[string]desiredAutoStartStream{},
+		desiredAutoStart:    map[string]desiredAutoStartStream{},
 		pendingStarts:       map[string]startRequest{},
 		startingStreams:     map[string]bool{},
 		restartBlockedUntil: map[string]time.Time{},
@@ -2474,9 +2479,12 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 	_ = claims
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	keepAuto := m.isDesiredAutostartLocked(streamID)
 	proc, exists := m.streams[streamID]
 	if exists {
-		proc.auto = false
+		if !keepAuto {
+			proc.auto = false
+		}
 		proc.lastSeen = time.Now()
 		if proc.idleTimeout <= 0 {
 			proc.idleTimeout = m.idleTimeout
@@ -2484,6 +2492,11 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 		return nil
 	}
 	item := m.desiredMeta[streamID]
+	if keepAuto {
+		if autoItem, ok := m.desiredAutoStart[streamID]; ok {
+			item = autoItem
+		}
+	}
 	sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
 	sourceURL, sourceID, sourceIdx := pickDesiredSource(sources, 0)
 	req := startRequest{
@@ -2494,7 +2507,7 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 		customHeaders:   item.CustomHeaders,
 		ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
 		idleTimeout:     effectiveOnDemandIdleTimeout(item.OnDemandIdleTimeoutSec, m.idleTimeout),
-		auto:            false,
+		auto:            keepAuto,
 		readyAt:         time.Now(),
 		sourceOptions:   sources,
 		sourceIndex:     sourceIdx,
@@ -2648,9 +2661,14 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 	for streamID, item := range nextDesiredMeta {
 		m.desiredMeta[streamID] = item
 	}
+	m.desiredAutoStart = nextDesiredMeta
+	m.ensureDesiredAutostartLocked(now)
 }
 
 func (m *streamManager) SetDesiredCatalog(catalog []desiredAutoStartStream) {
+	if len(catalog) == 0 {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	next := make(map[string]desiredAutoStartStream, len(catalog))
@@ -2662,6 +2680,58 @@ func (m *streamManager) SetDesiredCatalog(catalog []desiredAutoStartStream) {
 		next[key] = item
 	}
 	m.desiredMeta = next
+}
+
+func (m *streamManager) isDesiredAutostartLocked(streamID string) bool {
+	_, ok := m.desiredAutoStart[strings.TrimSpace(streamID)]
+	return ok
+}
+
+func (m *streamManager) EnsureDesiredAutostart() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ensureDesiredAutostartLocked(time.Now())
+}
+
+func (m *streamManager) ensureDesiredAutostartLocked(now time.Time) {
+	if len(m.desiredAutoStart) == 0 {
+		return
+	}
+	for streamID, item := range m.desiredAutoStart {
+		if strings.TrimSpace(streamID) == "" {
+			continue
+		}
+		if _, running := m.streams[streamID]; running {
+			continue
+		}
+		if _, pending := m.pendingStarts[streamID]; pending {
+			continue
+		}
+		if m.startingStreams[streamID] {
+			continue
+		}
+		if until, _, forced := m.forcedOnDemandStatusLocked(streamID, now); forced {
+			if now.Before(until) {
+				continue
+			}
+		}
+		sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
+		sourceURL, sourceID, sourceIdx := pickDesiredSource(sources, 0)
+		m.enqueueStartLocked(startRequest{
+			streamID:        streamID,
+			source:          sourceURL,
+			userAgent:       strings.TrimSpace(item.UserAgent),
+			httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
+			customHeaders:   item.CustomHeaders,
+			ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
+			idleTimeout:     effectiveOnDemandIdleTimeout(item.OnDemandIdleTimeoutSec, m.idleTimeout),
+			auto:            true,
+			readyAt:         now,
+			sourceOptions:   sources,
+			sourceIndex:     sourceIdx,
+			currentSourceID: sourceID,
+		})
+	}
 }
 
 func (m *streamManager) ResolveDirectPlaybackSource(streamID string) (string, bool) {
@@ -3506,11 +3576,16 @@ func (m *streamManager) stopFFmpegProcess(streamID string, proc *streamProc, rea
 func (m *streamManager) runStartScheduler() {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	ensureTicker := time.NewTicker(5 * time.Second)
+	defer ensureTicker.Stop()
 	for {
 		select {
 		case <-ticker.C:
 			m.dispatchStartQueue()
 		case <-m.startSchedulerWake:
+			m.dispatchStartQueue()
+		case <-ensureTicker.C:
+			m.EnsureDesiredAutostart()
 			m.dispatchStartQueue()
 		}
 	}

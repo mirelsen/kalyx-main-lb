@@ -3254,6 +3254,11 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 	}
 	buildDesiredStreamPayloads := func(ids []int64) []map[string]any {
 		out := make([]map[string]any, 0, len(ids))
+		records, recErr := s.repo.ListDesiredStreamBuildData(ctx, ids, currentLBNodeID)
+		if recErr != nil {
+			log.Printf("warning: failed to batch-load desired stream payloads lb_node_id=%d count=%d err=%v", currentLBNodeID, len(ids), recErr)
+			records = map[int64]storage.DesiredStreamBuildData{}
+		}
 		for _, id := range ids {
 			idStr := strconv.FormatInt(id, 10)
 			sourceURL := ""
@@ -3266,76 +3271,57 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			streamType := ""
 			bouquetType := ""
 			streamNotes := ""
-
-			if stream, streamErr := s.repo.GetStreamByID(ctx, id); streamErr != nil {
-				log.Printf("warning: failed to read stream for stream_id=%d err=%v", id, streamErr)
-			} else {
-				streamType = normalizeContentType(stream.StreamType)
-				streamNotes = strings.TrimSpace(stream.Notes)
-				if stream.BouquetID > 0 {
-					if bq, bqErr := s.repo.GetBouquetByID(ctx, stream.BouquetID); bqErr == nil {
-						bouquetType = normalizeContentType(bq.ContentType)
-					}
+			rec := records[id]
+			streamType = normalizeContentType(rec.StreamType)
+			bouquetType = normalizeContentType(rec.BouquetType)
+			streamNotes = strings.TrimSpace(rec.Notes)
+			userAgent = strings.TrimSpace(rec.UserAgent)
+			httpReferrer = strings.TrimSpace(rec.HTTPReferrer)
+			ffmpegProfileID = strings.TrimSpace(rec.FFmpegProfileID)
+			onDemandIdleTimeoutSec = rec.OnDemandIdleTimeoutSec
+			for k, v := range rec.CustomHeaders {
+				key := strings.TrimSpace(k)
+				val := strings.TrimSpace(v)
+				if key == "" || val == "" {
+					continue
 				}
+				customHeaders[key] = val
 			}
 
-			if currentLBNodeID > 0 {
-				if override, hasOverride, ovErr := s.repo.GetActiveStreamNodeSourceOverride(ctx, id, currentLBNodeID); ovErr == nil && hasOverride {
-					overrideURL := s.resolveDynamicRelaySourceURL(ctx, strings.TrimSpace(override.SourceURL), id)
-					if strings.Contains(strings.ToLower(overrideURL), "/cluster-live/") && !strings.Contains(overrideURL, "{lb_host}") {
-						sourceLBNodeID := s.resolveSourceLBNodeForStream(ctx, id, currentLBNodeID)
-						if sourceLBHost := s.resolveLBRelayHostByID(ctx, sourceLBNodeID); sourceLBHost != "" {
-							overrideURL = rewriteURLHost(overrideURL, sourceLBHost)
-						}
+			if overrideURL := strings.TrimSpace(rec.OverrideURL); overrideURL != "" {
+				overrideURL = s.resolveDynamicRelaySourceURL(ctx, overrideURL, id)
+				if strings.Contains(strings.ToLower(overrideURL), "/cluster-live/") && !strings.Contains(overrideURL, "{lb_host}") {
+					sourceLBNodeID := s.resolveSourceLBNodeForStream(ctx, id, currentLBNodeID)
+					if sourceLBHost := s.resolveLBRelayHostByID(ctx, sourceLBNodeID); sourceLBHost != "" {
+						overrideURL = rewriteURLHost(overrideURL, sourceLBHost)
 					}
-					if overrideURL != "" {
-						activeSources = append(activeSources, map[string]any{
-							// Keep source id empty for node-level override sources.
-							// stream_runtime.current_source_id references stream_sources(id),
-							// while override IDs come from stream_node_source_overrides.
-							"id":         0,
-							"source_url": overrideURL,
-							"priority":   1,
-						})
-						sourceURL = overrideURL
-					}
+				}
+				if overrideURL != "" {
+					activeSources = append(activeSources, map[string]any{
+						// Keep source id empty for node-level override sources.
+						// stream_runtime.current_source_id references stream_sources(id),
+						// while override IDs come from stream_node_source_overrides.
+						"id":         0,
+						"source_url": overrideURL,
+						"priority":   1,
+					})
+					sourceURL = overrideURL
 				}
 			}
 			if len(activeSources) == 0 {
-				sources, srcErr := s.repo.ListStreamSources(ctx, id)
-				if srcErr != nil {
-					log.Printf("warning: failed to list stream sources for stream_id=%d err=%v", id, srcErr)
-				} else {
-					for _, src := range sources {
-						if src.IsActive && strings.TrimSpace(src.SourceURL) != "" {
-							srcURL := s.resolveDynamicRelaySourceURL(ctx, strings.TrimSpace(src.SourceURL), id)
-							activeSources = append(activeSources, map[string]any{
-								"id":         src.ID,
-								"source_url": srcURL,
-								"priority":   src.Priority,
-							})
-							if len(activeSources) == 1 {
-								sourceURL = srcURL
-							}
-						}
-					}
-				}
-			}
-			settings, settingsErr := s.repo.GetStreamSettings(ctx, id)
-			if settingsErr != nil {
-				log.Printf("warning: failed to read stream settings for stream_id=%d err=%v", id, settingsErr)
-			} else {
-				userAgent = strings.TrimSpace(settings.UserAgent)
-				httpReferrer = strings.TrimSpace(settings.HTTPReferrer)
-				ffmpegProfileID = strings.TrimSpace(settings.FFmpegProfileID)
-				onDemandIdleTimeoutSec = settings.OnDemandIdleTimeoutSec
-				for k, v := range settings.CustomHeaders {
-					key := strings.TrimSpace(k)
-					val := strings.TrimSpace(v)
-					if key == "" || val == "" {
+				for _, src := range rec.Sources {
+					if !src.IsActive || strings.TrimSpace(src.SourceURL) == "" {
 						continue
 					}
-					customHeaders[key] = val
+					srcURL := s.resolveDynamicRelaySourceURL(ctx, strings.TrimSpace(src.SourceURL), id)
+					activeSources = append(activeSources, map[string]any{
+						"id":         src.ID,
+						"source_url": srcURL,
+						"priority":   src.Priority,
+					})
+					if len(activeSources) == 1 {
+						sourceURL = srcURL
+					}
 				}
 			}
 			out = append(out, map[string]any{

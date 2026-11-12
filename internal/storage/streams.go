@@ -57,6 +57,20 @@ type StreamSettings struct {
 	UpdatedAt               time.Time         `json:"updated_at"`
 }
 
+type DesiredStreamBuildData struct {
+	ID                     int64
+	StreamType             string
+	Notes                  string
+	BouquetType            string
+	UserAgent              string
+	HTTPReferrer           string
+	FFmpegProfileID        string
+	OnDemandIdleTimeoutSec int
+	CustomHeaders          map[string]string
+	OverrideURL            string
+	Sources                []StreamSource
+}
+
 type StreamNode struct {
 	ID        int64     `json:"id"`
 	StreamID  int64     `json:"stream_id"`
@@ -1025,6 +1039,122 @@ ORDER BY s.id ASC
 		}
 	}
 	return out, rows.Err()
+}
+
+func (r *Repository) ListDesiredStreamBuildData(ctx context.Context, streamIDs []int64, lbNodeID int64) (map[int64]DesiredStreamBuildData, error) {
+	out := map[int64]DesiredStreamBuildData{}
+	if len(streamIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT s.id,
+       COALESCE(s.stream_type, ''),
+       COALESCE(s.notes, ''),
+       COALESCE(b.content_type, ''),
+       COALESCE(st.user_agent, ''),
+       COALESCE(st.http_referrer, ''),
+       COALESCE(st.ffmpeg_profile_id, ''),
+       COALESCE(st.on_demand_idle_timeout_sec, 0),
+       st.custom_headers_json
+FROM streams s
+LEFT JOIN bouquets b ON b.id = s.bouquet_id
+LEFT JOIN stream_settings st ON st.stream_id = s.id
+WHERE s.id = ANY($1::bigint[])
+`, pqInt64Array(streamIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item DesiredStreamBuildData
+		var rawHeaders []byte
+		if err := rows.Scan(
+			&item.ID,
+			&item.StreamType,
+			&item.Notes,
+			&item.BouquetType,
+			&item.UserAgent,
+			&item.HTTPReferrer,
+			&item.FFmpegProfileID,
+			&item.OnDemandIdleTimeoutSec,
+			&rawHeaders,
+		); err != nil {
+			return nil, err
+		}
+		item.UserAgent = strings.TrimSpace(item.UserAgent)
+		item.HTTPReferrer = strings.TrimSpace(item.HTTPReferrer)
+		item.FFmpegProfileID = strings.TrimSpace(item.FFmpegProfileID)
+		if len(rawHeaders) > 0 {
+			_ = json.Unmarshal(rawHeaders, &item.CustomHeaders)
+		}
+		if item.CustomHeaders == nil {
+			item.CustomHeaders = map[string]string{}
+		}
+		out[item.ID] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	srcRows, err := r.db.QueryContext(ctx, `
+SELECT id, stream_id, source_url, priority, is_active, source_type, created_at, updated_at
+FROM stream_sources
+WHERE stream_id = ANY($1::bigint[])
+  AND is_active = TRUE
+  AND TRIM(source_url) <> ''
+ORDER BY stream_id ASC, priority ASC, id ASC
+`, pqInt64Array(streamIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer srcRows.Close()
+	for srcRows.Next() {
+		var src StreamSource
+		if err := srcRows.Scan(&src.ID, &src.StreamID, &src.SourceURL, &src.Priority, &src.IsActive, &src.SourceType, &src.CreatedAt, &src.UpdatedAt); err != nil {
+			return nil, err
+		}
+		item, ok := out[src.StreamID]
+		if !ok {
+			continue
+		}
+		item.Sources = append(item.Sources, src)
+		out[src.StreamID] = item
+	}
+	if err := srcRows.Err(); err != nil {
+		return nil, err
+	}
+
+	if lbNodeID > 0 {
+		ovRows, err := r.db.QueryContext(ctx, `
+SELECT stream_id, source_url
+FROM stream_node_source_overrides
+WHERE node_id = $1
+  AND is_active = TRUE
+  AND stream_id = ANY($2::bigint[])
+  AND TRIM(source_url) <> ''
+`, lbNodeID, pqInt64Array(streamIDs))
+		if err != nil {
+			return nil, err
+		}
+		defer ovRows.Close()
+		for ovRows.Next() {
+			var streamID int64
+			var sourceURL string
+			if err := ovRows.Scan(&streamID, &sourceURL); err != nil {
+				return nil, err
+			}
+			item, ok := out[streamID]
+			if !ok {
+				continue
+			}
+			item.OverrideURL = strings.TrimSpace(sourceURL)
+			out[streamID] = item
+		}
+		if err := ovRows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Repository) ListSourceBackedStreamIDsByLBName(ctx context.Context, lbName string) ([]int64, error) {
