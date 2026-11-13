@@ -968,7 +968,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					StreamIcon:         ch.LogoURL,
 					Rating:             "0",
 					Rating5Based:       json.Number("0.0"),
-					Added:              now,
+					Added:              xtreamCatalogUnix(ch.CreatedAt),
 					CategoryID:         cid,
 					ContainerExtension: "mp4",
 					CustomSID:          "",
@@ -998,6 +998,17 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 						DirectSource:       "",
 					})
 				}
+			}
+			sort.SliceStable(out, func(i, j int) bool {
+				ii, _ := strconv.ParseInt(out[i].Added, 10, 64)
+				jj, _ := strconv.ParseInt(out[j].Added, 10, 64)
+				if ii != jj {
+					return ii > jj
+				}
+				return out[i].StreamID > out[j].StreamID
+			})
+			for i := range out {
+				out[i].Num = i + 1
 			}
 			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
@@ -1036,7 +1047,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 					Director:       "",
 					Genre:          "",
 					ReleaseDate:    "",
-					LastMod:        now,
+					LastMod:        xtreamCatalogUnix(ch.CreatedAt),
 					Rating:         "0",
 					Rating5:        0,
 					BackdropPath:   []string{},

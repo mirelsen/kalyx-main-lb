@@ -147,6 +147,28 @@ type xtreamLineStream struct {
 	EPGID     string
 	BouquetID int64
 	ListOrder int
+	CreatedAt time.Time
+}
+
+func xtreamCatalogUnix(t time.Time) string {
+	if t.IsZero() {
+		return strconv.FormatInt(time.Now().Unix(), 10)
+	}
+	return strconv.FormatInt(t.Unix(), 10)
+}
+
+func sortXtreamVodByAddedDesc(out []xtreamVodStream) {
+	sort.SliceStable(out, func(i, j int) bool {
+		ii, _ := strconv.ParseInt(out[i].Added, 10, 64)
+		jj, _ := strconv.ParseInt(out[j].Added, 10, 64)
+		if ii != jj {
+			return ii > jj
+		}
+		return out[i].StreamID > out[j].StreamID
+	})
+	for i := range out {
+		out[i].Num = i + 1
+	}
 }
 
 func normalizeXtreamType(v string) string {
@@ -271,6 +293,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				EPGID:     strings.TrimSpace(it.EPGID),
 				BouquetID: it.BouquetID,
 				ListOrder: it.ListOrder,
+				CreatedAt: it.CreatedAt,
 			}
 			lineStreams = append(lineStreams, row)
 			lineStreamByID[row.ID] = row
@@ -504,7 +527,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					StreamIcon:         st.LogoURL,
 					Rating:             "0",
 					Rating5Based:       0.0,
-					Added:              nowUnix,
+					Added:              xtreamCatalogUnix(st.CreatedAt),
 					CategoryID:         categoryID,
 					ContainerExtension: "mp4",
 					CustomSID:          "",
@@ -531,6 +554,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 			}
+			sortXtreamVodByAddedDesc(out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_series":
@@ -557,7 +581,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					Director:       "",
 					Genre:          "",
 					ReleaseDate:    "",
-					LastModified:   nowUnix,
+					LastModified:   xtreamCatalogUnix(st.CreatedAt),
 					Rating:         "0",
 					Rating5Based:   0,
 					BackdropPath:   []string{},
@@ -712,6 +736,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					"stream_icon":         streamIcon,
 					"rating":              rating,
 					"rating_5based":       rating5,
+					"added":               xtreamCatalogUnix(st.CreatedAt),
 					"category_id":         categoryID,
 					"container_extension": containerExt,
 				},
