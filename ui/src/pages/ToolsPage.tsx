@@ -194,6 +194,7 @@ type BulkStreamItem = {
   delivery_mode?: string;
   ffmpeg_profile_id?: string;
   source_count: number;
+  source_hosts?: string;
   stream_nodes?: Array<{ node_id: number; node_name?: string; role: string; is_enabled: boolean }>;
 };
 
@@ -881,7 +882,7 @@ export default function ToolsPage() {
       const runtimeState = getBulkRuntimeState(row);
       if (bulkRuntimeFilter !== "all" && runtimeState !== bulkRuntimeFilter) return false;
       if (!q) return true;
-      return [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status, runtimeState].join(" ").toLowerCase().includes(q);
+      return [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status, runtimeState, row.source_hosts || ""].join(" ").toLowerCase().includes(q);
     });
   }, [bulkStreams, bulkBouquetFilter, bulkFilterLBID, bulkRuntimeFilter, bulkSearch]);
   const canReorderBulkStreams = useMemo(

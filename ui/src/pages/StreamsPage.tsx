@@ -34,6 +34,7 @@ type StreamListItem = {
   bouquet_name: string;
   status: EntityStatus;
   source_count: number;
+  source_hosts?: string;
   running: boolean;
   runtime_status?: string;
   on_demand?: boolean;
@@ -291,7 +292,8 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
           row.name,
           row.stream_type,
           row.bouquet_name,
-          row.status
+          row.status,
+          row.source_hosts || ""
         ]
           .join(" ")
           .toLowerCase();

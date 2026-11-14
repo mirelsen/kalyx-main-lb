@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -135,6 +136,7 @@ type StreamListItem struct {
 	OnDemand               bool       `json:"on_demand"`
 	OnDemandIdleTimeoutSec int        `json:"on_demand_idle_timeout_sec"`
 	SourceCount            int        `json:"source_count"`
+	SourceHosts            string     `json:"source_hosts,omitempty"`
 	Running                bool       `json:"running"`
 	RuntimeStatus          string     `json:"runtime_status,omitempty"`
 	RuntimeViewers         int        `json:"runtime_viewer_count"`
@@ -237,7 +239,109 @@ LEFT JOIN LATERAL (
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := r.attachStreamSourceHosts(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func sourceHostForSearch(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil {
+		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+		if host != "" {
+			return host
+		}
+	}
+	s := raw
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if at := strings.LastIndex(s, "@"); at >= 0 {
+		s = s[at+1:]
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.Index(s, ":"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func (r *Repository) attachStreamSourceHosts(ctx context.Context, items []StreamListItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	hosts := map[int64][]string{}
+	seen := map[int64]map[string]bool{}
+	add := func(streamID int64, rawURL string) {
+		host := sourceHostForSearch(rawURL)
+		if streamID <= 0 || host == "" {
+			return
+		}
+		if seen[streamID] == nil {
+			seen[streamID] = map[string]bool{}
+		}
+		if seen[streamID][host] {
+			return
+		}
+		seen[streamID][host] = true
+		hosts[streamID] = append(hosts[streamID], host)
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT stream_id, source_url
+FROM stream_sources
+WHERE TRIM(COALESCE(source_url, '')) <> ''
+`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var streamID int64
+		var sourceURL string
+		if err := rows.Scan(&streamID, &sourceURL); err != nil {
+			return err
+		}
+		add(streamID, sourceURL)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	ovRows, err := r.db.QueryContext(ctx, `
+SELECT stream_id, source_url
+FROM stream_node_source_overrides
+WHERE is_active = TRUE
+  AND TRIM(COALESCE(source_url, '')) <> ''
+`)
+	if err != nil {
+		return err
+	}
+	defer ovRows.Close()
+	for ovRows.Next() {
+		var streamID int64
+		var sourceURL string
+		if err := ovRows.Scan(&streamID, &sourceURL); err != nil {
+			return err
+		}
+		add(streamID, sourceURL)
+	}
+	if err := ovRows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		if hs := hosts[items[i].ID]; len(hs) > 0 {
+			items[i].SourceHosts = strings.Join(hs, " ")
+		}
+	}
+	return nil
 }
 
 func (r *Repository) CreateStream(ctx context.Context, in Stream) (Stream, error) {
