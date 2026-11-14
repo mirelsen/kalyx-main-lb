@@ -35,9 +35,9 @@ type Props = {
 function xtreamURL(base: string, username: string, password: string, hls: boolean): string {
   const root = base.replace(/\/+$/, "");
   if (hls) {
-    return `${root}/get_xtream.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=m3u8&compat=xtream_hls`;
+    return `${root}/get.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=m3u8&compat=xtream_hls`;
   }
-  return `${root}/get_xtream.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts`;
+  return `${root}/get.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts`;
 }
 
 function epgURL(base: string, username: string, password: string): string {
