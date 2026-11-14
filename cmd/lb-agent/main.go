@@ -3812,7 +3812,8 @@ func (m *streamManager) dispatchStartQueue() {
 		}
 		// Viewer-triggered (on-demand) starts skip the per-host stagger so the
 		// player is not stuck behind autostart/reconcile from the same provider.
-		if req.auto {
+		// Source failover for an already-assigned stream also skips stagger.
+		if req.auto && req.sourceSwitchCount == 0 {
 			if nextAt, ok := m.hostNextStart[hostKey]; ok && now.Before(nextAt) {
 				continue
 			}
@@ -3826,6 +3827,11 @@ func (m *streamManager) dispatchStartQueue() {
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if candidates[i].req.auto != candidates[j].req.auto {
 			return !candidates[i].req.auto
+		}
+		iSwitch := candidates[i].req.sourceSwitchCount > 0
+		jSwitch := candidates[j].req.sourceSwitchCount > 0
+		if iSwitch != jSwitch {
+			return iSwitch
 		}
 		if candidates[i].req.readyAt.Equal(candidates[j].req.readyAt) {
 			return candidates[i].streamID < candidates[j].streamID
@@ -3856,11 +3862,13 @@ func (m *streamManager) handleFailureLocked(streamID string, proc *streamProc, n
 	req.dnsFallback = req.dnsFallback || dnsFallback
 	status := m.applyFailurePolicyLocked(&req, now, lastError, dnsFallback)
 	wasForced := false
-	if toxicForced, until, reason := m.applyToxicPolicyLocked(streamID, now, lastError); toxicForced {
-		status = "on_demand_forced"
-		req.readyAt = until
-		proc.lastError = reason
-		wasForced = true
+	if status != "switching_source" {
+		if toxicForced, until, reason := m.applyToxicPolicyLocked(streamID, now, lastError); toxicForced {
+			status = "on_demand_forced"
+			req.readyAt = until
+			proc.lastError = reason
+			wasForced = true
+		}
 	}
 	proc.runtimeStatus = status
 
@@ -3890,9 +3898,11 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 	if err != nil {
 		log.Printf("stream start failed stream_id=%s err=%v", req.streamID, err)
 		now := time.Now()
-		_ = m.applyFailurePolicyLocked(&req, now, err.Error(), false)
-		if forced, until, _ := m.applyToxicPolicyLocked(req.streamID, now, err.Error()); forced {
-			req.readyAt = until
+		status := m.applyFailurePolicyLocked(&req, now, err.Error(), false)
+		if status != "switching_source" {
+			if forced, until, _ := m.applyToxicPolicyLocked(req.streamID, now, err.Error()); forced {
+				req.readyAt = until
+			}
 		}
 		blockUntil := req.readyAt
 		m.restartBlockedUntil[req.streamID] = blockUntil
@@ -3946,7 +3956,8 @@ func (m *streamManager) applyFailurePolicyLocked(req *startRequest, now time.Tim
 	}
 	shouldSwitch := false
 	if kind == "hard" {
-		shouldSwitch = req.hardFailCount > cfg.HardRestartsBeforeSwitch
+		// 403/404/refused: do not retry the same URL; jump to the next source.
+		shouldSwitch = true
 	} else {
 		shouldSwitch = req.softFailCount > cfg.SoftRestartsBeforeSwitch
 	}
@@ -3968,7 +3979,8 @@ func (m *streamManager) applyFailurePolicyLocked(req *startRequest, now time.Tim
 		req.exhaustedBackoff = 0
 		req.sourceSwitchCount++
 		req.lastSwitchAt = now
-		req.readyAt = now.Add(4 * time.Second)
+		req.readyAt = now.Add(time.Second)
+		delete(m.toxicCounters, req.streamID)
 		return "switching_source"
 	}
 	req.sourceFailCount = 0

@@ -180,6 +180,7 @@ LEFT JOIN LATERAL (
             )
         )[1] AS last_error
     FROM stream_runtime sr
+    JOIN stream_nodes sn ON sn.stream_id = sr.stream_id AND sn.node_id = sr.node_id AND sn.is_enabled = TRUE
     WHERE sr.stream_id = s.id
 ) rt ON TRUE
 `
@@ -607,6 +608,15 @@ SET role = EXCLUDED.role,
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `
+DELETE FROM stream_runtime
+WHERE stream_id = $1
+  AND node_id NOT IN (
+      SELECT node_id FROM stream_nodes WHERE stream_id = $1 AND is_enabled = TRUE
+  )
+`, streamID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -647,6 +657,10 @@ LEFT JOIN stream_node_source_overrides sno
       AND sno.stream_id = sr.stream_id
       AND sno.node_id = sr.node_id
 LEFT JOIN stream_sources ss ON ss.id = sr.current_source_id
+JOIN stream_nodes sn_assign
+  ON sn_assign.stream_id = sr.stream_id
+ AND sn_assign.node_id = sr.node_id
+ AND sn_assign.is_enabled = TRUE
 WHERE sr.stream_id = $1
 ORDER BY sr.updated_at DESC, sr.id DESC
 `, streamID)
@@ -828,6 +842,22 @@ func (r *Repository) UpsertNodeStreamRuntime(ctx context.Context, nodeID int64, 
 	if nodeID <= 0 || streamID <= 0 {
 		return fmt.Errorf("invalid node or stream id")
 	}
+	var assigned bool
+	if err := r.db.QueryRowContext(ctx, `
+SELECT EXISTS(
+    SELECT 1
+    FROM stream_nodes
+    WHERE stream_id = $1
+      AND node_id = $2
+      AND is_enabled = TRUE
+)
+`, streamID, nodeID).Scan(&assigned); err != nil {
+		return err
+	}
+	if !assigned {
+		_, err := r.db.ExecContext(ctx, `DELETE FROM stream_runtime WHERE stream_id = $1 AND node_id = $2`, streamID, nodeID)
+		return err
+	}
 	runtimeStatus := strings.ToLower(strings.TrimSpace(in.RuntimeStatus))
 	if runtimeStatus == "" {
 		if in.IsRunning {
@@ -907,6 +937,19 @@ func (r *Repository) MarkNodeRuntimeOfflineExcept(ctx context.Context, nodeID in
 	if reason == "" {
 		reason = "no runtime heartbeat"
 	}
+	if _, err := r.db.ExecContext(ctx, `
+DELETE FROM stream_runtime sr
+WHERE sr.node_id = $1
+  AND NOT EXISTS (
+      SELECT 1
+      FROM stream_nodes sn
+      WHERE sn.stream_id = sr.stream_id
+        AND sn.node_id = sr.node_id
+        AND sn.is_enabled = TRUE
+  )
+`, nodeID); err != nil {
+		return err
+	}
 	if len(keepStreamIDs) == 0 {
 		_, err := r.db.ExecContext(ctx, `
 UPDATE stream_runtime
@@ -916,6 +959,13 @@ SET is_running = FALSE,
     last_stop_at = NOW(),
     updated_at = NOW()
 WHERE node_id = $1
+  AND EXISTS (
+      SELECT 1
+      FROM stream_nodes sn
+      WHERE sn.stream_id = stream_runtime.stream_id
+        AND sn.node_id = stream_runtime.node_id
+        AND sn.is_enabled = TRUE
+  )
 `, nodeID, reason)
 		return err
 	}
@@ -928,6 +978,13 @@ SET is_running = FALSE,
     updated_at = NOW()
 WHERE node_id = $1
   AND stream_id <> ALL($2::bigint[])
+  AND EXISTS (
+      SELECT 1
+      FROM stream_nodes sn
+      WHERE sn.stream_id = stream_runtime.stream_id
+        AND sn.node_id = stream_runtime.node_id
+        AND sn.is_enabled = TRUE
+  )
 `, nodeID, pqInt64Array(keepStreamIDs), reason)
 	return err
 }

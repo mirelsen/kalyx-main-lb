@@ -109,9 +109,24 @@ func normalizeStreamMonitorSettingsState(in streamMonitorSettingsState) streamMo
 	out.CheckEverySec = clamp(out.CheckEverySec, 1, 120, 10)
 	out.StaleAfterSec = clamp(out.StaleAfterSec, 5, 600, 20)
 	out.StartupGraceSec = clamp(out.StartupGraceSec, 5, 300, 45)
-	out.HardRestartsBeforeSwitch = clamp(out.HardRestartsBeforeSwitch, 0, 10, 1)
-	out.SoftRestartsBeforeSwitch = clamp(out.SoftRestartsBeforeSwitch, 0, 20, 3)
-	out.SourceCooldownSec = clamp(out.SourceCooldownSec, 0, 3600, 60)
+	if out.HardRestartsBeforeSwitch < 0 {
+		out.HardRestartsBeforeSwitch = 1
+	}
+	if out.HardRestartsBeforeSwitch > 10 {
+		out.HardRestartsBeforeSwitch = 10
+	}
+	if out.SoftRestartsBeforeSwitch < 0 {
+		out.SoftRestartsBeforeSwitch = 3
+	}
+	if out.SoftRestartsBeforeSwitch > 20 {
+		out.SoftRestartsBeforeSwitch = 20
+	}
+	if out.SourceCooldownSec < 0 {
+		out.SourceCooldownSec = 60
+	}
+	if out.SourceCooldownSec > 3600 {
+		out.SourceCooldownSec = 3600
+	}
 	out.BackoffStep1Sec = clamp(out.BackoffStep1Sec, 1, 600, 20)
 	out.BackoffStep2Sec = clamp(out.BackoffStep2Sec, 1, 1200, 60)
 	out.BackoffStep3Sec = clamp(out.BackoffStep3Sec, 1, 1800, 120)
