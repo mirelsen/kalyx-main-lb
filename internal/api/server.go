@@ -12502,6 +12502,7 @@ func buildSettingsMainContainerApplyCommand(upserts map[string]string) string {
 	}
 	b.WriteString("chmod +x scripts/*.sh; ")
 	b.WriteString("mkdir -p /app/data/logs; : > /app/data/logs/settings-apply-main.log; ")
+	b.WriteString("unset STREAM_HTTP_PORT STREAM_HTTPS_PORT STREAM_HTTP_BIND STREAM_HTTPS_BIND UI_PORT; ")
 	b.WriteString("docker compose --project-name kalyx run --rm --no-deps -d kalyx-api ")
 	b.WriteString("bash -lc 'cd /app; export DB_PASSWORD=\"$(awk -F= '\\''/^[[:space:]]*DB_PASSWORD[[:space:]]*=/{sub(/^[^=]*=/,\"\\\"\");print;exit}'\\'' .env)\"; bash scripts/reconcile.sh >> /app/data/logs/settings-apply-main.log 2>&1'; ")
 	b.WriteString("echo SETTINGS_APPLIED_MAIN_QUEUED")

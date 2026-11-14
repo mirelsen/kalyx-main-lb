@@ -275,7 +275,10 @@ detect_compose_bin() {
 }
 
 compose_run() {
-  "${COMPOSE_BIN[@]}" --project-name "${COMPOSE_PROJECT_NAME}" "$@"
+  # Shell STREAM_* / UI_PORT override compose .env and keep stale published ports
+  # after Servers → Apply (API container still has the previous values).
+  env -u STREAM_HTTP_PORT -u STREAM_HTTPS_PORT -u STREAM_HTTP_BIND -u STREAM_HTTPS_BIND -u UI_PORT \
+    "${COMPOSE_BIN[@]}" --project-name "${COMPOSE_PROJECT_NAME}" "$@"
 }
 
 detect_mode() {
@@ -1064,7 +1067,7 @@ server {
     set \$api_upstream http://kalyx-api:8080;
 
     location /.well-known/acme-challenge/ { root /var/www/certbot; }
-    if (\$uri !~ "^/\\.well-known/acme-challenge/") { return 301 https://\$host\$request_uri; }
+    client_max_body_size 10m;
 ${path_redirect_guard}
 ${country_guard}
     location = /_gateway_auth {
@@ -1084,7 +1087,7 @@ ${country_guard}
     }
     location = /api/internal/security/authz { return 404; }
 
-    # Streaming endpoints (HTTP)
+    # Streaming endpoints (HTTP). Keep HTTP playlists/live on HTTP; do not 301 to HTTPS.
     location = /player_api.php {
         auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
