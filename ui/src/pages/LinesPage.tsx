@@ -6,6 +6,7 @@ import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole, getSession } from "../lib/auth";
 import { formatDateTimeUniversal } from "../lib/datetime";
 import { isDisplayDemoLine } from "../lib/lineDisplay";
+import LineListDownloadCard from "../components/LineListDownloadCard";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useUIMode } from "../hooks/useUIMode";
 import { useI18n } from "../i18n";
@@ -125,6 +126,11 @@ type StreamDNSDialog = {
   lineId: number;
   username: string;
   streamDNSEntryID: number;
+};
+
+type ListDownloadDialog = {
+  lineId: number;
+  username: string;
 };
 
 const SUPER_MOVIES_OPTION_ID = -101;
@@ -282,6 +288,7 @@ export default function LinesPage() {
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
   const [notesDialog, setNotesDialog] = useState<NotesDialog | null>(null);
   const [streamDNSDialog, setStreamDNSDialog] = useState<StreamDNSDialog | null>(null);
+  const [listDownloadDialog, setListDownloadDialog] = useState<ListDownloadDialog | null>(null);
   const { showConfirmDialog, showInfoDialog, dialogElement, isDialogOpen } = usePanelDialogs();
   const [resellers, setResellers] = useState<ManagedUser[]>([]);
   const [subresellers, setSubresellers] = useState<ManagedUser[]>([]);
@@ -352,7 +359,7 @@ export default function LinesPage() {
     });
   };
   const isRefreshPaused = () =>
-    openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || streamDNSDialog !== null || isDialogOpen || showCreate;
+    openActionId !== null || extendLine !== null || passwordDialog !== null || notesDialog !== null || streamDNSDialog !== null || listDownloadDialog !== null || isDialogOpen || showCreate;
 
   async function loadLines(options?: { silent?: boolean }) {
     const silent = options?.silent === true;
@@ -479,7 +486,7 @@ export default function LinesPage() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, streamDNSDialog, isDialogOpen, showCreate]);
+  }, [activeTab, openActionId, extendLine, passwordDialog, notesDialog, streamDNSDialog, listDownloadDialog, isDialogOpen, showCreate]);
 
   useEffect(() => {
     if (openActionId === null) {
@@ -1031,65 +1038,6 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
-  const onCopyPlaylistURL = async (lineId: number) => {
-    try {
-      const resp = await apiGet<{ playlist_url: string }>(`/api/lines/${lineId}/playlist-key`);
-      if (resp.playlist_url) {
-        await navigator.clipboard.writeText(resp.playlist_url);
-        await showInfoDialog(t("lines.info.playlistCopied"));
-      }
-    } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.copyPlaylist"));
-    }
-  };
-  const getLineXtreamCredentials = async (lineId: number) => {
-    const line = items.find((x) => x.id === lineId);
-    if (!line?.username?.trim()) throw new Error(t("lines.errors.lineUsernameMissing"));
-    const resp = await apiGet<{ password: string }>(`/api/lines/${lineId}/password`);
-    const password = String(resp.password ?? "").trim();
-    if (!password) throw new Error(t("lines.errors.linePasswordMissing"));
-    return { username: line.username.trim(), password };
-  };
-  const getStreamBaseURLFromPlaylistKey = async (lineId: number) => {
-    const resp = await apiGet<{ playlist_url: string }>(`/api/lines/${lineId}/playlist-key`);
-    const playlistURL = String(resp.playlist_url ?? "").trim();
-    if (!playlistURL) throw new Error(t("lines.errors.playlistMissing"));
-    const parsed = new URL(playlistURL);
-    return `${parsed.protocol}//${parsed.host}`;
-  };
-  const onCopyXtreamLikeURL = async (lineId: number) => {
-    try {
-      const { username, password } = await getLineXtreamCredentials(lineId);
-      const base = await getStreamBaseURLFromPlaylistKey(lineId);
-      const url = `${base}/get_xtream.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=mpegts`;
-      await navigator.clipboard.writeText(url);
-      await showInfoDialog(t("lines.info.xtreamCopied"));
-    } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.copyXtream"));
-    }
-  };
-  const onCopyXtreamLikeHLSURL = async (lineId: number) => {
-    try {
-      const { username, password } = await getLineXtreamCredentials(lineId);
-      const base = await getStreamBaseURLFromPlaylistKey(lineId);
-      const url = `${base}/get_xtream.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=m3u8&compat=xtream_hls`;
-      await navigator.clipboard.writeText(url);
-      await showInfoDialog(t("lines.info.xtreamCopied"));
-    } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.copyXtream"));
-    }
-  };
-  const onCopyEPGURL = async (lineId: number) => {
-    try {
-      const { username, password } = await getLineXtreamCredentials(lineId);
-      const base = await getStreamBaseURLFromPlaylistKey(lineId);
-      const url = `${base}/xmltv.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
-      await navigator.clipboard.writeText(url);
-      await showInfoDialog(t("lines.info.epgCopied"));
-    } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.copyEpg"));
-    }
-  };
   const onRegeneratePlaylistKey = async (lineId: number) => {
     const ok = await showConfirmDialog(t("lines.confirm.regeneratePlaylist"));
     if (!ok) return;
@@ -1101,41 +1049,6 @@ export default function LinesPage() {
       await showInfoDialog(t("lines.info.playlistRegenerated"));
     } catch (err) {
       await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.regeneratePlaylist"));
-    }
-  };
-  const onDownloadM3U = async (line: Line) => {
-    try {
-      const keyResp = await apiGet<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key`);
-      if (!keyResp.playlist_url) {
-        throw new Error(t("lines.errors.playlistMissing"));
-      }
-      const a = document.createElement("a");
-      a.href = keyResp.playlist_url;
-      a.download = `${line.username}.m3u`;
-      a.target = "_blank";
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.downloadM3u"));
-    }
-  };
-  const onDownloadM3UHLS = async (line: Line) => {
-    try {
-      const { password } = await getLineXtreamCredentials(line.id);
-      const base = await getStreamBaseURLFromPlaylistKey(line.id);
-      const url = `${base}/get_xtream.php?username=${encodeURIComponent(line.username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=m3u8&compat=xtream_hls`;
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${line.username}_hls.m3u`;
-      a.target = "_blank";
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    } catch (err) {
-      await showInfoDialog(err instanceof Error ? err.message : t("lines.errors.downloadM3u"));
     }
   };
   const onToggleISPLock = async (line: Line) => {
@@ -1675,12 +1588,7 @@ export default function LinesPage() {
                               <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>{t("lines.menu.addConnections")}</button>
                             ) : null}
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>{t("lines.menu.killConnection")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyPlaylistURL(line.id); }} disabled={busy}>{t("lines.menu.copyPlaylist")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyXtreamLikeURL(line.id); }} disabled={busy}>{t("lines.menu.copyXtream")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyXtreamLikeHLSURL(line.id); }} disabled={busy}>{t("lines.menu.copyXtreamHls")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onCopyEPGURL(line.id); }} disabled={busy}>{t("lines.menu.copyEpg")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3U(line); }} disabled={busy}>{t("lines.menu.downloadM3u")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDownloadM3UHLS(line); }} disabled={busy}>{t("lines.menu.downloadM3uHls")}</button>
+                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setListDownloadDialog({ lineId: line.id, username: line.username }); }} disabled={busy}>{t("lines.menu.downloadList")}</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>{t("lines.menu.regeneratePlaylist")}</button>
                             <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>{t("lines.menu.notes")}</button>
                             {canSelectStreamDNS ? (
@@ -1973,6 +1881,15 @@ export default function LinesPage() {
             </div>
           </section>
         </div>
+      ) : null}
+      {listDownloadDialog ? (
+        <LineListDownloadCard
+          lineId={listDownloadDialog.lineId}
+          username={listDownloadDialog.username}
+          busy={busy}
+          onClose={() => setListDownloadDialog(null)}
+          onInfo={showInfoDialog}
+        />
       ) : null}
       {dialogElement}
     </>

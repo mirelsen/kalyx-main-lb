@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import LineListDownloadCard from "../components/LineListDownloadCard";
 import PageHeader from "../components/PageHeader";
 import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
@@ -82,7 +83,8 @@ export default function UserEditPage() {
   const [playlistLockMode, setPlaylistLockMode] = useState<"off" | "soft" | "strict" | "isp">("off");
   const [restreamProfile, setRestreamProfile] = useState(false);
   const [passwordDialog, setPasswordDialog] = useState<PasswordDialog | null>(null);
-  const { showConfirmDialog, dialogElement } = usePanelDialogs();
+  const [listDownloadOpen, setListDownloadOpen] = useState(false);
+  const { showConfirmDialog, showInfoDialog, dialogElement } = usePanelDialogs();
   const manualBouquetOptions = availableBouquets.filter((bq) => !["vod", "series"].includes(String(bq.content_type || "").toLowerCase()));
   const bouquetSelectionOptions = [
     { id: SUPER_MOVIES_OPTION_ID, label: "Movies" },
@@ -282,16 +284,6 @@ export default function UserEditPage() {
     }
   };
 
-  const onCopyPlaylistURL = async () => {
-    if (!line) return;
-    try {
-      const resp = await apiGet<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key`);
-      await navigator.clipboard.writeText(resp.playlist_url ?? "");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("userEdit.errors.copyPlaylistUrl"));
-    }
-  };
-
   const onRegeneratePlaylistKey = async () => {
     if (!line) return;
     const ok = await showConfirmDialog(t("userEdit.confirm.regeneratePlaylistKey", { username: line.username }));
@@ -301,24 +293,6 @@ export default function UserEditPage() {
       await navigator.clipboard.writeText(resp.playlist_url ?? "");
     } catch (err) {
       setError(err instanceof Error ? err.message : t("userEdit.errors.regeneratePlaylistKey"));
-    }
-  };
-
-  const onDownloadM3U = async () => {
-    if (!line) return;
-    try {
-      const keyResp = await apiGet<{ playlist_url: string }>(`/api/lines/${line.id}/playlist-key`);
-      if (!keyResp.playlist_url) throw new Error(t("userEdit.errors.playlistUrlMissing"));
-      const a = document.createElement("a");
-      a.href = keyResp.playlist_url;
-      a.download = `${line.username}.m3u`;
-      a.target = "_blank";
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("userEdit.errors.downloadM3u"));
     }
   };
 
@@ -560,11 +534,8 @@ export default function UserEditPage() {
               <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword()} disabled={busy}>
                 {t("userEdit.actions.showPassword")}
               </button>
-              <button className="btn btn-secondary" type="button" onClick={() => void onCopyPlaylistURL()} disabled={busy}>
-                {t("userEdit.actions.copyPlaylistUrl")}
-              </button>
-              <button className="btn btn-secondary" type="button" onClick={() => void onDownloadM3U()} disabled={busy}>
-                {t("userEdit.actions.downloadM3u")}
+              <button className="btn btn-secondary" type="button" onClick={() => setListDownloadOpen(true)} disabled={busy}>
+                {t("lines.menu.downloadList")}
               </button>
               <button className="btn btn-secondary" type="button" onClick={() => void onRegeneratePlaylistKey()} disabled={busy}>
                 {t("userEdit.actions.regeneratePlaylistKey")}
@@ -610,6 +581,15 @@ export default function UserEditPage() {
             </div>
           </section>
         </div>
+      ) : null}
+      {listDownloadOpen && line ? (
+        <LineListDownloadCard
+          lineId={line.id}
+          username={line.username}
+          busy={busy}
+          onClose={() => setListDownloadOpen(false)}
+          onInfo={showInfoDialog}
+        />
       ) : null}
       {dialogElement}
     </>

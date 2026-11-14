@@ -118,6 +118,25 @@ export async function apiPut<T>(path: string, payload: unknown): Promise<T> {
   return (await resp.json()) as T;
 }
 
+export async function apiDownload(path: string, filename: string): Promise<void> {
+  const resp = await fetch(buildUrl(path), {
+    method: "GET",
+    headers: buildHeaders(false)
+  });
+  if (!resp.ok) {
+    throw await buildHttpError(resp, "GET", path);
+  }
+  const blob = await resp.blob();
+  const objectURL = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectURL;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objectURL);
+}
+
 export async function apiDelete<T>(path: string): Promise<T> {
   const resp = await fetch(buildUrl(path), {
     method: "DELETE",

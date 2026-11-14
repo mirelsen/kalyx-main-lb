@@ -736,18 +736,13 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if serverProtocol != "https" && s.cfg.EnableSSL {
-			publicDomain := strings.TrimSpace(strings.ToLower(s.cfg.PublicDomain))
-			hostLower := strings.TrimSpace(strings.ToLower(serverHost))
-			if publicDomain != "" && hostLower == publicDomain {
-				serverProtocol = "https"
-			}
-		}
 	}
 	serverPort := "80"
 	httpsPort := "443"
+	hostHadPort := false
 	forwardedPort := strings.TrimSpace(strings.Split(strings.TrimSpace(r.Header.Get("X-Forwarded-Port")), ",")[0])
 	if _, port, err := net.SplitHostPort(forwardedHost); err == nil && strings.TrimSpace(port) != "" {
+		hostHadPort = true
 		if serverProtocol == "https" {
 			httpsPort = strings.TrimSpace(port)
 		} else {
@@ -755,21 +750,30 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if forwardedPort != "" {
+		hostHadPort = true
 		if serverProtocol == "https" {
 			httpsPort = forwardedPort
 		} else {
 			serverPort = forwardedPort
 		}
 	}
-	// Keep classic Xtream server_info semantics for maximum client compatibility.
-	xtreamServerProtocol := "http"
+	mainStreamCfg := s.readMainSettingsSnapshot()
+	if !hostHadPort {
+		if p := strings.TrimSpace(mainStreamCfg.StreamHTTPPort); p != "" {
+			serverPort = p
+		}
+		if p := strings.TrimSpace(mainStreamCfg.StreamHTTPSPort); p != "" {
+			httpsPort = p
+		}
+	}
+	// Follow the inbound line: HTTP stays HTTP, HTTPS stays HTTPS.
+	xtreamServerProtocol := serverProtocol
 	if strings.TrimSpace(serverPort) == "" {
 		serverPort = "80"
 	}
 	if strings.TrimSpace(httpsPort) == "" {
 		httpsPort = "443"
 	}
-	effectivePort := "80"
 	userInfo := xtreamUserInfo{
 		Username:       line.Username,
 		Password:       password,
@@ -789,7 +793,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	serverInfo := xtreamServerInfo{
 		URL:            serverHost,
-		Port:           effectivePort,
+		Port:           serverPort,
 		HTTPSPort:      httpsPort,
 		ServerProtocol: xtreamServerProtocol,
 		RTMPPort:       "80",
@@ -1595,9 +1599,11 @@ func (s *Server) handleGetM3U(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	scheme := s.playbackSchemeFromRequest(r)
+	publicBase := s.buildPublicBaseURLWithOwnerScheme(r, line.OwnerResellerID, scheme)
 	opts := playlistRenderOptions{
 		EPGURL:         s.buildXMLTVURLWithUserFromRequestWithOwner(r, line.Username, password, line.OwnerResellerID),
-		PublicBaseURL:  s.buildRequestBaseURLWithOwner(r, line.OwnerResellerID),
+		PublicBaseURL:  publicBase,
 		XtreamUsername: line.Username,
 		XtreamPassword: strings.TrimSpace(password),
 		UserAgent:      r.UserAgent(),
@@ -1647,9 +1653,11 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 	if pass, passErr := s.repo.GetLinePassword(r.Context(), line.ID, s.cfg.EncKey); passErr == nil {
 		linePassword = strings.TrimSpace(pass)
 	}
+	scheme := s.playbackSchemeFromRequest(r)
+	publicBase := s.buildPublicBaseURLWithOwnerScheme(r, line.OwnerResellerID, scheme)
 	opts := playlistRenderOptions{
 		EPGURL:         s.buildXMLTVURLWithKeyFromRequestWithOwner(r, key, line.OwnerResellerID),
-		PublicBaseURL:  s.buildRequestBaseURLWithOwner(r, line.OwnerResellerID),
+		PublicBaseURL:  publicBase,
 		XtreamUsername: line.Username,
 		XtreamPassword: linePassword,
 		UserAgent:      r.UserAgent(),
@@ -1705,7 +1713,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		target := strings.TrimSpace(s.resolveLiveRedirectTargetFallback(r.Context(), line.ID, xtreamStreamID, targets, geo.Country))
+		target := strings.TrimSpace(s.resolveLiveRedirectTargetFallback(r.Context(), line.ID, xtreamStreamID, targets, geo.Country, requestPlaybackScheme(r)))
 		if target == "" {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
@@ -1844,12 +1852,14 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	lbClaim, _ := claims["lb_id"].(string)
 	lbBaseClaim, _ := claims["lb_base_url"].(string)
 	geo := s.lookupGeoIPInfo(ip)
-	target, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim), geo.Country)
+	playbackScheme := requestPlaybackScheme(r)
+	target, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim), geo.Country, playbackScheme)
 	target = strings.TrimSpace(target)
 	if resolveErr != nil || target == "" {
 		// Backward fallback for older tokens when resolver cannot provide a target.
 		target = strings.TrimSpace(lbBaseClaim)
 	}
+	target = s.coercePlaybackTargetScheme(r.Context(), target, playbackScheme)
 	if target == "" {
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
@@ -2188,6 +2198,7 @@ func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Reques
 	}
 	lbClaim, _ := claims["lb_id"].(string)
 	lbBaseClaim, _ := claims["lb_base_url"].(string)
+	playbackScheme := requestPlaybackScheme(r)
 	target := ""
 	// Keep movie/series pinned to the LB encoded in the token because direct
 	// sources are LB-local; live resolver may pick a different node and return 404.
@@ -2196,12 +2207,13 @@ func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Reques
 	}
 	if target == "" {
 		geo := s.lookupGeoIPInfo(clientIP(r))
-		resolved, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim), geo.Country)
+		resolved, resolveErr := s.resolveLiveRedirectTargetCached(r.Context(), streamID, strings.TrimSpace(lbClaim), geo.Country, playbackScheme)
 		target = strings.TrimSpace(resolved)
 		if resolveErr != nil || target == "" {
 			target = strings.TrimSpace(lbBaseClaim)
 		}
 	}
+	target = s.coercePlaybackTargetScheme(r.Context(), target, playbackScheme)
 	if target == "" {
 		return false
 	}
@@ -2255,6 +2267,9 @@ func (s *Server) handleXtreamMediaRedirectByPath(w http.ResponseWriter, r *http.
 			}
 		}
 	}
+	scheme := requestPlaybackScheme(r)
+	playURL = rewritePlaylistURLWithPublicBase(playURL, s.buildPublicBaseURLWithOwnerScheme(r, line.OwnerResellerID, scheme))
+	playURL = s.coercePlaybackTargetScheme(r.Context(), playURL, scheme)
 	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 		"line_id":      line.ID,
 		"stream_id":    streamID,
@@ -15984,9 +15999,23 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "line not available for playlist", http.StatusBadRequest)
 			return
 		}
-		playlist, err := s.renderLinePlaylistM3U(r.Context(), line, playlistRenderOptions{
-			EPGURL: s.buildXMLTVURLWithKeyFromRequestWithOwner(r, keyPlain, line.OwnerResellerID),
-		})
+		linePassword := ""
+		if pass, passErr := s.repo.GetLinePassword(r.Context(), lineID, s.cfg.EncKey); passErr == nil {
+			linePassword = strings.TrimSpace(pass)
+		}
+		scheme := s.playbackSchemeFromRequest(r)
+		publicBase := s.buildPublicBaseURLWithOwnerScheme(r, line.OwnerResellerID, scheme)
+		opts := playlistRenderOptions{
+			EPGURL:         s.buildXMLTVURLWithKeyFromRequestWithOwner(r, keyPlain, line.OwnerResellerID),
+			PublicBaseURL:  publicBase,
+			XtreamUsername: line.Username,
+			XtreamPassword: linePassword,
+			UserAgent:      r.UserAgent(),
+		}
+		if compatMode := playlistCompatModeFromRequest(r); compatMode != "" {
+			opts.URLMode = compatMode
+		}
+		playlist, err := s.renderLinePlaylistM3U(r.Context(), line, opts)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -16003,10 +16032,16 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "playlist key unavailable; regenerate first", http.StatusBadRequest)
 			return
 		}
+		httpsBase := s.buildPublicBaseURLWithOwnerScheme(r, ownerID, "https")
+		httpBase := s.buildPublicBaseURLWithOwnerScheme(r, ownerID, "http")
 		writeJSON(w, http.StatusOK, map[string]any{
-			"line_id":      lineID,
-			"playlist_key": keyPlain,
-			"playlist_url": s.buildPlaylistURLFromRequestWithOwner(r, keyPlain, ownerID),
+			"line_id":            lineID,
+			"playlist_key":       keyPlain,
+			"playlist_url":       httpsBase + "/p/" + keyPlain,
+			"playlist_url_https": httpsBase + "/p/" + keyPlain,
+			"playlist_url_http":  httpBase + "/p/" + keyPlain,
+			"base_url_https":     httpsBase,
+			"base_url_http":      httpBase,
 		})
 		return
 	}
@@ -16020,10 +16055,16 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to regenerate playlist key", http.StatusInternalServerError)
 			return
 		}
+		httpsBase := s.buildPublicBaseURLWithOwnerScheme(r, ownerID, "https")
+		httpBase := s.buildPublicBaseURLWithOwnerScheme(r, ownerID, "http")
 		writeJSON(w, http.StatusOK, map[string]any{
-			"line_id":      lineID,
-			"playlist_key": keyPlain,
-			"playlist_url": s.buildPlaylistURLFromRequestWithOwner(r, keyPlain, ownerID),
+			"line_id":            lineID,
+			"playlist_key":       keyPlain,
+			"playlist_url":       httpsBase + "/p/" + keyPlain,
+			"playlist_url_https": httpsBase + "/p/" + keyPlain,
+			"playlist_url_http":  httpBase + "/p/" + keyPlain,
+			"base_url_https":     httpsBase,
+			"base_url_http":      httpBase,
 		})
 		return
 	}
@@ -17444,28 +17485,7 @@ func (s *Server) resolveStreamHostFromRequest(r *http.Request) string {
 }
 
 func (s *Server) buildRequestBaseURLWithOwner(r *http.Request, ownerUserID int64) string {
-	mainCfg := s.readMainSettingsSnapshot()
-	scheme := "http"
-	if mainCfg.EnableSSL {
-		scheme = "https"
-	}
-	if strings.EqualFold(strings.TrimSpace(strings.Split(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), ",")[0]), "http") {
-		scheme = "http"
-	}
-	host := s.resolveStreamHostFromRequestWithOwner(r, ownerUserID)
-	port := strings.TrimSpace(mainCfg.StreamHTTPPort)
-	defaultPort := "80"
-	if scheme == "https" {
-		port = strings.TrimSpace(mainCfg.StreamHTTPSPort)
-		defaultPort = "443"
-	}
-	if port == "" {
-		port = defaultPort
-	}
-	if port == defaultPort {
-		return fmt.Sprintf("%s://%s", scheme, host)
-	}
-	return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(host, port))
+	return s.buildPublicBaseURLWithOwnerScheme(r, ownerUserID, s.playbackSchemeFromRequest(r))
 }
 
 func (s *Server) buildRequestBaseURL(r *http.Request) string {
@@ -18395,7 +18415,11 @@ func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Li
 	lbBaseURL := strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(target))
 	// Prefer stream-aware routing for Xtream direct redirects, so we pick the LB
 	// where this stream is assigned/running instead of generic weighted selection.
-	if resolved, err := s.resolveLiveRedirectTargetCached(ctx, streamID, lbID, line.FirstCountry); err == nil && strings.TrimSpace(resolved) != "" {
+	fastScheme := "http"
+	if s.cfg.EnableSSL {
+		fastScheme = "https"
+	}
+	if resolved, err := s.resolveLiveRedirectTargetCached(ctx, streamID, lbID, line.FirstCountry, fastScheme); err == nil && strings.TrimSpace(resolved) != "" {
 		lbBaseURL = strings.TrimSpace(resolved)
 		// Keep lb_id optional in this path to avoid strict mismatch when target is
 		// resolved dynamically by stream assignment/runtime.
@@ -18871,12 +18895,13 @@ func (s *Server) getActiveDeliveryTargetsCached(ctx context.Context) ([]storage.
 	return targets, nil
 }
 
-func liveRedirectCacheKey(streamIDRaw, fallbackLBID string, preferredCountry string) string {
-	return strings.TrimSpace(streamIDRaw) + "|" + strings.ToLower(strings.TrimSpace(fallbackLBID)) + "|" + strings.ToUpper(strings.TrimSpace(preferredCountry))
+func liveRedirectCacheKey(streamIDRaw, fallbackLBID string, preferredCountry string, scheme string) string {
+	return strings.TrimSpace(streamIDRaw) + "|" + strings.ToLower(strings.TrimSpace(fallbackLBID)) + "|" + strings.ToUpper(strings.TrimSpace(preferredCountry)) + "|" + normalizePlaybackScheme(scheme)
 }
 
-func (s *Server) resolveLiveRedirectTargetCached(ctx context.Context, streamIDRaw string, fallbackLBID string, preferredCountry string) (string, error) {
-	key := liveRedirectCacheKey(streamIDRaw, fallbackLBID, preferredCountry)
+func (s *Server) resolveLiveRedirectTargetCached(ctx context.Context, streamIDRaw string, fallbackLBID string, preferredCountry string, preferredScheme string) (string, error) {
+	preferredScheme = normalizePlaybackScheme(preferredScheme)
+	key := liveRedirectCacheKey(streamIDRaw, fallbackLBID, preferredCountry, preferredScheme)
 	now := time.Now().UTC()
 
 	s.liveRedirectMu.RLock()
@@ -18889,7 +18914,7 @@ func (s *Server) resolveLiveRedirectTargetCached(ctx context.Context, streamIDRa
 	}
 	s.liveRedirectMu.RUnlock()
 
-	target, err := s.resolveLiveRedirectTarget(ctx, streamIDRaw, fallbackLBID, preferredCountry)
+	target, err := s.resolveLiveRedirectTarget(ctx, streamIDRaw, fallbackLBID, preferredCountry, preferredScheme)
 	if err != nil || strings.TrimSpace(target) == "" {
 		return target, err
 	}
@@ -18906,7 +18931,7 @@ func (s *Server) resolveLiveRedirectTargetCached(ctx context.Context, streamIDRa
 	return target, nil
 }
 
-func (s *Server) resolveLiveRedirectTargetFallback(ctx context.Context, lineID int64, streamID string, targets []storage.DeliveryTarget, preferredCountry string) string {
+func (s *Server) resolveLiveRedirectTargetFallback(ctx context.Context, lineID int64, streamID string, targets []storage.DeliveryTarget, preferredCountry string, preferredScheme string) string {
 	streamID = strings.TrimSpace(streamID)
 	if streamID == "" || len(targets) == 0 {
 		return ""
@@ -18914,13 +18939,13 @@ func (s *Server) resolveLiveRedirectTargetFallback(ctx context.Context, lineID i
 	selected := selectStickyWeightedTarget(lineID, streamID, targets)
 	fallbackLBID := strings.TrimSpace(selected.LBID)
 	fallbackBase := strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(selected))
-	if resolved, err := s.resolveLiveRedirectTargetCached(ctx, streamID, fallbackLBID, preferredCountry); err == nil && strings.TrimSpace(resolved) != "" {
+	if resolved, err := s.resolveLiveRedirectTargetCached(ctx, streamID, fallbackLBID, preferredCountry, preferredScheme); err == nil && strings.TrimSpace(resolved) != "" {
 		return strings.TrimSpace(resolved)
 	}
 	if fallbackBase != "" {
-		return fallbackBase
+		return s.coercePlaybackTargetScheme(ctx, fallbackBase, preferredScheme)
 	}
-	return strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(targets[0]))
+	return s.coercePlaybackTargetScheme(ctx, strings.TrimSpace(s.lbBaseURLFromDeliveryTarget(targets[0])), preferredScheme)
 }
 
 func (s *Server) filterPreferredDeliveryTargets(targets []storage.DeliveryTarget) []storage.DeliveryTarget {
@@ -19222,7 +19247,7 @@ func int64Claim(claims map[string]any, key string) (int64, bool) {
 	}
 }
 
-func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw string, fallbackLBID string, preferredCountry string) (string, error) {
+func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw string, fallbackLBID string, preferredCountry string, preferredScheme string) (string, error) {
 	nodes, nodesErr := s.repo.ListLBNodes(ctx)
 	if nodesErr != nil {
 		return "", fmt.Errorf("no active lb target")
@@ -19306,13 +19331,33 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 			return "", false
 		}
 
+		wantScheme := normalizePlaybackScheme(preferredScheme)
+		useHTTPS := false
+		switch wantScheme {
+		case "http":
+			if !httpEnabled {
+				return "", false
+			}
+		case "https":
+			if !httpsEnabled {
+				return "", false
+			}
+			useHTTPS = true
+		default:
+			if httpsEnabled {
+				useHTTPS = true
+			} else if !httpEnabled {
+				return "", false
+			}
+		}
+
 		scheme := "http"
 		defaultPort := "80"
 		port := strings.TrimSpace(md.StreamHTTPPort)
 		if port == "" {
 			port = defaultPort
 		}
-		if httpsEnabled {
+		if useHTTPS {
 			scheme = "https"
 			defaultPort = "443"
 			port = strings.TrimSpace(md.StreamHTTPSPort)
