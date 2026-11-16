@@ -1707,8 +1707,14 @@ main() {
       fi
     else
       prepare_lb_compose_up
-      compose_run -f docker-compose.lb.yml up -d --build --remove-orphans redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
-      safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --build --remove-orphans --force-recreate nginx
+      if [[ "${SKIP_LB_IMAGE_BUILD:-0}" == "1" ]]; then
+        echo "SKIP_LB_IMAGE_BUILD=1: restart existing images, do not rebuild from incomplete source"
+        compose_run -f docker-compose.lb.yml up -d --remove-orphans redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
+        safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --remove-orphans nginx
+      else
+        compose_run -f docker-compose.lb.yml up -d --build --remove-orphans redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
+        safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --build --remove-orphans --force-recreate nginx
+      fi
     fi
     ensure_lb_ffmpeg_executable
     wait_for_lb_upstreams

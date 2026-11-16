@@ -13117,6 +13117,21 @@ func (s *Server) lbSSHTarget(node storage.LBNode) (host string, sshPort int, err
 	return host, sshPort, nil
 }
 
+func kalyxSourceBundleTarArgs(bundlePath string) []string {
+	return []string{
+		"-czf", bundlePath, "-C", "/app",
+		"--exclude=.git",
+		"--exclude=.env",
+		"--exclude=data",
+		"--exclude=bin/ffmpeg-full",
+		"--exclude=bin/ffprobe-full",
+		"--exclude=bin/youtube",
+		"--exclude=bin/youtube-dl",
+		"--exclude=ui/node_modules",
+		".",
+	}
+}
+
 func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 	node, err := s.repo.GetLBNodeByID(ctx, lbID)
 	if err != nil {
@@ -13131,7 +13146,7 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 	}
 
 	// Source bundle upload can be slower on some nodes; keep a generous timeout.
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 
 	tmpBundle, err := os.CreateTemp("", "kalyx-lb-sync-*.tar.gz")
@@ -13146,13 +13161,7 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 		buildinfo.PersistVersionFile("/app/VERSION", ver)
 	}
 
-	tarCmd := exec.CommandContext(
-		cctx,
-		"tar", "-czf", bundlePath, "-C", "/app",
-		"--exclude=.git",
-		"--exclude=.env",
-		".",
-	)
+	tarCmd := exec.CommandContext(cctx, append([]string{"tar"}, kalyxSourceBundleTarArgs(bundlePath)...)...)
 	if out, err := tarCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("create source bundle failed: %s", strings.TrimSpace(string(out)))
 	}
@@ -13193,10 +13202,33 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 		"-o", "ConnectTimeout=15",
 		"-p", strconv.Itoa(sshPort),
 		sshTarget,
-		"bash -lc 'mkdir -p /root/kalyx && tar -xzf /root/kalyx-bundle.tar.gz -C /root/kalyx && rm -f /root/kalyx-bundle.tar.gz'",
+		"bash -lc 'mkdir -p /root/kalyx && tar -xzf /root/kalyx-bundle.tar.gz -C /root/kalyx && rm -f /root/kalyx-bundle.tar.gz && touch /root/kalyx/.kalyx_src_ok'",
 	)
 	if out, err := extractCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("extract source bundle failed: %s", strings.TrimSpace(string(out)))
+	}
+	wantFFMPEG := int64(0)
+	if info, statErr := os.Stat("/app/bin/ffmpeg"); statErr == nil {
+		wantFFMPEG = info.Size()
+	}
+	if wantFFMPEG > 0 {
+		verifyCmd := exec.CommandContext(
+			cctx,
+			"ssh",
+			"-i", s.provisionSSHKey,
+			"-o", "StrictHostKeyChecking=no",
+			"-o", "BatchMode=yes",
+			"-o", "PreferredAuthentications=publickey",
+			"-o", "PasswordAuthentication=no",
+			"-o", "ConnectTimeout=15",
+			"-p", strconv.Itoa(sshPort),
+			sshTarget,
+			fmt.Sprintf("bash -lc 'got=$(stat -c %%s /root/kalyx/bin/ffmpeg 2>/dev/null || echo 0); echo FFMPEG_SIZE=$got; test \"$got\" = \"%d\"'", wantFFMPEG),
+		)
+		out, err := verifyCmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("ffmpeg binary missing after bundle extract (want %d bytes): %s", wantFFMPEG, strings.TrimSpace(string(out)))
+		}
 	}
 	return nil
 }
@@ -20676,7 +20708,11 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		"git pull --ff-only origin main >/dev/null 2>&1 || true; " +
 		"else " +
 		"echo INFO_NO_GIT_REPO=1; " +
-		"if [ -f /root/kalyx-bundle.tar.gz ]; then tar -xzf /root/kalyx-bundle.tar.gz -C \"$repo_dir\" >/dev/null 2>&1 || true; rm -f /root/kalyx-bundle.tar.gz; fi; " +
+		"src_ok=0; if [ -f \"$repo_dir/.kalyx_src_ok\" ]; then src_ok=1; fi; " +
+		"if [ \"$src_ok\" != 1 ] && [ -f /root/kalyx-bundle.tar.gz ]; then " +
+		"if tar -tzf /root/kalyx-bundle.tar.gz >/dev/null 2>&1; then tar -xzf /root/kalyx-bundle.tar.gz -C \"$repo_dir\" && src_ok=1 && touch \"$repo_dir/.kalyx_src_ok\"; else echo ERROR_BUNDLE_TRUNCATED=1; fi; " +
+		"rm -f /root/kalyx-bundle.tar.gz; fi; " +
+		"if [ \"$src_ok\" != 1 ]; then export SKIP_LB_IMAGE_BUILD=1; echo SKIP_REBUILD_OLD_TREE=1; fi; " +
 		"if [ ! -f \"$repo_dir/scripts/reconcile.sh\" ]; then " +
 		"echo ERROR_SOURCE_BUNDLE_REQUIRED=1; " +
 		"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
@@ -20990,10 +21026,8 @@ ENABLE_SSL=false
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
-	if err := run(
-		"create source bundle",
-		"tar", "-czf", bundlePath, "-C", "/app", "--exclude=.git", "--exclude=.env", ".",
-	); err != nil {
+	tarArgs := append([]string{"tar"}, kalyxSourceBundleTarArgs(bundlePath)...)
+	if err := run("create source bundle", tarArgs...); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
