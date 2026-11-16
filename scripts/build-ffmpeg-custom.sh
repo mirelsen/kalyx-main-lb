@@ -103,6 +103,7 @@ echo "[4/7] Configuring minimal feature set..."
   --enable-parser=aac \
   --enable-parser=h264 \
   --enable-parser=hevc \
+  --enable-parser=mpegvideo \
   --enable-parser=mpeg4video \
   --enable-parser=mpegaudio \
   --enable-bsf=h264_mp4toannexb \
@@ -112,6 +113,9 @@ echo "[4/7] Configuring minimal feature set..."
   --enable-decoder=ppm \
   --enable-decoder=h264 \
   --enable-decoder=hevc \
+  --enable-decoder=mpeg1video \
+  --enable-decoder=mpeg2video \
+  --enable-decoder=mp2 \
   --enable-decoder=mp3 \
   --enable-decoder=ac3 \
   --enable-decoder=eac3 \
