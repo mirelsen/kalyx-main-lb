@@ -13161,7 +13161,7 @@ func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
 		buildinfo.PersistVersionFile("/app/VERSION", ver)
 	}
 
-	tarCmd := exec.CommandContext(cctx, append([]string{"tar"}, kalyxSourceBundleTarArgs(bundlePath)...)...)
+	tarCmd := exec.CommandContext(cctx, "tar", kalyxSourceBundleTarArgs(bundlePath)...)
 	if out, err := tarCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("create source bundle failed: %s", strings.TrimSpace(string(out)))
 	}
