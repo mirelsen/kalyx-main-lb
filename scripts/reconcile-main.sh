@@ -948,6 +948,7 @@ ${path_redirect_guard}
 ${country_guard}
     location = /_gateway_auth {
         internal;
+        client_max_body_size 512m;
         proxy_pass \$api_upstream/api/internal/security/authz;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -1002,6 +1003,7 @@ ${path_redirect_guard}
 ${country_guard}
     location = /_gateway_auth {
         internal;
+        client_max_body_size 512m;
         proxy_pass \$api_upstream/api/internal/security/authz;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -1072,6 +1074,7 @@ ${path_redirect_guard}
 ${country_guard}
     location = /_gateway_auth {
         internal;
+        client_max_body_size 512m;
         proxy_pass \$api_upstream/api/internal/security/authz;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -1217,6 +1220,7 @@ ${path_redirect_guard}
 ${country_guard}
     location = /_gateway_auth {
         internal;
+        client_max_body_size 512m;
         proxy_pass \$api_upstream/api/internal/security/authz;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -1354,6 +1358,7 @@ ${allowlist}
 
     location = /_gateway_auth {
         internal;
+        client_max_body_size 512m;
         proxy_pass \$api_upstream/api/internal/security/authz;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -1468,6 +1473,7 @@ ${path_redirect_guard}
 ${country_guard}
     location = /_gateway_auth {
         internal;
+        client_max_body_size 512m;
         proxy_pass \$api_upstream/api/internal/security/authz;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -1601,6 +1607,7 @@ ${allowlist}
 
     location = /_gateway_auth {
         internal;
+        client_max_body_size 512m;
         proxy_pass \$api_upstream/api/internal/security/authz;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;

@@ -56,4 +56,7 @@ func TestParseMysqlDumpTablesXtreamShape(t *testing.T) {
 	if mysqlRowGet(tbl.Columns, tbl.Rows[1], "username") != "o'reilly" {
 		t.Fatalf("escaped username=%q", mysqlRowGet(tbl.Columns, tbl.Rows[1], "username"))
 	}
+	if mysqlColIndex(tbl.Columns, "password") < 0 {
+		t.Fatalf("projected columns missing password: %v", tbl.Columns)
+	}
 }

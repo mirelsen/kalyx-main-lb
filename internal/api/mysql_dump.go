@@ -15,6 +15,13 @@ type mysqlDumpTable struct {
 	Rows    [][]string
 }
 
+// Keep only the Xtream fields we import so huge bouquet/JSON columns stay out of RAM.
+var mysqlDumpKeepColumns = map[string][]string{
+	"member_groups": {"group_id", "is_admin", "is_reseller"},
+	"reg_users":     {"id", "username", "password", "member_group_id", "credits", "status", "owner_id"},
+	"users":         {"id", "member_id", "username", "password", "exp_date", "admin_enabled", "enabled", "max_connections", "is_trial"},
+}
+
 func parseMysqlDumpTables(r io.Reader, want []string) (map[string]*mysqlDumpTable, error) {
 	wanted := map[string]bool{}
 	out := map[string]*mysqlDumpTable{}
@@ -48,13 +55,20 @@ func parseMysqlDumpTables(r io.Reader, want []string) (map[string]*mysqlDumpTabl
 	for name := range wanted {
 		tbl := out[name]
 		tbl.Columns = extractMysqlCreateColumns(data, name)
+		keep := mysqlDumpKeepColumns[name]
 		inserts := extractMysqlInsertBlobs(data, name)
 		for _, blob := range inserts {
 			rows, err := parseMysqlValuesBlob(blob)
 			if err != nil {
 				return nil, fmt.Errorf("parse INSERT %s: %w", name, err)
 			}
+			if len(keep) > 0 {
+				rows = projectMysqlRows(tbl.Columns, rows, keep)
+			}
 			tbl.Rows = append(tbl.Rows, rows...)
+		}
+		if len(keep) > 0 {
+			tbl.Columns = keep
 		}
 	}
 	return out, nil
@@ -325,4 +339,25 @@ func mysqlRowGet(cols []string, row []string, name string) string {
 		return ""
 	}
 	return row[idx]
+}
+
+func projectMysqlRows(cols []string, rows [][]string, keep []string) [][]string {
+	if len(keep) == 0 || len(rows) == 0 {
+		return rows
+	}
+	idxs := make([]int, len(keep))
+	for i, name := range keep {
+		idxs[i] = mysqlColIndex(cols, name)
+	}
+	out := make([][]string, len(rows))
+	for r, row := range rows {
+		next := make([]string, len(keep))
+		for i, idx := range idxs {
+			if idx >= 0 && idx < len(row) {
+				next[i] = row[idx]
+			}
+		}
+		out[r] = next
+	}
+	return out
 }
