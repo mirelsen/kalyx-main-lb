@@ -1403,6 +1403,20 @@ ${allowlist}
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header Authorization \$http_authorization;
     }
+    location /api/admin/tools/import-db/ {
+        auth_request /_gateway_auth;
+        client_max_body_size 512m;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+        proxy_request_buffering off;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Authorization \$http_authorization;
+    }
     location /api/ {
         auth_request /_gateway_auth;
         proxy_pass \$api_upstream;
@@ -1627,6 +1641,20 @@ ${allowlist}
     }
     location = /api/internal/security/lb-authz {
         auth_basic off;
+        proxy_pass \$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$kalyx_real_ip;
+        proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Authorization \$http_authorization;
+    }
+    location /api/admin/tools/import-db/ {
+        auth_request /_gateway_auth;
+        client_max_body_size 512m;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+        proxy_request_buffering off;
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
