@@ -603,6 +603,82 @@ VALUES ($1, $2, $3, 'ACTIVE')
 	return line, playlistKey, nil
 }
 
+func (r *Repository) ImportLine(ctx context.Context, in CreateLineInput, encKey string, cost int) (Line, error) {
+	if in.MaxConnections <= 0 {
+		in.MaxConnections = 1
+	}
+	status := strings.ToUpper(strings.TrimSpace(in.Status))
+	switch status {
+	case "ACTIVE", "DEMO", "SUSPENDED", "EXPIRED":
+	default:
+		status = "ACTIVE"
+	}
+	if cost < bcrypt.MinCost {
+		cost = bcrypt.MinCost
+	}
+	lockMode := normalizePlaylistLockMode(in.PlaylistLockMode)
+	if in.RestreamProfile {
+		lockMode = "off"
+	}
+	pwHash, err := bcrypt.GenerateFromPassword([]byte(in.Password), cost)
+	if err != nil {
+		return Line{}, err
+	}
+	pwEnc, err := security.EncryptString(in.Password, encKey)
+	if err != nil {
+		return Line{}, err
+	}
+	var expiresAt any
+	if in.ExpiresAt != nil {
+		expiresAt = *in.ExpiresAt
+	}
+	var line Line
+	var createdExpires sql.NullTime
+	var streamDNSEntryID sql.NullInt64
+	err = r.db.QueryRowContext(ctx, `
+INSERT INTO lines (owner_reseller_id, username, password_hash, password_enc, enc_version, status, expires_at, max_connections, playlist_lock_mode, restream_profile, stream_dns_entry_id)
+VALUES ($1, $2, $3, $4, 1, $5, $6, $7, $8, $9, $10)
+RETURNING id, owner_reseller_id, username, status, expires_at, max_connections, playlist_lock_mode, restream_profile, stream_dns_entry_id, created_at, updated_at
+`,
+		in.OwnerResellerID, in.Username, string(pwHash), pwEnc, status, expiresAt, in.MaxConnections, lockMode, in.RestreamProfile, in.StreamDNSEntryID,
+	).Scan(
+		&line.ID,
+		&line.OwnerResellerID,
+		&line.Username,
+		&line.Status,
+		&createdExpires,
+		&line.MaxConnections,
+		&line.PlaylistLockMode,
+		&line.RestreamProfile,
+		&streamDNSEntryID,
+		&line.CreatedAt,
+		&line.UpdatedAt,
+	)
+	if err != nil {
+		return Line{}, err
+	}
+	if createdExpires.Valid {
+		t := createdExpires.Time
+		line.ExpiresAt = &t
+	}
+	playlistKey, err := randomURLSafeToken(24)
+	if err != nil {
+		return Line{}, err
+	}
+	keyHash := security.SHA256Hex(playlistKey)
+	keyEnc, err := security.EncryptString(playlistKey, encKey)
+	if err != nil {
+		return Line{}, err
+	}
+	if _, err := r.db.ExecContext(ctx, `
+INSERT INTO playlist_keys (line_id, key_hash, key_enc, status)
+VALUES ($1, $2, $3, 'ACTIVE')
+`, line.ID, keyHash, keyEnc); err != nil {
+		return Line{}, err
+	}
+	return line, nil
+}
+
 func (r *Repository) UpdateLine(ctx context.Context, lineID int64, in UpdateLineInput) error {
 	if in.OwnerResellerID == nil && in.Username == nil && in.Status == nil && !in.ExpiresAtSet && in.MaxConnections == nil && in.AllowedASN == nil && in.Notes == nil && in.ISPLockEnabled == nil && in.ASNLockEnabled == nil && in.UALockEnabled == nil && in.UALockRebind == nil && in.PlaylistLockMode == nil && in.RestreamProfile == nil && !in.StreamDNSEntrySet {
 		return nil

@@ -9,6 +9,7 @@ import { useI18n } from "../i18n";
 import InfoChannelTool from "../components/tools/InfoChannelTool";
 import ArrangeStreamsTool from "../components/tools/ArrangeStreamsTool";
 import NewsTool from "../components/tools/NewsTool";
+import ImportDBTool from "../components/tools/ImportDBTool";
 
 type GeoIPResult = {
   id: string;
@@ -378,7 +379,7 @@ function scoreEPGManualCandidate(cand: EPGMatchCandidate, query: string): number
 export default function ToolsPage() {
   const { t } = useI18n();
   const defaultPrimaryLBSourceTemplate = "https://{lb_host}/cluster-live/{stream_id}/index.m3u8?internal_token={internal_token}";
-  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "arrange_streams" | "bulk_streams" | "epg" | "info_channel" | "stream_monitor" | "news" | "backup">("geoip");
+  const [activeTab, setActiveTab] = useState<"geoip" | "tmdb" | "ffmpeg" | "stream_tools" | "arrange_streams" | "bulk_streams" | "epg" | "info_channel" | "stream_monitor" | "news" | "backup" | "import_db">("geoip");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2692,6 +2693,9 @@ export default function ToolsPage() {
         <button className={`btn ${activeTab === "backup" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("backup")}>
           {t("tools.tabs.backup")}
         </button>
+        <button className={`btn ${activeTab === "import_db" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("import_db")}>
+          {t("tools.tabs.importDb")}
+        </button>
       </FilterBar>
 
       {activeTab === "geoip" ? (
@@ -4751,6 +4755,7 @@ export default function ToolsPage() {
           </section>
         </div>
       ) : null}
+      {activeTab === "import_db" ? <ImportDBTool /> : null}
       {dialogElement}
     </>
   );

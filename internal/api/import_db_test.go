@@ -1,0 +1,124 @@
+package api
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+const xtreamPreviewDump = `
+CREATE TABLE ` + "`member_groups`" + ` (
+  ` + "`group_id`" + ` int(11) NOT NULL,
+  ` + "`group_name`" + ` mediumtext NOT NULL,
+  ` + "`group_color`" + ` varchar(7) NOT NULL,
+  ` + "`is_banned`" + ` tinyint(4) NOT NULL,
+  ` + "`is_admin`" + ` tinyint(4) NOT NULL,
+  ` + "`is_reseller`" + ` tinyint(4) NOT NULL
+) ENGINE=InnoDB;
+INSERT INTO ` + "`member_groups`" + ` VALUES (1,'Channel Admin','#FF0000',0,1,0),(4,'Resellers','#FF9933',0,0,1),(5,'master reseller','',0,0,1);
+
+CREATE TABLE ` + "`reg_users`" + ` (
+  ` + "`id`" + ` int(11) NOT NULL,
+  ` + "`username`" + ` varchar(50) NOT NULL,
+  ` + "`password`" + ` varchar(255) NOT NULL,
+  ` + "`email`" + ` varchar(255) NOT NULL,
+  ` + "`ip`" + ` varchar(255) DEFAULT NULL,
+  ` + "`date_registered`" + ` int(11) NOT NULL,
+  ` + "`verify_key`" + ` mediumtext DEFAULT NULL,
+  ` + "`last_login`" + ` int(11) DEFAULT NULL,
+  ` + "`member_group_id`" + ` int(11) NOT NULL,
+  ` + "`verified`" + ` int(11) NOT NULL,
+  ` + "`credits`" + ` float NOT NULL,
+  ` + "`notes`" + ` mediumtext DEFAULT NULL,
+  ` + "`status`" + ` tinyint(2) NOT NULL,
+  ` + "`default_lang`" + ` mediumtext NOT NULL,
+  ` + "`reseller_dns`" + ` text NOT NULL,
+  ` + "`owner_id`" + ` int(11) NOT NULL
+) ENGINE=InnoDB;
+INSERT INTO ` + "`reg_users`" + ` VALUES (1,'admin','$6$rounds=20000$xtreamcodes$hash','a@b.c','1.1.1.1',0,NULL,1,1,1,0,'',1,'','',0),(10,'boss','$6$rounds=20000$xtreamcodes$hash','a@b.c','1.1.1.1',0,NULL,1,5,1,100,'',1,'','',1),(11,'sub1','$6$rounds=20000$xtreamcodes$hash','a@b.c','1.1.1.1',0,NULL,1,4,1,12.5,'',1,'','dns',10);
+
+CREATE TABLE ` + "`users`" + ` (
+  ` + "`id`" + ` int(11) NOT NULL,
+  ` + "`member_id`" + ` int(11) DEFAULT NULL,
+  ` + "`username`" + ` varchar(255) NOT NULL,
+  ` + "`password`" + ` varchar(255) NOT NULL,
+  ` + "`exp_date`" + ` int(11) DEFAULT NULL,
+  ` + "`admin_enabled`" + ` int(11) NOT NULL,
+  ` + "`enabled`" + ` int(11) NOT NULL,
+  ` + "`admin_notes`" + ` mediumtext NOT NULL,
+  ` + "`reseller_notes`" + ` mediumtext NOT NULL,
+  ` + "`bouquet`" + ` mediumtext NOT NULL,
+  ` + "`max_connections`" + ` int(11) NOT NULL,
+  ` + "`is_restreamer`" + ` tinyint(4) NOT NULL,
+  ` + "`allowed_ips`" + ` mediumtext NOT NULL,
+  ` + "`allowed_ua`" + ` mediumtext NOT NULL,
+  ` + "`is_trial`" + ` tinyint(4) NOT NULL
+) ENGINE=InnoDB;
+INSERT INTO ` + "`users`" + ` VALUES (1,10,'line1','secret',1893456000,1,1,'','','[\"1\"]',2,0,'','',0),(2,11,'expired','pw',1000,1,1,'','','[]',1,0,'','',0),(3,10,'off','pw',1893456000,0,1,'','','[]',1,0,'','',0),(4,10,'trial','pw',1893456000,1,1,'','','[]',1,0,'','',1);
+`
+
+func TestPreviewXtreamDumpRolesAndLines(t *testing.T) {
+	preview, err := previewXtreamDump(strings.NewReader(xtreamPreviewDump), "sample.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Format != "xtream-ui" {
+		t.Fatalf("format=%q", preview.Format)
+	}
+	if preview.AdminsSkipped != 1 {
+		t.Fatalf("admins=%d", preview.AdminsSkipped)
+	}
+	if preview.Resellers != 1 || preview.Subresellers != 1 {
+		t.Fatalf("resellers=%d subs=%d", preview.Resellers, preview.Subresellers)
+	}
+	if preview.LinesTotal != 4 || preview.LinesExpired != 1 || preview.LinesDisabled != 1 {
+		t.Fatalf("lines total=%d expired=%d disabled=%d", preview.LinesTotal, preview.LinesExpired, preview.LinesDisabled)
+	}
+	if len(preview.PanelSample) != 2 {
+		t.Fatalf("panel sample=%d", len(preview.PanelSample))
+	}
+	byUser := map[string]importDBPanelPreview{}
+	for _, row := range preview.PanelSample {
+		byUser[row.Username] = row
+	}
+	if byUser["boss"].Role != "RESELLER" || byUser["boss"].Credits != 100 {
+		t.Fatalf("boss=%+v", byUser["boss"])
+	}
+	if byUser["sub1"].Role != "SUBRESELLER" || byUser["sub1"].OwnerUsername != "boss" {
+		t.Fatalf("sub1=%+v", byUser["sub1"])
+	}
+	lineByUser := map[string]importDBLinePreview{}
+	for _, row := range preview.LineSample {
+		lineByUser[row.Username] = row
+	}
+	if lineByUser["line1"].OwnerUsername != "boss" || lineByUser["line1"].Password != "secret" || lineByUser["line1"].MaxConn != 2 {
+		t.Fatalf("line1=%+v", lineByUser["line1"])
+	}
+	if lineByUser["expired"].Status != "EXPIRED" {
+		t.Fatalf("expired=%+v", lineByUser["expired"])
+	}
+	if lineByUser["off"].Status != "SUSPENDED" {
+		t.Fatalf("off=%+v", lineByUser["off"])
+	}
+	if lineByUser["trial"].Status != "DEMO" || !lineByUser["trial"].Trial {
+		t.Fatalf("trial=%+v", lineByUser["trial"])
+	}
+}
+
+func TestXtreamLineStatus(t *testing.T) {
+	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	past := now.Add(-time.Hour)
+	future := now.Add(time.Hour)
+	if got := xtreamLineStatus(false, true, false, &future, now); got != "SUSPENDED" {
+		t.Fatalf("disabled=%s", got)
+	}
+	if got := xtreamLineStatus(true, true, false, &past, now); got != "EXPIRED" {
+		t.Fatalf("expired=%s", got)
+	}
+	if got := xtreamLineStatus(true, true, true, &future, now); got != "DEMO" {
+		t.Fatalf("trial=%s", got)
+	}
+	if got := xtreamLineStatus(true, true, false, &future, now); got != "ACTIVE" {
+		t.Fatalf("active=%s", got)
+	}
+}

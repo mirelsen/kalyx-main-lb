@@ -63,6 +63,12 @@ WHERE username = $1
 	if out.Status != "" && out.Status != "ACTIVE" {
 		return AuthUser{}, errors.New("user inactive")
 	}
+	if strings.HasPrefix(pwHash, "$6$") {
+		if !security.VerifySHA512Crypt(password, pwHash) {
+			return AuthUser{}, errors.New("invalid credentials")
+		}
+		return out, nil
+	}
 	if err := bcrypt.CompareHashAndPassword([]byte(pwHash), []byte(password)); err != nil {
 		return AuthUser{}, errors.New("invalid credentials")
 	}
@@ -708,4 +714,136 @@ ORDER BY o.user_id
 		return nil, 0, 0, err
 	}
 	return out, ambiguousOrphans, ambiguousLines, nil
+}
+
+func (r *Repository) GetUserIDByUsername(ctx context.Context, username string) (int64, error) {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return 0, fmt.Errorf("username is required")
+	}
+	var id int64
+	err := r.db.QueryRowContext(ctx, `SELECT id FROM users WHERE username = $1`, username).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func (r *Repository) GetFirstAdminUserID(ctx context.Context) (int64, error) {
+	var id int64
+	err := r.db.QueryRowContext(ctx, `SELECT id FROM users WHERE role = 'ADMIN' ORDER BY id ASC LIMIT 1`).Scan(&id)
+	return id, err
+}
+
+func (r *Repository) ListExistingUsernames(ctx context.Context) (map[string]int64, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id, username FROM users`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id int64
+		var username string
+		if err := rows.Scan(&id, &username); err != nil {
+			return nil, err
+		}
+		out[strings.TrimSpace(username)] = id
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) ListExistingLineUsernames(ctx context.Context) (map[string]int64, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id, username FROM lines`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id int64
+		var username string
+		if err := rows.Scan(&id, &username); err != nil {
+			return nil, err
+		}
+		out[strings.TrimSpace(username)] = id
+	}
+	return out, rows.Err()
+}
+
+type ImportPanelUserInput struct {
+	Username      string
+	PasswordHash  string
+	PasswordEnc   string
+	Role          string
+	OwnerUserID   *int64
+	OwnerUsername string
+	Status        string
+}
+
+func (r *Repository) ImportPanelUser(ctx context.Context, in ImportPanelUserInput) (UserAccount, error) {
+	role := strings.TrimSpace(strings.ToUpper(in.Role))
+	if role != "RESELLER" && role != "SUBRESELLER" {
+		return UserAccount{}, fmt.Errorf("invalid import role")
+	}
+	status := strings.TrimSpace(strings.ToUpper(in.Status))
+	if status != "ACTIVE" && status != "SUSPENDED" {
+		status = "ACTIVE"
+	}
+	if strings.TrimSpace(in.Username) == "" || strings.TrimSpace(in.PasswordHash) == "" {
+		return UserAccount{}, fmt.Errorf("username and password hash are required")
+	}
+	var owner any = nil
+	if in.OwnerUserID != nil && *in.OwnerUserID > 0 {
+		owner = *in.OwnerUserID
+	}
+	ownerUsername := strings.TrimSpace(in.OwnerUsername)
+	var out UserAccount
+	var ownerReseller sql.NullInt64
+	var ownerUser sql.NullInt64
+	var ownerUserName sql.NullString
+	err := r.db.QueryRowContext(ctx, `
+INSERT INTO users (username, password_hash, password_enc, enc_version, role, owner_reseller_id, owner_user_id, owner_username_cache, status)
+VALUES ($1, $2, $3, 1, $4, $5, $5, $6, $7)
+RETURNING id, username, role, owner_reseller_id, owner_user_id, owner_username_cache, status
+`, strings.TrimSpace(in.Username), in.PasswordHash, strings.TrimSpace(in.PasswordEnc), role, owner, ownerUsername, status).Scan(
+		&out.ID, &out.Username, &out.Role, &ownerReseller, &ownerUser, &ownerUserName, &out.Status,
+	)
+	if err != nil {
+		return UserAccount{}, err
+	}
+	if ownerReseller.Valid {
+		out.OwnerResellerID = ownerReseller.Int64
+	}
+	if ownerUser.Valid {
+		out.OwnerUserID = ownerUser.Int64
+	}
+	if ownerUserName.Valid {
+		out.OwnerUsername = ownerUserName.String
+	}
+	return out, nil
+}
+
+func (r *Repository) CreateClientUserWithCost(ctx context.Context, ownerUserID int64, username, password string, cost int) (int64, error) {
+	if ownerUserID <= 0 {
+		return 0, errors.New("invalid owner user id")
+	}
+	if cost < bcrypt.MinCost {
+		cost = bcrypt.MinCost
+	}
+	ownerUsername, err := r.GetUsernameByID(ctx, ownerUserID)
+	if err != nil {
+		return 0, err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), cost)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = r.db.QueryRowContext(ctx, `
+INSERT INTO users (username, password_hash, role, owner_reseller_id, owner_user_id, owner_username_cache, status)
+VALUES ($1, $2, 'CLIENT', $3, $3, $4, 'ACTIVE')
+RETURNING id
+`, username, string(hash), ownerUserID, ownerUsername).Scan(&id)
+	return id, err
 }
