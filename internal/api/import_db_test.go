@@ -74,17 +74,17 @@ func TestPreviewXtreamDumpRolesAndLines(t *testing.T) {
 	if preview.LinesTotal != 4 || preview.LinesExpired != 1 || preview.LinesDisabled != 1 {
 		t.Fatalf("lines total=%d expired=%d disabled=%d", preview.LinesTotal, preview.LinesExpired, preview.LinesDisabled)
 	}
-	if len(preview.PanelSample) != 2 {
-		t.Fatalf("panel sample=%d", len(preview.PanelSample))
+	if len(preview.Accounts) != 2 {
+		t.Fatalf("accounts=%d", len(preview.Accounts))
 	}
 	byUser := map[string]importDBPanelPreview{}
-	for _, row := range preview.PanelSample {
+	for _, row := range preview.Accounts {
 		byUser[row.Username] = row
 	}
-	if byUser["boss"].Role != "RESELLER" || byUser["boss"].Credits != 100 {
+	if byUser["boss"].Role != "RESELLER" || byUser["boss"].Credits != 100 || byUser["boss"].LineCount != 3 {
 		t.Fatalf("boss=%+v", byUser["boss"])
 	}
-	if byUser["sub1"].Role != "SUBRESELLER" || byUser["sub1"].OwnerUsername != "boss" {
+	if byUser["sub1"].Role != "SUBRESELLER" || byUser["sub1"].OwnerUsername != "boss" || byUser["sub1"].OwnerSourceID != 10 || byUser["sub1"].LineCount != 1 {
 		t.Fatalf("sub1=%+v", byUser["sub1"])
 	}
 	lineByUser := map[string]importDBLinePreview{}
@@ -102,6 +102,20 @@ func TestPreviewXtreamDumpRolesAndLines(t *testing.T) {
 	}
 	if lineByUser["trial"].Status != "DEMO" || !lineByUser["trial"].Trial {
 		t.Fatalf("trial=%+v", lineByUser["trial"])
+	}
+}
+
+func TestXtreamPanelRole(t *testing.T) {
+	adminIDs := map[int64]bool{1: true}
+	groupIsAdmin := map[int64]bool{1: true}
+	if xtreamPanelRole(10, 0, adminIDs, groupIsAdmin, 0) != "RESELLER" {
+		t.Fatal("no owner should be reseller under admin")
+	}
+	if xtreamPanelRole(10, 1, adminIDs, groupIsAdmin, 1) != "RESELLER" {
+		t.Fatal("child of xtream admin should be reseller")
+	}
+	if xtreamPanelRole(11, 10, adminIDs, groupIsAdmin, 5) != "SUBRESELLER" {
+		t.Fatal("child of reseller should be subreseller")
 	}
 }
 

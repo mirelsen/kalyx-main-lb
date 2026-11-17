@@ -23,9 +23,11 @@ type importDBPanelPreview struct {
 	SourceID      int64   `json:"source_id"`
 	Username      string  `json:"username"`
 	Role          string  `json:"role"`
+	OwnerSourceID int64   `json:"owner_source_id"`
 	OwnerUsername string  `json:"owner_username"`
 	Credits       float64 `json:"credits"`
 	Status        string  `json:"status"`
+	LineCount     int     `json:"line_count"`
 	SkippedReason string  `json:"skipped_reason,omitempty"`
 }
 
@@ -50,9 +52,21 @@ type importDBPreview struct {
 	LinesTotal    int                    `json:"lines_total"`
 	LinesExpired  int                    `json:"lines_expired"`
 	LinesDisabled int                    `json:"lines_disabled"`
+	Accounts      []importDBPanelPreview `json:"accounts"`
 	PanelSample   []importDBPanelPreview `json:"panel_sample"`
 	LineSample    []importDBLinePreview  `json:"line_sample"`
 	Warnings      []string               `json:"warnings"`
+}
+
+type importDBApplyOpts struct {
+	File          string
+	ImportPanel   bool
+	ImportLines   bool
+	SkipExpired   bool
+	SkipDisabled  bool
+	PanelPassword string
+	PanelIDs      []int64
+	OrphanToAdmin bool
 }
 
 func importDBDir() string {
@@ -151,12 +165,14 @@ func (s *Server) handleAdminToolsImportDBApply(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var req struct {
-		File          string `json:"file"`
-		ImportPanel   *bool  `json:"import_panel"`
-		ImportLines   *bool  `json:"import_lines"`
-		SkipExpired   bool   `json:"skip_expired"`
-		SkipDisabled  bool   `json:"skip_disabled"`
-		PanelPassword string `json:"panel_password"`
+		File          string  `json:"file"`
+		ImportPanel   *bool   `json:"import_panel"`
+		ImportLines   *bool   `json:"import_lines"`
+		SkipExpired   bool    `json:"skip_expired"`
+		SkipDisabled  bool    `json:"skip_disabled"`
+		PanelPassword string  `json:"panel_password"`
+		PanelIDs      []int64 `json:"panel_ids"`
+		OrphanToAdmin *bool   `json:"orphan_to_admin"`
 	}
 	if err := jsonDecode(r, &req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -180,7 +196,20 @@ func (s *Server) handleAdminToolsImportDBApply(w http.ResponseWriter, r *http.Re
 	if req.ImportLines != nil {
 		importLines = *req.ImportLines
 	}
-	go s.runImportDBJob(job.ID, user.ID, file, importPanel, importLines, req.SkipExpired, req.SkipDisabled, strings.TrimSpace(req.PanelPassword))
+	orphanToAdmin := true
+	if req.OrphanToAdmin != nil {
+		orphanToAdmin = *req.OrphanToAdmin
+	}
+	go s.runImportDBJob(job.ID, user.ID, importDBApplyOpts{
+		File:          file,
+		ImportPanel:   importPanel,
+		ImportLines:   importLines,
+		SkipExpired:   req.SkipExpired,
+		SkipDisabled:  req.SkipDisabled,
+		PanelPassword: strings.TrimSpace(req.PanelPassword),
+		PanelIDs:      req.PanelIDs,
+		OrphanToAdmin: orphanToAdmin,
+	})
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"job_id": job.ID,
 		"status": job.Status,
@@ -273,59 +302,15 @@ func previewXtreamDump(src io.Reader, fileName string) (importDBPreview, error) 
 		byID[id] = row
 	}
 	adminIDs := xtreamAdminSourceIDs(reg, groupIsAdmin)
+	lineCountByOwner := map[int64]int{}
 	now := time.Now()
 	out := importDBPreview{
 		Format:      "xtream-ui",
 		File:        fileName,
+		Accounts:    []importDBPanelPreview{},
 		PanelSample: []importDBPanelPreview{},
 		LineSample:  []importDBLinePreview{},
 		Warnings:    []string{},
-	}
-	for _, row := range reg.Rows {
-		id := atoi64(mysqlRowGet(reg.Columns, row, "id"))
-		username := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "username"))
-		groupID := atoi64(mysqlRowGet(reg.Columns, row, "member_group_id"))
-		ownerID := atoi64(mysqlRowGet(reg.Columns, row, "owner_id"))
-		if username == "" {
-			continue
-		}
-		if groupIsAdmin[groupID] || adminIDs[id] {
-			out.AdminsSkipped++
-			continue
-		}
-		if !groupIsReseller[groupID] && groupID != 0 {
-			out.Warnings = appendUniqueWarning(out.Warnings, "Skipped panel accounts that are not resellers")
-			continue
-		}
-		role := "RESELLER"
-		ownerName := ""
-		if ownerID > 0 && ownerID != id && !adminIDs[ownerID] && !groupIsAdmin[atoi64(mysqlRowGet(reg.Columns, byID[ownerID], "member_group_id"))] {
-			role = "SUBRESELLER"
-			if parent := byID[ownerID]; parent != nil {
-				ownerName = mysqlRowGet(reg.Columns, parent, "username")
-			}
-		}
-		status := "ACTIVE"
-		if mysqlRowGet(reg.Columns, row, "status") == "0" {
-			status = "SUSPENDED"
-		}
-		item := importDBPanelPreview{
-			SourceID:      id,
-			Username:      username,
-			Role:          role,
-			OwnerUsername: ownerName,
-			Credits:       atof(mysqlRowGet(reg.Columns, row, "credits")),
-			Status:        status,
-		}
-		out.PanelTotal++
-		if role == "SUBRESELLER" {
-			out.Subresellers++
-		} else {
-			out.Resellers++
-		}
-		if len(out.PanelSample) < 40 {
-			out.PanelSample = append(out.PanelSample, item)
-		}
 	}
 	for _, row := range lines.Rows {
 		username := strings.TrimSpace(mysqlRowGet(lines.Columns, row, "username"))
@@ -333,6 +318,8 @@ func previewXtreamDump(src io.Reader, fileName string) (importDBPreview, error) 
 			continue
 		}
 		out.LinesTotal++
+		memberID := atoi64(mysqlRowGet(lines.Columns, row, "member_id"))
+		lineCountByOwner[memberID]++
 		exp := xtreamUnixTime(mysqlRowGet(lines.Columns, row, "exp_date"))
 		enabled := mysqlRowGet(lines.Columns, row, "enabled") != "0"
 		adminEnabled := mysqlRowGet(lines.Columns, row, "admin_enabled") != "0"
@@ -347,7 +334,6 @@ func previewXtreamDump(src io.Reader, fileName string) (importDBPreview, error) 
 		}
 		status := xtreamLineStatus(enabled, adminEnabled, mysqlRowGet(lines.Columns, row, "is_trial") == "1", exp, now)
 		ownerName := ""
-		memberID := atoi64(mysqlRowGet(lines.Columns, row, "member_id"))
 		if parent := byID[memberID]; parent != nil {
 			ownerName = mysqlRowGet(reg.Columns, parent, "username")
 		}
@@ -366,15 +352,72 @@ func previewXtreamDump(src io.Reader, fileName string) (importDBPreview, error) 
 			Trial:         mysqlRowGet(lines.Columns, row, "is_trial") == "1",
 		})
 	}
+	for _, row := range reg.Rows {
+		id := atoi64(mysqlRowGet(reg.Columns, row, "id"))
+		username := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "username"))
+		groupID := atoi64(mysqlRowGet(reg.Columns, row, "member_group_id"))
+		ownerID := atoi64(mysqlRowGet(reg.Columns, row, "owner_id"))
+		if username == "" {
+			continue
+		}
+		if groupIsAdmin[groupID] || adminIDs[id] {
+			out.AdminsSkipped++
+			continue
+		}
+		if !groupIsReseller[groupID] && groupID != 0 {
+			out.Warnings = appendUniqueWarning(out.Warnings, "Skipped panel accounts that are not resellers")
+			continue
+		}
+		parentGroup := xtreamParentGroupID(reg, byID, ownerID)
+		role := xtreamPanelRole(id, ownerID, adminIDs, groupIsAdmin, parentGroup)
+		ownerName := ""
+		ownerSrc := int64(0)
+		if role == "SUBRESELLER" {
+			ownerSrc = ownerID
+			if parent := byID[ownerID]; parent != nil {
+				ownerName = mysqlRowGet(reg.Columns, parent, "username")
+			}
+		}
+		status := "ACTIVE"
+		if mysqlRowGet(reg.Columns, row, "status") == "0" {
+			status = "SUSPENDED"
+		}
+		item := importDBPanelPreview{
+			SourceID:      id,
+			Username:      username,
+			Role:          role,
+			OwnerSourceID: ownerSrc,
+			OwnerUsername: ownerName,
+			Credits:       atof(mysqlRowGet(reg.Columns, row, "credits")),
+			Status:        status,
+			LineCount:     lineCountByOwner[id],
+		}
+		out.PanelTotal++
+		if role == "SUBRESELLER" {
+			out.Subresellers++
+		} else {
+			out.Resellers++
+		}
+		out.Accounts = append(out.Accounts, item)
+		if len(out.PanelSample) < 40 {
+			out.PanelSample = append(out.PanelSample, item)
+		}
+	}
 	return out, nil
 }
 
-func (s *Server) runImportDBJob(jobID string, actorID int64, file string, importPanel, importLines, skipExpired, skipDisabled bool, panelPassword string) {
+func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyOpts) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("panic: %v", rec))
 		}
 	}()
+	file := opts.File
+	importPanel := opts.ImportPanel
+	importLines := opts.ImportLines
+	skipExpired := opts.SkipExpired
+	skipDisabled := opts.SkipDisabled
+	panelPassword := opts.PanelPassword
 	logFn := func(line string) { s.appendFFmpegUpdateLog(jobID, line) }
 	logFn("Opening dump " + filepath.Base(file))
 	src, err := openImportDump(file)
@@ -425,6 +468,16 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, file string, import
 		byID[id] = row
 	}
 	adminIDs := xtreamAdminSourceIDs(reg, groupIsAdmin)
+	selected := map[int64]bool{}
+	for _, id := range opts.PanelIDs {
+		if id > 0 {
+			selected[id] = true
+		}
+	}
+	if len(selected) == 0 {
+		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("select at least one reseller or subreseller"))
+		return
+	}
 
 	type pendingPanel struct {
 		SourceID int64
@@ -433,31 +486,37 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, file string, import
 		OwnerSrc int64
 	}
 	var pending []pendingPanel
-	if importPanel {
-		for _, row := range reg.Rows {
-			id := atoi64(mysqlRowGet(reg.Columns, row, "id"))
-			username := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "username"))
-			groupID := atoi64(mysqlRowGet(reg.Columns, row, "member_group_id"))
-			ownerID := atoi64(mysqlRowGet(reg.Columns, row, "owner_id"))
-			if username == "" {
-				continue
-			}
-			if groupIsAdmin[groupID] || adminIDs[id] {
-				logFn("Skip Xtream admin " + username)
-				continue
-			}
-			if !groupIsReseller[groupID] && groupID != 0 {
-				continue
-			}
-			role := "RESELLER"
-			if ownerID > 0 && ownerID != id && !adminIDs[ownerID] {
-				parentGroup := atoi64(mysqlRowGet(reg.Columns, byID[ownerID], "member_group_id"))
-				if !groupIsAdmin[parentGroup] {
-					role = "SUBRESELLER"
-				}
-			}
-			pending = append(pending, pendingPanel{SourceID: id, Row: row, Role: role, OwnerSrc: ownerID})
+	for _, row := range reg.Rows {
+		id := atoi64(mysqlRowGet(reg.Columns, row, "id"))
+		if !selected[id] {
+			continue
 		}
+		username := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "username"))
+		groupID := atoi64(mysqlRowGet(reg.Columns, row, "member_group_id"))
+		ownerID := atoi64(mysqlRowGet(reg.Columns, row, "owner_id"))
+		if username == "" {
+			continue
+		}
+		if groupIsAdmin[groupID] || adminIDs[id] {
+			logFn("Skip Xtream admin " + username)
+			continue
+		}
+		if !groupIsReseller[groupID] && groupID != 0 {
+			continue
+		}
+		parentGroup := xtreamParentGroupID(reg, byID, ownerID)
+		role := xtreamPanelRole(id, ownerID, adminIDs, groupIsAdmin, parentGroup)
+		ownerSrc := ownerID
+		if role == "SUBRESELLER" && !selected[ownerID] {
+			if !opts.OrphanToAdmin {
+				logFn("Skip " + username + ": owner was not selected")
+				continue
+			}
+			role = "RESELLER"
+			ownerSrc = 0
+			logFn("Promote " + username + " to RESELLER under admin (owner not imported)")
+		}
+		pending = append(pending, pendingPanel{SourceID: id, Row: row, Role: role, OwnerSrc: ownerSrc})
 	}
 
 	created := map[int64]int64{}
@@ -481,7 +540,7 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, file string, import
 				}
 				ownerKalyx := adminID
 				ownerName := adminName
-				if item.Role == "SUBRESELLER" {
+				if item.Role == "SUBRESELLER" && item.OwnerSrc > 0 {
 					parentID, ok := created[item.OwnerSrc]
 					if !ok {
 						continue
@@ -556,6 +615,13 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, file string, import
 			panelFail++
 			logFn("FAIL " + mysqlRowGet(reg.Columns, item.Row, "username") + ": owner was not imported")
 		}
+	} else {
+		for _, item := range pending {
+			username := strings.TrimSpace(mysqlRowGet(reg.Columns, item.Row, "username"))
+			if existingID, exists := existingUsers[username]; exists {
+				created[item.SourceID] = existingID
+			}
+		}
 	}
 
 	lineOK, lineSkip, lineFail := 0, 0, 0
@@ -590,13 +656,23 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, file string, import
 			}
 			status := xtreamLineStatus(enabled, adminEnabled, mysqlRowGet(lineTbl.Columns, row, "is_trial") == "1", exp, now)
 			memberID := atoi64(mysqlRowGet(lineTbl.Columns, row, "member_id"))
+			if !selected[memberID] {
+				lineSkip++
+				continue
+			}
 			ownerID := adminID
 			if mapped, ok := created[memberID]; ok && mapped > 0 {
 				ownerID = mapped
 			} else if existingName := strings.TrimSpace(mysqlRowGet(reg.Columns, byID[memberID], "username")); existingName != "" {
 				if id, ok := existingUsers[existingName]; ok {
 					ownerID = id
+				} else {
+					lineSkip++
+					continue
 				}
+			} else {
+				lineSkip++
+				continue
 			}
 			maxConn := atoi(mysqlRowGet(lineTbl.Columns, row, "max_connections"))
 			line, insErr := s.repo.ImportLine(ctx, storage.CreateLineInput{
@@ -652,6 +728,24 @@ func xtreamGroupFlags(groups *mysqlDumpTable) (adminIDs map[int64]bool, isAdmin 
 		}
 	}
 	return adminIDs, isAdmin, isReseller
+}
+
+func xtreamPanelRole(id, ownerID int64, adminIDs, groupIsAdmin map[int64]bool, parentGroupID int64) string {
+	if ownerID > 0 && ownerID != id && !adminIDs[ownerID] && !groupIsAdmin[parentGroupID] {
+		return "SUBRESELLER"
+	}
+	return "RESELLER"
+}
+
+func xtreamParentGroupID(reg *mysqlDumpTable, byID map[int64][]string, ownerID int64) int64 {
+	if ownerID <= 0 || reg == nil {
+		return 0
+	}
+	parent := byID[ownerID]
+	if parent == nil {
+		return 0
+	}
+	return atoi64(mysqlRowGet(reg.Columns, parent, "member_group_id"))
 }
 
 func xtreamAdminSourceIDs(reg *mysqlDumpTable, isAdmin map[int64]bool) map[int64]bool {
