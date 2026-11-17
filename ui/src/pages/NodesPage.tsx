@@ -96,16 +96,6 @@ function UsageRing({
 }
 
 const NODES_ACTION_LOGS_KEY = "kalyx_nodes_action_logs_v1";
-const NODES_BULK_UPDATE_KEY = "kalyx_nodes_bulk_update_v1";
-
-type BulkUpdateState = {
-  running: boolean;
-  queue: Array<{ id: string; name: string }>;
-  index: number;
-  currentJobID?: string;
-  mirrored?: number;
-  results: Array<{ id: string; name: string; ok: boolean; error?: string }>;
-};
 
 function loadStoredActionLogs(): string[] {
   try {
@@ -117,20 +107,6 @@ function loadStoredActionLogs(): string[] {
     return [];
   }
 }
-
-function loadStoredBulkUpdate(): BulkUpdateState | null {
-  try {
-    const raw = sessionStorage.getItem(NODES_BULK_UPDATE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as BulkUpdateState;
-    if (!parsed || typeof parsed !== "object") return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-let nodesBulkQueueInFlight = false;
 
 export default function NodesPage() {
   const { t } = useI18n();
@@ -169,14 +145,6 @@ export default function NodesPage() {
       }
       return trimmed;
     });
-  };
-
-  const persistBulkState = (state: BulkUpdateState | null) => {
-    if (!state) {
-      sessionStorage.removeItem(NODES_BULK_UPDATE_KEY);
-      return;
-    }
-    sessionStorage.setItem(NODES_BULK_UPDATE_KEY, JSON.stringify(state));
   };
 
   useEffect(() => {
@@ -258,12 +226,19 @@ export default function NodesPage() {
   ): Promise<{ ok: boolean; error?: string }> => {
     let mirrored = mirroredStart;
     while (!bulkCancelRef.current) {
-      const job = await apiGet<{
-        id: string;
-        status: string;
-        logs: string[];
-        error?: string;
-      }>(`/api/admin/servers/ffmpeg/update/${encodeURIComponent(jobID)}`);
+      let job: { id: string; status: string; logs: string[]; error?: string };
+      try {
+        job = await apiGet<{
+          id: string;
+          status: string;
+          logs: string[];
+          error?: string;
+        }>(`/api/admin/servers/ffmpeg/update/${encodeURIComponent(jobID)}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to read update job";
+        appendActionLog(`ERROR: ${msg}`);
+        return { ok: false, error: msg };
+      }
       const lines = Array.isArray(job.logs) ? job.logs : [];
       if (lines.length > mirrored) {
         lines.slice(mirrored).forEach((line) => appendActionLog(line));
@@ -338,118 +313,63 @@ export default function NodesPage() {
     }
   };
 
-  const finishBulkSummary = (results: Array<{ id: string; name: string; ok: boolean; error?: string }>) => {
-    const okCount = results.filter((r) => r.ok).length;
-    const failCount = results.length - okCount;
-    appendActionLog("========== BULK UPDATE SUMMARY ==========");
-    results.forEach((r) => {
-      appendActionLog(`${r.ok ? "OK" : "FAIL"}  ${r.name} (${r.id})${r.error ? ` — ${r.error}` : ""}`);
-    });
-    appendActionLog(`TOTAL: ${results.length} | OK: ${okCount} | FAIL: ${failCount}`);
-    appendActionLog(failCount === 0 ? "All LBs updated successfully." : "Some LBs failed. Check logs above.");
-    persistBulkState(null);
-    setBusyBulkUpdate(false);
-    setBusyServerID("");
-  };
-
-  const runBulkQueue = async (state: BulkUpdateState) => {
-    if (nodesBulkQueueInFlight) return;
-    nodesBulkQueueInFlight = true;
-    setBusyBulkUpdate(true);
-    bulkCancelRef.current = false;
-    let results = [...(state.results || [])];
-    let index = Math.max(0, Number(state.index || 0));
-    const queue = Array.isArray(state.queue) ? state.queue : [];
-
-    try {
-      if (state.currentJobID && index < queue.length) {
-        const current = queue[index];
-        appendActionLog(`Resuming job ${state.currentJobID} for ${current.name} (${current.id})`);
-        setBusyServerID(current.id);
-        const resumed = await pollUpdateJob(state.currentJobID, Number(state.mirrored || 0), (mirrored) => {
-          persistBulkState({
-            running: true,
-            queue,
-            index,
-            currentJobID: state.currentJobID,
-            mirrored,
-            results
-          });
-        });
-        results = [...results, { id: current.id, name: current.name, ok: resumed.ok, error: resumed.error }];
-        index += 1;
-        persistBulkState({ running: true, queue, index, results });
-        setBusyServerID("");
-      }
-
-      for (; index < queue.length; index += 1) {
-        if (bulkCancelRef.current) break;
-        const current = queue[index];
-        appendActionLog(`=== [${index + 1}/${queue.length}] Updating ${current.name} (${current.id}) ===`);
-        persistBulkState({ running: true, queue, index, results });
-        setBusyServerID(current.id);
-        let outcome: { ok: boolean; error?: string };
-        try {
-          outcome = await runServerUpdate(
-            current.id,
-            (jobID) => {
-              persistBulkState({
-                running: true,
-                queue,
-                index,
-                currentJobID: jobID,
-                mirrored: 0,
-                results
-              });
-            },
-            (mirrored) => {
-              const stored = loadStoredBulkUpdate();
-              persistBulkState({
-                running: true,
-                queue,
-                index,
-                currentJobID: stored?.currentJobID,
-                mirrored,
-                results
-              });
-            }
-          );
-        } catch (err) {
-          outcome = { ok: false, error: err instanceof Error ? err.message : "Update failed" };
-          appendActionLog(`ERROR: ${outcome.error}`);
-        }
-        results = [...results, { id: current.id, name: current.name, ok: outcome.ok, error: outcome.error }];
-        persistBulkState({ running: true, queue, index: index + 1, results });
-        setBusyServerID("");
-      }
-      finishBulkSummary(results);
-    } finally {
-      nodesBulkQueueInFlight = false;
-    }
-  };
-
   const onUpdateAllLBs = async () => {
     if (busyBulkUpdate || busyServerID) return;
-    const lbs = items
-      .filter((node) => String(node.role || "").toUpperCase() === "LB" || String(node.id || "").startsWith("lb:"))
-      .map((node) => ({ id: node.id, name: node.name || node.id }));
+    const lbs = items.filter(
+      (node) => String(node.role || "").toUpperCase() === "LB" || String(node.id || "").startsWith("lb:")
+    );
     if (lbs.length === 0) {
       appendActionLog("No LB servers found to update.");
       return;
     }
     const ok = await showConfirmDialog(t("nodes.confirm.updateAllLbs", { count: lbs.length }));
     if (!ok) return;
-    appendActionLog(`Starting sequential update for ${lbs.length} LB(s)...`);
-    const state: BulkUpdateState = { running: true, queue: lbs, index: 0, results: [] };
-    persistBulkState(state);
-    await runBulkQueue(state);
+    try {
+      setBusyBulkUpdate(true);
+      bulkCancelRef.current = false;
+      appendActionLog(`Starting MAIN bulk update for ${lbs.length} LB(s). Job keeps running if you close this page.`);
+      const resp = await apiPost<{ job_id?: string; status?: string }>("/api/admin/servers/ffmpeg/update", {
+        server_id: "all"
+      });
+      if (!resp.job_id) {
+        appendActionLog("ERROR: MAIN did not return a bulk update job id");
+        return;
+      }
+      appendActionLog(`Bulk update job started on MAIN: ${resp.job_id}`);
+      const result = await pollUpdateJob(resp.job_id);
+      if (!result.ok && result.error && result.error !== "cancelled") {
+        setError(result.error);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to start bulk LB update";
+      appendActionLog(`ERROR: ${msg}`);
+      setError(msg);
+    } finally {
+      setBusyBulkUpdate(false);
+      setBusyServerID("");
+    }
   };
 
   useEffect(() => {
-    const stored = loadStoredBulkUpdate();
-    if (!stored?.running || !Array.isArray(stored.queue) || stored.queue.length === 0) return;
-    appendActionLog("Resuming unfinished bulk LB update...");
-    void runBulkQueue(stored);
+    let cancelled = false;
+    async function attachRunningBulk() {
+      bulkCancelRef.current = false;
+      try {
+        const job = await apiGet<{ id?: string; status?: string; logs?: string[] }>("/api/admin/servers/ffmpeg/update");
+        if (cancelled || job.status !== "running" || !job.id) return;
+        appendActionLog(`Bulk LB update already running on MAIN (${job.id})`);
+        setBusyBulkUpdate(true);
+        await pollUpdateJob(job.id, Array.isArray(job.logs) ? job.logs.length : 0);
+        if (!cancelled) setBusyBulkUpdate(false);
+      } catch {
+        // ignore — page can still start a new update
+      }
+    }
+    void attachRunningBulk();
+    return () => {
+      cancelled = true;
+      bulkCancelRef.current = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

@@ -53,6 +53,7 @@ type Server struct {
 	provisionJobs       map[string]*ProvisionJob
 	ffmpegUpdateMu      sync.Mutex
 	ffmpegUpdateJobs    map[string]*ProvisionJob
+	ffmpegBulkJobID     string
 	provisionSSHKey     string
 	networkMu           sync.Mutex
 	networkPrevRx       uint64
@@ -4382,13 +4383,21 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	user, ok := userFromContext(r.Context())
 	if !ok || !isAdmin(user) {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodGet {
+		if job, found := s.currentFFmpegBulkJob(); found {
+			writeJSON(w, http.StatusOK, job)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "idle"})
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
@@ -4401,6 +4410,23 @@ func (s *Server) handleAdminServerFFmpegUpdate(w http.ResponseWriter, r *http.Re
 	target := strings.TrimSpace(req.ServerID)
 	if target == "" {
 		target = "main"
+	}
+	if target == "all" || target == "lb:all" {
+		if job, found := s.currentFFmpegBulkJob(); found && job.Status == "running" {
+			writeJSON(w, http.StatusAccepted, map[string]any{
+				"job_id": job.ID,
+				"status": job.Status,
+			})
+			return
+		}
+		job := s.newFFmpegUpdateJob("bulk lb update queued", "lbupdbulk")
+		s.setFFmpegBulkJobID(job.ID)
+		go s.runBulkLBUpdateJob(job.ID)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"job_id": job.ID,
+			"status": job.Status,
+		})
+		return
 	}
 	if strings.HasPrefix(target, "lb:") {
 		job := s.newFFmpegUpdateJob("lb update queued for "+target, "lbupd")
@@ -13133,145 +13159,11 @@ func kalyxSourceBundleTarArgs(bundlePath string) []string {
 }
 
 func (s *Server) syncLBSourceBundle(ctx context.Context, lbID int64) error {
-	node, err := s.repo.GetLBNodeByID(ctx, lbID)
-	if err != nil {
-		return fmt.Errorf("failed to find lb node")
-	}
-	host, sshPort, err := s.lbSSHTarget(node)
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(s.provisionSSHKey); err != nil {
-		return fmt.Errorf("missing provisioning ssh key on main")
-	}
-
-	// Source bundle upload can be slower on some nodes; keep a generous timeout.
-	cctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-	defer cancel()
-
-	tmpBundle, err := os.CreateTemp("", "kalyx-lb-sync-*.tar.gz")
-	if err != nil {
-		return fmt.Errorf("create temp bundle: %w", err)
-	}
-	bundlePath := tmpBundle.Name()
-	_ = tmpBundle.Close()
-	defer os.Remove(bundlePath)
-
-	if ver := buildinfo.CodeVersion(); ver != "" {
-		buildinfo.PersistVersionFile("/app/VERSION", ver)
-	}
-
-	tarCmd := exec.CommandContext(cctx, "tar", kalyxSourceBundleTarArgs(bundlePath)...)
-	if out, err := tarCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("create source bundle failed: %s", strings.TrimSpace(string(out)))
-	}
-
-	sshTarget := "root@" + host
-	scpCmd := exec.CommandContext(
-		cctx,
-		"scp",
-		"-O",
-		"-i", s.provisionSSHKey,
-		"-o", "StrictHostKeyChecking=no",
-		"-o", "BatchMode=yes",
-		"-o", "PreferredAuthentications=publickey",
-		"-o", "PasswordAuthentication=no",
-		"-o", "ConnectTimeout=15",
-		"-P", strconv.Itoa(sshPort),
-		bundlePath,
-		sshTarget+":/root/kalyx-bundle.tar.gz",
-	)
-	if out, err := scpCmd.CombinedOutput(); err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = err.Error()
-		} else if !strings.Contains(strings.ToLower(msg), strings.ToLower(err.Error())) {
-			msg = msg + " | " + err.Error()
-		}
-		return fmt.Errorf("upload source bundle failed host=%s port=%d: %s", host, sshPort, msg)
-	}
-
-	extractCmd := exec.CommandContext(
-		cctx,
-		"ssh",
-		"-i", s.provisionSSHKey,
-		"-o", "StrictHostKeyChecking=no",
-		"-o", "BatchMode=yes",
-		"-o", "PreferredAuthentications=publickey",
-		"-o", "PasswordAuthentication=no",
-		"-o", "ConnectTimeout=15",
-		"-p", strconv.Itoa(sshPort),
-		sshTarget,
-		"bash -lc 'mkdir -p /root/kalyx && tar -xzf /root/kalyx-bundle.tar.gz -C /root/kalyx && rm -f /root/kalyx-bundle.tar.gz && touch /root/kalyx/.kalyx_src_ok'",
-	)
-	if out, err := extractCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("extract source bundle failed: %s", strings.TrimSpace(string(out)))
-	}
-	wantFFMPEG := int64(0)
-	if info, statErr := os.Stat("/app/bin/ffmpeg"); statErr == nil {
-		wantFFMPEG = info.Size()
-	}
-	if wantFFMPEG > 0 {
-		verifyCmd := exec.CommandContext(
-			cctx,
-			"ssh",
-			"-i", s.provisionSSHKey,
-			"-o", "StrictHostKeyChecking=no",
-			"-o", "BatchMode=yes",
-			"-o", "PreferredAuthentications=publickey",
-			"-o", "PasswordAuthentication=no",
-			"-o", "ConnectTimeout=15",
-			"-p", strconv.Itoa(sshPort),
-			sshTarget,
-			fmt.Sprintf("bash -lc 'got=$(stat -c %%s /root/kalyx/bin/ffmpeg 2>/dev/null || echo 0); echo FFMPEG_SIZE=$got; test \"$got\" = \"%d\"'", wantFFMPEG),
-		)
-		out, err := verifyCmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("ffmpeg binary missing after bundle extract (want %d bytes): %s", wantFFMPEG, strings.TrimSpace(string(out)))
-		}
-	}
-	return nil
+	return s.syncLBSourceBundleResilient(ctx, lbID, nil)
 }
 
 func (s *Server) runLBSSH(ctx context.Context, lbID int64, remoteCmd string, timeout time.Duration) (string, error) {
-	node, err := s.repo.GetLBNodeByID(ctx, lbID)
-	if err != nil {
-		return "", fmt.Errorf("failed to find lb node")
-	}
-	host, sshPort, err := s.lbSSHTarget(node)
-	if err != nil {
-		return "", err
-	}
-	if _, err := os.Stat(s.provisionSSHKey); err != nil {
-		return "", fmt.Errorf("missing provisioning ssh key on main")
-	}
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(
-		cctx,
-		"ssh",
-		"-i", s.provisionSSHKey,
-		"-o", "StrictHostKeyChecking=no",
-		"-o", "BatchMode=yes",
-		"-o", "PreferredAuthentications=publickey",
-		"-o", "PasswordAuthentication=no",
-		"-o", "ConnectionAttempts=1",
-		"-o", "ConnectTimeout=8",
-		"-o", "ServerAliveInterval=5",
-		"-o", "ServerAliveCountMax=1",
-		"-p", strconv.Itoa(sshPort),
-		"root@"+host,
-		remoteCmd,
-	)
-	out, err := cmd.CombinedOutput()
-	msg := strings.TrimSpace(string(out))
-	if err != nil {
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", fmt.Errorf("%s", msg)
-	}
-	return msg, nil
+	return s.runLBSSHOpts(ctx, lbID, remoteCmd, timeout, 0)
 }
 
 func (s *Server) runProxySSH(ctx context.Context, node storage.ProxyNode, remoteCmd string, timeout time.Duration) (string, error) {
@@ -20644,153 +20536,10 @@ func (s *Server) runFFmpegUpdateJob(jobID string, target string) {
 		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("invalid lb server id"))
 		return
 	}
-	s.appendFFmpegUpdateLog(jobID, "Stopping leftover ffmpeg and LB agent before source sync")
-	if _, stopErr := s.runLBSSH(
-		context.Background(),
-		lbID,
-		"bash -lc 'docker stop kalyx-stream-monitor kalyx-lb-agent >/dev/null 2>&1 || true; for d in /proc/[0-9]*; do comm=$(cat \"$d/comm\" 2>/dev/null || true); [ \"$comm\" = ffmpeg ] || continue; tr \"\\0\" \" \" < \"$d/cmdline\" 2>/dev/null | grep -q /tmp/kalyx-streams || continue; kill -9 \"${d#/proc/}\" >/dev/null 2>&1 || true; done'",
-		2*time.Minute,
-	); stopErr != nil {
-		s.appendFFmpegUpdateLog(jobID, "Warning: pre-sync stream stop failed: "+stopErr.Error())
-	}
-	node, err := s.repo.GetLBNodeByID(context.Background(), lbID)
-	if err != nil {
-		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("failed to resolve lb node: %w", err))
+	if err := s.updateOneLB(context.Background(), jobID, lbID); err != nil {
+		s.finalizeFFmpegUpdateJob(jobID, err)
 		return
 	}
-	bundleSyncUsed := false
-	bundleSyncErr := s.syncLBSourceBundle(context.Background(), lbID)
-	if bundleSyncErr == nil {
-		bundleSyncUsed = true
-		s.appendFFmpegUpdateLog(jobID, "LB source bundle sync completed")
-	} else {
-		s.appendFFmpegUpdateLog(jobID, "WARNING: LB source bundle sync failed: "+bundleSyncErr.Error())
-		s.appendFFmpegUpdateLog(jobID, "Continuing only if the LB already has a git checkout of the repo")
-	}
-	mainHeartbeatTargets := s.computeLBMainHeartbeatTargets(context.Background())
-	mainHeartbeatURL := ""
-	if len(mainHeartbeatTargets) > 0 {
-		mainHeartbeatURL = strings.TrimSpace(mainHeartbeatTargets[0])
-	}
-	mainHeartbeatURLs := strings.Join(mainHeartbeatTargets, ",")
-	repoURL := sanitizeForShellSingleQuoted(s.detectMainRepoOriginURL())
-	mainHeartbeatURL = strings.ReplaceAll(strings.TrimSpace(mainHeartbeatURL), "'", "")
-	mainHeartbeatURLs = strings.ReplaceAll(strings.TrimSpace(mainHeartbeatURLs), "'", "")
-	internalAPIToken := strings.ReplaceAll(strings.TrimSpace(s.cfg.InternalAPIToken), "'", "")
-	jwtSignKey := strings.ReplaceAll(strings.TrimSpace(s.cfg.JWTSignKey), "'", "")
-	lbNodeName := strings.ReplaceAll(strings.TrimSpace(node.Name), "'", "")
-	lbPublicIP := strings.ReplaceAll(strings.TrimSpace(node.PublicIP), "'", "")
-	lbIDValue := strconv.FormatInt(lbID, 10)
-	tlsDomain, useLetsEncrypt, err := s.selectLBTLSDomain(context.Background(), lbID)
-	if err != nil {
-		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("failed to resolve lb tls domain: %w", err))
-		return
-	}
-	lbDNSAliases := strings.ReplaceAll(strings.TrimSpace(s.buildLBDNSAliasesCSV(context.Background(), lbID, tlsDomain)), "'", "")
-	tlsMode := "selfsigned"
-	if useLetsEncrypt {
-		tlsMode = "letsencrypt"
-	}
-	tlsEmail := "admin@" + tlsDomain
-	tlsDomain = strings.ReplaceAll(strings.TrimSpace(tlsDomain), "'", "")
-	tlsMode = strings.ReplaceAll(strings.TrimSpace(tlsMode), "'", "")
-	tlsEmail = strings.ReplaceAll(strings.TrimSpace(tlsEmail), "'", "")
-	remoteCmd := "bash -lc 'set -e; " +
-		"repo_url='" + repoURL + "'; " +
-		"repo_dir=\"$HOME/kalyx\"; " +
-		"if [ ! -d \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; " +
-		"mkdir -p \"$(dirname \"$repo_dir\")\"; " +
-		"mkdir -p \"$repo_dir\"; " +
-		"if [ -d \"$repo_dir/.git\" ]; then " +
-		"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
-		"git fetch origin main >/dev/null 2>&1 || true; " +
-		"git checkout main >/dev/null 2>&1 || true; " +
-		"git pull --ff-only origin main >/dev/null 2>&1 || true; " +
-		"else " +
-		"echo INFO_NO_GIT_REPO=1; " +
-		"src_ok=0; if [ -f \"$repo_dir/.kalyx_src_ok\" ]; then src_ok=1; fi; " +
-		"if [ \"$src_ok\" != 1 ] && [ -f /root/kalyx-bundle.tar.gz ]; then " +
-		"if tar -tzf /root/kalyx-bundle.tar.gz >/dev/null 2>&1; then tar -xzf /root/kalyx-bundle.tar.gz -C \"$repo_dir\" && src_ok=1 && touch \"$repo_dir/.kalyx_src_ok\"; else echo ERROR_BUNDLE_TRUNCATED=1; fi; " +
-		"rm -f /root/kalyx-bundle.tar.gz; fi; " +
-		"if [ \"$src_ok\" != 1 ]; then export SKIP_LB_IMAGE_BUILD=1; echo SKIP_REBUILD_OLD_TREE=1; fi; " +
-		"if [ ! -f \"$repo_dir/scripts/reconcile.sh\" ]; then " +
-		"echo ERROR_SOURCE_BUNDLE_REQUIRED=1; " +
-		"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
-		"tmp_repo=\"${repo_dir}.clone.$$\"; rm -rf \"$tmp_repo\"; " +
-		"if git clone --depth 1 --branch main \"$repo_url\" \"$tmp_repo\" >/dev/null 2>&1; then rm -rf \"$repo_dir\"; mv \"$tmp_repo\" \"$repo_dir\"; else rm -rf \"$tmp_repo\"; echo ERROR_GIT_CLONE_FAILED=1; exit 1; fi; " +
-		"fi; " +
-		"fi; " +
-		"cd \"$repo_dir\"; " +
-		"if [ ! -f scripts/reconcile.sh ]; then echo ERROR_MISSING_RECONCILE_SCRIPT=1; exit 1; fi; " +
-		"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
-		"tls_domain='" + tlsDomain + "'; tls_mode='" + tlsMode + "'; tls_email='" + tlsEmail + "'; " +
-		"upsert(){ k=\"$1\"; v=\"$2\"; f=.env; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-		"upsert APP_ENV production; " +
-		"upsert MAIN_HEARTBEAT_URL \"" + mainHeartbeatURL + "\"; " +
-		"upsert MAIN_HEARTBEAT_URLS \"" + mainHeartbeatURLs + "\"; " +
-		"upsert INTERNAL_API_TOKEN \"" + internalAPIToken + "\"; " +
-		"upsert JWT_SIGN_KEY \"" + jwtSignKey + "\"; " +
-		"upsert KALYX_VERSION \"" + strings.ReplaceAll(buildinfo.CodeVersion(), "'", "") + "\"; " +
-		"upsert LB_ID \"" + lbIDValue + "\"; " +
-		"upsert LB_NODE_NAME \"" + lbNodeName + "\"; " +
-		"upsert LB_PUBLIC_IP \"" + lbPublicIP + "\"; " +
-		"upsert LB_DNS_ALIASES \"" + lbDNSAliases + "\"; " +
-		"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN \"$tls_domain\"; " +
-		"mkdir -p deploy/letsencrypt deploy/acme; cert_dir=\"deploy/letsencrypt/live/${tls_domain}\"; cert_file=\"${cert_dir}/fullchain.pem\"; key_file=\"${cert_dir}/privkey.pem\"; " +
-		"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
-		"if [ \"$tls_mode\" = \"letsencrypt\" ]; then docker compose -f docker-compose.lb.yml stop nginx >/dev/null 2>&1 || true; docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d \"$tls_domain\" --email \"$tls_email\" --agree-tos --no-eff-email --non-interactive >/dev/null 2>&1 || true; fi; " +
-		"fi; " +
-		"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
-		"if ! command -v openssl >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y openssl >/dev/null 2>&1 || true; fi; " +
-		"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
-		"fi; " +
-		"echo STOP_FFMPEG_BEFORE_UPDATE=1; for d in /proc/[0-9]*; do comm=$(cat \"$d/comm\" 2>/dev/null || true); [ \"$comm\" = ffmpeg ] || continue; tr \"\\0\" \" \" < \"$d/cmdline\" 2>/dev/null | grep -q /tmp/kalyx-streams || continue; kill -9 \"${d#/proc/}\" >/dev/null 2>&1 || true; done; " +
-		"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
-		"if [ -d .git ]; then echo LB_HEAD=$(git rev-parse --short HEAD); else echo LB_HEAD=source_bundle; fi; " +
-		"echo UPDATE_OK'"
-	s.appendFFmpegUpdateLog(jobID, "Executing LB update + reconcile via SSH")
-	out, err := s.runLBSSH(context.Background(), lbID, remoteCmd, 12*time.Minute)
-	if err != nil {
-		_ = s.repo.MergeLBNodeMetadataByID(context.Background(), lbID, map[string]any{
-			"last_error": strings.TrimSpace(err.Error()),
-		})
-		s.appendFFmpegUpdateLog(jobID, "ERROR: "+err.Error())
-		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("lb update via ssh failed: %w", err))
-		return
-	}
-	if strings.TrimSpace(out) != "" {
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" {
-				s.appendFFmpegUpdateLog(jobID, line)
-			}
-		}
-	}
-	noGitRepo := strings.Contains(out, "INFO_NO_GIT_REPO=1")
-	headFromBundle := strings.Contains(out, "LB_HEAD=source_bundle")
-	if !bundleSyncUsed && (noGitRepo || headFromBundle) {
-		msg := "source bundle failed and LB has no git repo; docker rebuild used old files (cached). Update did not apply new code."
-		if bundleSyncErr != nil {
-			msg += " bundle error: " + bundleSyncErr.Error()
-		}
-		_ = s.repo.MergeLBNodeMetadataByID(context.Background(), lbID, map[string]any{
-			"last_error": msg,
-		})
-		s.appendFFmpegUpdateLog(jobID, "ERROR: "+msg)
-		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("%s", msg))
-		return
-	}
-	versionPatch := map[string]any{"last_error": ""}
-	if ver := strings.TrimSpace(buildinfo.CodeVersion()); ver != "" {
-		versionPatch["code_version"] = ver
-	}
-	_ = s.repo.MergeLBNodeMetadataByID(context.Background(), lbID, versionPatch)
-	if bundleSyncUsed {
-		s.appendFFmpegUpdateLog(jobID, "Source bundle sync: used")
-	} else {
-		s.appendFFmpegUpdateLog(jobID, "Source bundle sync: skipped; git checkout used")
-	}
-	s.appendFFmpegUpdateLog(jobID, "LB updated and reconciled successfully")
 	s.finalizeFFmpegUpdateJob(jobID, nil)
 }
 
