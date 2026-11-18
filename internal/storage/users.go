@@ -448,71 +448,16 @@ func (r *Repository) UpdateManagedUser(ctx context.Context, userID int64, in Upd
 	return err
 }
 
-func (r *Repository) DeleteManagedUser(ctx context.Context, userID int64) error {
-	if userID <= 0 {
-		return fmt.Errorf("invalid user id")
+func deleteOwnedLinesAndClientUsers(ctx context.Context, tx *sql.Tx, ownerIDs []int64) error {
+	if len(ownerIDs) == 0 {
+		return nil
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var role string
-	if err := tx.QueryRowContext(ctx, `SELECT UPPER(TRIM(role)) FROM users WHERE id = $1`, userID).Scan(&role); err != nil {
-		return err
-	}
-	if role == "ADMIN" {
-		return fmt.Errorf("cannot delete admin")
-	}
-	if role != "RESELLER" && role != "SUBRESELLER" {
-		return fmt.Errorf("unsupported user role")
-	}
-
-	rows, err := tx.QueryContext(ctx, `
-WITH RECURSIVE tree AS (
-	SELECT id FROM users WHERE id = $1
-	UNION
-	SELECT u.id
-	FROM users u
-	INNER JOIN tree t ON u.owner_user_id = t.id OR u.owner_reseller_id = t.id
-	WHERE u.id <> t.id
-	  AND UPPER(TRIM(COALESCE(u.role, ''))) <> 'ADMIN'
-)
-SELECT id FROM tree
-`, userID)
-	if err != nil {
-		return err
-	}
-	treeIDs := make([]int64, 0, 32)
-	seen := map[int64]bool{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if id <= 0 || seen[id] {
-			continue
-		}
-		seen[id] = true
-		treeIDs = append(treeIDs, id)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	_ = rows.Close()
-	if len(treeIDs) == 0 {
-		treeIDs = []int64{userID}
-	}
-
 	clientRows, err := tx.QueryContext(ctx, `
 SELECT DISTINCT client_user_id
 FROM lines
 WHERE owner_reseller_id = ANY($1::bigint[])
   AND client_user_id IS NOT NULL
-`, pqInt64Array(treeIDs))
+`, pqInt64Array(ownerIDs))
 	if err != nil {
 		return err
 	}
@@ -539,23 +484,79 @@ WHERE owner_reseller_id = ANY($1::bigint[])
 	if _, err := tx.ExecContext(ctx, `
 DELETE FROM lines
 WHERE owner_reseller_id = ANY($1::bigint[])
-`, pqInt64Array(treeIDs)); err != nil {
+`, pqInt64Array(ownerIDs)); err != nil {
 		return err
 	}
-	if len(clientIDs) > 0 {
-		if _, err := tx.ExecContext(ctx, `
+	if len(clientIDs) == 0 {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `
 DELETE FROM users
 WHERE id = ANY($1::bigint[])
   AND UPPER(TRIM(role)) = 'CLIENT'
-`, pqInt64Array(clientIDs)); err != nil {
+`, pqInt64Array(clientIDs))
+	return err
+}
+
+func (r *Repository) DeleteManagedUser(ctx context.Context, userID int64) error {
+	// Reseller delete: remove that reseller's lines, keep subresellers and reassign them to admin.
+	// Subreseller delete: remove that subreseller's lines, then the subreseller.
+	if userID <= 0 {
+		return fmt.Errorf("invalid user id")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var role string
+	if err := tx.QueryRowContext(ctx, `SELECT UPPER(TRIM(role)) FROM users WHERE id = $1`, userID).Scan(&role); err != nil {
+		return err
+	}
+	if role == "ADMIN" {
+		return fmt.Errorf("cannot delete admin")
+	}
+	if role != "RESELLER" && role != "SUBRESELLER" {
+		return fmt.Errorf("unsupported user role")
+	}
+
+	if role == "RESELLER" {
+		var adminID int64
+		var adminName string
+		if err := tx.QueryRowContext(ctx, `
+SELECT id, username
+FROM users
+WHERE UPPER(TRIM(role)) = 'ADMIN'
+ORDER BY id ASC
+LIMIT 1
+`).Scan(&adminID, &adminName); err != nil {
+			return fmt.Errorf("admin owner not found")
+		}
+		if adminID <= 0 || adminID == userID {
+			return fmt.Errorf("admin owner not found")
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE users
+SET owner_user_id = $2,
+    owner_reseller_id = $2,
+    owner_username_cache = $3
+WHERE id <> $1
+  AND UPPER(TRIM(role)) = 'SUBRESELLER'
+  AND (owner_user_id = $1 OR owner_reseller_id = $1)
+`, userID, adminID, strings.TrimSpace(adminName)); err != nil {
 			return err
 		}
 	}
+
+	if err := deleteOwnedLinesAndClientUsers(ctx, tx, []int64{userID}); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 DELETE FROM users
-WHERE id = ANY($1::bigint[])
+WHERE id = $1
   AND UPPER(TRIM(role)) <> 'ADMIN'
-`, pqInt64Array(treeIDs)); err != nil {
+`, userID); err != nil {
 		return err
 	}
 	return tx.Commit()

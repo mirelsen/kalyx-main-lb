@@ -336,8 +336,10 @@ export default function ResellersPage() {
   };
 
   const onDeleteManagedUser = async (item: ManagedUser) => {
-    if (!(await showConfirmDialog(t("resellers.confirm.deleteUser", { username: item.username })))) return;
-    if (!(await showConfirmDialog(t("resellers.confirm.deleteIrreversible")))) return;
+    const firstKey = item.role === "RESELLER" ? "resellers.confirm.deleteReseller" : "resellers.confirm.deleteSubreseller";
+    const secondKey = item.role === "RESELLER" ? "resellers.confirm.deleteResellerIrreversible" : "resellers.confirm.deleteSubresellerIrreversible";
+    if (!(await showConfirmDialog(t(firstKey, { username: item.username })))) return;
+    if (!(await showConfirmDialog(t(secondKey)))) return;
     try {
       setBusy(true);
       setError("");
