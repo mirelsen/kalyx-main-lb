@@ -27,6 +27,7 @@ type SecurityBan = {
   asn?: number;
   isp?: string;
   user_agent?: string;
+  status?: "active" | "expired" | "lifted" | string;
   expires_at: string;
   created_at: string;
 };
@@ -224,7 +225,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       setError("");
       const [rulesResp, bansResp] = await Promise.all([
         apiGet<{ items: SecurityRule[] }>("/api/admin/security/gateway/rules"),
-        apiGet<{ items: SecurityBan[] }>("/api/admin/security/gateway/bans?limit=500")
+        apiGet<{ items: SecurityBan[] }>("/api/admin/security/gateway/bans?limit=100")
       ]);
       const rules = Array.isArray(rulesResp.items) ? rulesResp.items : [];
       const banItems = Array.isArray(bansResp.items) ? bansResp.items : [];
@@ -1501,7 +1502,8 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
 
       {activeTab === "activeBans" ? (
       <section className="card">
-        <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.activeBans")}</h3>
+        <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.recentBans")}</h3>
+        <p className="page-note">{t("gatewaySecurity.bans.recentHint")}</p>
         <div className="actions" style={{ marginBottom: 10 }}>
           <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={busy}>
             {t("gatewaySecurity.actions.refresh")}
@@ -1517,32 +1519,48 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
                 <th>{t("gatewaySecurity.columns.reason")}</th>
                 <th>{t("gatewaySecurity.columns.country")}</th>
                 <th>{t("gatewaySecurity.columns.asn")}</th>
+                <th>{t("gatewaySecurity.columns.status")}</th>
+                <th>{t("gatewaySecurity.columns.time")}</th>
                 <th>{t("gatewaySecurity.columns.expires")}</th>
                 <th>{t("gatewaySecurity.columns.action")}</th>
               </tr>
             </thead>
             <tbody>
               {bans.length ? (
-                bans.map((ban) => (
-                  <tr key={ban.id}>
-                    <td>{ban.id}</td>
-                    <td>{ban.ip}</td>
-                    <td>{ban.scope || "-"}</td>
-                    <td>{ban.reason || "-"}</td>
-                    <td>{ban.country || "-"}</td>
-                    <td>{ban.asn ?? "-"}</td>
-                    <td>{formatDateTimeUniversal(ban.expires_at)}</td>
-                    <td>
-                      <button className="btn btn-secondary" type="button" onClick={() => void onUnban(ban.id)} disabled={busy}>
-                        {t("gatewaySecurity.actions.unban")}
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                bans.map((ban) => {
+                  const status = String(ban.status || "").toLowerCase();
+                  const isActive = status === "active";
+                  const statusClass = isActive ? "status-active" : status === "lifted" ? "status-disabled" : "status-suspended";
+                  const statusLabel = isActive
+                    ? t("gatewaySecurity.bans.status.active")
+                    : status === "lifted"
+                      ? t("gatewaySecurity.bans.status.lifted")
+                      : t("gatewaySecurity.bans.status.expired");
+                  return (
+                    <tr key={ban.id}>
+                      <td>{ban.id}</td>
+                      <td>{ban.ip}</td>
+                      <td>{ban.scope || "-"}</td>
+                      <td>{ban.reason || "-"}</td>
+                      <td>{ban.country || "-"}</td>
+                      <td>{ban.asn ?? "-"}</td>
+                      <td><span className={statusClass}>{statusLabel}</span></td>
+                      <td>{formatDateTimeUniversal(ban.created_at)}</td>
+                      <td>{formatDateTimeUniversal(ban.expires_at)}</td>
+                      <td>
+                        {isActive ? (
+                          <button className="btn btn-secondary" type="button" onClick={() => void onUnban(ban.id)} disabled={busy}>
+                            {t("gatewaySecurity.actions.unban")}
+                          </button>
+                        ) : "-"}
+                      </td>
+                    </tr>
+                  );
+                })
               ) : (
                 <tr>
-                  <td colSpan={8} className="muted-row">
-                    {t("gatewaySecurity.empty.noActiveBans")}
+                  <td colSpan={10} className="muted-row">
+                    {t("gatewaySecurity.empty.noRecentBans")}
                   </td>
                 </tr>
               )}

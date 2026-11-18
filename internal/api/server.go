@@ -7820,6 +7820,62 @@ type gatewayDecision struct {
 	Reason  string
 }
 
+func geoASNPtr(geo geoIPLookupInfo) *int64 {
+	if geo.ASN <= 0 {
+		return nil
+	}
+	v := geo.ASN
+	return &v
+}
+
+func (s *Server) applyGatewayBan(ctx context.Context, ban storage.SecurityBan, ttl time.Duration, why, limitLabel string) {
+	ip := strings.TrimSpace(ban.IP)
+	if ip == "" {
+		return
+	}
+	if ttl <= 0 {
+		ttl = time.Hour
+	}
+	if ban.ExpiresAt.IsZero() {
+		ban.ExpiresAt = time.Now().UTC().Add(ttl)
+	}
+	ban.Active = true
+	if strings.TrimSpace(ban.Scope) == "" {
+		ban.Scope = "/"
+	}
+	if s.gatewayRedis != nil {
+		info := gatewayTempBanInfo{
+			Why:   compactGatewayBanWhy(why),
+			Scope: ban.Scope,
+			Limit: strings.TrimSpace(limitLabel),
+			Ban:   int(ttl / time.Second),
+		}
+		payload := `{"why":"deny"}`
+		if encoded, encErr := json.Marshal(info); encErr == nil {
+			payload = string(encoded)
+		}
+		_ = s.gatewayRedis.Set(ctx, gatewayBanRedisKey(ip), payload, ttl).Err()
+	}
+	if existing, err := s.repo.GetActiveSecurityBanByIP(ctx, ip); err == nil && existing != nil {
+		return
+	}
+	if _, err := s.repo.InsertSecurityBan(ctx, ban); err != nil {
+		log.Printf("failed to insert security ban ip=%s reason=%s err=%v", ip, ban.Reason, err)
+	}
+}
+
+func (s *Server) applyGatewayDenyBan(ctx context.Context, ip, reason, userAgent string, geo geoIPLookupInfo) {
+	s.applyGatewayBan(ctx, storage.SecurityBan{
+		IP:        ip,
+		Scope:     "/",
+		Reason:    strings.TrimSpace(reason),
+		Country:   geo.Country,
+		ASN:       geoASNPtr(geo),
+		ISP:       geo.ISP,
+		UserAgent: userAgent,
+	}, time.Hour, reason, "")
+}
+
 func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, userAgent, source string) (gatewayDecision, error) {
 	ip = strings.TrimSpace(ip)
 	path = strings.TrimSpace(path)
@@ -7877,42 +7933,51 @@ func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, us
 
 	if hasApplicableRules(policy.CountryAllow, source) && !rulesContainsExactValue(policy.CountryAllow, country, source) {
 		s.logGatewayDeny(ctx, "country", "country_not_allowed", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		s.applyGatewayDenyBan(ctx, ip, "country_not_allowed", userAgent, geo)
 		return gatewayDecision{Allowed: false, Reason: "country_not_allowed"}, nil
 	}
 	if country != "" && rulesContainsExactValue(policy.CountryDeny, country, source) {
 		s.logGatewayDeny(ctx, "country", "country_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		s.applyGatewayDenyBan(ctx, ip, "country_denied", userAgent, geo)
 		return gatewayDecision{Allowed: false, Reason: "country_denied"}, nil
 	}
 	if hasApplicableRules(policy.ASNAllow, source) && !rulesContainsExactValue(policy.ASNAllow, asn, source) {
 		s.logGatewayDeny(ctx, "asn", "asn_not_allowed", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		s.applyGatewayDenyBan(ctx, ip, "asn_not_allowed", userAgent, geo)
 		return gatewayDecision{Allowed: false, Reason: "asn_not_allowed"}, nil
 	}
 	if asn != "" && !rulesContainsExactValue(policy.ASNAllow, asn, source) {
 		if _, infra := policy.InfraAllowIPs[ipv4Only(ip)]; !infra {
 			if _, ok := policy.DatacenterASNDeny[asn]; ok {
 				s.logGatewayDeny(ctx, "asn", "asn_datacenter_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+				s.applyGatewayDenyBan(ctx, ip, "asn_datacenter_denied", userAgent, geo)
 				return gatewayDecision{Allowed: false, Reason: "asn_datacenter_denied"}, nil
 			}
 		}
 		if rulesContainsExactValue(policy.ASNDeny, asn, source) {
 			s.logGatewayDeny(ctx, "asn", "asn_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+			s.applyGatewayDenyBan(ctx, ip, "asn_denied", userAgent, geo)
 			return gatewayDecision{Allowed: false, Reason: "asn_denied"}, nil
 		}
 	}
 	if hasApplicableRules(policy.ISPAllow, source) && !rulesContainsSubstringAny(policy.ISPAllow, isp, source) {
 		s.logGatewayDeny(ctx, "isp", "isp_not_allowed", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		s.applyGatewayDenyBan(ctx, ip, "isp_not_allowed", userAgent, geo)
 		return gatewayDecision{Allowed: false, Reason: "isp_not_allowed"}, nil
 	}
 	if rulesContainsSubstringAny(policy.ISPDeny, isp, source) {
 		s.logGatewayDeny(ctx, "isp", "isp_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		s.applyGatewayDenyBan(ctx, ip, "isp_denied", userAgent, geo)
 		return gatewayDecision{Allowed: false, Reason: "isp_denied"}, nil
 	}
 	if hasApplicableRules(policy.UAAllow, source) && !rulesContainsSubstringAny(policy.UAAllow, userAgent, source) {
 		s.logGatewayDeny(ctx, "user_agent", "ua_not_allowed", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		s.applyGatewayDenyBan(ctx, ip, "ua_not_allowed", userAgent, geo)
 		return gatewayDecision{Allowed: false, Reason: "ua_not_allowed"}, nil
 	}
 	if rulesContainsSubstringAny(policy.UADeny, userAgent, source) {
 		s.logGatewayDeny(ctx, "user_agent", "ua_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source})
+		s.applyGatewayDenyBan(ctx, ip, "ua_denied", userAgent, geo)
 		return gatewayDecision{Allowed: false, Reason: "ua_denied"}, nil
 	}
 
@@ -7943,37 +8008,18 @@ func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, us
 			if banTTL <= 0 {
 				banTTL = 5 * time.Minute
 			}
-			banKey := gatewayBanRedisKey(ip)
-			banInfo := gatewayTempBanInfo{
-				Why:   "rate_limit",
-				Scope: scope,
-				Limit: fmt.Sprintf("%d/%ds", rule.Threshold, rule.WindowSeconds),
-				Ban:   int(banTTL / time.Second),
-			}
-			banPayload := `{"why":"rate_limit"}`
-			if encoded, encErr := json.Marshal(banInfo); encErr == nil {
-				banPayload = string(encoded)
-			}
-			_ = s.gatewayRedis.Set(ctx, banKey, banPayload, banTTL).Err()
-			var asnPtr *int64
-			if geo.ASN > 0 {
-				v := geo.ASN
-				asnPtr = &v
-			}
 			ruleID := rule.ID
-			_, _ = s.repo.InsertSecurityBan(ctx, storage.SecurityBan{
+			limitLabel := fmt.Sprintf("%d/%ds", rule.Threshold, rule.WindowSeconds)
+			s.applyGatewayBan(ctx, storage.SecurityBan{
 				IP:           ip,
 				Scope:        scope,
 				Reason:       "rate_limit_exceeded",
 				Country:      geo.Country,
-				ASN:          asnPtr,
+				ASN:          geoASNPtr(geo),
 				ISP:          geo.ISP,
 				UserAgent:    userAgent,
 				SourceRuleID: &ruleID,
-				ExpiresAt:    time.Now().UTC().Add(banTTL),
-				Active:       true,
-			})
-			limitLabel := fmt.Sprintf("%d/%ds", rule.Threshold, rule.WindowSeconds)
+			}, banTTL, "rate_limit", limitLabel)
 			firstReason := strings.TrimSpace("rate_limit_exceeded " + strings.TrimSpace(scope) + " " + limitLabel)
 			s.logGatewayDeny(ctx, "rate_limit", firstReason, ip, path, method, userAgent, geo, &ruleID, map[string]any{
 				"source":         source,
@@ -8272,6 +8318,7 @@ func (s *Server) denyDatacenterASNOnly(ctx context.Context, ip, path, method, us
 		return false
 	}
 	s.logGatewayDeny(ctx, "asn", "asn_datacenter_denied", ip, path, method, userAgent, geo, nil, map[string]any{"source": source, "scope": "probe"})
+	s.applyGatewayDenyBan(ctx, ip, "asn_datacenter_denied", userAgent, geo)
 	return true
 }
 
@@ -9462,14 +9509,15 @@ func (s *Server) handleAdminSecurityGatewayBans(w http.ResponseWriter, r *http.R
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	limit := 300
+	limit := 100
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	items, err := s.repo.ListActiveSecurityBans(r.Context(), limit)
+	items, err := s.repo.ListRecentSecurityBans(r.Context(), limit)
 	if err != nil {
+		log.Printf("failed to list security bans: %v", err)
 		http.Error(w, "failed to list security bans", http.StatusInternalServerError)
 		return
 	}

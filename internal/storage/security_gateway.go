@@ -36,6 +36,7 @@ type SecurityBan struct {
 	SourceRuleID *int64     `json:"source_rule_id,omitempty"`
 	ExpiresAt    time.Time  `json:"expires_at"`
 	Active       bool       `json:"active"`
+	Status       string     `json:"status,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
 	LiftedAt     *time.Time `json:"lifted_at,omitempty"`
 }
@@ -140,17 +141,26 @@ RETURNING id
 	return id, nil
 }
 
-func (r *Repository) ListActiveSecurityBans(ctx context.Context, limit int) ([]SecurityBan, error) {
-	if limit <= 0 {
-		limit = 200
+func securityBanStatus(it SecurityBan, now time.Time) string {
+	if it.LiftedAt != nil || !it.Active {
+		return "lifted"
 	}
-	if limit > 2000 {
-		limit = 2000
+	if it.ExpiresAt.After(now) {
+		return "active"
+	}
+	return "expired"
+}
+
+func (r *Repository) ListRecentSecurityBans(ctx context.Context, limit int) ([]SecurityBan, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
 	}
 	rows, err := r.db.QueryContext(ctx, `
 SELECT id, ip, scope, reason, country, asn, isp, user_agent, source_rule_id, expires_at, active, created_at, lifted_at
 FROM security_bans
-WHERE active = TRUE AND expires_at > NOW()
 ORDER BY created_at DESC
 LIMIT $1
 `, limit)
@@ -196,7 +206,28 @@ LIMIT $1
 		}
 		items = append(items, it)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	for i := range items {
+		items[i].Status = securityBanStatus(items[i], now)
+	}
+	return items, nil
+}
+
+func (r *Repository) ListActiveSecurityBans(ctx context.Context, limit int) ([]SecurityBan, error) {
+	items, err := r.ListRecentSecurityBans(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SecurityBan, 0, len(items))
+	for _, it := range items {
+		if it.Status == "active" {
+			out = append(out, it)
+		}
+	}
+	return out, nil
 }
 
 func (r *Repository) GetSecurityBanByID(ctx context.Context, id int64) (*SecurityBan, error) {
