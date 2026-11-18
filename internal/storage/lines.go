@@ -133,7 +133,7 @@ FROM lines
 
 func (r *Repository) ListLines(ctx context.Context, ownerResellerID *int64, limit int) ([]Line, error) {
 	query := `
-SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
+SELECT l.id, l.owner_reseller_id, COALESCE(u.username, ''), l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
        l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.restream_profile, l.last_login_at, l.last_channel,
        l.last_user_agent, l.last_served_by, l.notes, l.stream_dns_entry_id, COALESCE(d.hostname, ''),
        l.created_at, l.updated_at
@@ -163,122 +163,9 @@ LEFT JOIN dns_entries d ON d.id = l.stream_dns_entry_id
 
 	var out []Line
 	for rows.Next() {
-		var ln Line
-		var expiresAt sql.NullTime
-		var clientUserID sql.NullInt64
-		var firstIP sql.NullString
-		var lastIP sql.NullString
-		var firstCountry sql.NullString
-		var firstCity sql.NullString
-		var firstISP sql.NullString
-		var firstUserAgent sql.NullString
-		var firstASN sql.NullInt64
-		var ispLockEnabled bool
-		var uaLockEnabled bool
-		var uaLockRebind bool
-		var asnLockEnabled bool
-		var allowedASNRaw []byte
-		var lastLoginAt sql.NullTime
-		var lastChannel sql.NullString
-		var lastUserAgent sql.NullString
-		var lastServedBy sql.NullString
-		var notes sql.NullString
-		var streamDNSEntryID sql.NullInt64
-		var streamDNSHost sql.NullString
-		if err := rows.Scan(
-			&ln.ID,
-			&ln.OwnerResellerID,
-			&ln.OwnerUsername,
-			&clientUserID,
-			&ln.Username,
-			&ln.Status,
-			&expiresAt,
-			&ln.MaxConnections,
-			&firstIP,
-			&lastIP,
-			&firstCountry,
-			&firstCity,
-			&firstISP,
-			&ispLockEnabled,
-			&firstUserAgent,
-			&uaLockEnabled,
-			&uaLockRebind,
-			&firstASN,
-			&asnLockEnabled,
-			&allowedASNRaw,
-			&ln.PlaylistLockMode,
-			&ln.RestreamProfile,
-			&lastLoginAt,
-			&lastChannel,
-			&lastUserAgent,
-			&lastServedBy,
-			&notes,
-			&streamDNSEntryID,
-			&streamDNSHost,
-			&ln.CreatedAt,
-			&ln.UpdatedAt,
-		); err != nil {
+		ln, err := scanLineWithOwnerRow(rows)
+		if err != nil {
 			return nil, err
-		}
-		if expiresAt.Valid {
-			t := expiresAt.Time
-			ln.ExpiresAt = &t
-		}
-		if clientUserID.Valid {
-			v := clientUserID.Int64
-			ln.ClientUserID = &v
-		}
-		if firstIP.Valid {
-			ln.FirstIP = firstIP.String
-		}
-		if lastIP.Valid {
-			ln.LastIP = lastIP.String
-		}
-		if firstCountry.Valid {
-			ln.FirstCountry = firstCountry.String
-		}
-		if firstCity.Valid {
-			ln.FirstCity = firstCity.String
-		}
-		if firstISP.Valid {
-			ln.FirstISP = firstISP.String
-		}
-		ln.ISPLockEnabled = ispLockEnabled
-		if firstUserAgent.Valid {
-			ln.FirstUserAgent = firstUserAgent.String
-		}
-		ln.UALockEnabled = uaLockEnabled
-		ln.UALockRebind = uaLockRebind
-		ln.ASNLockEnabled = asnLockEnabled
-		if firstASN.Valid {
-			v := firstASN.Int64
-			ln.FirstASN = &v
-		}
-		if len(allowedASNRaw) > 0 {
-			_ = json.Unmarshal(allowedASNRaw, &ln.AllowedASN)
-		}
-		if lastLoginAt.Valid {
-			t := lastLoginAt.Time
-			ln.LastLoginAt = &t
-		}
-		if lastChannel.Valid {
-			ln.LastChannel = lastChannel.String
-		}
-		if lastUserAgent.Valid {
-			ln.LastUserAgent = lastUserAgent.String
-		}
-		if lastServedBy.Valid {
-			ln.LastServedBy = lastServedBy.String
-		}
-		if notes.Valid {
-			ln.Notes = notes.String
-		}
-		if streamDNSEntryID.Valid {
-			v := streamDNSEntryID.Int64
-			ln.StreamDNSEntryID = &v
-		}
-		if streamDNSHost.Valid {
-			ln.StreamDNSHost = strings.TrimSpace(streamDNSHost.String)
 		}
 		out = append(out, ln)
 	}
@@ -287,6 +174,7 @@ LEFT JOIN dns_entries d ON d.id = l.stream_dns_entry_id
 
 func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, error) {
 	var ln Line
+	var ownerUsername sql.NullString
 	var expiresAt sql.NullTime
 	var clientUserID sql.NullInt64
 	var firstIP sql.NullString
@@ -311,7 +199,7 @@ func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, e
 	if err := scanner.Scan(
 		&ln.ID,
 		&ln.OwnerResellerID,
-		&ln.OwnerUsername,
+		&ownerUsername,
 		&clientUserID,
 		&ln.Username,
 		&ln.Status,
@@ -342,6 +230,9 @@ func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, e
 		&ln.UpdatedAt,
 	); err != nil {
 		return Line{}, err
+	}
+	if ownerUsername.Valid {
+		ln.OwnerUsername = strings.TrimSpace(ownerUsername.String)
 	}
 	if expiresAt.Valid {
 		t := expiresAt.Time
@@ -408,7 +299,7 @@ func scanLineWithOwnerRow(scanner interface{ Scan(dest ...any) error }) (Line, e
 
 func (r *Repository) GetLineByID(ctx context.Context, lineID int64) (Line, error) {
 	row := r.db.QueryRowContext(ctx, `
-SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
+SELECT l.id, l.owner_reseller_id, COALESCE(u.username, ''), l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
        l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.restream_profile, l.last_login_at, l.last_channel,
        l.last_user_agent, l.last_served_by, l.notes, l.stream_dns_entry_id, COALESCE(d.hostname, ''),
        l.created_at, l.updated_at
@@ -477,7 +368,7 @@ WHERE id = ANY($1::bigint[])
 
 func (r *Repository) GetLineByUsername(ctx context.Context, username string) (Line, error) {
 	row := r.db.QueryRowContext(ctx, `
-SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
+SELECT l.id, l.owner_reseller_id, COALESCE(u.username, ''), l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
        l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.restream_profile, l.last_login_at, l.last_channel,
        l.last_user_agent, l.last_served_by, l.notes, l.stream_dns_entry_id, COALESCE(d.hostname, ''),
        l.created_at, l.updated_at
@@ -492,7 +383,7 @@ WHERE LOWER(TRIM(l.username)) = LOWER(TRIM($1))
 func (r *Repository) GetLineByPlaylistKey(ctx context.Context, plainKey string) (Line, error) {
 	keyHash := security.SHA256Hex(strings.TrimSpace(plainKey))
 	row := r.db.QueryRowContext(ctx, `
-SELECT l.id, l.owner_reseller_id, u.username, l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
+SELECT l.id, l.owner_reseller_id, COALESCE(u.username, ''), l.client_user_id, l.username, l.status, l.expires_at, l.max_connections,
        l.first_ip::text, l.last_ip::text, l.first_country, l.first_city, l.first_isp, l.isp_lock_enabled, l.first_user_agent, l.ua_lock_enabled, l.ua_lock_rebind_pending, l.first_asn, l.asn_lock_enabled, l.allowed_asn, l.playlist_lock_mode, l.restream_profile, l.last_login_at, l.last_channel,
        l.last_user_agent, l.last_served_by, l.notes, l.stream_dns_entry_id, COALESCE(d.hostname, ''),
        l.created_at, l.updated_at

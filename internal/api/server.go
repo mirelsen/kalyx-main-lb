@@ -10328,6 +10328,7 @@ func (s *Server) handleAdminUserByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.repo.DeleteManagedUser(r.Context(), userID); err != nil {
+			log.Printf("failed to delete managed user id=%d err=%v", userID, err)
 			http.Error(w, "failed to delete user", http.StatusBadRequest)
 			return
 		}
@@ -14775,6 +14776,7 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 		}
 		lines, err := s.repo.ListLines(r.Context(), nil, 0)
 		if err != nil {
+			log.Printf("failed to list lines: %v", err)
 			http.Error(w, "failed to list lines", http.StatusInternalServerError)
 			return
 		}
@@ -15238,6 +15240,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		}
 		lines, err := s.repo.ListLines(r.Context(), nil, limit)
 		if err != nil {
+			log.Printf("failed to list lines: %v", err)
 			http.Error(w, "failed to list lines", http.StatusInternalServerError)
 			return
 		}
