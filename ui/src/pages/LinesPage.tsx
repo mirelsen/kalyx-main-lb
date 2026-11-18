@@ -320,21 +320,6 @@ export default function LinesPage() {
     return Number(line.active_sessions ?? 0) > 0;
   };
   const lineSessionCount = (line: Line) => Math.max(0, Number(line.active_sessions ?? 0) || 0);
-  const lineKpis = useMemo(() => {
-    let online = 0;
-    let connections = 0;
-    for (const line of lines) {
-      const sessions = Math.max(0, Number(line.active_sessions ?? 0) || 0);
-      connections += sessions;
-      if (sessions > 0) online += 1;
-    }
-    return {
-      total: lines.length,
-      online,
-      offline: Math.max(0, lines.length - online),
-      connections
-    };
-  }, [lines]);
   const isMultiConnectionLine = (line: Line) => isLineOnline(line) && lineSessionCount(line) > 1;
   const toggleLineSessions = (lineId: number) => {
     setExpandedLineIds((prev) => (prev.includes(lineId) ? prev.filter((id) => id !== lineId) : [...prev, lineId]));
@@ -529,6 +514,21 @@ export default function LinesPage() {
     };
   }, [openActionId]);
 
+  const lineKpis = useMemo(() => {
+    let online = 0;
+    let connections = 0;
+    for (const line of items) {
+      const sessions = Math.max(0, Number(line.active_sessions ?? 0) || 0);
+      connections += sessions;
+      if (sessions > 0) online += 1;
+    }
+    return {
+      total: items.length,
+      online,
+      offline: Math.max(0, items.length - online),
+      connections
+    };
+  }, [items]);
   const filtered = useMemo(
     () =>
       items.filter((line) => {
