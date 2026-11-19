@@ -35,7 +35,7 @@ CREATE TABLE ` + "`reg_users`" + ` (
   ` + "`reseller_dns`" + ` text NOT NULL,
   ` + "`owner_id`" + ` int(11) NOT NULL
 ) ENGINE=InnoDB;
-INSERT INTO ` + "`reg_users`" + ` VALUES (1,'admin','$6$rounds=20000$xtreamcodes$hash','a@b.c','1.1.1.1',0,NULL,1,1,1,0,'',1,'','',0),(10,'boss','$6$rounds=20000$xtreamcodes$hash','a@b.c','1.1.1.1',0,NULL,1,5,1,100,'',1,'','',1),(11,'sub1','$6$rounds=20000$xtreamcodes$hash','a@b.c','1.1.1.1',0,NULL,1,4,1,12.5,'',1,'','dns',10);
+INSERT INTO ` + "`reg_users`" + ` VALUES (1,'admin','$6$rounds=20000$xtreamcodes$hash','a@b.c','1.1.1.1',0,NULL,1,1,1,0,'',1,'','',0),(10,'boss','$6$rounds=20000$xtreamcodes$hash','a@b.c','1.1.1.1',0,NULL,1,5,1,100,'',1,'','',1),(11,'sub1','$6$rounds=20000$xtreamcodes$hash','a@b.c','1.1.1.1',0,NULL,1,4,1,12.5,'',1,'','dns',10),(12,'sub2','$6$rounds=20000$xtreamcodes$hash','a@b.c','1.1.1.1',0,NULL,1,4,1,1,'',1,'','',11);
 
 CREATE TABLE ` + "`users`" + ` (
   ` + "`id`" + ` int(11) NOT NULL,
@@ -54,7 +54,7 @@ CREATE TABLE ` + "`users`" + ` (
   ` + "`allowed_ua`" + ` mediumtext NOT NULL,
   ` + "`is_trial`" + ` tinyint(4) NOT NULL
 ) ENGINE=InnoDB;
-INSERT INTO ` + "`users`" + ` VALUES (1,10,'line1','secret',1893456000,1,1,'','','[\"1\"]',2,0,'','',0),(2,11,'expired','pw',1000,1,1,'','','[]',1,0,'','',0),(3,10,'off','pw',1893456000,0,1,'','','[]',1,0,'','',0),(4,10,'trial','pw',1893456000,1,1,'','','[]',1,0,'','',1);
+INSERT INTO ` + "`users`" + ` VALUES (1,10,'line1','secret',1893456000,1,1,'','','[\"1\"]',2,0,'','',0),(2,11,'expired','pw',1000,1,1,'','','[]',1,0,'','',0),(3,10,'off','pw',1893456000,0,1,'','','[]',1,0,'','',0),(4,10,'trial','pw',1893456000,1,1,'','','[]',1,0,'','',1),(5,1,'adminline','pw',1893456000,1,1,'','','[]',1,0,'','',0),(6,12,'sub2line','pw',1893456000,1,1,'','','[]',1,0,'','',0);
 `
 
 func TestPreviewXtreamDumpRolesAndLines(t *testing.T) {
@@ -68,24 +68,30 @@ func TestPreviewXtreamDumpRolesAndLines(t *testing.T) {
 	if preview.AdminsSkipped != 1 {
 		t.Fatalf("admins=%d", preview.AdminsSkipped)
 	}
-	if preview.Resellers != 1 || preview.Subresellers != 1 {
+	if preview.Resellers != 2 || preview.Subresellers != 1 {
 		t.Fatalf("resellers=%d subs=%d", preview.Resellers, preview.Subresellers)
 	}
-	if preview.LinesTotal != 4 || preview.LinesExpired != 1 || preview.LinesDisabled != 1 {
+	if preview.LinesTotal != 6 || preview.LinesExpired != 1 || preview.LinesDisabled != 1 {
 		t.Fatalf("lines total=%d expired=%d disabled=%d", preview.LinesTotal, preview.LinesExpired, preview.LinesDisabled)
 	}
-	if len(preview.Accounts) != 2 {
+	if len(preview.Accounts) != 4 {
 		t.Fatalf("accounts=%d", len(preview.Accounts))
 	}
 	byUser := map[string]importDBPanelPreview{}
 	for _, row := range preview.Accounts {
 		byUser[row.Username] = row
 	}
+	if byUser["admin"].Role != "ADMIN" || byUser["admin"].LineCount != 1 {
+		t.Fatalf("admin=%+v", byUser["admin"])
+	}
 	if byUser["boss"].Role != "RESELLER" || byUser["boss"].Credits != 100 || byUser["boss"].LineCount != 3 {
 		t.Fatalf("boss=%+v", byUser["boss"])
 	}
-	if byUser["sub1"].Role != "SUBRESELLER" || byUser["sub1"].OwnerUsername != "boss" || byUser["sub1"].OwnerSourceID != 10 || byUser["sub1"].LineCount != 1 {
+	if byUser["sub1"].Role != "RESELLER" || byUser["sub1"].OwnerUsername != "boss" || byUser["sub1"].OwnerSourceID != 10 || byUser["sub1"].LineCount != 1 {
 		t.Fatalf("sub1=%+v", byUser["sub1"])
+	}
+	if byUser["sub2"].Role != "SUBRESELLER" || byUser["sub2"].OwnerUsername != "sub1" || byUser["sub2"].OwnerSourceID != 11 || byUser["sub2"].LineCount != 1 {
+		t.Fatalf("sub2=%+v", byUser["sub2"])
 	}
 	lineByUser := map[string]importDBLinePreview{}
 	for _, row := range preview.LineSample {
@@ -102,6 +108,9 @@ func TestPreviewXtreamDumpRolesAndLines(t *testing.T) {
 	}
 	if lineByUser["trial"].Status != "DEMO" || !lineByUser["trial"].Trial {
 		t.Fatalf("trial=%+v", lineByUser["trial"])
+	}
+	if lineByUser["adminline"].OwnerUsername != "admin" {
+		t.Fatalf("adminline=%+v", lineByUser["adminline"])
 	}
 }
 
@@ -146,15 +155,52 @@ func TestXtreamPanelHashUsable(t *testing.T) {
 
 func TestXtreamPanelRole(t *testing.T) {
 	adminIDs := map[int64]bool{1: true}
-	groupIsAdmin := map[int64]bool{1: true}
-	if xtreamPanelRole(10, 0, adminIDs, groupIsAdmin, 0) != "RESELLER" {
+	kinds := xtreamGroupKinds{
+		Admin:    map[int64]bool{1: true},
+		Reseller: map[int64]bool{4: true, 5: true},
+		Master:   map[int64]bool{5: true},
+		Sub:      map[int64]bool{},
+	}
+	if xtreamPanelRole(0, 5, adminIDs, kinds, 0) != "RESELLER" {
 		t.Fatal("no owner should be reseller under admin")
 	}
-	if xtreamPanelRole(10, 1, adminIDs, groupIsAdmin, 1) != "RESELLER" {
-		t.Fatal("child of xtream admin should be reseller")
+	if xtreamPanelRole(1, 5, adminIDs, kinds, 1) != "RESELLER" {
+		t.Fatal("master reseller owned by xtream admin should be reseller")
 	}
-	if xtreamPanelRole(11, 10, adminIDs, groupIsAdmin, 5) != "SUBRESELLER" {
-		t.Fatal("child of reseller should be subreseller")
+	if xtreamPanelRole(10, 4, adminIDs, kinds, 5) != "RESELLER" {
+		t.Fatal("reseller owned by master reseller should stay reseller")
+	}
+	if xtreamPanelRole(11, 4, adminIDs, kinds, 4) != "SUBRESELLER" {
+		t.Fatal("account owned by a reseller should be subreseller")
+	}
+}
+
+func TestXtreamMasterResellerGroupName(t *testing.T) {
+	if !xtreamIsMasterResellerGroup("master reseller") || !xtreamIsMasterResellerGroup("MasterReseller") {
+		t.Fatal("master reseller name should map to master")
+	}
+	if xtreamIsMasterResellerGroup("Resellers") {
+		t.Fatal("plain resellers group is not master")
+	}
+	if !xtreamIsSubresellerGroup("sub-resellers") {
+		t.Fatal("sub-resellers name should map to sub")
+	}
+	kinds := xtreamGroupFlags(&mysqlDumpTable{
+		Columns: []string{"group_id", "group_name", "is_admin", "is_reseller"},
+		Rows: [][]string{
+			{"1", "Channel Admin", "1", "0"},
+			{"4", "Resellers", "0", "1"},
+			{"5", "master reseller", "0", "1"},
+		},
+	})
+	if !kinds.Admin[1] || kinds.Reseller[1] {
+		t.Fatalf("admin group=%v reseller=%v", kinds.Admin, kinds.Reseller)
+	}
+	if !kinds.Master[5] || !kinds.Reseller[5] || kinds.Admin[5] {
+		t.Fatalf("master group flags=%+v", kinds)
+	}
+	if !kinds.Reseller[4] || kinds.Master[4] {
+		t.Fatalf("reseller group flags=%+v", kinds)
 	}
 }
 

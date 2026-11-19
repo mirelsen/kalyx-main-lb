@@ -68,10 +68,20 @@ export default function ImportDBTool() {
     }
     return map;
   }, [accounts]);
+  const bySourceId = useMemo(() => new Map(accounts.map((row) => [row.source_id, row])), [accounts]);
   const roots = useMemo(
-    () => accounts.filter((row) => row.role !== "SUBRESELLER" || !Number(row.owner_source_id || 0)),
-    [accounts]
+    () =>
+      accounts.filter((row) => {
+        const owner = Number(row.owner_source_id || 0);
+        return !owner || !bySourceId.has(owner);
+      }),
+    [accounts, bySourceId]
   );
+  const roleLabel = (role: string) => {
+    const key = `tools.importDb.roles.${String(role || "").toLowerCase()}`;
+    const label = t(key);
+    return label === key ? role : label;
+  };
 
   const visibleIds = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -228,8 +238,8 @@ export default function ImportDBTool() {
             </button>
           ) : null}
         </td>
-        <td>{row.role}</td>
-        <td>{row.owner_username || t("tools.importDb.labels.adminOwner")}</td>
+        <td>{roleLabel(row.role)}</td>
+        <td>{row.role === "ADMIN" ? "—" : row.owner_username || t("tools.importDb.labels.adminOwner")}</td>
         <td>{row.credits}</td>
         <td>{Number(row.line_count || 0)}</td>
         <td>{row.status}</td>
@@ -333,7 +343,12 @@ export default function ImportDBTool() {
               <span>{t("tools.importDb.fields.filter")}</span>
               <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("tools.importDb.placeholders.filter")} disabled={busy} />
             </label>
-            <button className="btn btn-secondary" type="button" onClick={() => setMany(roots.map((r) => r.source_id), true)} disabled={busy}>
+            <button
+              className="btn btn-secondary"
+              type="button"
+              onClick={() => setMany(accounts.filter((r) => r.role === "RESELLER").map((r) => r.source_id), true)}
+              disabled={busy}
+            >
               {t("tools.importDb.actions.selectResellers")}
             </button>
             <button className="btn btn-secondary" type="button" onClick={() => setMany(accounts.map((r) => r.source_id), true)} disabled={busy}>

@@ -295,13 +295,13 @@ func previewXtreamDump(src io.Reader, fileName string) (importDBPreview, error) 
 	if lines == nil {
 		return importDBPreview{}, fmt.Errorf("not an Xtream UI dump: missing users")
 	}
-	_, groupIsAdmin, groupIsReseller := xtreamGroupFlags(groups)
+	kinds := xtreamGroupFlags(groups)
 	byID := map[int64][]string{}
 	for _, row := range reg.Rows {
 		id := atoi64(mysqlRowGet(reg.Columns, row, "id"))
 		byID[id] = row
 	}
-	adminIDs := xtreamAdminSourceIDs(reg, groupIsAdmin)
+	adminIDs := xtreamAdminSourceIDs(reg, kinds.Admin)
 	lineCountByOwner := map[int64]int{}
 	now := time.Now()
 	out := importDBPreview{
@@ -352,6 +352,8 @@ func previewXtreamDump(src io.Reader, fileName string) (importDBPreview, error) 
 			Trial:         mysqlRowGet(lines.Columns, row, "is_trial") == "1",
 		})
 	}
+	orphanAdminLines := lineCountByOwner[0]
+	adminRowSeen := false
 	for _, row := range reg.Rows {
 		id := atoi64(mysqlRowGet(reg.Columns, row, "id"))
 		username := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "username"))
@@ -360,27 +362,44 @@ func previewXtreamDump(src io.Reader, fileName string) (importDBPreview, error) 
 		if username == "" {
 			continue
 		}
-		if groupIsAdmin[groupID] || adminIDs[id] {
+		status := "ACTIVE"
+		if mysqlRowGet(reg.Columns, row, "status") == "0" {
+			status = "SUSPENDED"
+		}
+		if kinds.Admin[groupID] || adminIDs[id] {
+			lineCount := lineCountByOwner[id]
+			if !adminRowSeen {
+				lineCount += orphanAdminLines
+				adminRowSeen = true
+			}
+			item := importDBPanelPreview{
+				SourceID:  id,
+				Username:  username,
+				Role:      "ADMIN",
+				Credits:   atof(mysqlRowGet(reg.Columns, row, "credits")),
+				Status:    status,
+				LineCount: lineCount,
+			}
 			out.AdminsSkipped++
+			out.Accounts = append(out.Accounts, item)
+			if len(out.PanelSample) < 40 {
+				out.PanelSample = append(out.PanelSample, item)
+			}
 			continue
 		}
-		if !groupIsReseller[groupID] && groupID != 0 {
+		if !kinds.Reseller[groupID] && groupID != 0 {
 			out.Warnings = appendUniqueWarning(out.Warnings, "Skipped panel accounts that are not resellers")
 			continue
 		}
 		parentGroup := xtreamParentGroupID(reg, byID, ownerID)
-		role := xtreamPanelRole(id, ownerID, adminIDs, groupIsAdmin, parentGroup)
+		role := xtreamPanelRole(ownerID, groupID, adminIDs, kinds, parentGroup)
 		ownerName := ""
 		ownerSrc := int64(0)
-		if role == "SUBRESELLER" {
+		if ownerID > 0 && ownerID != id && !adminIDs[ownerID] && !kinds.Admin[parentGroup] {
 			ownerSrc = ownerID
 			if parent := byID[ownerID]; parent != nil {
 				ownerName = mysqlRowGet(reg.Columns, parent, "username")
 			}
-		}
-		status := "ACTIVE"
-		if mysqlRowGet(reg.Columns, row, "status") == "0" {
-			status = "SUSPENDED"
 		}
 		item := importDBPanelPreview{
 			SourceID:      id,
@@ -473,13 +492,13 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 	if existingLines == nil {
 		existingLines = map[string]int64{}
 	}
-	_, groupIsAdmin, groupIsReseller := xtreamGroupFlags(groups)
+	kinds := xtreamGroupFlags(groups)
 	byID := map[int64][]string{}
 	for _, row := range reg.Rows {
 		id := atoi64(mysqlRowGet(reg.Columns, row, "id"))
 		byID[id] = row
 	}
-	adminIDs := xtreamAdminSourceIDs(reg, groupIsAdmin)
+	adminIDs := xtreamAdminSourceIDs(reg, kinds.Admin)
 	selected := map[int64]bool{}
 	for _, id := range opts.PanelIDs {
 		if id > 0 {
@@ -487,7 +506,7 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 		}
 	}
 	if len(selected) == 0 {
-		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("select at least one reseller or subreseller"))
+		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("select at least one admin, reseller or subreseller"))
 		return
 	}
 
@@ -496,6 +515,21 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 		Row      []string
 		Role     string
 		OwnerSrc int64
+	}
+	created := map[int64]int64{}
+	adminSelected := false
+	for _, row := range reg.Rows {
+		id := atoi64(mysqlRowGet(reg.Columns, row, "id"))
+		if !selected[id] {
+			continue
+		}
+		username := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "username"))
+		groupID := atoi64(mysqlRowGet(reg.Columns, row, "member_group_id"))
+		if kinds.Admin[groupID] || adminIDs[id] {
+			created[id] = adminID
+			adminSelected = true
+			logFn("Xtream admin " + username + ": clients attach to Kalyx admin")
+		}
 	}
 	var pending []pendingPanel
 	for _, row := range reg.Rows {
@@ -509,16 +543,18 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 		if username == "" {
 			continue
 		}
-		if groupIsAdmin[groupID] || adminIDs[id] {
-			logFn("Skip Xtream admin " + username)
+		if kinds.Admin[groupID] || adminIDs[id] {
 			continue
 		}
-		if !groupIsReseller[groupID] && groupID != 0 {
+		if !kinds.Reseller[groupID] && groupID != 0 {
 			continue
 		}
 		parentGroup := xtreamParentGroupID(reg, byID, ownerID)
-		role := xtreamPanelRole(id, ownerID, adminIDs, groupIsAdmin, parentGroup)
+		role := xtreamPanelRole(ownerID, groupID, adminIDs, kinds, parentGroup)
 		ownerSrc := ownerID
+		if role == "RESELLER" {
+			ownerSrc = 0
+		}
 		if role == "SUBRESELLER" && !selected[ownerID] {
 			if !opts.OrphanToAdmin {
 				logFn("Skip " + username + ": owner was not selected")
@@ -530,8 +566,6 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 		}
 		pending = append(pending, pendingPanel{SourceID: id, Row: row, Role: role, OwnerSrc: ownerSrc})
 	}
-
-	created := map[int64]int64{}
 	panelOK, panelSkip, panelFail := 0, 0, 0
 	if importPanel {
 		logFn(fmt.Sprintf("Importing %d panel accounts", len(pending)))
@@ -735,14 +769,19 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 			}
 			status := xtreamLineStatus(enabled, adminEnabled, mysqlRowGet(lineTbl.Columns, row, "is_trial") == "1", exp, now)
 			memberID := atoi64(mysqlRowGet(lineTbl.Columns, row, "member_id"))
-			if !selected[memberID] {
+			ownerID := adminID
+			if memberID == 0 {
+				if !adminSelected {
+					lineSkip++
+					continue
+				}
+			} else if !selected[memberID] {
 				lineSkip++
 				continue
-			}
-			ownerID := adminID
-			if mapped, ok := created[memberID]; ok && mapped > 0 {
+			} else if mapped, ok := created[memberID]; ok && mapped > 0 {
 				ownerID = mapped
-			} else if existingName := strings.TrimSpace(mysqlRowGet(reg.Columns, byID[memberID], "username")); existingName != "" {
+			} else if parent := byID[memberID]; parent != nil {
+				existingName := strings.TrimSpace(mysqlRowGet(reg.Columns, parent, "username"))
 				id, ok := existingUsers[existingName]
 				role := strings.ToUpper(strings.TrimSpace(existingRoles[existingName]))
 				if !ok || (role != "RESELLER" && role != "SUBRESELLER" && role != "ADMIN") {
@@ -900,30 +939,93 @@ func xtreamPanelHashUsable(hash string) bool {
 		strings.HasPrefix(h, "$2y$")
 }
 
-func xtreamGroupFlags(groups *mysqlDumpTable) (adminIDs map[int64]bool, isAdmin map[int64]bool, isReseller map[int64]bool) {
-	adminIDs = map[int64]bool{}
-	isAdmin = map[int64]bool{}
-	isReseller = map[int64]bool{}
+type xtreamGroupKinds struct {
+	Admin    map[int64]bool
+	Reseller map[int64]bool
+	Master   map[int64]bool
+	Sub      map[int64]bool
+}
+
+func xtreamNormalizeGroupName(name string) string {
+	n := strings.ToLower(strings.TrimSpace(name))
+	n = strings.ReplaceAll(n, "_", " ")
+	n = strings.ReplaceAll(n, "-", " ")
+	return strings.Join(strings.Fields(n), " ")
+}
+
+func xtreamIsMasterResellerGroup(name string) bool {
+	n := xtreamNormalizeGroupName(name)
+	if n == "" {
+		return false
+	}
+	compact := strings.ReplaceAll(n, " ", "")
+	if strings.Contains(compact, "masterreseller") {
+		return true
+	}
+	return strings.Contains(n, "master") && strings.Contains(n, "reseller")
+}
+
+func xtreamIsSubresellerGroup(name string) bool {
+	n := xtreamNormalizeGroupName(name)
+	compact := strings.ReplaceAll(n, " ", "")
+	return strings.Contains(compact, "subreseller")
+}
+
+func xtreamGroupFlags(groups *mysqlDumpTable) xtreamGroupKinds {
+	out := xtreamGroupKinds{
+		Admin:    map[int64]bool{},
+		Reseller: map[int64]bool{},
+		Master:   map[int64]bool{},
+		Sub:      map[int64]bool{},
+	}
 	if groups == nil {
-		return adminIDs, isAdmin, isReseller
+		return out
 	}
 	for _, row := range groups.Rows {
 		id := atoi64(mysqlRowGet(groups.Columns, row, "group_id"))
-		if mysqlRowGet(groups.Columns, row, "is_admin") != "0" && mysqlRowGet(groups.Columns, row, "is_admin") != "" {
-			isAdmin[id] = true
+		if id == 0 {
+			id = atoi64(mysqlRowGet(groups.Columns, row, "id"))
 		}
-		if mysqlRowGet(groups.Columns, row, "is_reseller") != "0" && mysqlRowGet(groups.Columns, row, "is_reseller") != "" {
-			isReseller[id] = true
+		if id == 0 {
+			continue
+		}
+		name := mysqlRowGet(groups.Columns, row, "group_name")
+		adminFlag := mysqlRowGet(groups.Columns, row, "is_admin")
+		resellerFlag := mysqlRowGet(groups.Columns, row, "is_reseller")
+		isAdminFlag := adminFlag != "0" && adminFlag != ""
+		isResellerFlag := resellerFlag != "0" && resellerFlag != ""
+		if xtreamIsMasterResellerGroup(name) {
+			out.Master[id] = true
+			out.Reseller[id] = true
+			continue
+		}
+		if xtreamIsSubresellerGroup(name) {
+			out.Sub[id] = true
+			out.Reseller[id] = true
+			continue
+		}
+		if isAdminFlag && !isResellerFlag {
+			out.Admin[id] = true
+			continue
+		}
+		if isResellerFlag {
+			out.Reseller[id] = true
 		}
 	}
-	return adminIDs, isAdmin, isReseller
+	return out
 }
 
-func xtreamPanelRole(id, ownerID int64, adminIDs, groupIsAdmin map[int64]bool, parentGroupID int64) string {
-	if ownerID > 0 && ownerID != id && !adminIDs[ownerID] && !groupIsAdmin[parentGroupID] {
+func xtreamPanelRole(ownerID, ownGroupID int64, adminIDs map[int64]bool, kinds xtreamGroupKinds, parentGroupID int64) string {
+	if kinds.Sub[ownGroupID] {
+		if ownerID <= 0 || adminIDs[ownerID] || kinds.Admin[parentGroupID] {
+			return "RESELLER"
+		}
 		return "SUBRESELLER"
 	}
-	return "RESELLER"
+	if ownerID <= 0 || adminIDs[ownerID] || kinds.Admin[parentGroupID] || kinds.Master[parentGroupID] {
+		return "RESELLER"
+	}
+	return "SUBRESELLER"
 }
 
 func xtreamParentGroupID(reg *mysqlDumpTable, byID map[int64][]string, ownerID int64) int64 {
