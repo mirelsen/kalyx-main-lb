@@ -425,7 +425,7 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 		s.finalizeFFmpegUpdateJob(jobID, err)
 		return
 	}
-	tables, err := parseMysqlDumpTables(src, []string{"member_groups", "reg_users", "users"})
+	tables, err := parseMysqlDumpTables(src, []string{"member_groups", "reg_users", "users", "bouquets"})
 	_ = src.Close()
 	if err != nil {
 		s.finalizeFFmpegUpdateJob(jobID, err)
@@ -434,6 +434,10 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 	reg := tables["reg_users"]
 	lineTbl := tables["users"]
 	groups := tables["member_groups"]
+	xtreamAdultIDs := xtreamAdultBouquetIDs(tables["bouquets"])
+	if len(xtreamAdultIDs) > 0 {
+		logFn(fmt.Sprintf("Xtream adult bouquets detected: %d", len(xtreamAdultIDs)))
+	}
 	if reg == nil || lineTbl == nil {
 		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("dump is missing Xtream UI tables"))
 		return
@@ -693,7 +697,7 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 		}
 	}
 
-	lineOK, lineSkip, lineFail := 0, 0, 0
+	lineOK, lineSkip, lineFail, lineAdult := 0, 0, 0, 0
 	if importLines {
 		logFn(fmt.Sprintf("Importing %d lines", len(lineTbl.Rows)))
 		now := time.Now()
@@ -774,7 +778,11 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 				existingUsers[username] = clientID
 				existingRoles[username] = "CLIENT"
 			}
-			s.assignImportedLineDefaultBouquets(ctx, line.ID)
+			includeAdult := xtreamLineHasAdult(mysqlRowGet(lineTbl.Columns, row, "bouquet"), xtreamAdultIDs)
+			if includeAdult {
+				lineAdult++
+			}
+			s.assignImportedLineDefaultBouquets(ctx, line.ID, includeAdult)
 			existingLines[username] = line.ID
 			lineOK++
 			if (i+1)%500 == 0 {
@@ -784,7 +792,7 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 	}
 	logFn("========== IMPORT SUMMARY ==========")
 	logFn(fmt.Sprintf("Panel OK=%d skip=%d fail=%d", panelOK, panelSkip, panelFail))
-	logFn(fmt.Sprintf("Lines OK=%d skip=%d fail=%d", lineOK, lineSkip, lineFail))
+	logFn(fmt.Sprintf("Lines OK=%d skip=%d fail=%d adult=%d", lineOK, lineSkip, lineFail, lineAdult))
 	if panelFail+lineFail > 0 {
 		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("import finished with failures panel=%d lines=%d", panelFail, lineFail))
 		return
@@ -792,7 +800,7 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 	s.finalizeFFmpegUpdateJob(jobID, nil)
 }
 
-func (s *Server) assignImportedLineDefaultBouquets(ctx context.Context, lineID int64) {
+func (s *Server) assignImportedLineDefaultBouquets(ctx context.Context, lineID int64, includeAdult bool) {
 	if lineID <= 0 {
 		return
 	}
@@ -804,7 +812,8 @@ func (s *Server) assignImportedLineDefaultBouquets(ctx context.Context, lineID i
 	}
 	manualIDs := make([]int64, 0, len(items))
 	for _, item := range items {
-		if storage.IsAdultBouquet(item) {
+		isAdult := storage.IsAdultBouquet(item)
+		if isAdult && !includeAdult {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(item.ContentType)) {
@@ -817,6 +826,51 @@ func (s *Server) assignImportedLineDefaultBouquets(ctx context.Context, lineID i
 		return
 	}
 	_ = s.repo.ReplaceLineBouquets(ctx, lineID, bouquetIDs)
+}
+
+func xtreamAdultBouquetIDs(tbl *mysqlDumpTable) map[int64]bool {
+	out := map[int64]bool{}
+	if tbl == nil {
+		return out
+	}
+	for _, row := range tbl.Rows {
+		id := atoi64(mysqlRowGet(tbl.Columns, row, "id"))
+		name := mysqlRowGet(tbl.Columns, row, "bouquet_name")
+		if id > 0 && storage.IsAdultBouquetName(name, "") {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func parseXtreamBouquetIDs(raw string) []int64 {
+	raw = strings.TrimSpace(raw)
+	raw = strings.Trim(raw, "[]")
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]int64, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		part = strings.Trim(part, `"'`)
+		if n := atoi64(part); n > 0 {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func xtreamLineHasAdult(bouquetRaw string, adultIDs map[int64]bool) bool {
+	if len(adultIDs) == 0 {
+		return false
+	}
+	for _, id := range parseXtreamBouquetIDs(bouquetRaw) {
+		if adultIDs[id] {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) importPanelPasswordHash(sourceHash, panelPassword string) (hash string, enc string, err error) {

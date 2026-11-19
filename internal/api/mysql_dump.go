@@ -19,7 +19,8 @@ type mysqlDumpTable struct {
 var mysqlDumpKeepColumns = map[string][]string{
 	"member_groups": {"group_id", "is_admin", "is_reseller"},
 	"reg_users":     {"id", "username", "password", "member_group_id", "credits", "status", "owner_id"},
-	"users":         {"id", "member_id", "username", "password", "exp_date", "admin_enabled", "enabled", "max_connections", "is_trial"},
+	"users":         {"id", "member_id", "username", "password", "exp_date", "admin_enabled", "enabled", "bouquet", "max_connections", "is_trial"},
+	"bouquets":      {"id", "bouquet_name"},
 }
 
 func parseMysqlDumpTables(r io.Reader, want []string) (map[string]*mysqlDumpTable, error) {

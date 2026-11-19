@@ -105,6 +105,33 @@ func TestPreviewXtreamDumpRolesAndLines(t *testing.T) {
 	}
 }
 
+func TestParseXtreamBouquetIDsAndAdult(t *testing.T) {
+	got := parseXtreamBouquetIDs(`["1","75"]`)
+	if len(got) != 2 || got[0] != 1 || got[1] != 75 {
+		t.Fatalf("quoted json=%v", got)
+	}
+	got = parseXtreamBouquetIDs("[1,75]")
+	if len(got) != 2 || got[0] != 1 || got[1] != 75 {
+		t.Fatalf("plain json=%v", got)
+	}
+	adult := xtreamAdultBouquetIDs(&mysqlDumpTable{
+		Columns: []string{"id", "bouquet_name"},
+		Rows: [][]string{
+			{"1", "ROMANIA"},
+			{"75", "⭐XXX +18⭐"},
+		},
+	})
+	if !adult[75] || adult[1] {
+		t.Fatalf("adult map=%v", adult)
+	}
+	if !xtreamLineHasAdult(`["1","75"]`, adult) {
+		t.Fatal("line with xxx bouquet should be adult")
+	}
+	if xtreamLineHasAdult(`[1]`, adult) {
+		t.Fatal("line without xxx bouquet should not be adult")
+	}
+}
+
 func TestXtreamPanelHashUsable(t *testing.T) {
 	if !xtreamPanelHashUsable("$6$rounds=20000$xtreamcodes$hash") {
 		t.Fatal("sha512 crypt should be usable")
