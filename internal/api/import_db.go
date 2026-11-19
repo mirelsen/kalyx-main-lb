@@ -453,6 +453,14 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 	if existingUsers == nil {
 		existingUsers = map[string]int64{}
 	}
+	existingRoles, roleErr := s.repo.ListExistingUserRoles(ctx)
+	if roleErr != nil {
+		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("list panel user roles: %w", roleErr))
+		return
+	}
+	if existingRoles == nil {
+		existingRoles = map[string]string{}
+	}
 	existingLines, lineErr := s.repo.ListExistingLineUsernames(ctx)
 	if lineErr != nil {
 		s.finalizeFFmpegUpdateJob(jobID, fmt.Errorf("list lines: %w", lineErr))
@@ -532,9 +540,80 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 				}
 				username := strings.TrimSpace(mysqlRowGet(reg.Columns, item.Row, "username"))
 				if existingID, exists := existingUsers[username]; exists {
-					created[item.SourceID] = existingID
-					panelSkip++
-					logFn("Skip existing panel user " + username)
+					role := strings.ToUpper(strings.TrimSpace(existingRoles[username]))
+					if role == "RESELLER" || role == "SUBRESELLER" {
+						created[item.SourceID] = existingID
+						panelSkip++
+						logFn("Skip existing panel user " + username)
+						progress = true
+						continue
+					}
+					if role == "CLIENT" {
+						if _, hasLine := existingLines[username]; hasLine {
+							panelFail++
+							logFn("FAIL " + username + ": username already exists as CLIENT with a line")
+							created[item.SourceID] = 0
+							progress = true
+							continue
+						}
+						status := "ACTIVE"
+						if mysqlRowGet(reg.Columns, item.Row, "status") == "0" {
+							status = "SUSPENDED"
+						}
+						hash, enc, hashErr := s.importPanelPasswordHash(mysqlRowGet(reg.Columns, item.Row, "password"), panelPassword)
+						if hashErr != nil {
+							panelFail++
+							logFn("FAIL " + username + ": " + hashErr.Error())
+							created[item.SourceID] = 0
+							progress = true
+							continue
+						}
+						ownerKalyx := adminID
+						ownerName := adminName
+						if item.Role == "SUBRESELLER" && item.OwnerSrc > 0 {
+							parentID, ok := created[item.OwnerSrc]
+							if !ok {
+								continue
+							}
+							ownerKalyx = parentID
+							ownerName, _ = s.repo.GetUsernameByID(ctx, parentID)
+						}
+						ownerPtr := &ownerKalyx
+						if convErr := s.repo.ConvertClientToPanelUser(ctx, existingID, storage.ImportPanelUserInput{
+							Username:      username,
+							PasswordHash:  hash,
+							PasswordEnc:   enc,
+							Role:          item.Role,
+							OwnerUserID:   ownerPtr,
+							OwnerUsername: ownerName,
+							Status:        status,
+						}); convErr != nil {
+							panelFail++
+							logFn("FAIL " + username + ": " + convErr.Error())
+							created[item.SourceID] = 0
+							progress = true
+							continue
+						}
+						created[item.SourceID] = existingID
+						existingRoles[username] = item.Role
+						_ = s.repo.EnsureUserCredits(ctx, existingID)
+						_ = s.repo.EnsureResellerSettings(ctx, existingID)
+						_ = s.repo.EnsureResellerPackageDefaults(ctx, existingID)
+						credits := atof(mysqlRowGet(reg.Columns, item.Row, "credits"))
+						if credits > 0 {
+							_ = s.repo.AddCredits(ctx, &actorID, existingID, credits, "IMPORT_DB", map[string]any{
+								"source":   "xtream-ui",
+								"username": username,
+							})
+						}
+						panelOK++
+						progress = true
+						logFn(fmt.Sprintf("Converted CLIENT %s to %s credits=%.2f", username, item.Role, credits))
+						continue
+					}
+					panelFail++
+					logFn("FAIL " + username + ": username already exists as " + role)
+					created[item.SourceID] = 0
 					progress = true
 					continue
 				}
@@ -552,24 +631,10 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 				if mysqlRowGet(reg.Columns, item.Row, "status") == "0" {
 					status = "SUSPENDED"
 				}
-				hash := strings.TrimSpace(mysqlRowGet(reg.Columns, item.Row, "password"))
-				enc := ""
-				if panelPassword != "" {
-					bHash, hashErr := bcrypt.GenerateFromPassword([]byte(panelPassword), bcrypt.DefaultCost)
-					if hashErr != nil {
-						panelFail++
-						logFn("FAIL " + username + ": " + hashErr.Error())
-						created[item.SourceID] = 0
-						progress = true
-						continue
-					}
-					hash = string(bHash)
-					if encVal, encErr := security.EncryptString(panelPassword, s.cfg.EncKey); encErr == nil {
-						enc = encVal
-					}
-				} else if !strings.HasPrefix(hash, "$6$") {
+				hash, enc, hashErr := s.importPanelPasswordHash(mysqlRowGet(reg.Columns, item.Row, "password"), panelPassword)
+				if hashErr != nil {
 					panelFail++
-					logFn("FAIL " + username + ": panel password is not SHA-512 crypt; set a panel password in the form")
+					logFn("FAIL " + username + ": " + hashErr.Error())
 					created[item.SourceID] = 0
 					progress = true
 					continue
@@ -593,6 +658,7 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 				}
 				created[item.SourceID] = acc.ID
 				existingUsers[username] = acc.ID
+				existingRoles[username] = item.Role
 				_ = s.repo.EnsureUserCredits(ctx, acc.ID)
 				_ = s.repo.EnsureResellerSettings(ctx, acc.ID)
 				_ = s.repo.EnsureResellerPackageDefaults(ctx, acc.ID)
@@ -619,7 +685,10 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 		for _, item := range pending {
 			username := strings.TrimSpace(mysqlRowGet(reg.Columns, item.Row, "username"))
 			if existingID, exists := existingUsers[username]; exists {
-				created[item.SourceID] = existingID
+				role := strings.ToUpper(strings.TrimSpace(existingRoles[username]))
+				if role == "RESELLER" || role == "SUBRESELLER" {
+					created[item.SourceID] = existingID
+				}
 			}
 		}
 	}
@@ -639,9 +708,15 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 				lineSkip++
 				continue
 			}
-			if _, exists := existingUsers[username]; exists {
-				lineSkip++
-				continue
+			leftoverClientID := int64(0)
+			if existingID, exists := existingUsers[username]; exists {
+				role := strings.ToUpper(strings.TrimSpace(existingRoles[username]))
+				if role == "CLIENT" {
+					leftoverClientID = existingID
+				} else {
+					lineSkip++
+					continue
+				}
 			}
 			exp := xtreamUnixTime(mysqlRowGet(lineTbl.Columns, row, "exp_date"))
 			enabled := mysqlRowGet(lineTbl.Columns, row, "enabled") != "0"
@@ -664,12 +739,13 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 			if mapped, ok := created[memberID]; ok && mapped > 0 {
 				ownerID = mapped
 			} else if existingName := strings.TrimSpace(mysqlRowGet(reg.Columns, byID[memberID], "username")); existingName != "" {
-				if id, ok := existingUsers[existingName]; ok {
-					ownerID = id
-				} else {
+				id, ok := existingUsers[existingName]
+				role := strings.ToUpper(strings.TrimSpace(existingRoles[existingName]))
+				if !ok || (role != "RESELLER" && role != "SUBRESELLER" && role != "ADMIN") {
 					lineSkip++
 					continue
 				}
+				ownerID = id
 			} else {
 				lineSkip++
 				continue
@@ -690,10 +766,15 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 				}
 				continue
 			}
-			if clientID, clientErr := s.repo.CreateClientUserWithCost(ctx, ownerID, username, password, bcrypt.MinCost); clientErr == nil {
+			if leftoverClientID > 0 {
+				_ = s.repo.ReassignClientOwner(ctx, leftoverClientID, ownerID)
+				_ = s.repo.LinkLineClientUser(ctx, line.ID, leftoverClientID)
+			} else if clientID, clientErr := s.repo.CreateClientUserWithCost(ctx, ownerID, username, password, bcrypt.MinCost); clientErr == nil {
 				_ = s.repo.LinkLineClientUser(ctx, line.ID, clientID)
 				existingUsers[username] = clientID
+				existingRoles[username] = "CLIENT"
 			}
+			s.assignImportedLineDefaultBouquets(ctx, line.ID)
 			existingLines[username] = line.ID
 			lineOK++
 			if (i+1)%500 == 0 {
@@ -709,6 +790,53 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 		return
 	}
 	s.finalizeFFmpegUpdateJob(jobID, nil)
+}
+
+func (s *Server) assignImportedLineDefaultBouquets(ctx context.Context, lineID int64) {
+	if lineID <= 0 {
+		return
+	}
+	super := storage.LineSuperBouquets{MoviesEnabled: true, ShowsEnabled: true}
+	_ = s.repo.UpsertLineSuperBouquets(ctx, lineID, super)
+	bouquetIDs, err := s.composeLineBouquetIDs(ctx, nil, super)
+	if err != nil {
+		return
+	}
+	for _, contentType := range []string{"live", "radio"} {
+		ids, listErr := s.repo.ListActiveBouquetIDsByType(ctx, contentType)
+		if listErr != nil {
+			continue
+		}
+		bouquetIDs = append(bouquetIDs, ids...)
+	}
+	_ = s.repo.ReplaceLineBouquets(ctx, lineID, bouquetIDs)
+}
+
+func (s *Server) importPanelPasswordHash(sourceHash, panelPassword string) (hash string, enc string, err error) {
+	hash = strings.TrimSpace(sourceHash)
+	if strings.TrimSpace(panelPassword) != "" {
+		bHash, hashErr := bcrypt.GenerateFromPassword([]byte(panelPassword), bcrypt.DefaultCost)
+		if hashErr != nil {
+			return "", "", hashErr
+		}
+		hash = string(bHash)
+		if encVal, encErr := security.EncryptString(panelPassword, s.cfg.EncKey); encErr == nil {
+			enc = encVal
+		}
+		return hash, enc, nil
+	}
+	if xtreamPanelHashUsable(hash) {
+		return hash, "", nil
+	}
+	return "", "", fmt.Errorf("panel password is not SHA-512 crypt or bcrypt; set a panel password in the form")
+}
+
+func xtreamPanelHashUsable(hash string) bool {
+	h := strings.TrimSpace(hash)
+	return strings.HasPrefix(h, "$6$") ||
+		strings.HasPrefix(h, "$2a$") ||
+		strings.HasPrefix(h, "$2b$") ||
+		strings.HasPrefix(h, "$2y$")
 }
 
 func xtreamGroupFlags(groups *mysqlDumpTable) (adminIDs map[int64]bool, isAdmin map[int64]bool, isReseller map[int64]bool) {

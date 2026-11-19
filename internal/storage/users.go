@@ -859,6 +859,88 @@ func (r *Repository) ListExistingUsernames(ctx context.Context) (map[string]int6
 	return out, rows.Err()
 }
 
+func (r *Repository) ListExistingUserRoles(ctx context.Context) (map[string]string, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT username, role FROM users`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var username, role string
+		if err := rows.Scan(&username, &role); err != nil {
+			return nil, err
+		}
+		out[strings.TrimSpace(username)] = strings.ToUpper(strings.TrimSpace(role))
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) ConvertClientToPanelUser(ctx context.Context, userID int64, in ImportPanelUserInput) error {
+	if userID <= 0 {
+		return fmt.Errorf("invalid user id")
+	}
+	role := strings.TrimSpace(strings.ToUpper(in.Role))
+	if role != "RESELLER" && role != "SUBRESELLER" {
+		return fmt.Errorf("invalid import role")
+	}
+	status := strings.TrimSpace(strings.ToUpper(in.Status))
+	if status != "ACTIVE" && status != "SUSPENDED" {
+		status = "ACTIVE"
+	}
+	var owner any = nil
+	if in.OwnerUserID != nil && *in.OwnerUserID > 0 {
+		owner = *in.OwnerUserID
+	}
+	res, err := r.db.ExecContext(ctx, `
+UPDATE users
+SET role = $2,
+    password_hash = CASE WHEN NULLIF($3, '') IS NOT NULL THEN $3 ELSE password_hash END,
+    password_enc = CASE WHEN NULLIF($4, '') IS NOT NULL THEN $4 ELSE password_enc END,
+    enc_version = 1,
+    owner_reseller_id = $5,
+    owner_user_id = $5,
+    owner_username_cache = $6,
+    status = $7,
+    updated_at = NOW()
+WHERE id = $1 AND UPPER(TRIM(role)) = 'CLIENT'
+`, userID, role, strings.TrimSpace(in.PasswordHash), strings.TrimSpace(in.PasswordEnc), owner, strings.TrimSpace(in.OwnerUsername), status)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("user is not a convertible CLIENT")
+	}
+	return nil
+}
+
+func (r *Repository) ReassignClientOwner(ctx context.Context, userID, ownerUserID int64) error {
+	if userID <= 0 || ownerUserID <= 0 {
+		return fmt.Errorf("invalid user id")
+	}
+	ownerUsername, err := r.GetUsernameByID(ctx, ownerUserID)
+	if err != nil {
+		return err
+	}
+	res, err := r.db.ExecContext(ctx, `
+UPDATE users
+SET owner_reseller_id = $2,
+    owner_user_id = $2,
+    owner_username_cache = $3,
+    updated_at = NOW()
+WHERE id = $1 AND UPPER(TRIM(role)) = 'CLIENT'
+`, userID, ownerUserID, strings.TrimSpace(ownerUsername))
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("user is not a CLIENT")
+	}
+	return nil
+}
+
 func (r *Repository) ListExistingLineUsernames(ctx context.Context) (map[string]int64, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id, username FROM lines`)
 	if err != nil {

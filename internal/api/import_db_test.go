@@ -105,6 +105,18 @@ func TestPreviewXtreamDumpRolesAndLines(t *testing.T) {
 	}
 }
 
+func TestXtreamPanelHashUsable(t *testing.T) {
+	if !xtreamPanelHashUsable("$6$rounds=20000$xtreamcodes$hash") {
+		t.Fatal("sha512 crypt should be usable")
+	}
+	if !xtreamPanelHashUsable("$2y$10$abcdefghijklmnopqrstuu123456789012345678901") {
+		t.Fatal("bcrypt $2y$ should be usable")
+	}
+	if xtreamPanelHashUsable("plaintext") {
+		t.Fatal("plaintext should not be usable")
+	}
+}
+
 func TestXtreamPanelRole(t *testing.T) {
 	adminIDs := map[int64]bool{1: true}
 	groupIsAdmin := map[int64]bool{1: true}
