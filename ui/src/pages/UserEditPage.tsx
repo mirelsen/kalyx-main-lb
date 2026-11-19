@@ -5,6 +5,7 @@ import PageHeader from "../components/PageHeader";
 import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
+import { isAdultBouquet } from "../lib/bouquetAdult";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 
 type Line = {
@@ -39,6 +40,7 @@ type PasswordDialog = {
 type Bouquet = {
   id: number;
   name: string;
+  url_name?: string;
   content_type: "live" | "vod" | "series" | "radio" | string;
   status: "active" | "disabled";
 };
@@ -495,7 +497,13 @@ export default function UserEditPage() {
                     className="btn btn-secondary"
                     type="button"
                     disabled={busy || bouquetSelectionOptions.length <= 0}
-                    onClick={() => setSelectedBouquetIDs(bouquetSelectionOptions.map((opt) => opt.id))}
+                    onClick={() =>
+                      setSelectedBouquetIDs(
+                        bouquetSelectionOptions
+                          .filter((opt) => opt.id < 0 || !isAdultBouquet(manualBouquetOptions.find((bq) => bq.id === opt.id) || { name: opt.label }))
+                          .map((opt) => opt.id)
+                      )
+                    }
                   >
                     {t("common.selectAll")}
                   </button>

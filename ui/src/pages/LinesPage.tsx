@@ -4,6 +4,7 @@ import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole, getSession } from "../lib/auth";
+import { isAdultBouquet } from "../lib/bouquetAdult";
 import { formatDateTimeUniversal } from "../lib/datetime";
 import { isDisplayDemoLine } from "../lib/lineDisplay";
 import LineListDownloadCard from "../components/LineListDownloadCard";
@@ -65,6 +66,7 @@ type ManagedUser = {
 type Bouquet = {
   id: number;
   name: string;
+  url_name?: string;
   content_type: "live" | "vod" | "series" | "radio" | string;
   status: "active" | "disabled";
 };
@@ -631,7 +633,11 @@ export default function LinesPage() {
     [availableBouquets]
   );
   const createAllBouquetIDs = useMemo(
-    () => [SUPER_MOVIES_OPTION_ID, SUPER_SERIES_OPTION_ID, ...createManualBouquetOptions.map((bq) => bq.id)],
+    () => [
+      SUPER_MOVIES_OPTION_ID,
+      SUPER_SERIES_OPTION_ID,
+      ...createManualBouquetOptions.filter((bq) => !isAdultBouquet(bq)).map((bq) => bq.id)
+    ],
     [createManualBouquetOptions]
   );
   const toggleCreateBouquet = (id: number, checked: boolean) => {

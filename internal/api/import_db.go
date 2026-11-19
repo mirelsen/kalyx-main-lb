@@ -798,16 +798,23 @@ func (s *Server) assignImportedLineDefaultBouquets(ctx context.Context, lineID i
 	}
 	super := storage.LineSuperBouquets{MoviesEnabled: true, ShowsEnabled: true}
 	_ = s.repo.UpsertLineSuperBouquets(ctx, lineID, super)
-	bouquetIDs, err := s.composeLineBouquetIDs(ctx, nil, super)
+	items, err := s.repo.ListBouquets(ctx, false, "")
 	if err != nil {
 		return
 	}
-	for _, contentType := range []string{"live", "radio"} {
-		ids, listErr := s.repo.ListActiveBouquetIDsByType(ctx, contentType)
-		if listErr != nil {
+	manualIDs := make([]int64, 0, len(items))
+	for _, item := range items {
+		if storage.IsAdultBouquet(item) {
 			continue
 		}
-		bouquetIDs = append(bouquetIDs, ids...)
+		switch strings.ToLower(strings.TrimSpace(item.ContentType)) {
+		case "live", "radio":
+			manualIDs = append(manualIDs, item.ID)
+		}
+	}
+	bouquetIDs, err := s.composeLineBouquetIDs(ctx, manualIDs, super)
+	if err != nil {
+		return
 	}
 	_ = s.repo.ReplaceLineBouquets(ctx, lineID, bouquetIDs)
 }
