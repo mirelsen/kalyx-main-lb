@@ -292,7 +292,23 @@ if activeBefore >= maxConn then
 		local active = redis.call("ZCARD", lineKey)
 		return {1, active, sameFpNewest, 1}
 	end
-	-- At capacity and no reusable slot => strict reject.
+	-- Live zap last-wins: MAIN replaces the oldest slot instead of rejecting
+	-- for the whole idle TTL. LB keepalive never takeovers (it would pull the
+	-- new zap back onto the stale socket).
+	if lbID == "" and oldestSID ~= "" then
+		local ageMs = 0
+		if oldestSeen > 0 then
+			ageMs = nowMs - oldestSeen
+		end
+		if takeoverWindowMs == nil or takeoverWindowMs <= 0 or oldestSeen <= 0 or ageMs >= takeoverWindowMs then
+			redis.call("DEL", slotKey(oldestSID))
+			redis.call("ZREM", lineKey, oldestSID)
+			local replacementSessionID = allocateSessionID()
+			writeSlot(replacementSessionID)
+			local active = redis.call("ZCARD", lineKey)
+			return {1, active, replacementSessionID, 1, "takeover"}
+		end
+	end
 	return {0, activeBefore, "", 0}
 end
 
@@ -347,7 +363,9 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 	}
 	fingerprint := buildFingerprint(record.ClientIP, record.UserAgent)
 	const zapWindow = 8 * time.Second
-	const takeoverWindow = 10 * time.Second
+	// 0 = instant last-wins on MAIN when the line is already at max connections.
+	// LB keepalive must not takeover, or a stale socket would steal the new zap.
+	const takeoverWindow = 0 * time.Second
 	absoluteMs := in.AbsoluteTimeout.Milliseconds()
 	if absoluteMs < 0 {
 		absoluteMs = 0
