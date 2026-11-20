@@ -316,20 +316,37 @@ a {
 .servers-overview-grid {
   display: grid;
   gap: 12px;
-  grid-template-columns: repeat(1, minmax(0, 1fr));
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .server-overview-card {
-  min-height: 188px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.server-overview-main {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 28px;
+  width: 100%;
+}
+
+.server-overview-identity {
+  flex: 1 1 280px;
+  min-width: min(100%, 240px);
 }
 
 .server-overview-metrics {
-  margin-top: 8px;
+  flex: 2 1 520px;
+  min-width: min(100%, 280px);
+  margin-top: 0;
   display: grid;
-  gap: 8px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 8px;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  align-items: start;
 }
 
 .lb-card {
@@ -367,7 +384,7 @@ a {
 }
 
 .server-overview-footer {
-  margin-top: auto;
+  margin-top: 8px;
 }
 
 .lb-card-meta-connections {
@@ -2036,9 +2053,6 @@ input[type="number"]::-webkit-inner-spin-button {
     grid-template-columns: 1fr;
   }
 
-  .server-overview-metrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 640px) {
@@ -2098,15 +2112,6 @@ input[type="number"]::-webkit-inner-spin-button {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .servers-overview-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .server-overview-metrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-  }
-
   .table th,
   .table td {
     font-size: 12px;
@@ -2137,24 +2142,6 @@ input[type="number"]::-webkit-inner-spin-button {
 
   .pool-oneliner {
     font-size: 10px;
-  }
-}
-
-@media (min-width: 760px) and (max-width: 1199px) {
-  .servers-overview-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (min-width: 1200px) and (max-width: 1599px) {
-  .servers-overview-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-@media (min-width: 1600px) {
-  .servers-overview-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 

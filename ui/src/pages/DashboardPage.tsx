@@ -594,6 +594,8 @@ export default function DashboardPage() {
                 }}
                 title={t("dashboard.lb.openSettings")}
               >
+                <div className="server-overview-main">
+                <div className="server-overview-identity">
                 <div className="lb-card-header">
                   <strong>
                     {node.name} <span className="role-badge">{node.role}</span>
@@ -601,6 +603,36 @@ export default function DashboardPage() {
                   <StatusBadge value={node.status} />
                 </div>
                 <div className="lb-card-meta">{node.public_ip || node.dns || "-"}</div>
+                <div className="server-overview-footer">
+                  <div className="lb-card-meta lb-card-meta-connections">
+                    <span className="lb-card-meta-connections-label">Connections:</span>
+                    <strong>{node.open_connections ?? 0}</strong>
+                    {node.open_connections_max && node.open_connections_max > 0 ? <span>{` / ${node.open_connections_max}`}</span> : null}
+                    <span className="lb-card-meta-connections-sep">|</span>
+                    <span className="lb-card-meta-connections-label">Users:</span>
+                    <strong className="lb-card-users-online">{node.users_online ?? 0}</strong>
+                    <span>online</span>
+                    {node.id === "main" ? <span>{` / ${node.users_total ?? 0} total`}</span> : null}
+                  </div>
+                  {node.role === "LB" ? (
+                    <div className="lb-card-meta">
+                      {`Streams: ${node.streams_online ?? 0} online / ${node.streams_offline ?? 0} offline / ${node.streams_total ?? 0} total`}
+                    </div>
+                  ) : null}
+                  <div className="lb-card-meta lb-card-meta-statusline">
+                    <span
+                      className={`heartbeat-icon ${node.heartbeat_online !== false ? "online" : "offline"}`}
+                      title={node.heartbeat_online !== false ? t("dashboard.lb.onlineHeartbeat") : node.offline_reason || node.last_error || t("dashboard.lb.offlineHeartbeat")}
+                    />
+                    <span style={{ marginLeft: 8 }}>
+                      {node.heartbeat_online !== false ? t("dashboard.lb.online") : t("dashboard.lb.offline")} {node.id === "main" ? "(local)" : ""}
+                    </span>
+                    <span style={{ marginLeft: 10 }}>
+                      {`| Ping: ${node.ping_ms && node.ping_ms > 0 ? `${node.ping_ms} ms` : "-"}`}
+                    </span>
+                  </div>
+                </div>
+                </div>
                 <div className="server-overview-metrics">
                   <UsageRing
                     percent={parsePercent(node.cpu_percent)}
@@ -638,34 +670,6 @@ export default function DashboardPage() {
                     tone="connections"
                   />
                 </div>
-                <div className="server-overview-footer">
-                  <div className="lb-card-meta lb-card-meta-connections">
-                    <span className="lb-card-meta-connections-label">Connections:</span>
-                    <strong>{node.open_connections ?? 0}</strong>
-                    {node.open_connections_max && node.open_connections_max > 0 ? <span>{` / ${node.open_connections_max}`}</span> : null}
-                    <span className="lb-card-meta-connections-sep">|</span>
-                    <span className="lb-card-meta-connections-label">Users:</span>
-                    <strong className="lb-card-users-online">{node.users_online ?? 0}</strong>
-                    <span>online</span>
-                    {node.id === "main" ? <span>{` / ${node.users_total ?? 0} total`}</span> : null}
-                  </div>
-                  {node.role === "LB" ? (
-                    <div className="lb-card-meta">
-                      {`Streams: ${node.streams_online ?? 0} online / ${node.streams_offline ?? 0} offline / ${node.streams_total ?? 0} total`}
-                    </div>
-                  ) : null}
-                </div>
-                <div className="lb-card-meta lb-card-meta-statusline">
-                  <span
-                    className={`heartbeat-icon ${node.heartbeat_online !== false ? "online" : "offline"}`}
-                    title={node.heartbeat_online !== false ? t("dashboard.lb.onlineHeartbeat") : node.offline_reason || node.last_error || t("dashboard.lb.offlineHeartbeat")}
-                  />
-                  <span style={{ marginLeft: 8 }}>
-                    {node.heartbeat_online !== false ? t("dashboard.lb.online") : t("dashboard.lb.offline")} {node.id === "main" ? "(local)" : ""}
-                  </span>
-                  <span style={{ marginLeft: 10 }}>
-                    {`| Ping: ${node.ping_ms && node.ping_ms > 0 ? `${node.ping_ms} ms` : "-"}`}
-                  </span>
                 </div>
               </article>
             ))
