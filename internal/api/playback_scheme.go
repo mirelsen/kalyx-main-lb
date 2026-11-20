@@ -57,6 +57,9 @@ func (s *Server) buildPublicBaseURLWithOwnerScheme(r *http.Request, ownerUserID 
 	}
 	mainCfg := s.readMainSettingsSnapshot()
 	host := s.resolveStreamHostFromRequestWithOwner(r, ownerUserID)
+	if scheme == "https" && !hasLocalCertForHost(host) {
+		scheme = "http"
+	}
 	port := strings.TrimSpace(mainCfg.StreamHTTPPort)
 	defaultPort := "80"
 	if scheme == "https" {

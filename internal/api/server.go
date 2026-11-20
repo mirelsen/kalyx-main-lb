@@ -15576,7 +15576,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(lines[i].StreamDNSHost) == "" {
 				ownerID := int64(lines[i].OwnerResellerID)
 				if ownerID > 0 {
-					if ownerHost := s.resolveOwnerAssignedStreamHost(r.Context(), ownerID, mainCfg.EnableSSL, mainUIDNS); strings.TrimSpace(ownerHost) != "" {
+					if ownerHost := s.resolveOwnerAssignedStreamHost(r.Context(), ownerID, mainUIDNS); strings.TrimSpace(ownerHost) != "" {
 						lines[i].StreamDNSHost = strings.TrimSpace(ownerHost)
 						continue
 					}
@@ -17352,7 +17352,42 @@ func (s *Server) resolveDNSOwnerCandidates(ctx context.Context, ownerUserID int6
 	return candidates
 }
 
-func (s *Server) resolveOwnerAssignedStreamHost(ctx context.Context, ownerUserID int64, requireSSL bool, uiHost string) string {
+func pickOwnerAssignedDNSHost(entries []storage.DNSEntry, ownerIDs []int64, uiHost string) string {
+	uiHost = strings.TrimSpace(uiHost)
+	for _, ownerID := range ownerIDs {
+		if ownerID <= 0 {
+			continue
+		}
+		firstOwned := ""
+		for _, entry := range entries {
+			if entry.LBNodeID != nil {
+				continue
+			}
+			if entry.OwnerUserID == nil || *entry.OwnerUserID != ownerID {
+				continue
+			}
+			host := strings.TrimSpace(entry.Hostname)
+			if host == "" {
+				continue
+			}
+			if uiHost != "" && strings.EqualFold(host, uiHost) {
+				continue
+			}
+			if firstOwned == "" {
+				firstOwned = host
+			}
+			if strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
+				return host
+			}
+		}
+		if firstOwned != "" {
+			return firstOwned
+		}
+	}
+	return ""
+}
+
+func (s *Server) resolveOwnerAssignedStreamHost(ctx context.Context, ownerUserID int64, uiHost string) string {
 	if ownerUserID <= 0 {
 		return ""
 	}
@@ -17364,43 +17399,7 @@ func (s *Server) resolveOwnerAssignedStreamHost(ctx context.Context, ownerUserID
 	if err != nil {
 		return ""
 	}
-	findOwnedHost := func(targetOwnerUserID int64) string {
-		var firstOwned string
-		for _, entry := range entries {
-			if entry.LBNodeID != nil {
-				continue
-			}
-			if entry.OwnerUserID == nil || *entry.OwnerUserID != targetOwnerUserID {
-				continue
-			}
-			host := strings.TrimSpace(entry.Hostname)
-			if host == "" {
-				continue
-			}
-			if strings.EqualFold(host, uiHost) {
-				continue
-			}
-			if requireSSL && !hasLocalCertForHost(host) {
-				continue
-			}
-			if firstOwned == "" {
-				firstOwned = host
-			}
-			if strings.EqualFold(strings.TrimSpace(entry.State), "ACTIVE") {
-				return host
-			}
-		}
-		return firstOwned
-	}
-	for _, candidate := range candidates {
-		if candidate <= 0 {
-			continue
-		}
-		if host := findOwnedHost(candidate); host != "" {
-			return host
-		}
-	}
-	return ""
+	return pickOwnerAssignedDNSHost(entries, candidates, uiHost)
 }
 
 func (s *Server) resolveStreamHostFromRequestWithOwner(r *http.Request, ownerUserID int64) string {
@@ -17415,7 +17414,7 @@ func (s *Server) resolveStreamHostFromRequestWithOwner(r *http.Request, ownerUse
 			uiHost = strings.TrimSpace(secret)
 		}
 	}
-	if ownerHost := s.resolveOwnerAssignedStreamHost(r.Context(), ownerUserID, mainCfg.EnableSSL, uiHost); ownerHost != "" {
+	if ownerHost := s.resolveOwnerAssignedStreamHost(r.Context(), ownerUserID, uiHost); ownerHost != "" {
 		return ownerHost
 	}
 	requestHost := normalizeHostFromRequest(r.Header.Get("X-Forwarded-Host"))
@@ -18365,7 +18364,17 @@ func (s *Server) buildPlaybackURLWithTargetPathAndTTL(ctx context.Context, line 
 	address := s.resolvePublicAddress("", sslEnabled)
 	if !directTarget {
 		if streamHost, _, streamErr := s.repo.ResolveLineStreamDNSHost(ctx, line.ID); streamErr == nil && strings.TrimSpace(streamHost) != "" {
-			address = s.resolvePublicAddress(strings.TrimSpace(streamHost), sslEnabled)
+			useSSL := sslEnabled && hasLocalCertForHost(streamHost)
+			address = s.resolvePublicAddress(strings.TrimSpace(streamHost), useSSL)
+			if !useSSL {
+				scheme = "http"
+			}
+		} else if ownerHost := s.resolveOwnerAssignedStreamHost(ctx, line.OwnerResellerID, ""); strings.TrimSpace(ownerHost) != "" {
+			useSSL := sslEnabled && hasLocalCertForHost(ownerHost)
+			address = s.resolvePublicAddress(strings.TrimSpace(ownerHost), useSSL)
+			if !useSSL {
+				scheme = "http"
+			}
 		}
 	}
 	if directTarget {

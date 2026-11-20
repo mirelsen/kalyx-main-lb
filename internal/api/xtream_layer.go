@@ -1052,6 +1052,9 @@ func (s *Server) xtreamServerInfoFromRequest(r *http.Request, ownerUserID int64)
 	if strings.EqualFold(forwardedProto, "https") || r.TLS != nil {
 		protocol = "https"
 	}
+	if protocol == "https" && !hasLocalCertForHost(host) {
+		protocol = "http"
+	}
 	// Keep Xtream server_info aligned with the externally reachable scheme so
 	// clients that rely on server_protocol/port do not force plain-http:80.
 	if protocol == "https" {
