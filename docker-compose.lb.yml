@@ -23,6 +23,7 @@ services:
       - ndots:1
     volumes:
       - ./deploy/letsencrypt:/etc/letsencrypt:ro
+      - kalyx_lb_archive:/var/lib/kalyx/archive
       # Host VOD libraries exposed read-only inside ffmpeg runtime container.
       - /home:/home:ro
       - /home2:/home2:ro
@@ -83,3 +84,6 @@ services:
     depends_on:
       - kalyx-lb-agent
       - ffmpeg-placeholder
+
+volumes:
+  kalyx_lb_archive:

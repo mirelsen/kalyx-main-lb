@@ -33,6 +33,7 @@ type Config struct {
 	MainLBRevokeURL          string
 	FFMPEGBin                string
 	FFMPEGOutputRoot         string
+	FFMPEGArchiveRoot        string
 	LBFFmpegDebugLogs        bool
 	StreamSourceTpl          string
 	LBIdleTimeoutSec         int
@@ -95,6 +96,7 @@ func Load() Config {
 		MainLBRevokeURL:          getEnv("MAIN_LB_REVOKE_URL", "http://kalyx-lb-agent:8080/internal/revoke"),
 		FFMPEGBin:                getEnv("FFMPEG_BIN", "ffmpeg"),
 		FFMPEGOutputRoot:         getEnv("FFMPEG_OUTPUT_ROOT", "/tmp/kalyx-streams"),
+		FFMPEGArchiveRoot:        getEnv("FFMPEG_ARCHIVE_ROOT", "/var/lib/kalyx/archive"),
 		LBFFmpegDebugLogs:        getEnvBool("LB_FFMPEG_DEBUG_LOGS", false),
 		StreamSourceTpl:          getEnv("STREAM_SOURCE_TEMPLATE", ""),
 		LBIdleTimeoutSec:         getEnvInt("LB_IDLE_TIMEOUT_SEC", 90),

@@ -307,6 +307,7 @@ func (s *Server) routes() {
 	// Opaque playlist endpoint.
 	s.mux.HandleFunc("/p/", s.handleOpaquePlaylist)
 	s.mux.HandleFunc("/live/", s.handleLiveRedirect)
+	s.mux.HandleFunc("/timeshift/", s.handleTimeshiftRedirect)
 	s.mux.HandleFunc("/movie/", s.handleMovieRedirect)
 	s.mux.HandleFunc("/series/", s.handleSeriesRedirect)
 	s.mux.HandleFunc("/", s.handleRootPlaybackRedirect)
@@ -3493,6 +3494,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		"desired_autostart_stream_ids": desired,
 		"desired_autostart_streams":    desiredStreams,
 		"desired_stream_catalog":       desiredCatalog,
+		"desired_archive_streams":      s.desiredArchivePayloads(ctx, currentLBNodeID),
 		"desired_ffmpeg":               desiredFFmpeg,
 		"desired_stream_monitor":       s.currentDesiredStreamMonitorConfigForLB(ctx, currentLBNodeID),
 		"desired_watchdog":             s.currentDesiredWatchdogConfigForLB(ctx, currentLBNodeID),
@@ -8228,6 +8230,7 @@ func isGatewayStreamPath(path string) bool {
 		return false
 	}
 	if strings.HasPrefix(pathLower, "/live/") ||
+		strings.HasPrefix(pathLower, "/timeshift/") ||
 		strings.HasPrefix(pathLower, "/movie/") ||
 		strings.HasPrefix(pathLower, "/series/") ||
 		strings.HasPrefix(pathLower, "/p/") ||
@@ -17139,6 +17142,21 @@ func normalizeStreamSettingsPayload(in storage.StreamSettings, streamID int64) (
 		}
 		customHeaders[k] = strings.TrimSpace(value)
 	}
+	archiveHours := in.ArchiveHours
+	if archiveHours <= 0 {
+		archiveHours = 24
+	}
+	if archiveHours > 24*14 {
+		archiveHours = 24 * 14
+	}
+	var archiveNodeID *int64
+	if in.ArchiveNodeID != nil && *in.ArchiveNodeID > 0 {
+		v := *in.ArchiveNodeID
+		archiveNodeID = &v
+	}
+	if in.ArchiveEnabled && archiveNodeID == nil {
+		return storage.StreamSettings{}, fmt.Errorf("archive_node_id is required when archive is enabled")
+	}
 	return storage.StreamSettings{
 		StreamID:                streamID,
 		DeliveryMode:            mode,
@@ -17155,6 +17173,9 @@ func normalizeStreamSettingsPayload(in storage.StreamSettings, streamID int64) (
 		UserAgent:               strings.TrimSpace(in.UserAgent),
 		HTTPReferrer:            strings.TrimSpace(in.HTTPReferrer),
 		CustomHeaders:           customHeaders,
+		ArchiveEnabled:          in.ArchiveEnabled,
+		ArchiveHours:            archiveHours,
+		ArchiveNodeID:           archiveNodeID,
 	}, nil
 }
 

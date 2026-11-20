@@ -54,6 +54,9 @@ type StreamSettings struct {
 	UserAgent               string            `json:"user_agent,omitempty"`
 	HTTPReferrer            string            `json:"http_referrer,omitempty"`
 	CustomHeaders           map[string]string `json:"custom_headers_json,omitempty"`
+	ArchiveEnabled          bool              `json:"archive_enabled"`
+	ArchiveHours            int               `json:"archive_hours"`
+	ArchiveNodeID           *int64            `json:"archive_node_id,omitempty"`
 	CreatedAt               time.Time         `json:"created_at"`
 	UpdatedAt               time.Time         `json:"updated_at"`
 }
@@ -143,6 +146,9 @@ type StreamListItem struct {
 	RuntimeLastSeen        *time.Time `json:"runtime_last_seen_at,omitempty"`
 	RuntimeLastStart       *time.Time `json:"runtime_last_start_at,omitempty"`
 	RuntimeError           string     `json:"runtime_last_error,omitempty"`
+	ArchiveEnabled         bool       `json:"archive_enabled"`
+	ArchiveHours           int        `json:"archive_hours"`
+	ArchiveNodeID          *int64     `json:"archive_node_id,omitempty"`
 }
 
 func (r *Repository) ListStreams(ctx context.Context, includeDisabled bool) ([]StreamListItem, error) {
@@ -152,6 +158,9 @@ SELECT s.id, s.name, s.stream_type, s.bouquet_id, COALESCE(b.name, ''), COALESCE
        COALESCE(st.ffmpeg_profile_id, '') AS ffmpeg_profile_id,
        COALESCE(st.on_demand, FALSE) AS on_demand,
        COALESCE(st.on_demand_idle_timeout_sec, 0) AS on_demand_idle_timeout_sec,
+       COALESCE(st.archive_enabled, FALSE) AS archive_enabled,
+       COALESCE(st.archive_hours, 0) AS archive_hours,
+       st.archive_node_id,
        (SELECT COUNT(*)::int FROM stream_sources ss WHERE ss.stream_id = s.id) AS source_count,
        COALESCE(rt.running, FALSE),
        COALESCE(rt.runtime_status, 'offline') AS runtime_status,
@@ -202,6 +211,7 @@ LEFT JOIN LATERAL (
 		var item StreamListItem
 		var lastSeen sql.NullTime
 		var lastStart sql.NullTime
+		var archiveNodeID sql.NullInt64
 		if err := rows.Scan(
 			&item.ID,
 			&item.Name,
@@ -219,6 +229,9 @@ LEFT JOIN LATERAL (
 			&item.FFmpegProfileID,
 			&item.OnDemand,
 			&item.OnDemandIdleTimeoutSec,
+			&item.ArchiveEnabled,
+			&item.ArchiveHours,
+			&archiveNodeID,
 			&item.SourceCount,
 			&item.Running,
 			&item.RuntimeStatus,
@@ -236,6 +249,10 @@ LEFT JOIN LATERAL (
 		if lastStart.Valid {
 			t := lastStart.Time
 			item.RuntimeLastStart = &t
+		}
+		if archiveNodeID.Valid {
+			v := archiveNodeID.Int64
+			item.ArchiveNodeID = &v
 		}
 		out = append(out, item)
 	}
@@ -631,9 +648,9 @@ func (r *Repository) UpsertStreamSettings(ctx context.Context, in StreamSettings
 INSERT INTO stream_settings (
     stream_id, delivery_mode, on_demand, use_cache, restart_on_fail,
     ffmpeg_profile_id, on_demand_idle_timeout_sec, scheduled_restart_enabled, scheduled_restart_time, scheduled_restart_days, probe_timeout_sec,
-    read_timeout_sec, user_agent, http_referrer, custom_headers_json, created_at, updated_at
+    read_timeout_sec, user_agent, http_referrer, custom_headers_json, archive_enabled, archive_hours, archive_node_id, created_at, updated_at
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),NULLIF($10,''),$11,$12,NULLIF($13,''),NULLIF($14,''),$15::jsonb,NOW(),NOW())
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),NULLIF($10,''),$11,$12,NULLIF($13,''),NULLIF($14,''),$15::jsonb,$16,$17,$18,NOW(),NOW())
 ON CONFLICT (stream_id) DO UPDATE
 SET delivery_mode = EXCLUDED.delivery_mode,
     on_demand = EXCLUDED.on_demand,
@@ -649,8 +666,11 @@ SET delivery_mode = EXCLUDED.delivery_mode,
     user_agent = EXCLUDED.user_agent,
     http_referrer = EXCLUDED.http_referrer,
     custom_headers_json = EXCLUDED.custom_headers_json,
+    archive_enabled = EXCLUDED.archive_enabled,
+    archive_hours = EXCLUDED.archive_hours,
+    archive_node_id = EXCLUDED.archive_node_id,
     updated_at = NOW()
-`, in.StreamID, in.DeliveryMode, in.OnDemand, in.UseCache, in.RestartOnFail, ffmpegProfileID, in.OnDemandIdleTimeoutSec, in.ScheduledRestartEnabled, scheduled, scheduledDays, in.ProbeTimeoutSec, in.ReadTimeoutSec, userAgent, httpReferrer, customHeaders)
+`, in.StreamID, in.DeliveryMode, in.OnDemand, in.UseCache, in.RestartOnFail, ffmpegProfileID, in.OnDemandIdleTimeoutSec, in.ScheduledRestartEnabled, scheduled, scheduledDays, in.ProbeTimeoutSec, in.ReadTimeoutSec, userAgent, httpReferrer, customHeaders, in.ArchiveEnabled, in.ArchiveHours, in.ArchiveNodeID)
 	return err
 }
 
@@ -661,15 +681,17 @@ func (r *Repository) GetStreamSettings(ctx context.Context, streamID int64) (Str
 	var userAgent sql.NullString
 	var httpRef sql.NullString
 	var rawHeaders []byte
+	var archiveNodeID sql.NullInt64
 	err := r.db.QueryRowContext(ctx, `
 SELECT id, stream_id, delivery_mode, on_demand, COALESCE(on_demand_idle_timeout_sec, 0), use_cache, restart_on_fail, COALESCE(ffmpeg_profile_id, ''),
        scheduled_restart_enabled, scheduled_restart_time, scheduled_restart_days, probe_timeout_sec, read_timeout_sec,
-       user_agent, http_referrer, custom_headers_json, created_at, updated_at
+       user_agent, http_referrer, custom_headers_json, COALESCE(archive_enabled, FALSE), COALESCE(archive_hours, 0), archive_node_id, created_at, updated_at
 FROM stream_settings
 WHERE stream_id = $1
 `, streamID).Scan(
 		&out.ID, &out.StreamID, &out.DeliveryMode, &out.OnDemand, &out.OnDemandIdleTimeoutSec, &out.UseCache, &out.RestartOnFail, &out.FFmpegProfileID,
-		&out.ScheduledRestartEnabled, &scheduled, &scheduledDays, &out.ProbeTimeoutSec, &out.ReadTimeoutSec, &userAgent, &httpRef, &rawHeaders, &out.CreatedAt, &out.UpdatedAt,
+		&out.ScheduledRestartEnabled, &scheduled, &scheduledDays, &out.ProbeTimeoutSec, &out.ReadTimeoutSec, &userAgent, &httpRef, &rawHeaders,
+		&out.ArchiveEnabled, &out.ArchiveHours, &archiveNodeID, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		return StreamSettings{}, err
@@ -689,7 +711,45 @@ WHERE stream_id = $1
 	if len(rawHeaders) > 0 {
 		_ = json.Unmarshal(rawHeaders, &out.CustomHeaders)
 	}
+	if archiveNodeID.Valid {
+		v := archiveNodeID.Int64
+		out.ArchiveNodeID = &v
+	}
 	return out, nil
+}
+
+func (r *Repository) ListArchiveStreamIDsByLBNodeID(ctx context.Context, lbNodeID int64) ([]int64, error) {
+	if lbNodeID <= 0 {
+		return nil, fmt.Errorf("lb node id is required")
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT s.id
+FROM streams s
+JOIN stream_settings ss ON ss.stream_id = s.id
+WHERE LOWER(s.status) = 'active'
+  AND COALESCE(ss.archive_enabled, FALSE) = TRUE
+  AND ss.archive_node_id = $1
+  AND EXISTS (
+      SELECT 1 FROM stream_sources src
+      WHERE src.stream_id = s.id AND src.is_active = TRUE AND TRIM(src.source_url) <> ''
+  )
+ORDER BY s.id ASC
+`, lbNodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
 }
 
 func (r *Repository) ReplaceStreamNodes(ctx context.Context, streamID int64, nodes []StreamNode) error {

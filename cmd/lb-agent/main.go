@@ -252,6 +252,7 @@ func (cfg desiredWatchdogConfig) nextBackoffDuration(level int) time.Duration {
 type heartbeatDesired struct {
 	Streams       []desiredAutoStartStream
 	Catalog       []desiredAutoStartStream
+	Archive       []desiredArchiveStream
 	FFmpeg        desiredFFmpegConfig
 	StreamMonitor desiredWatchdogConfig
 	Watchdog      desiredWatchdogConfig
@@ -294,6 +295,7 @@ func main() {
 	fullHTTPClient := &http.Client{Timeout: 45 * time.Second}
 	httpClient := fastHTTPClient
 	streams := newStreamManager(cfg)
+	archives := newArchiveManager(cfg.FFMPEGBin, cfg.FFMPEGArchiveRoot)
 	// Keep enforcement strict while smoothing UI presence visibility.
 	enforcementTTL := 15 * time.Second
 	presenceTTL := 40 * time.Second
@@ -683,6 +685,26 @@ func main() {
 			)
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/archive/", func(w http.ResponseWriter, r *http.Request) {
+		token, streamID, startUnix, durationSec, ok := parseArchivePath(r.URL.Path)
+		if !ok {
+			http.Error(w, "invalid archive path", http.StatusBadRequest)
+			return
+		}
+		if _, err := validatePlaybackJWT(token, cfg.JWTSignKey); err != nil {
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+			return
+		}
+		archives.Serve(w, streamID, startUnix, durationSec)
+	})
+	mux.HandleFunc("/archive-file/", func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) < 3 {
+			http.Error(w, "invalid archive file", http.StatusBadRequest)
+			return
+		}
+		archives.ServeFile(w, parts[1], parts[2])
 	})
 	mux.HandleFunc("/live/", func(w http.ResponseWriter, r *http.Request) {
 		token, streamIDFromPath, asset := extractPlaybackPathParts(r.URL.Path)
@@ -1119,6 +1141,7 @@ func main() {
 			streams.SetDesiredCatalog(desired.Catalog)
 		}
 		streams.ReconcileDesired(desired.Streams)
+		archives.Reconcile(desired.Archive)
 		if _, postErr := sendHeartbeat(fullHTTPClient, cfg, authz, streams, liveSessions, "full"); postErr != nil {
 			log.Printf("lb-agent post-reconcile full sync failed reason=%s err=%v", reason, postErr)
 		}
@@ -2046,6 +2069,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			DesiredAutoStartStreamIDs []string                 `json:"desired_autostart_stream_ids"`
 			DesiredAutoStartStreams   []desiredAutoStartStream `json:"desired_autostart_streams"`
 			DesiredStreamCatalog      []desiredAutoStartStream `json:"desired_stream_catalog"`
+			DesiredArchiveStreams     []desiredArchiveStream   `json:"desired_archive_streams"`
 			DesiredFFmpeg             desiredFFmpegConfig      `json:"desired_ffmpeg"`
 			DesiredStreamMonitor      desiredWatchdogConfig    `json:"desired_stream_monitor"`
 			DesiredWatchdog           desiredWatchdogConfig    `json:"desired_watchdog"`
@@ -2065,6 +2089,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 			return heartbeatDesired{
 				Streams:       out.DesiredAutoStartStreams,
 				Catalog:       out.DesiredStreamCatalog,
+				Archive:       out.DesiredArchiveStreams,
 				FFmpeg:        out.DesiredFFmpeg,
 				StreamMonitor: effectiveMonitorCfg,
 				Watchdog:      effectiveMonitorCfg,
@@ -2081,6 +2106,7 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		return heartbeatDesired{
 			Streams:       fallback,
 			Catalog:       out.DesiredStreamCatalog,
+			Archive:       out.DesiredArchiveStreams,
 			FFmpeg:        out.DesiredFFmpeg,
 			StreamMonitor: effectiveMonitorCfg,
 			Watchdog:      effectiveMonitorCfg,

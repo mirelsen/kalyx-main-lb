@@ -65,6 +65,9 @@ type StreamSettings = {
   user_agent?: string;
   http_referrer?: string;
   custom_headers_json?: Record<string, string>;
+  archive_enabled?: boolean;
+  archive_hours?: number;
+  archive_node_id?: number | null;
 };
 
 type StreamNode = {
@@ -124,7 +127,10 @@ const defaultSettings: StreamSettings = {
   read_timeout_sec: 10,
   user_agent: "",
   http_referrer: "",
-  custom_headers_json: {}
+  custom_headers_json: {},
+  archive_enabled: false,
+  archive_hours: 24,
+  archive_node_id: null
 };
 
 function getStreamRuntimeState(row: Pick<StreamListItem, "runtime_status" | "running" | "on_demand">): Exclude<RuntimeFilterValue, "all"> {
@@ -977,6 +983,33 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
           </label>
           <label className="field">
             <span>
+              <input type="checkbox" checked={Boolean(settings.archive_enabled)} onChange={(e) => setSettings((p) => ({ ...p, archive_enabled: e.target.checked }))} /> {t("streams.delivery.tvArchive")}
+            </span>
+          </label>
+          <label className="field">
+            <span>{t("streams.delivery.tvArchiveHours")}</span>
+            <select value={Number(settings.archive_hours || 24)} onChange={(e) => setSettings((p) => ({ ...p, archive_hours: Number(e.target.value) || 24 }))}>
+              <option value={24}>24</option>
+              <option value={72}>72</option>
+              <option value={168}>168</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>{t("streams.delivery.tvArchiveLB")}</span>
+            <select
+              value={settings.archive_node_id ?? ""}
+              onChange={(e) => setSettings((p) => ({ ...p, archive_node_id: e.target.value ? Number(e.target.value) : null }))}
+            >
+              <option value="">{t("streams.delivery.tvArchiveLBNone")}</option>
+              {nodes.map((n) => (
+                <option key={`archive-${n.id}`} value={Number(String(n.id).replace("lb:", ""))}>
+                  {n.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>
               <input type="checkbox" checked={settings.use_cache} onChange={(e) => setSettings((p) => ({ ...p, use_cache: e.target.checked }))} /> {t("streams.delivery.useCache")}
             </span>
           </label>
@@ -1466,6 +1499,33 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                                 <span>
                                   <input type="checkbox" checked={settings.on_demand} onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.checked }))} /> {t("streams.delivery.onDemandFlag")}
                                 </span>
+                              </label>
+                              <label className="field">
+                                <span>
+                                  <input type="checkbox" checked={Boolean(settings.archive_enabled)} onChange={(e) => setSettings((p) => ({ ...p, archive_enabled: e.target.checked }))} /> {t("streams.delivery.tvArchive")}
+                                </span>
+                              </label>
+                              <label className="field">
+                                <span>{t("streams.delivery.tvArchiveHours")}</span>
+                                <select value={Number(settings.archive_hours || 24)} onChange={(e) => setSettings((p) => ({ ...p, archive_hours: Number(e.target.value) || 24 }))}>
+                                  <option value={24}>24</option>
+                                  <option value={72}>72</option>
+                                  <option value={168}>168</option>
+                                </select>
+                              </label>
+                              <label className="field">
+                                <span>{t("streams.delivery.tvArchiveLB")}</span>
+                                <select
+                                  value={settings.archive_node_id ?? ""}
+                                  onChange={(e) => setSettings((p) => ({ ...p, archive_node_id: e.target.value ? Number(e.target.value) : null }))}
+                                >
+                                  <option value="">{t("streams.delivery.tvArchiveLBNone")}</option>
+                                  {nodes.map((n) => (
+                                    <option key={`archive-edit-${n.id}`} value={Number(String(n.id).replace("lb:", ""))}>
+                                      {n.name}
+                                    </option>
+                                  ))}
+                                </select>
                               </label>
                               <label className="field">
                                 <span>

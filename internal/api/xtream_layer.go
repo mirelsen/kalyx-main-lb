@@ -427,13 +427,15 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				isRadio := !isInfoChannel && (tt == "radio" || bt == "radio")
-				hasEPG := strings.TrimSpace(st.EPGID) != ""
 				tvArchive := 0
 				tvArchiveDuration := 0
-				if hasEPG && !isRadio {
-					// Prepare clients for catchup capability once timeshift endpoint is enabled.
+				if settings, settingsErr := s.repo.GetStreamSettings(r.Context(), st.ID); settingsErr == nil && settings.ArchiveEnabled && !isRadio {
 					tvArchive = 1
-					tvArchiveDuration = archiveDurationMinutes
+					if settings.ArchiveHours > 0 {
+						tvArchiveDuration = settings.ArchiveHours * 60
+					} else {
+						tvArchiveDuration = archiveDurationMinutes
+					}
 				}
 				var epg any
 				if st.EPGID != "" {
