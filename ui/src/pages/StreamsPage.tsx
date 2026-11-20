@@ -735,6 +735,170 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     </div>
   );
 
+  const customHeaders = Object.entries(settings.custom_headers_json ?? {});
+  const deliverySettingsForm = (archiveKey: string) => (
+    <div className="stream-delivery">
+      <section className="stream-delivery-group">
+        <h4>{t("streams.delivery.groupPlayback")}</h4>
+        <div className="stream-delivery-grid">
+          <label className="field">
+            <span>{t("streams.delivery.mode")}</span>
+            <select value={settings.delivery_mode} onChange={(e) => setSettings((p) => ({ ...p, delivery_mode: e.target.value as DeliveryMode }))}>
+              <option value="direct">direct</option>
+              <option value="hls">hls</option>
+              <option value="pts">pts</option>
+              <option value="ts">ts</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>{t("streams.delivery.ffmpegProfile")}</span>
+            <select value={settings.ffmpeg_profile_id ?? ""} onChange={(e) => setSettings((p) => ({ ...p, ffmpeg_profile_id: e.target.value }))}>
+              <option value="">{t("streams.delivery.globalProfile")}</option>
+              {ffmpegProfiles.map((p) => (
+                <option key={`${archiveKey}-ff-${p.id}`} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>{t("streams.delivery.probeTimeout")}</span>
+            <input
+              type="number"
+              min={1}
+              value={settings.probe_timeout_sec}
+              onChange={(e) => setSettings((p) => ({ ...p, probe_timeout_sec: Number(e.target.value) || 1 }))}
+            />
+          </label>
+          <label className="field">
+            <span>{t("streams.delivery.readTimeout")}</span>
+            <input
+              type="number"
+              min={1}
+              value={settings.read_timeout_sec}
+              onChange={(e) => setSettings((p) => ({ ...p, read_timeout_sec: Number(e.target.value) || 1 }))}
+            />
+          </label>
+        </div>
+      </section>
+
+      <section className="stream-delivery-group">
+        <h4>{t("streams.delivery.groupRuntime")}</h4>
+        <div className="stream-delivery-checks">
+          <label className="stream-delivery-check">
+            <input type="checkbox" checked={settings.on_demand} onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.checked }))} />
+            {t("streams.delivery.onDemandFlag")}
+          </label>
+          <label className="stream-delivery-check">
+            <input type="checkbox" checked={settings.use_cache} onChange={(e) => setSettings((p) => ({ ...p, use_cache: e.target.checked }))} />
+            {t("streams.delivery.useCache")}
+          </label>
+          <label className="stream-delivery-check">
+            <input type="checkbox" checked={settings.restart_on_fail} onChange={(e) => setSettings((p) => ({ ...p, restart_on_fail: e.target.checked }))} />
+            {t("streams.delivery.restartOnFail")}
+          </label>
+          <label className="stream-delivery-check">
+            <input
+              type="checkbox"
+              checked={settings.scheduled_restart_enabled}
+              onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_enabled: e.target.checked }))}
+            />
+            {t("streams.delivery.scheduledRestartEnabled")}
+          </label>
+        </div>
+        {settings.scheduled_restart_enabled ? (
+          <label className="field stream-delivery-time">
+            <span>{t("streams.delivery.scheduledRestartTime")}</span>
+            <input
+              value={settings.scheduled_restart_time ?? ""}
+              onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_time: e.target.value }))}
+              placeholder="03:30"
+            />
+          </label>
+        ) : null}
+      </section>
+
+      <section className="stream-delivery-group">
+        <h4>{t("streams.delivery.groupArchive")}</h4>
+        <div className={`stream-delivery-archive${settings.archive_enabled ? "" : " is-off"}`}>
+          <label className="stream-delivery-check">
+            <input
+              type="checkbox"
+              checked={Boolean(settings.archive_enabled)}
+              onChange={(e) => setSettings((p) => ({ ...p, archive_enabled: e.target.checked }))}
+            />
+            {t("streams.delivery.tvArchive")}
+          </label>
+          <label className="field">
+            <span>{t("streams.delivery.tvArchiveHours")}</span>
+            <select
+              value={Number(settings.archive_hours || 24)}
+              disabled={!settings.archive_enabled}
+              onChange={(e) => setSettings((p) => ({ ...p, archive_hours: Number(e.target.value) || 24 }))}
+            >
+              <option value={24}>{t("streams.delivery.tvArchiveHours24")}</option>
+              <option value={72}>{t("streams.delivery.tvArchiveHours72")}</option>
+              <option value={168}>{t("streams.delivery.tvArchiveHours168")}</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>{t("streams.delivery.tvArchiveLB")}</span>
+            <select
+              value={settings.archive_node_id ?? ""}
+              disabled={!settings.archive_enabled}
+              onChange={(e) => setSettings((p) => ({ ...p, archive_node_id: e.target.value ? Number(e.target.value) : null }))}
+            >
+              <option value="">{t("streams.delivery.tvArchiveLBNone")}</option>
+              {nodes.map((n) => (
+                <option key={`${archiveKey}-${n.id}`} value={Number(String(n.id).replace("lb:", ""))}>
+                  {n.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section className="stream-delivery-group">
+        <h4>{t("streams.delivery.groupSource")}</h4>
+        <div className="stream-delivery-grid stream-delivery-grid-3">
+          <label className="field">
+            <span>{t("streams.delivery.userAgent")}</span>
+            <input value={settings.user_agent ?? ""} onChange={(e) => setSettings((p) => ({ ...p, user_agent: e.target.value }))} />
+          </label>
+          <label className="field">
+            <span>{t("streams.delivery.httpReferrer")}</span>
+            <input value={settings.http_referrer ?? ""} onChange={(e) => setSettings((p) => ({ ...p, http_referrer: e.target.value }))} />
+          </label>
+          <label className="field">
+            <span>{t("streams.delivery.customHeader")}</span>
+            <input
+              placeholder="X-Token: abc"
+              onBlur={(e) => {
+                const raw = e.target.value;
+                const [k, ...rest] = raw.split(":");
+                setHeaderPair(k ?? "", rest.join(":"));
+                e.target.value = "";
+              }}
+            />
+          </label>
+        </div>
+        {customHeaders.length ? (
+          <div className="stream-delivery-headers">
+            {customHeaders.map(([key, value]) => (
+              <span className="stream-delivery-header" key={`${archiveKey}-hdr-${key}`}>
+                {key}: {value}
+                <button type="button" onClick={() => setHeaderPair(key, "")} aria-label={key}>
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+
   return (
     <>
       <PageHeader title={resolvedTitle} />
@@ -932,138 +1096,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       {!isResellerViewOnly && !selectedStreamID && showCreateEditor && activeTab === "delivery" ? (
         <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("streams.delivery.title")}</h3>
-        <div className="inline-form">
-          <label className="field">
-            <span>{t("streams.delivery.mode")}</span>
-            <select value={settings.delivery_mode} onChange={(e) => setSettings((p) => ({ ...p, delivery_mode: e.target.value as DeliveryMode }))}>
-              <option value="direct">direct</option>
-              <option value="hls">hls</option>
-              <option value="pts">pts</option>
-              <option value="ts">ts</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>{t("streams.delivery.ffmpegProfile")}</span>
-            <select
-              value={settings.ffmpeg_profile_id ?? ""}
-              onChange={(e) => setSettings((p) => ({ ...p, ffmpeg_profile_id: e.target.value }))}
-            >
-              <option value="">{t("streams.delivery.globalProfile")}</option>
-              {ffmpegProfiles.map((p) => (
-                <option key={`stream-ff-${p.id}`} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>{t("streams.delivery.probeTimeout")}</span>
-            <input
-              type="number"
-              min={1}
-              value={settings.probe_timeout_sec}
-              onChange={(e) => setSettings((p) => ({ ...p, probe_timeout_sec: Number(e.target.value) || 1 }))}
-            />
-          </label>
-          <label className="field">
-            <span>{t("streams.delivery.readTimeout")}</span>
-            <input
-              type="number"
-              min={1}
-              value={settings.read_timeout_sec}
-              onChange={(e) => setSettings((p) => ({ ...p, read_timeout_sec: Number(e.target.value) || 1 }))}
-            />
-          </label>
-        </div>
-        <div className="inline-form">
-          <label className="field">
-            <span>
-              <input type="checkbox" checked={settings.on_demand} onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.checked }))} /> {t("streams.delivery.onDemandFlag")}
-            </span>
-          </label>
-          <label className="field">
-            <span>
-              <input type="checkbox" checked={Boolean(settings.archive_enabled)} onChange={(e) => setSettings((p) => ({ ...p, archive_enabled: e.target.checked }))} /> {t("streams.delivery.tvArchive")}
-            </span>
-          </label>
-          <label className="field">
-            <span>{t("streams.delivery.tvArchiveHours")}</span>
-            <select value={Number(settings.archive_hours || 24)} onChange={(e) => setSettings((p) => ({ ...p, archive_hours: Number(e.target.value) || 24 }))}>
-              <option value={24}>24</option>
-              <option value={72}>72</option>
-              <option value={168}>168</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>{t("streams.delivery.tvArchiveLB")}</span>
-            <select
-              value={settings.archive_node_id ?? ""}
-              onChange={(e) => setSettings((p) => ({ ...p, archive_node_id: e.target.value ? Number(e.target.value) : null }))}
-            >
-              <option value="">{t("streams.delivery.tvArchiveLBNone")}</option>
-              {nodes.map((n) => (
-                <option key={`archive-${n.id}`} value={Number(String(n.id).replace("lb:", ""))}>
-                  {n.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>
-              <input type="checkbox" checked={settings.use_cache} onChange={(e) => setSettings((p) => ({ ...p, use_cache: e.target.checked }))} /> {t("streams.delivery.useCache")}
-            </span>
-          </label>
-          <label className="field">
-            <span>
-              <input
-                type="checkbox"
-                checked={settings.restart_on_fail}
-                onChange={(e) => setSettings((p) => ({ ...p, restart_on_fail: e.target.checked }))}
-              />{" "}
-              {t("streams.delivery.restartOnFail")}
-            </span>
-          </label>
-          <label className="field">
-            <span>
-              <input
-                type="checkbox"
-                checked={settings.scheduled_restart_enabled}
-                onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_enabled: e.target.checked }))}
-              />{" "}
-              {t("streams.delivery.scheduledRestartEnabled")}
-            </span>
-          </label>
-          <label className="field">
-            <span>{t("streams.delivery.scheduledRestartTime")}</span>
-            <input
-              value={settings.scheduled_restart_time ?? ""}
-              onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_time: e.target.value }))}
-              placeholder="03:30"
-            />
-          </label>
-        </div>
-        <div className="inline-form">
-          <label className="field">
-            <span>{t("streams.delivery.userAgent")}</span>
-            <input value={settings.user_agent ?? ""} onChange={(e) => setSettings((p) => ({ ...p, user_agent: e.target.value }))} />
-          </label>
-          <label className="field">
-            <span>{t("streams.delivery.httpReferrer")}</span>
-            <input value={settings.http_referrer ?? ""} onChange={(e) => setSettings((p) => ({ ...p, http_referrer: e.target.value }))} />
-          </label>
-          <label className="field">
-            <span>{t("streams.delivery.customHeader")}</span>
-            <input
-              placeholder="X-Token: abc"
-              onBlur={(e) => {
-                const raw = e.target.value;
-                const [k, ...rest] = raw.split(":");
-                setHeaderPair(k ?? "", rest.join(":"));
-                e.target.value = "";
-              }}
-            />
-          </label>
-        </div>
+        {deliverySettingsForm("archive")}
         </section>
       ) : null}
 
@@ -1451,138 +1484,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                           {!isResellerViewOnly && activeTab === "delivery" ? (
                             <section className="card">
                             <h3 style={{ marginTop: 0 }}>{t("streams.delivery.title")}</h3>
-                            <div className="inline-form">
-                              <label className="field">
-                                <span>{t("streams.delivery.mode")}</span>
-                                <select value={settings.delivery_mode} onChange={(e) => setSettings((p) => ({ ...p, delivery_mode: e.target.value as DeliveryMode }))}>
-                                  <option value="direct">direct</option>
-                                  <option value="hls">hls</option>
-                                  <option value="pts">pts</option>
-                                  <option value="ts">ts</option>
-                                </select>
-                              </label>
-                              <label className="field">
-                                <span>{t("streams.delivery.ffmpegProfile")}</span>
-                                <select
-                                  value={settings.ffmpeg_profile_id ?? ""}
-                                  onChange={(e) => setSettings((p) => ({ ...p, ffmpeg_profile_id: e.target.value }))}
-                                >
-                                  <option value="">{t("streams.delivery.globalProfile")}</option>
-                                  {ffmpegProfiles.map((p) => (
-                                    <option key={`stream-inline-ff-${p.id}`} value={p.id}>
-                                      {p.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
-                              <label className="field">
-                                <span>{t("streams.delivery.probeTimeout")}</span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  value={settings.probe_timeout_sec}
-                                  onChange={(e) => setSettings((p) => ({ ...p, probe_timeout_sec: Number(e.target.value) || 1 }))}
-                                />
-                              </label>
-                              <label className="field">
-                                <span>{t("streams.delivery.readTimeout")}</span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  value={settings.read_timeout_sec}
-                                  onChange={(e) => setSettings((p) => ({ ...p, read_timeout_sec: Number(e.target.value) || 1 }))}
-                                />
-                              </label>
-                            </div>
-                            <div className="inline-form">
-                              <label className="field">
-                                <span>
-                                  <input type="checkbox" checked={settings.on_demand} onChange={(e) => setSettings((p) => ({ ...p, on_demand: e.target.checked }))} /> {t("streams.delivery.onDemandFlag")}
-                                </span>
-                              </label>
-                              <label className="field">
-                                <span>
-                                  <input type="checkbox" checked={Boolean(settings.archive_enabled)} onChange={(e) => setSettings((p) => ({ ...p, archive_enabled: e.target.checked }))} /> {t("streams.delivery.tvArchive")}
-                                </span>
-                              </label>
-                              <label className="field">
-                                <span>{t("streams.delivery.tvArchiveHours")}</span>
-                                <select value={Number(settings.archive_hours || 24)} onChange={(e) => setSettings((p) => ({ ...p, archive_hours: Number(e.target.value) || 24 }))}>
-                                  <option value={24}>24</option>
-                                  <option value={72}>72</option>
-                                  <option value={168}>168</option>
-                                </select>
-                              </label>
-                              <label className="field">
-                                <span>{t("streams.delivery.tvArchiveLB")}</span>
-                                <select
-                                  value={settings.archive_node_id ?? ""}
-                                  onChange={(e) => setSettings((p) => ({ ...p, archive_node_id: e.target.value ? Number(e.target.value) : null }))}
-                                >
-                                  <option value="">{t("streams.delivery.tvArchiveLBNone")}</option>
-                                  {nodes.map((n) => (
-                                    <option key={`archive-edit-${n.id}`} value={Number(String(n.id).replace("lb:", ""))}>
-                                      {n.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
-                              <label className="field">
-                                <span>
-                                  <input type="checkbox" checked={settings.use_cache} onChange={(e) => setSettings((p) => ({ ...p, use_cache: e.target.checked }))} /> {t("streams.delivery.useCache")}
-                                </span>
-                              </label>
-                              <label className="field">
-                                <span>
-                                  <input
-                                    type="checkbox"
-                                    checked={settings.restart_on_fail}
-                                    onChange={(e) => setSettings((p) => ({ ...p, restart_on_fail: e.target.checked }))}
-                                  />{" "}
-                                  {t("streams.delivery.restartOnFail")}
-                                </span>
-                              </label>
-                              <label className="field">
-                                <span>
-                                  <input
-                                    type="checkbox"
-                                    checked={settings.scheduled_restart_enabled}
-                                    onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_enabled: e.target.checked }))}
-                                  />{" "}
-                                  {t("streams.delivery.scheduledRestartEnabled")}
-                                </span>
-                              </label>
-                              <label className="field">
-                                <span>{t("streams.delivery.scheduledRestartTime")}</span>
-                                <input
-                                  value={settings.scheduled_restart_time ?? ""}
-                                  onChange={(e) => setSettings((p) => ({ ...p, scheduled_restart_time: e.target.value }))}
-                                  placeholder="03:30"
-                                />
-                              </label>
-                            </div>
-                            <div className="inline-form">
-                              <label className="field">
-                                <span>{t("streams.delivery.userAgent")}</span>
-                                <input value={settings.user_agent ?? ""} onChange={(e) => setSettings((p) => ({ ...p, user_agent: e.target.value }))} />
-                              </label>
-                              <label className="field">
-                                <span>{t("streams.delivery.httpReferrer")}</span>
-                                <input value={settings.http_referrer ?? ""} onChange={(e) => setSettings((p) => ({ ...p, http_referrer: e.target.value }))} />
-                              </label>
-                              <label className="field">
-                                <span>{t("streams.delivery.customHeader")}</span>
-                                <input
-                                  placeholder="X-Token: abc"
-                                  onBlur={(e) => {
-                                    const raw = e.target.value;
-                                    const [k, ...rest] = raw.split(":");
-                                    setHeaderPair(k ?? "", rest.join(":"));
-                                    e.target.value = "";
-                                  }}
-                                />
-                              </label>
-                            </div>
+                            {deliverySettingsForm("archive-edit")}
                             </section>
                           ) : null}
 

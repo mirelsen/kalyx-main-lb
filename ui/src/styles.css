@@ -742,6 +742,151 @@ input[type="number"]::-webkit-inner-spin-button {
   flex-wrap: wrap;
 }
 
+.stream-delivery {
+  display: grid;
+  gap: 12px;
+}
+
+.stream-delivery-group {
+  border: 1px solid #1f2d48;
+  border-radius: 10px;
+  padding: 12px;
+  background: #0c1423;
+  display: grid;
+  gap: 10px;
+}
+
+.stream-delivery-group h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #b9ccf3;
+}
+
+.stream-delivery-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 14px;
+  align-items: end;
+}
+
+.stream-delivery-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.stream-delivery-grid > .field,
+.stream-delivery-archive > .field {
+  min-width: 0;
+  width: 100%;
+}
+
+.stream-delivery-grid > .field input,
+.stream-delivery-grid > .field select,
+.stream-delivery-archive > .field select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.stream-delivery-checks {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.stream-delivery-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid #2a3858;
+  border-radius: 8px;
+  background: #0a1220;
+  color: #d7def3;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.stream-delivery-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
+}
+
+.stream-delivery-archive {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.1fr) minmax(140px, 0.8fr) minmax(180px, 1.2fr);
+  gap: 12px 14px;
+  align-items: end;
+}
+
+.stream-delivery-archive.is-off .field {
+  opacity: 0.55;
+}
+
+.stream-delivery-time {
+  max-width: 220px;
+}
+
+.stream-delivery-time input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.stream-delivery-headers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stream-delivery-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #2a3858;
+  border-radius: 999px;
+  background: #0a1220;
+  color: #d7def3;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.stream-delivery-header button {
+  border: 0;
+  background: transparent;
+  color: #9bb0d4;
+  padding: 0;
+  min-width: 0;
+  cursor: pointer;
+}
+
+@media (max-width: 1100px) {
+  .stream-delivery-grid,
+  .stream-delivery-checks,
+  .stream-delivery-archive {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .stream-delivery-grid,
+  .stream-delivery-grid-3,
+  .stream-delivery-checks,
+  .stream-delivery-archive {
+    grid-template-columns: 1fr;
+  }
+
+  .stream-delivery-time {
+    max-width: none;
+  }
+}
+
 .server-settings-sections {
   display: grid;
   gap: 14px;
