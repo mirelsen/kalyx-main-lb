@@ -258,13 +258,15 @@ type heartbeatDesired struct {
 }
 
 type liveSessionEntry struct {
-	SessionID  string `json:"session_id"`
-	LineID     int64  `json:"line_id"`
-	StreamID   string `json:"stream_id"`
-	ClientIP   string `json:"client_ip"`
-	UserAgent  string `json:"user_agent"`
-	ServedByLB string `json:"served_by_lb"`
-	LastSeenAt string `json:"last_seen_at"`
+	SessionID    string `json:"session_id"`
+	JWTSessionID string `json:"jwt_session_id,omitempty"`
+	LineID       int64  `json:"line_id"`
+	StreamID     string `json:"stream_id"`
+	ClientIP     string `json:"client_ip"`
+	UserAgent    string `json:"user_agent"`
+	ServedByLB   string `json:"served_by_lb"`
+	LastSeenAt   string `json:"last_seen_at"`
+	MaxConn      int    `json:"max_connections,omitempty"`
 }
 
 type liveSessionTracker struct {
@@ -275,12 +277,14 @@ type liveSessionTracker struct {
 }
 
 type trackedLiveSession struct {
-	SessionID string
-	LineID    int64
-	StreamID  string
-	ClientIP  string
-	UserAgent string
-	LastSeen  time.Time
+	SessionID    string
+	JWTSessionID string
+	LineID       int64
+	StreamID     string
+	ClientIP     string
+	UserAgent    string
+	MaxConn      int
+	LastSeen     time.Time
 }
 
 func main() {
@@ -305,6 +309,7 @@ func main() {
 	defer authz.Close()
 	var rejectedSessions atomic.Int64
 	liveSessions := newLiveSessionTracker(presenceTTL, strings.TrimSpace(cfg.LBNodeName))
+	playbackConns := newPlaybackConnRegistry()
 	type sessionRefreshEntry struct {
 		ActiveCount  int
 		RefreshUntil time.Time
@@ -348,19 +353,38 @@ func main() {
 		if strings.TrimSpace(reason) == "" {
 			reason = "max connections reached"
 		}
+		denyKeys := []string{sessionKey}
+		// Overflow kill_slot uses the live presence key. Also deny the JWT
+		// session so /auth and TS checks fail. Do not alias JWT deny back to
+		// the live key: the same device may already hold a newer token.
+		if item, ok := liveSessions.Lookup(sessionKey); ok {
+			if sid := strings.TrimSpace(item.JWTSessionID); sid != "" {
+				denyKeys = append(denyKeys, sid)
+			}
+		}
+		denyKeys = uniqueTrimmedStrings(denyKeys)
+		until := time.Now().Add(deniedSessionWindow)
 		sessionRefreshMu.Lock()
-		delete(sessionRefreshCache, sessionKey)
-		delete(smKeepaliveCache, sessionKey)
-		deniedSessionCache[sessionKey] = deniedSessionEntry{
-			Until:  time.Now().Add(deniedSessionWindow),
-			Reason: strings.TrimSpace(reason),
+		for _, key := range denyKeys {
+			delete(sessionRefreshCache, key)
+			delete(smKeepaliveCache, key)
+			deniedSessionCache[key] = deniedSessionEntry{
+				Until:  until,
+				Reason: strings.TrimSpace(reason),
+			}
 		}
 		sessionRefreshMu.Unlock()
-		go func(line int64, sid string) {
+		killed := playbackConns.Kill(denyKeys...)
+		if killed > 0 {
+			log.Printf("playback drop line_id=%d keys=%v conns=%d reason=%s", lineID, denyKeys, killed, strings.TrimSpace(reason))
+		}
+		go func(line int64, keys []string) {
 			cctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 			defer cancel()
-			_ = authz.DropSessionLease(cctx, line, sid)
-		}(lineID, sessionKey)
+			for _, sid := range keys {
+				_ = authz.DropSessionLease(cctx, line, sid)
+			}
+		}(lineID, denyKeys)
 	}
 	clearDeniedSession := func(sessionKey string) {
 		sessionKey = strings.TrimSpace(sessionKey)
@@ -421,13 +445,6 @@ func main() {
 				setDeniedSession(sessionKey, lineID, reason)
 				return
 			}
-			smSessionID := strings.TrimSpace(smResult.SessionID)
-			if strings.TrimSpace(sessionKey) != "" && smSessionID != "" && smSessionID != strings.TrimSpace(sessionKey) {
-				// MAIN rotated/replaced this slot. Mark current lease stale so old token
-				// is invalidated quickly and does not keep consuming a connection.
-				setDeniedSession(sessionKey, lineID, "session replaced")
-				return
-			}
 			clearDeniedSession(sessionKey)
 			sessionRefreshMu.Lock()
 			smKeepaliveCache[sessionKey] = smKeepaliveEntry{RefreshUntil: time.Now().Add(sessionRefreshWindow)}
@@ -437,11 +454,14 @@ func main() {
 
 	enforceLocalLease := func(ctx context.Context, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (int, error) {
 		cacheKey := buildSessionID(claims, tokenString, clientIP, userAgent)
-		if reason, denied := isDeniedSession(cacheKey); denied {
-			if strings.TrimSpace(reason) == "" {
-				reason = "max connections exceeded"
+		liveKey := buildLiveSessionKey(claims, clientIP, userAgent)
+		for _, key := range []string{cacheKey, liveKey} {
+			if reason, denied := isDeniedSession(key); denied {
+				if strings.TrimSpace(reason) == "" {
+					reason = "max connections exceeded"
+				}
+				return 0, errors.New(strings.TrimSpace(reason))
 			}
-			return 0, errors.New(strings.TrimSpace(reason))
 		}
 		now := time.Now()
 		if strings.TrimSpace(cacheKey) != "" {
@@ -455,12 +475,50 @@ func main() {
 		active := 1
 		var err error
 		if cfg.SessionManagerEnabled && sessionClient != nil && sessionClient.Enabled() {
-			err = authz.TouchSessionLease(ctx, claims, tokenString, clientIP, userAgent)
+			lineID, ok := lineIDFromClaims(claims)
+			if !ok || lineID <= 0 {
+				return 0, errors.New("invalid line_id")
+			}
+			maxConn := readIntClaimOrDefault(claims, "max_connections", 1)
+			if maxConn <= 0 {
+				maxConn = 1
+			}
+			cctx, cancel := context.WithTimeout(ctx, sessionManagerTimeout)
+			smResult, smErr := sessionClient.OpenOrRefresh(cctx, sessionmanager.OpenOrRefreshInput{
+				LineID:         lineID,
+				StreamID:       streamIDFromClaims(claims),
+				SessionID:      cacheKey,
+				ClientIP:       strings.TrimSpace(clientIP),
+				UserAgent:      strings.TrimSpace(userAgent),
+				LBID:           strings.TrimSpace(cfg.LBID),
+				MaxConnections: maxConn,
+				TTL:            enforcementTTL,
+			})
+			cancel()
+			if smErr != nil {
+				if cfg.SessionManagerShadow {
+					log.Printf("session-manager enforce error line_id=%d err=%v", lineID, smErr)
+				}
+				err = authz.TouchSessionLease(ctx, claims, tokenString, clientIP, userAgent)
+			} else if !smResult.Allowed {
+				reason := strings.TrimSpace(smResult.Reason)
+				if reason == "" {
+					reason = "max connections reached"
+				}
+				setDeniedSession(cacheKey, lineID, reason)
+				return 0, errors.New(reason)
+			} else {
+				if smResult.ActiveCount > 0 {
+					active = smResult.ActiveCount
+				}
+				err = authz.TouchSessionLease(ctx, claims, tokenString, clientIP, userAgent)
+			}
 		} else {
 			active, err = authz.Enforce(ctx, claims, tokenString, clientIP, userAgent)
 		}
 		if err == nil && strings.TrimSpace(cacheKey) != "" {
 			clearDeniedSession(cacheKey)
+			clearDeniedSession(liveKey)
 			sessionRefreshMu.Lock()
 			sessionRefreshCache[cacheKey] = sessionRefreshEntry{
 				ActiveCount:  active,
@@ -469,6 +527,21 @@ func main() {
 			sessionRefreshMu.Unlock()
 		}
 		return active, err
+	}
+
+	bindPlaybackConn := func(w http.ResponseWriter, r *http.Request, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (*http.Request, func()) {
+		ctx, cancel := context.WithCancel(r.Context())
+		jwtSID := buildSessionID(claims, tokenString, clientIP, userAgent)
+		liveKey := buildLiveSessionKey(claims, clientIP, userAgent)
+		lineID, _ := lineIDFromClaims(claims)
+		id := playbackConns.Register(jwtSID, liveKey, lineID, clientIP, func() {
+			cancel()
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
+		})
+		return r.WithContext(ctx), func() {
+			playbackConns.Unregister(id)
+			cancel()
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -585,12 +658,15 @@ func main() {
 			}
 		}
 		if lineID, ok := lineIDFromClaims(claims); ok && lineID > 0 {
-			liveSessions.Touch(
+			maxConn := readIntClaimOrDefault(claims, "max_connections", 1)
+			liveSessions.TouchAdmission(
 				buildLiveSessionKey(claims, clientIP, r.UserAgent()),
 				lineID,
 				streamIDFromClaims(claims),
 				clientIP,
 				r.UserAgent(),
+				buildSessionID(claims, token, clientIP, r.UserAgent()),
+				maxConn,
 			)
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -639,18 +715,23 @@ func main() {
 		clientIP := requestClientIP(r)
 		lineID, _ := lineIDFromClaims(claims)
 		claimStreamID := streamIDFromClaims(claims)
+		r, unbindPlayback := bindPlaybackConn(w, r, claims, token, clientIP, r.UserAgent())
+		defer unbindPlayback()
 		enforceLease := func() error {
 			_, enforceErr := enforceLocalLease(r.Context(), claims, token, clientIP, r.UserAgent())
 			if enforceErr == nil && lineActivity != nil && lineID > 0 {
 				lineActivity.Touch(lineID, claimStreamID, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
 			}
 			if enforceErr == nil && lineID > 0 {
-				liveSessions.Touch(
+				maxConn := readIntClaimOrDefault(claims, "max_connections", 1)
+				liveSessions.TouchAdmission(
 					buildLiveSessionKey(claims, clientIP, r.UserAgent()),
 					lineID,
 					claimStreamID,
 					clientIP,
 					r.UserAgent(),
+					buildSessionID(claims, token, clientIP, r.UserAgent()),
+					maxConn,
 				)
 			}
 			if enforceErr == nil {
@@ -1129,14 +1210,22 @@ func maintainActiveSessionKeepalive(
 			continue
 		}
 		cctx, cancel := context.WithTimeout(context.Background(), 1100*time.Millisecond)
+		maxConn := session.MaxConn
+		if maxConn <= 0 {
+			maxConn = 1
+		}
+		refreshID := strings.TrimSpace(session.JWTSessionID)
+		if refreshID == "" {
+			refreshID = sessionID
+		}
 		res, keepErr := sessionClient.OpenOrRefresh(cctx, sessionmanager.OpenOrRefreshInput{
 			LineID:         session.LineID,
 			StreamID:       strings.TrimSpace(session.StreamID),
-			SessionID:      sessionID,
+			SessionID:      refreshID,
 			ClientIP:       clientIP,
 			UserAgent:      strings.TrimSpace(session.UserAgent),
 			LBID:           strings.TrimSpace(cfg.LBID),
-			MaxConnections: 1, // MAIN enforces authoritative DB max_connections.
+			MaxConnections: maxConn,
 			TTL:            leaseTTL,
 		})
 		cancel()
@@ -1405,12 +1494,15 @@ func handleDirectMediaRequestViaNginx(
 			lineActivity.Touch(lineID, streamIDClaim, clientIP, r.UserAgent(), strings.TrimSpace(cfg.LBNodeName))
 		}
 		if enforceErr == nil && lineID > 0 {
-			liveSessions.Touch(
+			maxConn := readIntClaimOrDefault(claims, "max_connections", 1)
+			liveSessions.TouchAdmission(
 				buildLiveSessionKey(claims, clientIP, r.UserAgent()),
 				lineID,
 				streamIDClaim,
 				clientIP,
 				r.UserAgent(),
+				buildSessionID(claims, token, clientIP, r.UserAgent()),
+				maxConn,
 			)
 		}
 		if enforceErr == nil && refreshSessionKeepalive != nil && prefix != "movie" && prefix != "series" {
@@ -2383,37 +2475,37 @@ type runtimeSnapshot struct {
 }
 
 type streamProc struct {
-	startedAt         time.Time
-	lastSeen          time.Time
-	idleTimeout       time.Duration
-	cancel            context.CancelFunc
-	cmd               *exec.Cmd
-	outDir            string
-	auto              bool
-	streamID          string
-	source            string
-	userAgent         string
-	httpReferrer      string
-	customHeaders     map[string]string
-	ffmpegProfileID   string
-	suppressRestart   bool
-	dnsFallback       bool
-	sourceOptions     []desiredStreamSource
-	sourceIndex       int
-	currentSourceID   int64
-	restartCount      int
-	sourceFailCount   int
-	sourceSwitchCount int
-	hardFailCount     int
-	softFailCount     int
-	exhaustedBackoff  int
-	sourceCooldowns   map[int]time.Time
-	runtimeStatus     string
-	lastOKAt                time.Time
-	lastOutputAt            time.Time
-	lastSwitchAt            time.Time
-	lastPlayabilityCheckAt  time.Time
-	lastError               string
+	startedAt              time.Time
+	lastSeen               time.Time
+	idleTimeout            time.Duration
+	cancel                 context.CancelFunc
+	cmd                    *exec.Cmd
+	outDir                 string
+	auto                   bool
+	streamID               string
+	source                 string
+	userAgent              string
+	httpReferrer           string
+	customHeaders          map[string]string
+	ffmpegProfileID        string
+	suppressRestart        bool
+	dnsFallback            bool
+	sourceOptions          []desiredStreamSource
+	sourceIndex            int
+	currentSourceID        int64
+	restartCount           int
+	sourceFailCount        int
+	sourceSwitchCount      int
+	hardFailCount          int
+	softFailCount          int
+	exhaustedBackoff       int
+	sourceCooldowns        map[int]time.Time
+	runtimeStatus          string
+	lastOKAt               time.Time
+	lastOutputAt           time.Time
+	lastSwitchAt           time.Time
+	lastPlayabilityCheckAt time.Time
+	lastError              string
 }
 
 type startRequest struct {
@@ -3632,7 +3724,7 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 		stats.Checked++
 		hasProc := proc.cmd != nil && proc.cmd.Process != nil
 		processExited := hasProc && proc.cmd.ProcessState != nil && proc.cmd.ProcessState.Exited()
-				if !hasProc || processExited {
+		if !hasProc || processExited {
 			reason := strings.TrimSpace(proc.lastError)
 			if reason == "" {
 				reason = "ffmpeg process missing"
@@ -4796,6 +4888,10 @@ func newLiveSessionTracker(ttl time.Duration, lbName string) *liveSessionTracker
 }
 
 func (t *liveSessionTracker) Touch(sessionID string, lineID int64, streamID string, clientIP string, userAgent string) {
+	t.TouchAdmission(sessionID, lineID, streamID, clientIP, userAgent, "", 0)
+}
+
+func (t *liveSessionTracker) TouchAdmission(sessionID string, lineID int64, streamID, clientIP, userAgent, jwtSessionID string, maxConn int) {
 	if t == nil || lineID <= 0 {
 		return
 	}
@@ -4806,15 +4902,60 @@ func (t *liveSessionTracker) Touch(sessionID string, lineID int64, streamID stri
 	now := time.Now().UTC()
 	t.mu.Lock()
 	t.pruneLocked(now)
+	prev, ok := t.items[sessionID]
+	jwtSessionID = strings.TrimSpace(jwtSessionID)
+	if jwtSessionID == "" && ok {
+		jwtSessionID = prev.JWTSessionID
+	}
+	if maxConn <= 0 && ok && prev.MaxConn > 0 {
+		maxConn = prev.MaxConn
+	}
+	if maxConn <= 0 {
+		maxConn = 1
+	}
 	t.items[sessionID] = trackedLiveSession{
-		SessionID: sessionID,
-		LineID:    lineID,
-		StreamID:  strings.TrimSpace(streamID),
-		ClientIP:  strings.TrimSpace(clientIP),
-		UserAgent: strings.TrimSpace(userAgent),
-		LastSeen:  now,
+		SessionID:    sessionID,
+		JWTSessionID: jwtSessionID,
+		LineID:       lineID,
+		StreamID:     strings.TrimSpace(streamID),
+		ClientIP:     strings.TrimSpace(clientIP),
+		UserAgent:    strings.TrimSpace(userAgent),
+		MaxConn:      maxConn,
+		LastSeen:     now,
 	}
 	t.mu.Unlock()
+}
+
+func (t *liveSessionTracker) Lookup(sessionID string) (trackedLiveSession, bool) {
+	if t == nil {
+		return trackedLiveSession{}, false
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return trackedLiveSession{}, false
+	}
+	t.mu.RLock()
+	item, ok := t.items[sessionID]
+	t.mu.RUnlock()
+	return item, ok
+}
+
+func (t *liveSessionTracker) LookupByJWT(jwtSessionID string) (trackedLiveSession, bool) {
+	if t == nil {
+		return trackedLiveSession{}, false
+	}
+	jwtSessionID = strings.TrimSpace(jwtSessionID)
+	if jwtSessionID == "" {
+		return trackedLiveSession{}, false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for _, item := range t.items {
+		if strings.TrimSpace(item.JWTSessionID) == jwtSessionID {
+			return item, true
+		}
+	}
+	return trackedLiveSession{}, false
 }
 
 func (t *liveSessionTracker) Snapshot(now time.Time) []liveSessionEntry {
@@ -4829,13 +4970,15 @@ func (t *liveSessionTracker) Snapshot(now time.Time) []liveSessionEntry {
 	out := make([]liveSessionEntry, 0, len(t.items))
 	for _, item := range t.items {
 		out = append(out, liveSessionEntry{
-			SessionID:  item.SessionID,
-			LineID:     item.LineID,
-			StreamID:   item.StreamID,
-			ClientIP:   item.ClientIP,
-			UserAgent:  item.UserAgent,
-			ServedByLB: t.lbName,
-			LastSeenAt: item.LastSeen.Format(time.RFC3339),
+			SessionID:    item.SessionID,
+			JWTSessionID: item.JWTSessionID,
+			LineID:       item.LineID,
+			StreamID:     item.StreamID,
+			ClientIP:     item.ClientIP,
+			UserAgent:    item.UserAgent,
+			ServedByLB:   t.lbName,
+			LastSeenAt:   item.LastSeen.Format(time.RFC3339),
+			MaxConn:      item.MaxConn,
 		})
 	}
 	t.mu.Unlock()
