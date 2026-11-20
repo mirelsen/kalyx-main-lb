@@ -122,10 +122,11 @@ local userAgent = ARGV[10]
 local lbID = ARGV[11]
 local fingerprint = ARGV[12]
 local zapWindowMs = tonumber(ARGV[13])
-local takeoverWindowMs = tonumber(ARGV[14])
+local overflowGraceMs = tonumber(ARGV[14])
 local absoluteTimeoutMs = tonumber(ARGV[15])
 local kickoutBlockMs = tonumber(ARGV[16])
 local lineBlockKey = ARGV[17]
+local overflowKey = "sm:line:" .. tostring(lineID) .. ":overflow_since_ms"
 
 local function slotKey(sessionID)
 	return slotPrefix .. sessionID
@@ -164,7 +165,51 @@ local function writeSlot(sessionID)
 	redis.call("SET", lastSeenKey, tostring(nowMs), "PX", 86400000)
 end
 
+local function dropOldestStarted()
+	local ids = redis.call("ZRANGE", lineKey, 0, -1)
+	local bestSID = ""
+	local bestStarted = 0
+	for _, sid in ipairs(ids) do
+		local started = tonumber(redis.call("HGET", slotKey(sid), "started_unix_ms") or "0")
+		if started <= 0 then
+			started = tonumber(redis.call("HGET", slotKey(sid), "last_seen_unix_ms") or "0")
+		end
+		if bestSID == "" or (started > 0 and (bestStarted == 0 or started < bestStarted)) then
+			bestSID = sid
+			bestStarted = started
+		end
+	end
+	if bestSID ~= "" then
+		redis.call("DEL", slotKey(bestSID))
+		redis.call("ZREM", lineKey, bestSID)
+	end
+end
+
+local function enforceOverflowGrace()
+	if overflowGraceMs == nil or overflowGraceMs <= 0 then
+		return
+	end
+	local active = redis.call("ZCARD", lineKey)
+	if active <= maxConn then
+		redis.call("DEL", overflowKey)
+		return
+	end
+	local since = tonumber(redis.call("GET", overflowKey) or "0")
+	if since <= 0 then
+		redis.call("SET", overflowKey, tostring(nowMs), "PX", overflowGraceMs + 60000)
+		return
+	end
+	if (nowMs - since) < overflowGraceMs then
+		return
+	end
+	while tonumber(redis.call("ZCARD", lineKey)) > maxConn do
+		dropOldestStarted()
+	end
+	redis.call("DEL", overflowKey)
+end
+
 cleanupExpired()
+enforceOverflowGrace()
 
 local blockedUntilMs = tonumber(redis.call("GET", lineBlockKey) or "0")
 if blockedUntilMs > nowMs then
@@ -292,9 +337,17 @@ if activeBefore >= maxConn then
 		local active = redis.call("ZCARD", lineKey)
 		return {1, active, sameFpNewest, 1}
 	end
-	-- Different IP/UA at max_connections: reject. Cross-fingerprint last-wins
-	-- let a second device steal the slot while the first MPEG-TS keeps playing
-	-- on another channel, so max=1 did not actually limit watchers.
+	-- One extra slot is allowed briefly so rapid zap / dual HLS is not
+	-- rejected. After overflowGraceMs the oldest started session is dropped.
+	if overflowGraceMs ~= nil and overflowGraceMs > 0 and activeBefore < (maxConn + 1) then
+		if redis.call("EXISTS", overflowKey) == 0 then
+			redis.call("SET", overflowKey, tostring(nowMs), "PX", overflowGraceMs + 60000)
+		end
+		local overflowSessionID = allocateSessionID()
+		writeSlot(overflowSessionID)
+		local active = redis.call("ZCARD", lineKey)
+		return {1, active, overflowSessionID, 0, "overflow_grace"}
+	end
 	return {0, activeBefore, "", 0, "max_connections"}
 end
 
@@ -349,9 +402,9 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 	}
 	fingerprint := buildFingerprint(record.ClientIP, record.UserAgent)
 	const zapWindow = 8 * time.Second
-	// Unused by current Lua (cross-IP last-wins is disabled). Kept so ARGV
-	// indexes stay stable for the OpenOrRefresh script.
-	const takeoverWindow = 0 * time.Second
+	// Allow max_connections+1 for this long so rapid zap is not rejected,
+	// then drop the oldest started session.
+	const overflowGrace = 15 * time.Second
 	absoluteMs := in.AbsoluteTimeout.Milliseconds()
 	if absoluteMs < 0 {
 		absoluteMs = 0
@@ -374,7 +427,7 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 		record.LBID,
 		fingerprint,
 		zapWindow.Milliseconds(),
-		takeoverWindow.Milliseconds(),
+		overflowGrace.Milliseconds(),
 		absoluteMs,
 		kickoutMs,
 		lineBlockKey(in.LineID),

@@ -160,10 +160,24 @@ func (s *Server) handleInternalNodeSlotSync(w http.ResponseWriter, r *http.Reque
 			}
 			return items[i].LastSeen.After(items[j].LastSeen)
 		})
-		if len(items) <= limit {
+		if limit <= 0 {
+			for _, item := range items {
+				overflowByLB[item.LBKey] = append(overflowByLB[item.LBKey], slotSyncCommand{
+					Action: "kill_slot",
+					LineID: lineID,
+					SlotID: item.SlotID,
+					Reason: "max_connections_exceeded",
+				})
+			}
 			continue
 		}
-		for _, item := range items[limit:] {
+		// Allow one extra live slot so rapid zap is not cut by slot-sync
+		// during the session-manager overflow grace window.
+		softLimit := limit + 1
+		if len(items) <= softLimit {
+			continue
+		}
+		for _, item := range items[softLimit:] {
 			overflowByLB[item.LBKey] = append(overflowByLB[item.LBKey], slotSyncCommand{
 				Action: "kill_slot",
 				LineID: lineID,
