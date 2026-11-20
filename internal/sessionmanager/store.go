@@ -292,24 +292,10 @@ if activeBefore >= maxConn then
 		local active = redis.call("ZCARD", lineKey)
 		return {1, active, sameFpNewest, 1}
 	end
-	-- Live zap last-wins: MAIN replaces the oldest slot instead of rejecting
-	-- for the whole idle TTL. LB keepalive never takeovers (it would pull the
-	-- new zap back onto the stale socket).
-	if lbID == "" and oldestSID ~= "" then
-		local ageMs = 0
-		if oldestSeen > 0 then
-			ageMs = nowMs - oldestSeen
-		end
-		if takeoverWindowMs == nil or takeoverWindowMs <= 0 or oldestSeen <= 0 or ageMs >= takeoverWindowMs then
-			redis.call("DEL", slotKey(oldestSID))
-			redis.call("ZREM", lineKey, oldestSID)
-			local replacementSessionID = allocateSessionID()
-			writeSlot(replacementSessionID)
-			local active = redis.call("ZCARD", lineKey)
-			return {1, active, replacementSessionID, 1, "takeover"}
-		end
-	end
-	return {0, activeBefore, "", 0}
+	-- Different IP/UA at max_connections: reject. Cross-fingerprint last-wins
+	-- let a second device steal the slot while the first MPEG-TS keeps playing
+	-- on another channel, so max=1 did not actually limit watchers.
+	return {0, activeBefore, "", 0, "max_connections"}
 end
 
 local newSessionID = allocateSessionID()
@@ -363,8 +349,8 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 	}
 	fingerprint := buildFingerprint(record.ClientIP, record.UserAgent)
 	const zapWindow = 8 * time.Second
-	// 0 = instant last-wins on MAIN when the line is already at max connections.
-	// LB keepalive must not takeover, or a stale socket would steal the new zap.
+	// Unused by current Lua (cross-IP last-wins is disabled). Kept so ARGV
+	// indexes stay stable for the OpenOrRefresh script.
 	const takeoverWindow = 0 * time.Second
 	absoluteMs := in.AbsoluteTimeout.Milliseconds()
 	if absoluteMs < 0 {
