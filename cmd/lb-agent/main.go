@@ -781,6 +781,12 @@ func main() {
 				return
 			}
 		}
+		if upstream, relayOK := streams.RelayUpstream(streamIDClaim); relayOK {
+			if err := streams.ServeRelay(w, r, streamIDClaim, asset, upstream, enforceLease); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("cascade relay failed stream_id=%s asset=%s err=%v", streamIDClaim, asset, err)
+			}
+			return
+		}
 		if !streams.IsDirectPlaybackStream(streamIDClaim) {
 			_ = streams.Touch(streamIDClaim, claims)
 		}
@@ -835,6 +841,10 @@ func main() {
 		streamID, asset := extractClusterLivePathParts(r.URL.Path)
 		if streamID == "" || asset == "" {
 			http.Error(w, "invalid cluster live path", http.StatusBadRequest)
+			return
+		}
+		if upstream, relayOK := streams.RelayUpstream(streamID); relayOK {
+			streams.ServeRelayCluster(w, r, asset, upstream, cfg.InternalAPIToken)
 			return
 		}
 		if !streams.IsDirectPlaybackStream(streamID) {
@@ -2471,6 +2481,7 @@ type streamManager struct {
 	forcedOnDemandUntil map[string]time.Time
 	forcedOnDemandCause map[string]string
 	toxicCounters       map[string]toxicFailureCounter
+	relay               *cascadeRelay
 }
 
 type watchdogPassStats struct {
@@ -2581,6 +2592,7 @@ func newStreamManager(cfg config.Config) *streamManager {
 		forcedOnDemandUntil: map[string]time.Time{},
 		forcedOnDemandCause: map[string]string{},
 		toxicCounters:       map[string]toxicFailureCounter{},
+		relay:               newCascadeRelay(),
 	}
 	go m.runStartScheduler()
 	if !externalStreamMonitorActive(cfg) {
@@ -2619,6 +2631,9 @@ func (m *streamManager) Touch(streamID string, claims jwt.MapClaims) error {
 	}
 	sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
 	sourceURL, sourceID, sourceIdx := pickDesiredSource(sources, 0)
+	if isClusterRelayURL(sourceURL) {
+		return nil
+	}
 	req := startRequest{
 		streamID:        streamID,
 		source:          sourceURL,
@@ -2656,6 +2671,17 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 		nextDesiredMeta[key] = item
 		sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
 		effectiveIdleTimeout := effectiveOnDemandIdleTimeout(item.OnDemandIdleTimeoutSec, m.idleTimeout)
+		relayURL, _, _ := pickDesiredSource(sources, 0)
+		if isClusterRelayURL(relayURL) {
+			if proc, exists := m.streams[key]; exists && proc != nil {
+				m.stopFFmpegProcess(key, proc, "cascade_relay")
+				delete(m.streams, key)
+			}
+			delete(m.pendingStarts, key)
+			delete(m.restartBlockedUntil, key)
+			delete(m.startingStreams, key)
+			continue
+		}
 		proc, exists := m.streams[key]
 		if exists && proc != nil {
 			proc.idleTimeout = effectiveIdleTimeout
@@ -2837,6 +2863,9 @@ func (m *streamManager) ensureDesiredAutostartLocked(now time.Time) {
 		}
 		sources := normalizeDesiredSources(item.Sources, strings.TrimSpace(item.SourceURL))
 		sourceURL, sourceID, sourceIdx := pickDesiredSource(sources, 0)
+		if isClusterRelayURL(sourceURL) {
+			continue
+		}
 		m.enqueueStartLocked(startRequest{
 			streamID:        streamID,
 			source:          sourceURL,

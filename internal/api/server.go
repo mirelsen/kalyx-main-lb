@@ -19385,6 +19385,23 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 		}
 	}
 
+	// Country route wins before a running primary/backup. Cascade nodes do not
+	// run ffmpeg, so they are online+assigned rather than runtime-running.
+	if len(preferredNodeByID) > 0 && nodesErr == nil {
+		for _, sn := range streamNodes {
+			if !sn.IsEnabled || sn.NodeID <= 0 || !preferredNodeByID[sn.NodeID] {
+				continue
+			}
+			node, ok := nodeByID[sn.NodeID]
+			if !ok {
+				continue
+			}
+			if out, ok := resolveFromNode(node, true); ok {
+				return out, nil
+			}
+		}
+	}
+
 	if runtimeRows, rtErr := s.repo.ListStreamRuntime(ctx, streamID); rtErr == nil {
 		if len(preferredNodeByID) > 0 {
 			for _, row := range runtimeRows {
@@ -19419,20 +19436,6 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 
 	// Fallback for on-demand or fresh streams: use assigned stream nodes.
 	if nodesErr == nil {
-		if len(preferredNodeByID) > 0 {
-			for _, sn := range streamNodes {
-				if !sn.IsEnabled || sn.NodeID <= 0 || !preferredNodeByID[sn.NodeID] {
-					continue
-				}
-				node, ok := nodeByID[sn.NodeID]
-				if !ok {
-					continue
-				}
-				if out, ok := resolveFromNode(node, true); ok {
-					return out, nil
-				}
-			}
-		}
 		for _, sn := range streamNodes {
 			if !sn.IsEnabled || sn.NodeID <= 0 {
 				continue
