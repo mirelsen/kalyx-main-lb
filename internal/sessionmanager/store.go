@@ -132,6 +132,21 @@ local function slotKey(sessionID)
 	return slotPrefix .. sessionID
 end
 
+local function normUA(raw)
+	if raw == false or raw == nil then
+		return ""
+	end
+	local s = string.lower(tostring(raw))
+	s = string.gsub(s, "^%s+", "")
+	s = string.gsub(s, "%s+$", "")
+	if s == "" or s == "-" then
+		return ""
+	end
+	return s
+end
+
+local incomingUA = normUA(userAgent)
+
 local function cleanupExpired()
 	local expired = redis.call("ZRANGEBYSCORE", lineKey, "-inf", nowMs)
 	for _, sid in ipairs(expired) do
@@ -259,7 +274,16 @@ for _, sid in ipairs(ids) do
 		oldestSeen = lastSeen
 	end
 	local fp = redis.call("HGET", key, "fingerprint")
-	if fp == fingerprint then
+	-- Same player, different address family (IPv4 vs IPv6 Happy Eyeballs)
+	-- must reuse the slot. Fingerprint is IP+UA, so dual-stack zap otherwise
+	-- looks like a second device and hits max_connections.
+	local sameDevice = (fp == fingerprint)
+	if not sameDevice and incomingUA ~= "" then
+		if normUA(redis.call("HGET", key, "user_agent")) == incomingUA then
+			sameDevice = true
+		end
+	end
+	if sameDevice then
 		sameFpCount = sameFpCount + 1
 		table.insert(sameFpIDs, sid)
 		if lastSeen > sameFpNewestSeen then
