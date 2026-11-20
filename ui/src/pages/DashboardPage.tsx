@@ -220,27 +220,34 @@ function parseDateTimeMs(raw?: string): number | null {
   return null;
 }
 
-function UsageRing({
+function ServerMeter({
+  label,
   percent,
-  totalLabel,
-  detailLabel,
+  value,
+  hint,
   tone
 }: {
+  label: string;
   percent: number | null;
-  totalLabel: string;
-  detailLabel?: string;
-  tone: "cpu" | "ram" | "disk" | "slots" | "connections";
+  value: string;
+  hint?: string;
+  tone: "cpu" | "ram" | "disk" | "net" | "conn";
 }) {
-  if (percent === null) return <span>-</span>;
-  const safePercent = clampPercent(percent);
-  const style = { "--ring-percent": `${safePercent}%` } as CSSProperties;
+  const safe = percent == null || !Number.isFinite(percent) ? null : clampPercent(percent);
+  const style = { width: `${safe ?? 0}%` } as CSSProperties;
   return (
-    <div className={`usage-indicator usage-indicator-${tone}`}>
-      <div className="usage-ring" style={style}>
-        <div className="usage-ring-inner">{Math.round(safePercent)}%</div>
+    <div className={`blade-meter blade-meter-${tone}${safe == null ? " is-empty" : ""}`}>
+      <div className="blade-meter-top">
+        <span>{label}</span>
+        <strong>{safe == null ? "—" : `${Math.round(safe)}%`}</strong>
       </div>
-      <div className="usage-total">{totalLabel}</div>
-      {detailLabel ? <div className="usage-detail">{detailLabel}</div> : null}
+      <div className="blade-meter-track" aria-hidden="true">
+        <div className="blade-meter-fill" style={style} />
+      </div>
+      <div className="blade-meter-sub">
+        <span>{value}</span>
+        {hint ? <span>{hint}</span> : <span />}
+      </div>
     </div>
   );
 }
@@ -582,7 +589,7 @@ export default function DashboardPage() {
           {serverOverviewItems.length ? (
             serverOverviewItems.map((node) => (
               <article
-                className="card lb-card server-overview-card"
+                className={`card lb-card server-blade${node.heartbeat_online === false ? " is-offline" : " is-online"}`}
                 key={node.id}
                 onClick={() => navigate("/infrastructure/servers")}
                 role="button"
@@ -594,82 +601,90 @@ export default function DashboardPage() {
                 }}
                 title={t("dashboard.lb.openSettings")}
               >
-                <div className="server-overview-main">
-                <div className="server-overview-identity">
-                <div className="lb-card-header">
-                  <strong>
-                    {node.name} <span className="role-badge">{node.role}</span>
-                  </strong>
-                  <StatusBadge value={node.status} />
-                </div>
-                <div className="lb-card-meta">{node.public_ip || node.dns || "-"}</div>
-                <div className="server-overview-footer">
-                  <div className="lb-card-meta lb-card-meta-connections">
-                    <span className="lb-card-meta-connections-label">Connections:</span>
-                    <strong>{node.open_connections ?? 0}</strong>
-                    {node.open_connections_max && node.open_connections_max > 0 ? <span>{` / ${node.open_connections_max}`}</span> : null}
-                    <span className="lb-card-meta-connections-sep">|</span>
-                    <span className="lb-card-meta-connections-label">Users:</span>
-                    <strong className="lb-card-users-online">{node.users_online ?? 0}</strong>
-                    <span>online</span>
-                    {node.id === "main" ? <span>{` / ${node.users_total ?? 0} total`}</span> : null}
+                <div className="server-blade-head">
+                  <div className="server-blade-id">
+                    <strong>
+                      {node.name} <span className="role-badge">{node.role}</span>
+                    </strong>
+                    <StatusBadge value={node.status} />
                   </div>
-                  {node.role === "LB" ? (
-                    <div className="lb-card-meta">
-                      {`Streams: ${node.streams_online ?? 0} online / ${node.streams_offline ?? 0} offline / ${node.streams_total ?? 0} total`}
-                    </div>
-                  ) : null}
-                  <div className="lb-card-meta lb-card-meta-statusline">
+                  <div className="server-blade-ip">{node.public_ip || node.dns || "-"}</div>
+                  <div className="server-blade-chips">
+                    <span className="blade-chip">
+                      <span>{t("dashboard.lb.connections")}</span>
+                      <strong>
+                        {node.open_connections ?? 0}
+                        {node.open_connections_max && node.open_connections_max > 0 ? ` / ${node.open_connections_max}` : ""}
+                      </strong>
+                    </span>
+                    <span className="blade-chip">
+                      <span>{t("dashboard.lb.users")}</span>
+                      <strong className="blade-chip-ok">{node.users_online ?? 0}</strong>
+                      {node.id === "main" ? <span>{`/ ${node.users_total ?? 0}`}</span> : null}
+                    </span>
+                    {node.role === "LB" ? (
+                      <span className="blade-chip">
+                        <span>Streams</span>
+                        <strong>{node.streams_online ?? 0}</strong>
+                        <span>{`/ ${node.streams_offline ?? 0} / ${node.streams_total ?? 0}`}</span>
+                      </span>
+                    ) : null}
                     <span
-                      className={`heartbeat-icon ${node.heartbeat_online !== false ? "online" : "offline"}`}
+                      className="blade-chip"
                       title={node.heartbeat_online !== false ? t("dashboard.lb.onlineHeartbeat") : node.offline_reason || node.last_error || t("dashboard.lb.offlineHeartbeat")}
-                    />
-                    <span style={{ marginLeft: 8 }}>
-                      {node.heartbeat_online !== false ? t("dashboard.lb.online") : t("dashboard.lb.offline")} {node.id === "main" ? "(local)" : ""}
+                    >
+                      <span className={`heartbeat-icon ${node.heartbeat_online !== false ? "online" : "offline"}`} />
+                      <strong>{node.heartbeat_online !== false ? t("dashboard.lb.online") : t("dashboard.lb.offline")}</strong>
+                      {node.id === "main" ? <span>local</span> : null}
                     </span>
-                    <span style={{ marginLeft: 10 }}>
-                      {`| Ping: ${node.ping_ms && node.ping_ms > 0 ? `${node.ping_ms} ms` : "-"}`}
+                    <span className="blade-chip">
+                      <span>Ping</span>
+                      <strong>{node.ping_ms && node.ping_ms > 0 ? `${node.ping_ms} ms` : "—"}</strong>
                     </span>
                   </div>
                 </div>
-                </div>
-                <div className="server-overview-metrics">
-                  <UsageRing
+                <div className="server-blade-meters">
+                  <ServerMeter
+                    label="CPU"
                     percent={parsePercent(node.cpu_percent)}
-                    totalLabel={node.cpu_cores && node.cpu_cores > 0 ? `${node.cpu_cores} cores` : "-"}
+                    value={node.cpu_cores && node.cpu_cores > 0 ? `${node.cpu_cores} cores` : "—"}
                     tone="cpu"
                   />
-                  <UsageRing
+                  <ServerMeter
+                    label="RAM"
                     percent={node.ram_total_mb && node.ram_total_mb > 0 ? ((node.ram_used_mb ?? 0) / node.ram_total_mb) * 100 : null}
-                    totalLabel={node.ram_total_mb && node.ram_total_mb > 0 ? `${node.ram_total_mb} MB` : "-"}
-                    detailLabel={node.ram_total_mb && node.ram_total_mb > 0 ? `${node.ram_used_mb ?? 0} used` : undefined}
+                    value={node.ram_total_mb && node.ram_total_mb > 0 ? `${node.ram_used_mb ?? 0} MB` : "—"}
+                    hint={node.ram_total_mb && node.ram_total_mb > 0 ? `${node.ram_total_mb} MB` : undefined}
                     tone="ram"
                   />
-                  <UsageRing
+                  <ServerMeter
+                    label="Disk"
                     percent={node.disk_total_gb && node.disk_total_gb > 0 ? ((node.disk_used_gb ?? 0) / node.disk_total_gb) * 100 : null}
-                    totalLabel={node.disk_total_gb && node.disk_total_gb > 0 ? `${node.disk_total_gb} GB` : "-"}
-                    detailLabel={node.disk_total_gb && node.disk_total_gb > 0 ? `${node.disk_used_gb ?? 0} used` : undefined}
+                    value={node.disk_total_gb && node.disk_total_gb > 0 ? `${node.disk_used_gb ?? 0} GB` : "—"}
+                    hint={node.disk_total_gb && node.disk_total_gb > 0 ? `${node.disk_total_gb} GB` : undefined}
                     tone="disk"
                   />
-                  <UsageRing
+                  <ServerMeter
+                    label="In"
                     percent={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? ((parseMbps(node.network_in_mbps) ?? 0) / node.bandwidth_mbps) * 100 : parseMbps(node.network_in_mbps)}
-                    totalLabel={`${node.network_in_mbps ?? "0"} in`}
-                    detailLabel={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? `cap ${node.bandwidth_mbps}` : undefined}
-                    tone="cpu"
+                    value={`${node.network_in_mbps ?? "0"} Mbps`}
+                    hint={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? `cap ${node.bandwidth_mbps}` : undefined}
+                    tone="net"
                   />
-                  <UsageRing
+                  <ServerMeter
+                    label="Out"
                     percent={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? ((parseMbps(node.network_out_mbps) ?? 0) / node.bandwidth_mbps) * 100 : parseMbps(node.network_out_mbps)}
-                    totalLabel={`${node.network_out_mbps ?? "0"} out`}
-                    detailLabel={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? "Mbps" : undefined}
-                    tone="disk"
+                    value={`${node.network_out_mbps ?? "0"} Mbps`}
+                    hint={node.bandwidth_mbps && node.bandwidth_mbps > 0 ? "Mbps" : undefined}
+                    tone="net"
                   />
-                  <UsageRing
+                  <ServerMeter
+                    label="Conn"
                     percent={node.slots_total && node.slots_total > 0 ? ((node.open_connections ?? 0) / node.slots_total) * 100 : null}
-                    totalLabel={`${node.open_connections ?? 0} conn`}
-                    detailLabel={node.slots_total && node.slots_total > 0 ? `of ${node.slots_total}` : undefined}
-                    tone="connections"
+                    value={`${node.open_connections ?? 0}`}
+                    hint={node.slots_total && node.slots_total > 0 ? `of ${node.slots_total}` : undefined}
+                    tone="conn"
                   />
-                </div>
                 </div>
               </article>
             ))
