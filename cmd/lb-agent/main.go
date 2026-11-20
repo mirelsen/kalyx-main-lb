@@ -361,6 +361,13 @@ func main() {
 			if sid := strings.TrimSpace(item.JWTSessionID); sid != "" {
 				denyKeys = append(denyKeys, sid)
 			}
+		} else if item, ok := liveSessions.LookupByJWT(sessionKey); ok {
+			if live := strings.TrimSpace(item.SessionID); live != "" {
+				denyKeys = append(denyKeys, live)
+			}
+			if sid := strings.TrimSpace(item.JWTSessionID); sid != "" {
+				denyKeys = append(denyKeys, sid)
+			}
 		}
 		denyKeys = uniqueTrimmedStrings(denyKeys)
 		until := time.Now().Add(deniedSessionWindow)
@@ -445,6 +452,9 @@ func main() {
 				setDeniedSession(sessionKey, lineID, reason)
 				return
 			}
+			for _, dropped := range smResult.DroppedSessionIDs {
+				setDeniedSession(dropped, lineID, "overflow_trim")
+			}
 			clearDeniedSession(sessionKey)
 			sessionRefreshMu.Lock()
 			smKeepaliveCache[sessionKey] = smKeepaliveEntry{RefreshUntil: time.Now().Add(sessionRefreshWindow)}
@@ -510,6 +520,9 @@ func main() {
 			} else {
 				if smResult.ActiveCount > 0 {
 					active = smResult.ActiveCount
+				}
+				for _, dropped := range smResult.DroppedSessionIDs {
+					setDeniedSession(dropped, lineID, "overflow_trim")
 				}
 				err = authz.TouchSessionLease(ctx, claims, tokenString, clientIP, userAgent)
 			}
@@ -1236,8 +1249,23 @@ func maintainActiveSessionKeepalive(
 			reason := firstNonEmpty(strings.TrimSpace(res.Reason), "max connections reached")
 			if deny != nil {
 				deny(sessionID, session.LineID, reason)
+				if refreshID != sessionID {
+					deny(refreshID, session.LineID, reason)
+				}
 			}
 			liveSessions.Remove(sessionID)
+			continue
+		}
+		for _, dropped := range res.DroppedSessionIDs {
+			dropped = strings.TrimSpace(dropped)
+			if dropped == "" || deny == nil {
+				continue
+			}
+			deny(dropped, session.LineID, "overflow_trim")
+			if item, ok := liveSessions.LookupByJWT(dropped); ok {
+				liveSessions.Remove(item.SessionID)
+			}
+			liveSessions.Remove(dropped)
 		}
 	}
 	for sessionID := range socketMissCountBySession {

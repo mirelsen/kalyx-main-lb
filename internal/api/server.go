@@ -87,6 +87,8 @@ type Server struct {
 	sessionCountsAt     map[int64]time.Time
 	slotSyncMu          sync.Mutex
 	lbSlotSnapshots     map[string]map[string]slotSyncSnapshotEntry
+	slotOverflowMu      sync.Mutex
+	slotOverflowSince   map[int64]time.Time
 	statusMonitor       *monitor.Engine
 	userMonitor         *monitor.UserPresenceEngine
 	sessionClient       *sessionmanager.Client
@@ -194,6 +196,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		sessionCounts:     map[int64]int{},
 		sessionCountsAt:   map[int64]time.Time{},
 		lbSlotSnapshots:   map[string]map[string]slotSyncSnapshotEntry{},
+		slotOverflowSince: map[int64]time.Time{},
 		epgRunning:        map[int64]bool{},
 		backupRestoreJobs: map[string]*ProvisionJob{},
 	}

@@ -9,6 +9,28 @@ import (
 )
 
 const slotSyncSnapshotTTL = 3 * time.Minute
+const slotSyncOverflowGrace = 15 * time.Second
+
+// slotSyncKeepCount allows one extra live TCP during overflow grace, then
+// cuts back to max_connections so a second house/IP cannot keep streaming.
+func slotSyncKeepCount(limit, liveCount int, since, now time.Time, grace time.Duration) (keep int, overLimit bool) {
+	if limit <= 0 {
+		if liveCount > 0 {
+			return 0, true
+		}
+		return 0, false
+	}
+	if liveCount <= limit {
+		return limit, false
+	}
+	if grace <= 0 {
+		return limit, true
+	}
+	if since.IsZero() || now.Sub(since) < grace {
+		return limit + 1, true
+	}
+	return limit, true
+}
 
 type slotSyncSnapshotEntry struct {
 	LBKey           string
@@ -171,13 +193,24 @@ func (s *Server) handleInternalNodeSlotSync(w http.ResponseWriter, r *http.Reque
 			}
 			continue
 		}
-		// Allow one extra live slot so rapid zap is not cut by slot-sync
-		// during the session-manager overflow grace window.
-		softLimit := limit + 1
-		if len(items) <= softLimit {
+		s.slotOverflowMu.Lock()
+		if s.slotOverflowSince == nil {
+			s.slotOverflowSince = map[int64]time.Time{}
+		}
+		since := s.slotOverflowSince[lineID]
+		keep, overLimit := slotSyncKeepCount(limit, len(items), since, now, slotSyncOverflowGrace)
+		if overLimit {
+			if since.IsZero() {
+				s.slotOverflowSince[lineID] = now
+			}
+		} else {
+			delete(s.slotOverflowSince, lineID)
+		}
+		s.slotOverflowMu.Unlock()
+		if len(items) <= keep {
 			continue
 		}
-		for _, item := range items[softLimit:] {
+		for _, item := range items[keep:] {
 			overflowByLB[item.LBKey] = append(overflowByLB[item.LBKey], slotSyncCommand{
 				Action: "kill_slot",
 				LineID: lineID,

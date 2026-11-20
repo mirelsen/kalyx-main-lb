@@ -48,8 +48,9 @@ type OpenOrRefreshResult struct {
 	LineID             int64  `json:"line_id"`
 	SessionID          string `json:"session_id"`
 	Reused             bool   `json:"reused"`
-	Reason             string `json:"reason,omitempty"`
-	BlockedUntilUnixMs int64  `json:"blocked_until_unix_ms,omitempty"`
+	Reason             string   `json:"reason,omitempty"`
+	BlockedUntilUnixMs int64    `json:"blocked_until_unix_ms,omitempty"`
+	DroppedSessionIDs  []string `json:"dropped_session_ids,omitempty"`
 }
 
 type PresenceEntry struct {
@@ -127,6 +128,8 @@ local absoluteTimeoutMs = tonumber(ARGV[15])
 local kickoutBlockMs = tonumber(ARGV[16])
 local lineBlockKey = ARGV[17]
 local overflowKey = "sm:line:" .. tostring(lineID) .. ":overflow_since_ms"
+local overflowClosedKey = "sm:line:" .. tostring(lineID) .. ":overflow_closed"
+local droppedSIDs = {}
 
 local function slotKey(sessionID)
 	return slotPrefix .. sessionID
@@ -204,6 +207,20 @@ local function dropOldestStarted()
 	if bestSID ~= "" then
 		redis.call("DEL", slotKey(bestSID))
 		redis.call("ZREM", lineKey, bestSID)
+		table.insert(droppedSIDs, bestSID)
+	end
+end
+
+local function droppedCSV()
+	if #droppedSIDs == 0 then
+		return ""
+	end
+	return table.concat(droppedSIDs, ",")
+end
+
+local function trimToMax()
+	while tonumber(redis.call("ZCARD", lineKey)) > maxConn do
+		dropOldestStarted()
 	end
 end
 
@@ -212,7 +229,19 @@ local function enforceOverflowGrace()
 		return
 	end
 	local active = redis.call("ZCARD", lineKey)
+	if active < maxConn then
+		-- A real slot left: allow a future overflow (zap / next extra).
+		redis.call("DEL", overflowKey)
+		redis.call("DEL", overflowClosedKey)
+		return
+	end
 	if active <= maxConn then
+		redis.call("DEL", overflowKey)
+		return
+	end
+	-- active > maxConn
+	if redis.call("EXISTS", overflowClosedKey) == 1 then
+		trimToMax()
 		redis.call("DEL", overflowKey)
 		return
 	end
@@ -224,14 +253,22 @@ local function enforceOverflowGrace()
 	if (nowMs - since) < overflowGraceMs then
 		return
 	end
-	while tonumber(redis.call("ZCARD", lineKey)) > maxConn do
-		dropOldestStarted()
-	end
+	trimToMax()
 	redis.call("DEL", overflowKey)
+	redis.call("SET", overflowClosedKey, "1", "PX", 86400000)
 end
 
 cleanupExpired()
 enforceOverflowGrace()
+
+if candidateSessionID ~= "" then
+	for _, droppedSID in ipairs(droppedSIDs) do
+		if droppedSID == candidateSessionID then
+			local activeDropped = redis.call("ZCARD", lineKey)
+			return {0, activeDropped, "", 0, "overflow_trim", 0, droppedCSV()}
+		end
+	end
+end
 
 local blockedUntilMs = tonumber(redis.call("GET", lineBlockKey) or "0")
 if blockedUntilMs > nowMs then
@@ -245,6 +282,9 @@ end
 if candidateSessionID ~= "" and redis.call("EXISTS", candidateKey) == 1 then
 	writeSlot(candidateSessionID)
 	local active = redis.call("ZCARD", lineKey)
+	if #droppedSIDs > 0 then
+		return {1, active, candidateSessionID, 1, "", 0, droppedCSV()}
+	end
 	return {1, active, candidateSessionID, 1}
 end
 
@@ -363,8 +403,10 @@ if activeBefore >= maxConn then
 		return {1, active, sameFpNewest, 1}
 	end
 	-- One extra slot is allowed briefly so rapid zap / dual HLS is not
-	-- rejected. After overflowGraceMs the oldest started session is dropped.
-	if overflowGraceMs ~= nil and overflowGraceMs > 0 and activeBefore < (maxConn + 1) then
+	-- rejected. After overflowGraceMs the oldest started session is dropped
+	-- and overflow stays closed until a real slot disconnects. Otherwise the
+	-- kicked viewer re-enters as a new overflow forever.
+	if overflowGraceMs ~= nil and overflowGraceMs > 0 and activeBefore < (maxConn + 1) and redis.call("EXISTS", overflowClosedKey) == 0 then
 		if redis.call("EXISTS", overflowKey) == 0 then
 			redis.call("SET", overflowKey, tostring(nowMs), "PX", overflowGraceMs + 60000)
 		end
@@ -486,6 +528,18 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 			blockedUntilUnixMs = 0
 		}
 	}
+	var dropped []string
+	if len(items) >= 7 {
+		raw := strings.TrimSpace(fmt.Sprintf("%v", items[6]))
+		if raw != "" && raw != "<nil>" {
+			for _, part := range strings.Split(raw, ",") {
+				part = strings.TrimSpace(part)
+				if part != "" {
+					dropped = append(dropped, part)
+				}
+			}
+		}
+	}
 	if active < 0 {
 		active = 0
 	}
@@ -497,6 +551,7 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 		Reused:             reused,
 		Reason:             reason,
 		BlockedUntilUnixMs: blockedUntilUnixMs,
+		DroppedSessionIDs:  dropped,
 	}, nil
 }
 
