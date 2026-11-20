@@ -147,6 +147,13 @@ end
 
 local incomingUA = normUA(userAgent)
 
+local function isIPv6(ip)
+	if ip == nil or ip == false then
+		return false
+	end
+	return string.find(tostring(ip), ":", 1, true) ~= nil
+end
+
 local function cleanupExpired()
 	local expired = redis.call("ZRANGEBYSCORE", lineKey, "-inf", nowMs)
 	for _, sid in ipairs(expired) do
@@ -247,7 +254,9 @@ local sameFpNewest = ""
 local sameFpNewestSeen = 0
 local sameFpCount = 0
 local sameFpInWindow = ""
+local sameFpInWindowStarted = 0
 local sameFpIDs = {}
+local otherFamilyIDs = {}
 local oldestSID = ""
 local oldestSeen = 0
 local ids = redis.call("ZRANGE", lineKey, 0, -1)
@@ -274,25 +283,26 @@ for _, sid in ipairs(ids) do
 		oldestSeen = lastSeen
 	end
 	local fp = redis.call("HGET", key, "fingerprint")
-	-- Same player, different address family (IPv4 vs IPv6 Happy Eyeballs)
-	-- must reuse the slot. Fingerprint is IP+UA, so dual-stack zap otherwise
-	-- looks like a second device and hits max_connections.
-	local sameDevice = (fp == fingerprint)
-	if not sameDevice and incomingUA ~= "" then
-		if normUA(redis.call("HGET", key, "user_agent")) == incomingUA then
-			sameDevice = true
-		end
-	end
-	if sameDevice then
+	local slotUA = normUA(redis.call("HGET", key, "user_agent"))
+	local slotIP = tostring(redis.call("HGET", key, "client_ip") or "")
+	if fp == fingerprint then
 		sameFpCount = sameFpCount + 1
 		table.insert(sameFpIDs, sid)
 		if lastSeen > sameFpNewestSeen then
 			sameFpNewestSeen = lastSeen
 			sameFpNewest = sid
 		end
-		if lastSeen > 0 and (nowMs - lastSeen) <= zapWindowMs and sameFpInWindow == "" then
-			sameFpInWindow = sid
+		-- Rapid zap: reuse a slot this same IP+UA started in the grace window.
+		-- Do not use last_seen — keepalive would make all TVs behind NAT look
+		-- like they are zapping.
+		if overflowGraceMs ~= nil and overflowGraceMs > 0 and started > 0 and (nowMs - started) <= overflowGraceMs then
+			if sameFpInWindow == "" or started > sameFpInWindowStarted then
+				sameFpInWindow = sid
+				sameFpInWindowStarted = started
+			end
 		end
+	elseif incomingUA ~= "" and slotUA == incomingUA and isIPv6(slotIP) ~= isIPv6(clientIP) then
+		table.insert(otherFamilyIDs, sid)
 	end
 	end
 end
@@ -307,27 +317,18 @@ if absoluteExpired then
 	return {0, activeAfterKickout, "", 0, "absolute_timeout", blockedUntil}
 end
 
--- Self-heal: if duplicate sessions exist for the same fingerprint, keep only
--- the newest one so a stale duplicate cannot permanently block max=1 users.
-if sameFpCount > 1 and sameFpNewest ~= "" then
-	for _, sid in ipairs(sameFpIDs) do
-		if sid ~= sameFpNewest then
-			redis.call("DEL", slotKey(sid))
-			redis.call("ZREM", lineKey, sid)
-		end
-	end
-	sameFpCount = 1
-	sameFpInWindow = sameFpNewest
-end
-
 local function allocateSessionID()
 	local seq = redis.call("INCR", seqKey)
 	return lineID .. ":" .. tostring(nowMs) .. ":" .. tostring(seq)
 end
 
--- Fast zap path: reuse a matching fingerprint slot only inside zap window.
+-- Rapid zap on one player: reuse the young same IP+UA slot.
 if sameFpInWindow ~= "" then
 	reusable = sameFpInWindow
+elseif #otherFamilyIDs == 1 then
+	-- Unique IPv4/IPv6 pair with the same UA (Happy Eyeballs). Ambiguous
+	-- when several TVs share the UA, so only merge if exactly one match.
+	reusable = otherFamilyIDs[1]
 end
 
 -- MAIN admission path rotates the concrete session_id for a reused slot and
