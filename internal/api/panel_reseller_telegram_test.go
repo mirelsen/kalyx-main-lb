@@ -108,9 +108,39 @@ func TestResellerTelegramID(t *testing.T) {
 	if generationAfter != generation || versionAfter != version || panelStatus(s, sessionID) != http.StatusOK {
 		t.Fatal("saving the telegram id closed the reseller session")
 	}
+	var adminGeneration, adminVersion int64
+	if err := db.QueryRowContext(ctx, `SELECT telegram_generation, session_version FROM users WHERE id = $1`, adminID).Scan(&adminGeneration, &adminVersion); err != nil {
+		t.Fatal(err)
+	}
 	taken := resellerTelegramRequest(t, s, admin, http.MethodPost, "/api/admin/security/telegram/accounts/id", fmt.Sprintf(`{"user_id":%d,"telegram_id":"111"}`, otherID))
-	if taken.Code != http.StatusConflict {
-		t.Fatalf("admin phone status=%d", taken.Code)
+	if taken.Code != http.StatusOK || len(sender.textsTo(111)) != 1 {
+		t.Fatalf("admin phone on reseller status=%d", taken.Code)
+	}
+	var adminColumn int64
+	var allowlist int
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(telegram_user_id, 0) FROM users WHERE id = $1`, adminID).Scan(&adminColumn); err != nil || adminColumn != 0 {
+		t.Fatal("admin phone stayed on the admin user row")
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM panel_admin_telegram WHERE user_id = $1 AND telegram_user_id = 111`, adminID).Scan(&allowlist); err != nil || allowlist != 1 {
+		t.Fatal("admin phone left the admin allowlist")
+	}
+	allowed, err := repo.AdminTelegramAllowed(ctx, adminID, 111)
+	if err != nil || !allowed {
+		t.Fatal("admin can no longer use the shared phone")
+	}
+	var adminGenerationAfter, adminVersionAfter int64
+	if err := db.QueryRowContext(ctx, `SELECT telegram_generation, session_version FROM users WHERE id = $1`, adminID).Scan(&adminGenerationAfter, &adminVersionAfter); err != nil {
+		t.Fatal(err)
+	}
+	if adminGenerationAfter != adminGeneration || adminVersionAfter != adminVersion {
+		t.Fatal("sharing the admin phone closed the admin account")
+	}
+	second := resellerTelegramRequest(t, s, admin, http.MethodPost, "/api/admin/security/telegram/accounts/id", fmt.Sprintf(`{"user_id":%d,"telegram_id":"111"}`, subID))
+	if second.Code != http.StatusConflict {
+		t.Fatalf("second reseller with admin phone status=%d", second.Code)
+	}
+	if err := repo.AddAdminTelegramDestination(ctx, adminID, 777, ""); err != nil {
+		t.Fatal("admin could not keep the reseller phone")
 	}
 	shared := resellerTelegramRequest(t, s, admin, http.MethodPost, "/api/admin/security/telegram/accounts/id", fmt.Sprintf(`{"user_id":%d,"telegram_id":"777"}`, otherID))
 	if shared.Code != http.StatusConflict {

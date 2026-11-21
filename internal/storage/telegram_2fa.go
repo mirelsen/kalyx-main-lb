@@ -276,6 +276,7 @@ func (r *Repository) AddAdminTelegramDestination(ctx context.Context, userID, ch
 	err = r.db.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM users
 WHERE telegram_user_id = $1 AND id <> $2
+  AND UPPER(TRIM(role)) NOT IN ('RESELLER', 'SUBRESELLER')
 `, chatID, userID).Scan(&taken)
 	if err != nil {
 		return err
@@ -574,33 +575,52 @@ func (r *Repository) SetResellerTelegramID(ctx context.Context, userID, chatID i
 	if !resellerPanelRole(role) {
 		return ErrResellerTelegramOnly
 	}
-	var taken int
-	if err := r.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM users
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var otherRole string
+	err = tx.QueryRowContext(ctx, `
+SELECT role FROM users
 WHERE telegram_user_id = $1 AND id <> $2
-`, chatID, userID).Scan(&taken); err != nil {
-		return err
-	}
-	if taken > 0 {
+`, chatID, userID).Scan(&otherRole)
+	if err == nil && strings.ToUpper(strings.TrimSpace(otherRole)) != "ADMIN" {
 		return ErrTelegramTaken
 	}
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM panel_admin_telegram WHERE telegram_user_id = $1`, chatID).Scan(&taken); err != nil {
+	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
-	if taken > 0 {
-		return ErrTelegramTaken
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO panel_admin_telegram (user_id, telegram_user_id)
+SELECT id, telegram_user_id
+FROM users
+WHERE telegram_user_id = $1 AND UPPER(TRIM(role)) = 'ADMIN'
+ON CONFLICT (telegram_user_id) DO NOTHING
+`, chatID); err != nil {
+		return err
 	}
-	_, err := r.db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
+UPDATE users
+SET telegram_user_id = NULL,
+    telegram_bound_at = NULL
+WHERE telegram_user_id = $1 AND UPPER(TRIM(role)) = 'ADMIN'
+`, chatID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
 UPDATE users
 SET telegram_user_id = $2,
     telegram_bound_at = NOW()
 WHERE id = $1
   AND role IN ('RESELLER', 'SUBRESELLER')
-`, userID, chatID)
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "users_telegram_user_id_key") {
-		return ErrTelegramTaken
+`, userID, chatID); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "users_telegram_user_id_key") {
+			return ErrTelegramTaken
+		}
+		return err
 	}
-	return err
+	return tx.Commit()
 }
 
 func (r *Repository) RestoreResellerTelegramID(ctx context.Context, userID, chatID int64) error {
