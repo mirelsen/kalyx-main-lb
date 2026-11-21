@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -172,12 +173,150 @@ func (r *Repository) TelegramChatID(ctx context.Context, userID int64) (int64, b
 
 func (r *Repository) TelegramBinding(ctx context.Context, userID int64) (bound bool, generation int64, err error) {
 	var telegramID sql.NullInt64
+	var role string
 	err = r.db.QueryRowContext(ctx, `
-SELECT telegram_user_id, telegram_generation
+SELECT role, telegram_user_id, telegram_generation
 FROM users
 WHERE id = $1
-`, userID).Scan(&telegramID, &generation)
-	return telegramID.Valid, generation, err
+`, userID).Scan(&role, &telegramID, &generation)
+	if err != nil {
+		return false, 0, err
+	}
+	if telegramID.Valid {
+		return true, generation, nil
+	}
+	if strings.ToUpper(strings.TrimSpace(role)) != "ADMIN" {
+		return false, generation, nil
+	}
+	var extra int
+	err = r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM panel_admin_telegram WHERE user_id = $1`, userID).Scan(&extra)
+	return extra > 0, generation, err
+}
+
+type AdminTelegramDestination struct {
+	TelegramUserID int64
+	Label          string
+}
+
+func (r *Repository) ListAdminTelegramDestinations(ctx context.Context, userID int64) ([]AdminTelegramDestination, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT telegram_user_id, label
+FROM (
+    SELECT telegram_user_id, ''::text AS label, telegram_bound_at AS created_at
+    FROM users
+    WHERE id = $1 AND UPPER(TRIM(role)) = 'ADMIN' AND telegram_user_id IS NOT NULL
+    UNION
+    SELECT telegram_user_id, label, created_at
+    FROM panel_admin_telegram
+    WHERE user_id = $1
+) AS destinations
+ORDER BY created_at NULLS FIRST, telegram_user_id
+`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[int64]struct{}{}
+	var out []AdminTelegramDestination
+	for rows.Next() {
+		var item AdminTelegramDestination
+		if err := rows.Scan(&item.TelegramUserID, &item.Label); err != nil {
+			return nil, err
+		}
+		if _, ok := seen[item.TelegramUserID]; ok {
+			continue
+		}
+		seen[item.TelegramUserID] = struct{}{}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) AdminTelegramAllowed(ctx context.Context, userID, chatID int64) (bool, error) {
+	if userID <= 0 || chatID <= 0 {
+		return false, nil
+	}
+	var allowed bool
+	err := r.db.QueryRowContext(ctx, `
+SELECT EXISTS (
+    SELECT 1 FROM users
+    WHERE id = $1 AND UPPER(TRIM(role)) = 'ADMIN' AND telegram_user_id = $2
+) OR EXISTS (
+    SELECT 1 FROM panel_admin_telegram
+    WHERE user_id = $1 AND telegram_user_id = $2
+)
+`, userID, chatID).Scan(&allowed)
+	return allowed, err
+}
+
+func (r *Repository) CountAdminTelegramDestinations(ctx context.Context, userID int64) (int, error) {
+	items, err := r.ListAdminTelegramDestinations(ctx, userID)
+	return len(items), err
+}
+
+func (r *Repository) AddAdminTelegramDestination(ctx context.Context, userID, chatID int64, label string) error {
+	if userID <= 0 || chatID <= 0 {
+		return fmt.Errorf("invalid telegram destination")
+	}
+	label = strings.TrimSpace(label)
+	var role string
+	var own sql.NullInt64
+	err := r.db.QueryRowContext(ctx, `SELECT role, telegram_user_id FROM users WHERE id = $1`, userID).Scan(&role, &own)
+	if err != nil {
+		return err
+	}
+	if strings.ToUpper(strings.TrimSpace(role)) != "ADMIN" {
+		return fmt.Errorf("telegram destination is admin only")
+	}
+	var taken int
+	err = r.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM users
+WHERE telegram_user_id = $1 AND id <> $2
+`, chatID, userID).Scan(&taken)
+	if err != nil {
+		return err
+	}
+	if taken > 0 {
+		return ErrTelegramTaken
+	}
+	var exists int
+	err = r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM panel_admin_telegram WHERE telegram_user_id = $1`, chatID).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if exists > 0 || (own.Valid && own.Int64 == chatID) {
+		return ErrTelegramTaken
+	}
+	_, err = r.db.ExecContext(ctx, `
+INSERT INTO panel_admin_telegram (user_id, telegram_user_id, label)
+VALUES ($1, $2, $3)
+`, userID, chatID, label)
+	return err
+}
+
+func (r *Repository) RemoveAdminTelegramDestination(ctx context.Context, userID, chatID int64) error {
+	if userID <= 0 || chatID <= 0 {
+		return sql.ErrNoRows
+	}
+	result, err := r.db.ExecContext(ctx, `DELETE FROM panel_admin_telegram WHERE user_id = $1 AND telegram_user_id = $2`, userID, chatID)
+	if err != nil {
+		return err
+	}
+	removed, _ := result.RowsAffected()
+	cleared, err := r.db.ExecContext(ctx, `
+UPDATE users
+SET telegram_user_id = NULL,
+    telegram_bound_at = NULL
+WHERE id = $1 AND UPPER(TRIM(role)) = 'ADMIN' AND telegram_user_id = $2
+`, userID, chatID)
+	if err != nil {
+		return err
+	}
+	clearedRows, _ := cleared.RowsAffected()
+	if removed+clearedRows == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func (r *Repository) BindTelegram(ctx context.Context, userID, telegramUserID int64) (int64, error) {

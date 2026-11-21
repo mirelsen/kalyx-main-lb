@@ -19,6 +19,7 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [telegramID, setTelegramID] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [challenge, setChallenge] = useState<LoginResponse | null>(null);
@@ -59,7 +60,7 @@ export default function LoginPage() {
     try {
       setBusy(true);
       setError("");
-      const data = await postJSON("/api/auth/login", { username, password });
+      const data = await postJSON("/api/auth/login", { username, password, telegram_id: telegramID.trim() });
       if (data.status === "otp_required" || data.status === "enrollment_required") {
         setPendingToken(data.pending_token ?? "");
         setChallenge(data);
@@ -140,6 +141,11 @@ export default function LoginPage() {
           {t("login.password")}
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
         </label>
+        <label>
+          {t("login.telegramID")}
+          <input value={telegramID} onChange={(e) => setTelegramID(e.target.value)} inputMode="numeric" autoComplete="off" />
+        </label>
+        <p>{t("login.telegramIDHint")}</p>
         {error ? <p className="error-text">{error}</p> : null}
         <button className="btn btn-primary" type="submit" disabled={busy}>{t("login.submit")}</button>
       </form>

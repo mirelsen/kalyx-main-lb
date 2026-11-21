@@ -699,6 +699,15 @@ func (s *Server) currentPanelCSRF(r *http.Request) string {
 	return panelCSRFToken(strings.TrimSpace(cookie.Value), sess.CSRFSecret)
 }
 
+func panelTelegramID(raw json.RawMessage) string {
+	text := strings.TrimSpace(string(raw))
+	text = strings.Trim(text, `"`)
+	if text == "" || text == "null" {
+		return ""
+	}
+	return text
+}
+
 func (s *Server) handlePanelLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -710,8 +719,9 @@ func (s *Server) handlePanelLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username   string          `json:"username"`
+		Password   string          `json:"password"`
+		TelegramID json.RawMessage `json:"telegram_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -728,7 +738,7 @@ func (s *Server) handlePanelLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid role", http.StatusForbidden)
 		return
 	}
-	s.startPanelAuthentication(w, r, user, authUser)
+	s.startPanelAuthentication(w, r, user, authUser, panelTelegramID(req.TelegramID))
 }
 
 func (s *Server) handlePanelLogout(w http.ResponseWriter, r *http.Request) {

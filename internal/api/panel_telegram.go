@@ -169,7 +169,7 @@ func telegramRequirement(globalEnabled bool, role, rolePolicy string, bound bool
 	}
 }
 
-func (s *Server) startPanelAuthentication(w http.ResponseWriter, r *http.Request, user RequestUser, authUser storage.AuthUser) {
+func (s *Server) startPanelAuthentication(w http.ResponseWriter, r *http.Request, user RequestUser, authUser storage.AuthUser, telegramID string) {
 	if s.panelLoginLimited(r, authUser.Username) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -197,6 +197,28 @@ func (s *Server) startPanelAuthentication(w http.ResponseWriter, r *http.Request
 		}
 		requirement = telegramRequirement(policy.GlobalEnabled, string(user.Role), rolePolicy, bound)
 	}
+	forcedChat := int64(0)
+	if user.Role == RoleAdmin && requirement == telegramRequirementOTP {
+		chatID, err := strconv.ParseInt(strings.TrimSpace(telegramID), 10, 64)
+		if err != nil || chatID <= 0 || s.repo == nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		allowed, err := s.repo.AdminTelegramAllowed(r.Context(), user.ID, chatID)
+		if err != nil {
+			http.Error(w, "session store unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !allowed {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		forcedChat = chatID
+	}
+	if user.Role == RoleAdmin && requirement == telegramRequirementEnroll {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	if requirement == telegramRequirementNone {
 		s.finishPanelLogin(w, r, user, authUser)
 		return
@@ -222,6 +244,9 @@ func (s *Server) startPanelAuthentication(w http.ResponseWriter, r *http.Request
 		"attempts":        strconv.Itoa(telegramOTPAttempts),
 		"resends":         strconv.Itoa(telegramOTPResends),
 		"otp_used":        "0",
+	}
+	if forcedChat > 0 {
+		fields["chat_id"] = strconv.FormatInt(forcedChat, 10)
 	}
 	payload := map[string]any{
 		"status":        requirement + "_required",
@@ -317,6 +342,9 @@ func (s *Server) sendPendingOTP(ctx context.Context, pendingID string) error {
 	fields, err := s.pendingFields(ctx, pendingID)
 	if err != nil {
 		return err
+	}
+	if chatID, _ := strconv.ParseInt(fields["chat_id"], 10, 64); chatID > 0 {
+		return s.storeAndSendOTP(ctx, pendingID, chatID)
 	}
 	userID, _ := strconv.ParseInt(fields["user_id"], 10, 64)
 	chatID, bound, err := s.repo.TelegramChatID(ctx, userID)
@@ -649,6 +677,7 @@ func (s *Server) handleTelegramWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	code := enrollCodeFromText(update.Message.Text)
 	if code == "" {
+		s.replyTelegramID(r.Context(), update.Message.Chat.ID)
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -662,6 +691,17 @@ func (s *Server) handleTelegramWebhook(w http.ResponseWriter, r *http.Request) {
 		log.Printf("telegram enroll delivery failed")
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) replyTelegramID(ctx context.Context, chatID int64) {
+	if chatID <= 0 || s.repo == nil {
+		return
+	}
+	token, err := s.telegramBotToken(ctx)
+	if err != nil {
+		return
+	}
+	_ = sendTelegram.SendMessage(ctx, token, chatID, "Kalyx ID: "+strconv.FormatInt(chatID, 10))
 }
 
 func enrollCodeFromText(text string) string {
@@ -700,6 +740,18 @@ func (s *Server) handleAdminTelegramStatus(w http.ResponseWriter, r *http.Reques
 	adminID, _, _ := s.repo.SoleAdmin(r.Context())
 	recovery, _ := s.repo.CountUnusedRecoveryCodes(r.Context(), adminID)
 	bound, _, _ := s.repo.TelegramBinding(r.Context(), adminID)
+	destinations, err := s.repo.ListAdminTelegramDestinations(r.Context(), adminID)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	destinationItems := make([]map[string]any, 0, len(destinations))
+	for _, destination := range destinations {
+		destinationItems = append(destinationItems, map[string]any{
+			"telegram_id": strconv.FormatInt(destination.TelegramUserID, 10),
+			"label":       destination.Label,
+		})
+	}
 	items := make([]map[string]any, 0, len(accounts))
 	for _, account := range accounts {
 		items = append(items, map[string]any{
@@ -710,6 +762,7 @@ func (s *Server) handleAdminTelegramStatus(w http.ResponseWriter, r *http.Reques
 		"global_enabled": policy.GlobalEnabled, "reseller_policy": policy.ResellerPolicy, "subreseller_policy": policy.SubresellerPolicy,
 		"bot_configured": bot.TokenCiphertext != "", "bot_username": bot.BotUsername,
 		"admin_bound": bound, "admin_recovery_codes": recovery, "accounts": items,
+		"destinations": destinationItems,
 	})
 }
 
@@ -801,6 +854,80 @@ func (s *Server) handleAdminTelegramPolicy(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{
 		"global_enabled": policy.GlobalEnabled, "reseller_policy": policy.ResellerPolicy, "subreseller_policy": policy.SubresellerPolicy,
 	})
+}
+
+func (s *Server) handleAdminTelegramDestinationAdd(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromContext(r.Context())
+	if r.Method != http.MethodPost || user.Role != RoleAdmin {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		TelegramID string `json:"telegram_id"`
+		Label      string `json:"label"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	chatID, err := strconv.ParseInt(strings.TrimSpace(req.TelegramID), 10, 64)
+	label := strings.TrimSpace(req.Label)
+	if err != nil || chatID <= 0 || len([]rune(label)) > 40 {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if err := s.repo.AddAdminTelegramDestination(r.Context(), user.ID, chatID, label); err != nil {
+		if errors.Is(err, storage.ErrTelegramTaken) {
+			http.Error(w, "conflict", http.StatusConflict)
+			return
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	token, err := s.telegramBotToken(r.Context())
+	if err != nil || sendTelegram.SendMessage(r.Context(), token, chatID, "Kalyx: acest telefon poate primi codurile de administrator.") != nil {
+		_ = s.repo.RemoveAdminTelegramDestination(r.Context(), user.ID, chatID)
+		http.Error(w, "telegram unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	s.auditTelegram(r, user.ID, "TELEGRAM_ADMIN_DESTINATION_ADDED", "")
+	writeJSON(w, http.StatusOK, map[string]any{"status": "added"})
+}
+
+func (s *Server) handleAdminTelegramDestinationRemove(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromContext(r.Context())
+	if r.Method != http.MethodPost || user.Role != RoleAdmin {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		TelegramID string `json:"telegram_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	chatID, err := strconv.ParseInt(strings.TrimSpace(req.TelegramID), 10, 64)
+	if err != nil || chatID <= 0 {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	policy, err := s.repo.GetTelegramPolicy(r.Context())
+	count, countErr := s.repo.CountAdminTelegramDestinations(r.Context(), user.ID)
+	if err != nil || countErr != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if policy.GlobalEnabled && count <= 1 {
+		http.Error(w, "conflict", http.StatusConflict)
+		return
+	}
+	if err := s.repo.RemoveAdminTelegramDestination(r.Context(), user.ID, chatID); err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	s.auditTelegram(r, user.ID, "TELEGRAM_ADMIN_DESTINATION_REMOVED", "")
+	writeJSON(w, http.StatusOK, map[string]any{"status": "removed"})
 }
 
 func (s *Server) handleAdminTelegramEnrollStart(w http.ResponseWriter, r *http.Request) {

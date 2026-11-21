@@ -74,6 +74,7 @@ type TelegramAdminState = {
   admin_bound: boolean;
   admin_recovery_codes: number;
   accounts: Array<{ id: number; username: string; role: string; status: string; bound: boolean }>;
+  destinations?: Array<{ telegram_id: string; label: string }>;
 };
 
 export function TelegramSecurityPanel() {
@@ -85,6 +86,8 @@ export function TelegramSecurityPanel() {
   const [bootstrap, setBootstrap] = useState("");
   const [enroll, setEnroll] = useState<EnrollResponse | null>(null);
   const [codes, setCodes] = useState<string[]>([]);
+  const [destinationID, setDestinationID] = useState("");
+  const [destinationLabel, setDestinationLabel] = useState("");
   const [error, setError] = useState("");
 
   const load = async () => {
@@ -187,6 +190,39 @@ export function TelegramSecurityPanel() {
         </button>
       ) : null}
       {codes.length > 0 ? <ul>{codes.map((code) => <li key={code}>{code}</li>)}</ul> : null}
+      <h3>{t("security.telegram.destinations")}</h3>
+      <ul>
+        {(state.destinations ?? []).map((destination) => (
+          <li key={destination.telegram_id}>
+            {destination.telegram_id} {destination.label}
+            <button className="btn btn-secondary" type="button" onClick={async () => {
+              setError("");
+              try {
+                await apiPost("/api/admin/security/telegram/destinations/remove", { telegram_id: destination.telegram_id });
+                await load();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : t("login.errors.generic"));
+              }
+            }}>{t("security.telegram.removeDestination")}</button>
+          </li>
+        ))}
+      </ul>
+      <form onSubmit={async (event) => {
+        event.preventDefault();
+        setError("");
+        try {
+          await apiPost("/api/admin/security/telegram/destinations", { telegram_id: destinationID.trim(), label: destinationLabel.trim() });
+          setDestinationID("");
+          setDestinationLabel("");
+          await load();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : t("login.errors.generic"));
+        }
+      }}>
+        <label>{t("security.telegram.destinationID")}<input value={destinationID} onChange={(event) => setDestinationID(event.target.value)} inputMode="numeric" autoComplete="off" /></label>
+        <label>{t("security.telegram.destinationLabel")}<input value={destinationLabel} onChange={(event) => setDestinationLabel(event.target.value)} autoComplete="off" /></label>
+        <button className="btn btn-secondary" type="submit">{t("security.telegram.addDestination")}</button>
+      </form>
       <h3>{t("security.telegram.accounts")}</h3>
       <table>
         <tbody>
