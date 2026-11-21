@@ -17654,42 +17654,35 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+var authenticatePanelUser = func(s *Server, ctx context.Context, username, password string) (storage.AuthUser, error) {
+	return s.repo.AuthenticateUser(ctx, username, password)
+}
+
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") == "" {
+		username, password, ok := r.BasicAuth()
+		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-
-		if username, password, ok := r.BasicAuth(); ok {
-			authUser, err := s.repo.AuthenticateUser(r.Context(), username, password)
-			if err == nil {
-				role := strings.ToUpper(strings.TrimSpace(authUser.Role))
-				if !isValidRole(role) {
-					http.Error(w, "invalid role", http.StatusForbidden)
-					return
-				}
-				user := RequestUser{
-					ID:              authUser.ID,
-					Role:            Role(role),
-					OwnerResellerID: authUser.OwnerResellerID,
-				}
-				_ = s.repo.TouchUserLogin(r.Context(), authUser.ID, clientIP(r))
-				ctx := context.WithValue(r.Context(), requestUserKey, user)
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
-			}
+		authUser, err := authenticatePanelUser(s, r.Context(), username, password)
+		if err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
 		}
-
-		// Temporary fallback for local development until dedicated login endpoint is added.
-		role := strings.ToUpper(strings.TrimSpace(r.Header.Get("X-Role")))
+		role := strings.ToUpper(strings.TrimSpace(authUser.Role))
 		if !isValidRole(role) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			http.Error(w, "invalid role", http.StatusForbidden)
 			return
 		}
-		ownerID, _ := strconv.ParseInt(strings.TrimSpace(r.Header.Get("X-Owner-Reseller-ID")), 10, 64)
-		userID, _ := strconv.ParseInt(strings.TrimSpace(r.Header.Get("X-User-ID")), 10, 64)
-		user := RequestUser{ID: userID, Role: Role(role), OwnerResellerID: ownerID}
+		user := RequestUser{
+			ID:              authUser.ID,
+			Role:            Role(role),
+			OwnerResellerID: authUser.OwnerResellerID,
+		}
+		if s.repo != nil {
+			_ = s.repo.TouchUserLogin(r.Context(), authUser.ID, clientIP(r))
+		}
 		ctx := context.WithValue(r.Context(), requestUserKey, user)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
