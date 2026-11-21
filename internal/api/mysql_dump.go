@@ -18,7 +18,7 @@ type mysqlDumpTable struct {
 // Keep only the Xtream fields we import so huge bouquet/JSON columns stay out of RAM.
 var mysqlDumpKeepColumns = map[string][]string{
 	"member_groups": {"group_id", "group_name", "is_admin", "is_reseller"},
-	"reg_users":     {"id", "username", "password", "member_group_id", "credits", "status", "owner_id"},
+	"reg_users":     {"id", "username", "password", "member_group_id", "credits", "status", "owner_id", "reseller_dns"},
 	"users":         {"id", "member_id", "username", "password", "exp_date", "admin_enabled", "enabled", "bouquet", "max_connections", "is_trial"},
 	"bouquets":      {"id", "bouquet_name"},
 }

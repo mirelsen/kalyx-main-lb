@@ -581,6 +581,7 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 					role := strings.ToUpper(strings.TrimSpace(existingRoles[username]))
 					if role == "RESELLER" || role == "SUBRESELLER" {
 						created[item.SourceID] = existingID
+						s.assignImportedResellerDNS(ctx, existingID, mysqlRowGet(reg.Columns, item.Row, "reseller_dns"))
 						panelSkip++
 						logFn("Skip existing panel user " + username)
 						progress = true
@@ -699,6 +700,7 @@ func (s *Server) runImportDBJob(jobID string, actorID int64, opts importDBApplyO
 				existingRoles[username] = item.Role
 				_ = s.repo.EnsureUserCredits(ctx, acc.ID)
 				_ = s.repo.EnsureResellerSettings(ctx, acc.ID)
+				s.assignImportedResellerDNS(ctx, acc.ID, mysqlRowGet(reg.Columns, item.Row, "reseller_dns"))
 				_ = s.repo.EnsureResellerPackageDefaults(ctx, acc.ID)
 				credits := atof(mysqlRowGet(reg.Columns, item.Row, "credits"))
 				if credits > 0 {
@@ -929,6 +931,99 @@ func (s *Server) importPanelPasswordHash(sourceHash, panelPassword string) (hash
 		return hash, "", nil
 	}
 	return "", "", fmt.Errorf("panel password is not SHA-512 crypt or bcrypt; set a panel password in the form")
+}
+
+func normalizeImportedResellerDNS(raw string) string {
+	host := strings.TrimSpace(strings.ToLower(raw))
+	host = strings.TrimPrefix(host, "https://")
+	host = strings.TrimPrefix(host, "http://")
+	if cut := strings.IndexAny(host, "/?#"); cut >= 0 {
+		host = host[:cut]
+	}
+	if cut := strings.Index(host, ":"); cut >= 0 {
+		host = host[:cut]
+	}
+	host = strings.Trim(host, ".")
+	if host == "" || len(host) > 253 || !strings.Contains(host, ".") {
+		return ""
+	}
+	for _, r := range host {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' {
+			continue
+		}
+		return ""
+	}
+	return host
+}
+
+func (s *Server) assignImportedResellerDNS(ctx context.Context, userID int64, raw string) {
+	dns := normalizeImportedResellerDNS(raw)
+	if s == nil || s.repo == nil || userID <= 0 || dns == "" {
+		return
+	}
+	_ = s.repo.EnsureResellerSettings(ctx, userID)
+	current, err := s.repo.GetResellerSettings(ctx, userID)
+	if err != nil || strings.TrimSpace(current.ResellerDNS) != "" {
+		return
+	}
+	_ = s.repo.UpdateResellerSettings(ctx, userID, storage.UpdateResellerSettingsInput{ResellerDNS: &dns})
+}
+
+type xtreamPanelRepairCounts struct {
+	Accounts  int
+	Passwords int
+	DNS       int
+}
+
+func xtreamPanelRepairSQL(reg *mysqlDumpTable) (string, xtreamPanelRepairCounts) {
+	return xtreamPanelRepairSQLMapped(reg, nil)
+}
+
+func xtreamPanelRepairSQLMapped(reg *mysqlDumpTable, kalyxByXtream map[string]string) (string, xtreamPanelRepairCounts) {
+	var counts xtreamPanelRepairCounts
+	if reg == nil {
+		return "", counts
+	}
+	seen := map[string]bool{}
+	var b strings.Builder
+	b.WriteString("BEGIN;\n")
+	for _, row := range reg.Rows {
+		username := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "username"))
+		key := strings.ToLower(username)
+		if username == "" || seen[key] {
+			continue
+		}
+		target := username
+		if kalyxByXtream != nil {
+			mapped, ok := kalyxByXtream[key]
+			if !ok {
+				continue
+			}
+			target = mapped
+		}
+		seen[key] = true
+		counts.Accounts++
+		userSQL := sqlLiteral(target)
+		if hash := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "password")); xtreamPanelHashUsable(hash) {
+			counts.Passwords++
+			fmt.Fprintf(&b, `UPDATE users SET password_hash = %s, password_enc = '', session_version = session_version + 1 WHERE lower(username) = lower(%s) AND role IN ('RESELLER', 'SUBRESELLER') AND password_hash IS DISTINCT FROM %s;
+`, sqlLiteral(hash), userSQL, sqlLiteral(hash))
+		}
+		if dns := normalizeImportedResellerDNS(mysqlRowGet(reg.Columns, row, "reseller_dns")); dns != "" {
+			counts.DNS++
+			fmt.Fprintf(&b, `INSERT INTO reseller_settings (user_id, reseller_dns)
+SELECT id, %s FROM users WHERE lower(username) = lower(%s) AND role IN ('RESELLER', 'SUBRESELLER')
+ON CONFLICT (user_id) DO UPDATE SET reseller_dns = EXCLUDED.reseller_dns, updated_at = NOW()
+WHERE reseller_settings.reseller_dns = '';
+`, sqlLiteral(dns), userSQL)
+		}
+	}
+	b.WriteString("COMMIT;\n")
+	return b.String(), counts
+}
+
+func sqlLiteral(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 func xtreamPanelHashUsable(hash string) bool {

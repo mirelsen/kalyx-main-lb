@@ -94,6 +94,7 @@ export default function ResellersPage() {
   const [creditUserID, setCreditUserID] = useState(0);
   const [addCreditsAmountText, setAddCreditsAmountText] = useState("0.50");
   const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
+  const [editPassword, setEditPassword] = useState("");
   const [settings, setSettings] = useState<ResellerSettings | null>(null);
   const [settingsCredits, setSettingsCredits] = useState(0);
   const [packageCredits, setPackageCredits] = useState<PackageCredit[]>([]);
@@ -299,8 +300,8 @@ export default function ResellersPage() {
   const isSettingsDirty = useMemo(() => {
     if (!editingUser || !settings) return false;
     if (!settingsSnapshot) return false;
-    return buildSettingsSnapshot(settings, overrideDraft) !== settingsSnapshot;
-  }, [editingUser, settings, overrideDraft, settingsSnapshot]);
+    return buildSettingsSnapshot(settings, overrideDraft) !== settingsSnapshot || editPassword.trim() !== "";
+  }, [editingUser, settings, overrideDraft, settingsSnapshot, editPassword]);
 
   const onCreateManagedUser = async (targetRole: "RESELLER" | "SUBRESELLER") => {
     if (!newManagedUsername.trim()) return;
@@ -488,6 +489,7 @@ export default function ResellersPage() {
         nextDraft[pkg.package_code] = pkg.override_credits != null ? String(pkg.override_credits) : "";
       });
       setOverrideDraft(nextDraft);
+      setEditPassword("");
       setSettingsSnapshot(buildSettingsSnapshot(nextSettings, nextDraft));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("resellers.errors.loadSettings"));
@@ -549,6 +551,7 @@ export default function ResellersPage() {
   const closeSettingsEditor = () => {
     setEditingUser(null);
     setSettings(null);
+    setEditPassword("");
     setPackageCredits([]);
     setOverrideDraft({});
     setSettingsSnapshot("");
@@ -596,6 +599,10 @@ export default function ResellersPage() {
         });
       }
       await apiPatch(`/api/admin/users/${editingUser.id}/settings`, payload);
+      const nextPassword = editPassword.trim();
+      if (nextPassword) {
+        await apiPatch(`/api/admin/users/${editingUser.id}/password`, { password: nextPassword });
+      }
       closeSettingsEditor();
       await Promise.all([loadCredits(), loadManagedUsers("RESELLER"), loadManagedUsers("SUBRESELLER")]);
       return true;
@@ -1074,6 +1081,7 @@ export default function ResellersPage() {
           <h3 style={{ marginTop: 0 }}>{`Edit ${editingUser.role}: ${editingUser.username}`}</h3>
           <div className="inline-form">
             <label className="field"><span>{t("resellers.fields.username")}</span><input value={editingUser.username} readOnly /></label>
+            <label className="field"><span>{t("resellers.fields.password")}</span><input type="text" autoComplete="new-password" value={editPassword} placeholder={t("resellers.placeholders.keepPassword")} onChange={(e) => setEditPassword(e.target.value)} /></label>
             <label className="field"><span>{t("resellers.fields.emailAddress")}</span><input value={settings.email} onChange={(e) => setSettings((old) => old ? { ...old, email: e.target.value } : old)} /></label>
             <label className="field"><span>{t("resellers.fields.owner")}</span><input value={editingUser.owner_username_cache || String(editingUser.owner_user_id || "-")} readOnly /></label>
             <label className="field"><span>{t("resellers.fields.memberGroup")}</span><input value={defaultMemberGroupForRole(editingUser.role)} readOnly /></label>

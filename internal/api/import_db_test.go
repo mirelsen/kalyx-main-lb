@@ -1,6 +1,8 @@
 package api
 
 import (
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -219,5 +221,152 @@ func TestXtreamLineStatus(t *testing.T) {
 	}
 	if got := xtreamLineStatus(true, true, false, &future, now); got != "ACTIVE" {
 		t.Fatalf("active=%s", got)
+	}
+}
+
+func TestXtreamPanelRepairSQL(t *testing.T) {
+	reg := &mysqlDumpTable{
+		Columns: []string{"username", "password", "reseller_dns"},
+		Rows: [][]string{
+			{"alpha", "$6$rounds=20000$xtreamcodes$abc", "https://Hot3.eu/playlist"},
+			{"beta", "not-a-hash", ""},
+			{"alpha", "$6$rounds=20000$xtreamcodes$dup", "other.eu"},
+			{"gamma", "$2y$10$abcdefghijklmnopqrstuu", "not a host"},
+		},
+	}
+	sqlText, counts := xtreamPanelRepairSQL(reg)
+	if counts.Accounts != 3 || counts.Passwords != 2 || counts.DNS != 1 {
+		t.Fatalf("counts=%+v", counts)
+	}
+	if !strings.Contains(sqlText, "hot3.eu") || strings.Contains(sqlText, "https://") || strings.Contains(sqlText, "not-a-hash") {
+		t.Fatal("repair SQL kept the wrong DNS or an unusable hash")
+	}
+	if strings.Contains(sqlText, "other.eu") {
+		t.Fatal("duplicate username was written twice")
+	}
+	mapped, mappedCounts := xtreamPanelRepairSQLMapped(reg, map[string]string{"alpha": "Alpha.Kalyx"})
+	if mappedCounts.Accounts != 1 || mappedCounts.Passwords != 1 || mappedCounts.DNS != 1 {
+		t.Fatalf("mapped counts=%+v", mappedCounts)
+	}
+	if !strings.Contains(mapped, "Alpha.Kalyx") || strings.Contains(mapped, "lower('alpha')") {
+		t.Fatal("mapped repair targeted the wrong account")
+	}
+	if !strings.Contains(sqlText, "role IN ('RESELLER', 'SUBRESELLER')") {
+		t.Fatal("repair SQL is not limited to reseller roles")
+	}
+}
+
+func TestEmitXtreamPanelRepairFile(t *testing.T) {
+	dumpPath := os.Getenv("KALYX_XTREAM_DUMP")
+	outPath := os.Getenv("KALYX_XTREAM_REPAIR_OUT")
+	if dumpPath == "" || outPath == "" {
+		t.Skip()
+	}
+	file, err := os.Open(dumpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	want := []string{"reg_users"}
+	if os.Getenv("KALYX_LINE_OWNERS") != "" {
+		want = append(want, "users")
+	}
+	tables, err := parseMysqlDumpTables(file, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kalyxByXtream map[string]string
+	if mapPath := os.Getenv("KALYX_REPAIR_MAP"); mapPath != "" {
+		rawMap, err := os.ReadFile(mapPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kalyxByXtream = map[string]string{}
+		for _, line := range strings.Split(string(rawMap), "\n") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "\uFEFF"))
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			parts := strings.SplitN(line, "|", 2)
+			if len(parts) != 2 {
+				t.Fatalf("bad map line")
+			}
+			kalyxByXtream[strings.ToLower(strings.TrimSpace(parts[1]))] = strings.TrimSpace(parts[0])
+		}
+	}
+	sqlText, counts := xtreamPanelRepairSQLMapped(tables["reg_users"], kalyxByXtream)
+	if err := os.WriteFile(outPath, []byte(sqlText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reportPath := os.Getenv("KALYX_XTREAM_REPAIR_REPORT"); reportPath != "" {
+		reg := tables["reg_users"]
+		var report strings.Builder
+		seen := map[string]bool{}
+		for _, row := range reg.Rows {
+			username := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "username"))
+			key := strings.ToLower(username)
+			if username == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			fmt.Fprintf(&report, "%s\t%s\n", username, normalizeImportedResellerDNS(mysqlRowGet(reg.Columns, row, "reseller_dns")))
+		}
+		if err := os.WriteFile(reportPath, []byte(report.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("accounts=%d passwords=%d dns=%d", counts.Accounts, counts.Passwords, counts.DNS)
+	ownersPath := os.Getenv("KALYX_LINE_OWNERS")
+	if ownersPath == "" {
+		return
+	}
+	raw, err := os.ReadFile(ownersPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lineOwner := map[string]string{}
+	reg := tables["reg_users"]
+	byID := map[string]string{}
+	for _, row := range reg.Rows {
+		byID[strings.TrimSpace(mysqlRowGet(reg.Columns, row, "id"))] = strings.TrimSpace(mysqlRowGet(reg.Columns, row, "username"))
+	}
+	lineTable := tables["users"]
+	for _, row := range lineTable.Rows {
+		lineName := strings.ToLower(strings.TrimSpace(mysqlRowGet(lineTable.Columns, row, "username")))
+		panelName := byID[strings.TrimSpace(mysqlRowGet(lineTable.Columns, row, "member_id"))]
+		if lineName != "" && panelName != "" {
+			lineOwner[lineName] = panelName
+		}
+	}
+	votes := map[string]map[string]int{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(strings.TrimPrefix(line, "\uFEFF"))
+		if line == "" || strings.HasPrefix(line, "rows=") {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		kalyxUser := strings.TrimSpace(parts[0])
+		xtreamUser := lineOwner[strings.ToLower(strings.TrimSpace(parts[1]))]
+		if xtreamUser == "" {
+			continue
+		}
+		if votes[kalyxUser] == nil {
+			votes[kalyxUser] = map[string]int{}
+		}
+		votes[kalyxUser][xtreamUser]++
+	}
+	for kalyxUser, candidates := range votes {
+		bestName := ""
+		bestCount := 0
+		for name, count := range candidates {
+			if count > bestCount {
+				bestName = name
+				bestCount = count
+			}
+		}
+		t.Logf("match %s -> %s votes=%d candidates=%d", kalyxUser, bestName, bestCount, len(candidates))
 	}
 }
