@@ -19,8 +19,10 @@ const (
 )
 
 var (
-	ErrRecoveryCodeInvalid = errors.New("recovery code invalid")
-	ErrTelegramTaken       = errors.New("telegram already bound")
+	ErrRecoveryCodeInvalid        = errors.New("recovery code invalid")
+	ErrTelegramTaken              = errors.New("telegram already bound")
+	ErrResellerTelegramIDRequired = errors.New("reseller telegram id required")
+	ErrResellerTelegramOnly       = errors.New("telegram id is reseller only")
 )
 
 type TelegramPolicy struct {
@@ -41,13 +43,15 @@ type TelegramBotRecord struct {
 }
 
 type TelegramAccount struct {
-	ID         int64
-	Username   string
-	Role       string
-	Status     string
-	Bound      bool
-	BoundAt    *time.Time
-	Generation int64
+	ID             int64
+	Username       string
+	Role           string
+	Status         string
+	Bound          bool
+	BoundAt        *time.Time
+	Generation     int64
+	TelegramUserID int64
+	OTPEnabled     bool
 }
 
 type TelegramSessionGate struct {
@@ -374,6 +378,7 @@ func (r *Repository) ClearTelegramBinding(ctx context.Context, userID int64) err
 UPDATE users
 SET telegram_user_id = NULL,
     telegram_bound_at = NULL,
+    telegram_otp_enabled = FALSE,
     telegram_generation = telegram_generation + 1
 WHERE id = $1
   AND role IN ('RESELLER', 'SUBRESELLER')
@@ -505,7 +510,8 @@ WHERE id = $1 AND used_at IS NULL
 
 func (r *Repository) ListTelegramAccounts(ctx context.Context) ([]TelegramAccount, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT id, username, role, status, telegram_user_id IS NOT NULL, telegram_bound_at, telegram_generation
+SELECT id, username, role, status, telegram_user_id IS NOT NULL, telegram_bound_at, telegram_generation,
+       COALESCE(telegram_user_id, 0), telegram_otp_enabled
 FROM users
 WHERE role IN ('ADMIN', 'RESELLER', 'SUBRESELLER')
 ORDER BY role, username
@@ -518,7 +524,7 @@ ORDER BY role, username
 	for rows.Next() {
 		var item TelegramAccount
 		var boundAt sql.NullTime
-		if err := rows.Scan(&item.ID, &item.Username, &item.Role, &item.Status, &item.Bound, &boundAt, &item.Generation); err != nil {
+		if err := rows.Scan(&item.ID, &item.Username, &item.Role, &item.Status, &item.Bound, &boundAt, &item.Generation, &item.TelegramUserID, &item.OTPEnabled); err != nil {
 			return nil, err
 		}
 		if boundAt.Valid {
@@ -528,6 +534,123 @@ ORDER BY role, username
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+func resellerPanelRole(role string) bool {
+	switch strings.ToUpper(strings.TrimSpace(role)) {
+	case "RESELLER", "SUBRESELLER":
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *Repository) ResellerTelegramLogin(ctx context.Context, userID int64) (enabled bool, chatID int64, err error) {
+	var role string
+	var flag bool
+	var telegramID sql.NullInt64
+	err = r.db.QueryRowContext(ctx, `
+SELECT role, telegram_otp_enabled, telegram_user_id
+FROM users
+WHERE id = $1
+`, userID).Scan(&role, &flag, &telegramID)
+	if err != nil || !resellerPanelRole(role) || !flag {
+		return false, 0, err
+	}
+	if telegramID.Valid {
+		chatID = telegramID.Int64
+	}
+	return true, chatID, nil
+}
+
+func (r *Repository) SetResellerTelegramID(ctx context.Context, userID, chatID int64) error {
+	if userID <= 0 || chatID <= 0 {
+		return fmt.Errorf("invalid telegram id")
+	}
+	var role string
+	if err := r.db.QueryRowContext(ctx, `SELECT role FROM users WHERE id = $1`, userID).Scan(&role); err != nil {
+		return err
+	}
+	if !resellerPanelRole(role) {
+		return ErrResellerTelegramOnly
+	}
+	var taken int
+	if err := r.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM users
+WHERE telegram_user_id = $1 AND id <> $2
+`, chatID, userID).Scan(&taken); err != nil {
+		return err
+	}
+	if taken > 0 {
+		return ErrTelegramTaken
+	}
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM panel_admin_telegram WHERE telegram_user_id = $1`, chatID).Scan(&taken); err != nil {
+		return err
+	}
+	if taken > 0 {
+		return ErrTelegramTaken
+	}
+	_, err := r.db.ExecContext(ctx, `
+UPDATE users
+SET telegram_user_id = $2,
+    telegram_bound_at = NOW()
+WHERE id = $1
+  AND role IN ('RESELLER', 'SUBRESELLER')
+`, userID, chatID)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "users_telegram_user_id_key") {
+		return ErrTelegramTaken
+	}
+	return err
+}
+
+func (r *Repository) RestoreResellerTelegramID(ctx context.Context, userID, chatID int64) error {
+	if chatID <= 0 {
+		_, err := r.db.ExecContext(ctx, `
+UPDATE users
+SET telegram_user_id = NULL,
+    telegram_bound_at = NULL
+WHERE id = $1
+  AND role IN ('RESELLER', 'SUBRESELLER')
+`, userID)
+		return err
+	}
+	return r.SetResellerTelegramID(ctx, userID, chatID)
+}
+
+func (r *Repository) SetResellerTelegramEnabled(ctx context.Context, userID int64, enabled bool) error {
+	if userID <= 0 {
+		return sql.ErrNoRows
+	}
+	query := `
+UPDATE users
+SET telegram_otp_enabled = FALSE
+WHERE id = $1
+  AND role IN ('RESELLER', 'SUBRESELLER')
+`
+	if enabled {
+		query = `
+UPDATE users
+SET telegram_otp_enabled = TRUE
+WHERE id = $1
+  AND role IN ('RESELLER', 'SUBRESELLER')
+  AND telegram_user_id IS NOT NULL
+`
+	}
+	result, err := r.db.ExecContext(ctx, query, userID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		if enabled {
+			return ErrResellerTelegramIDRequired
+		}
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func (r *Repository) SoleAdmin(ctx context.Context) (int64, string, error) {

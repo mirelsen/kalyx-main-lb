@@ -338,6 +338,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/security/telegram/enroll/start", s.authMiddleware(http.HandlerFunc(s.handleAdminTelegramEnrollStart)))
 	s.mux.Handle("/api/admin/security/telegram/destinations", s.authMiddleware(http.HandlerFunc(s.handleAdminTelegramDestinationAdd)))
 	s.mux.Handle("/api/admin/security/telegram/destinations/remove", s.authMiddleware(http.HandlerFunc(s.handleAdminTelegramDestinationRemove)))
+	s.mux.Handle("/api/admin/security/telegram/accounts/id", s.authMiddleware(http.HandlerFunc(s.handleAdminResellerTelegramID)))
+	s.mux.Handle("/api/admin/security/telegram/accounts/enabled", s.authMiddleware(http.HandlerFunc(s.handleAdminResellerTelegramEnabled)))
 	s.mux.Handle("/api/admin/security/telegram/recovery-codes", s.authMiddleware(http.HandlerFunc(s.handleAdminTelegramRecoveryCodes)))
 	s.mux.Handle("/api/admin/security/telegram/reset", s.authMiddleware(http.HandlerFunc(s.handleAdminTelegramReset)))
 

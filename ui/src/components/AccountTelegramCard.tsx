@@ -73,9 +73,40 @@ type TelegramAdminState = {
   bot_username: string;
   admin_bound: boolean;
   admin_recovery_codes: number;
-  accounts: Array<{ id: number; username: string; role: string; status: string; bound: boolean }>;
+  accounts: Array<{ id: number; username: string; role: string; status: string; bound: boolean; telegram_id?: string; otp_enabled?: boolean }>;
   destinations?: Array<{ telegram_id: string; label: string }>;
 };
+
+function ResellerTelegramEditor({ account, onChanged }: { account: TelegramAdminState["accounts"][number]; onChanged: () => Promise<void> }) {
+  const { t } = useI18n();
+  const [telegramID, setTelegramID] = useState(account.telegram_id ?? "");
+  const [error, setError] = useState("");
+  return (
+    <form onSubmit={async (event) => {
+      event.preventDefault();
+      setError("");
+      try {
+        await apiPost("/api/admin/security/telegram/accounts/id", { user_id: account.id, telegram_id: telegramID.trim() });
+        await onChanged();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t("login.errors.generic"));
+      }
+    }}>
+      <label>{t("security.telegram.destinationID")}<input value={telegramID} onChange={(event) => setTelegramID(event.target.value)} inputMode="numeric" autoComplete="off" /></label>
+      <button className="btn btn-secondary" type="submit">{t("security.telegram.saveAccountID")}</button>
+      <button className="btn btn-secondary" type="button" onClick={async () => {
+        setError("");
+        try {
+          await apiPost("/api/admin/security/telegram/accounts/enabled", { user_id: account.id, enabled: !account.otp_enabled });
+          await onChanged();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : t("login.errors.generic"));
+        }
+      }}>{account.otp_enabled ? t("security.telegram.disableOTP") : t("security.telegram.enableOTP")}</button>
+      {error ? <p className="error-text">{error}</p> : null}
+    </form>
+  );
+}
 
 export function TelegramSecurityPanel() {
   const { t } = useI18n();
@@ -224,6 +255,7 @@ export function TelegramSecurityPanel() {
         <button className="btn btn-secondary" type="submit">{t("security.telegram.addDestination")}</button>
       </form>
       <h3>{t("security.telegram.accounts")}</h3>
+      <p>{t("security.telegram.accountHint")}</p>
       <table>
         <tbody>
           {state.accounts.map((account) => (
@@ -232,6 +264,9 @@ export function TelegramSecurityPanel() {
               <td>{account.role}</td>
               <td>{account.bound ? "Telegram" : "—"}</td>
               <td>
+                {account.role === "RESELLER" || account.role === "SUBRESELLER" ? (
+                  <ResellerTelegramEditor account={account} onChanged={load} />
+                ) : null}
                 {account.role !== "ADMIN" && account.bound ? (
                   <button className="btn btn-secondary" type="button" onClick={async () => {
                     await apiPost("/api/admin/security/telegram/reset", { user_id: account.id });
