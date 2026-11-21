@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"kalyx/internal/api"
@@ -12,6 +13,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "telegram-bootstrap" || os.Args[1] == "telegram-rebind") {
+		if err := runTelegramCLI(os.Args[1]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	cfg := config.Load()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

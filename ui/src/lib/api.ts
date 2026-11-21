@@ -18,7 +18,7 @@ function buildHeaders(method: string, json = true): HeadersInit {
 }
 
 function expireSession(resp: Response, path: string): void {
-  if (resp.status !== 401 || path.startsWith("/api/auth/login")) return;
+  if (resp.status !== 401 || path.startsWith("/api/auth/login") || path.startsWith("/api/auth/otp") || path.startsWith("/api/auth/recovery") || path.startsWith("/api/auth/telegram/rebind")) return;
   clearSession();
   window.dispatchEvent(new Event("kalyx-session-expired"));
 }

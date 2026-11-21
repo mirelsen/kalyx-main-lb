@@ -5,6 +5,7 @@ import PageHeader from "../components/PageHeader";
 import GatewaySecurityPage from "./GatewaySecurityPage";
 import MigrationsPage from "./MigrationsPage";
 import RevocationsPage from "./RevocationsPage";
+import { TelegramSecurityPanel } from "../components/AccountTelegramCard";
 import { apiGet, apiPost } from "../lib/api";
 import { useI18n } from "../i18n";
 
@@ -84,7 +85,7 @@ type SSLCertTimerSettings = {
 export default function SecurityPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<"gateway" | "migrations" | "revocations" | "user_find" | "user_timeout" | "ssl_cert_timer">("gateway");
+  const [activeTab, setActiveTab] = useState<"gateway" | "migrations" | "revocations" | "user_find" | "user_timeout" | "ssl_cert_timer" | "telegram">("gateway");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -311,7 +312,12 @@ export default function SecurityPage() {
         <button className={`btn ${activeTab === "ssl_cert_timer" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("ssl_cert_timer")}>
           {t("security.tabs.sslCertTimer")}
         </button>
+        <button className={`btn ${activeTab === "telegram" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("telegram")}>
+          {t("security.tabs.telegram")}
+        </button>
       </FilterBar>
+
+      {activeTab === "telegram" ? <TelegramSecurityPanel /> : null}
 
       {activeTab === "gateway" ? <GatewaySecurityPage embedded /> : null}
 

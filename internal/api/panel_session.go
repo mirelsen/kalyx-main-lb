@@ -34,11 +34,14 @@ const (
 var panelNow = func() time.Time { return time.Now().UTC() }
 
 type panelSession struct {
-	UserID         int64     `json:"user_id"`
-	SessionVersion int64     `json:"session_version"`
-	CSRFSecret     []byte    `json:"csrf_secret"`
-	CreatedAt      time.Time `json:"created_at"`
-	LastSeen       time.Time `json:"last_seen"`
+	UserID             int64     `json:"user_id"`
+	SessionVersion     int64     `json:"session_version"`
+	CSRFSecret         []byte    `json:"csrf_secret"`
+	CreatedAt          time.Time `json:"created_at"`
+	LastSeen           time.Time `json:"last_seen"`
+	PolicyEpochGlobal  int64     `json:"policy_epoch_global"`
+	PolicyEpochRole    int64     `json:"policy_epoch_role"`
+	TelegramGeneration int64     `json:"telegram_generation"`
 }
 
 type panelSessionStore interface {
@@ -191,16 +194,36 @@ func (s *Server) issuePanelSession(ctx context.Context, user RequestUser, sessio
 	if err != nil {
 		return "", "", err
 	}
+	epochGlobal, epochRole, generation, err := loadTelegramEpochs(s, ctx, user)
+	if err != nil {
+		return "", "", err
+	}
 	now := panelNow()
 	sess := panelSession{
-		UserID:         user.ID,
-		SessionVersion: sessionVersion,
-		CSRFSecret:     secret,
-		CreatedAt:      now,
-		LastSeen:       now,
+		UserID:             user.ID,
+		SessionVersion:     sessionVersion,
+		CSRFSecret:         secret,
+		CreatedAt:          now,
+		LastSeen:           now,
+		PolicyEpochGlobal:  epochGlobal,
+		PolicyEpochRole:    epochRole,
+		TelegramGeneration: generation,
 	}
 	if err := s.panelSessions.Save(ctx, id, sess, panelSessionTTL(sess, now)); err != nil {
 		return "", "", err
+	}
+	stale, err := sessionMatchesTelegramPolicy(s, ctx, user, sess)
+	if err != nil || stale {
+		if delErr := s.panelSessions.Delete(ctx, id); delErr != nil {
+			if err != nil {
+				return "", "", errors.Join(err, delErr)
+			}
+			return "", "", delErr
+		}
+		if err != nil {
+			return "", "", err
+		}
+		return "", "", errTelegramPolicyChanged
 	}
 	return id, panelCSRFToken(id, secret), nil
 }
@@ -408,6 +431,17 @@ func (s *Server) authenticatePanelSession(r *http.Request, sessionID string) (Re
 	if !isValidRole(role) {
 		return RequestUser{}, http.StatusForbidden, false
 	}
+	currentUser := RequestUser{ID: principal.ID, Role: Role(role), OwnerResellerID: principal.OwnerResellerID}
+	// Policy is checked as the request enters. A handler that has already passed
+	// this point keeps running if the policy changes; its next request is rejected.
+	stale, err := sessionMatchesTelegramPolicy(s, r.Context(), currentUser, sess)
+	if err != nil {
+		return RequestUser{}, http.StatusServiceUnavailable, false
+	}
+	if stale {
+		_ = s.panelSessions.Delete(r.Context(), sessionID)
+		return RequestUser{}, http.StatusUnauthorized, false
+	}
 	if panelMutatingMethod(r.Method) {
 		originOK := panelOriginAllowed(r, s.cfg.PublicDomain, s.cfg.UIPort)
 		csrfOK := panelCSRFMatches(sessionID, sess.CSRFSecret, r.Header.Get(panelCSRFHeader))
@@ -471,6 +505,7 @@ func (s *Server) handlePanelLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	authUser, err := authenticatePanelUser(s, r.Context(), strings.TrimSpace(req.Username), req.Password)
 	if err != nil {
+		s.notePanelLoginFailure(r, req.Username)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -479,22 +514,7 @@ func (s *Server) handlePanelLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid role", http.StatusForbidden)
 		return
 	}
-	sessionID, csrfToken, err := s.issuePanelSession(r.Context(), user, authUser.SessionVersion)
-	if err != nil {
-		http.Error(w, "session store unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	s.setPanelSessionCookies(w, sessionID, csrfToken)
-	s.recordPanelLogin(r, user, authUser.Username)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"csrf_token": csrfToken,
-		"user": map[string]any{
-			"id":                user.ID,
-			"username":          authUser.Username,
-			"role":              user.Role,
-			"owner_reseller_id": user.OwnerResellerID,
-		},
-	})
+	s.startPanelAuthentication(w, r, user, authUser)
 }
 
 func (s *Server) handlePanelLogout(w http.ResponseWriter, r *http.Request) {

@@ -3,6 +3,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { apiGet, apiPost } from "../lib/api";
 import { clearSession, getAdminIconDataURL, getAdminLogoutTimeoutMinutes, getRole, getSession, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
 import { Locale, SUPPORTED_LOCALES, useI18n } from "../i18n";
+import AccountTelegramCard from "./AccountTelegramCard";
 import { navItems } from "../lib/navigation";
 import { getHomePathForUI } from "../lib/uiMode";
 import { useUIMode } from "../hooks/useUIMode";
@@ -168,7 +169,7 @@ export default function AppShell({ children }: AppShellProps) {
             </button>
           </div>
         </header>
-        <main className="content mobile-content">{children}</main>
+        <main className="content mobile-content"><AccountTelegramCard />{children}</main>
         <nav className="mobile-bottom-nav" aria-label={t("app.mobileNav")}>
           {mobilePrimaryItems.map((item) => (
             <NavLink
@@ -320,7 +321,7 @@ export default function AppShell({ children }: AppShellProps) {
           </button>
         </div>
       </aside>
-      <main className="content">{children}</main>
+      <main className="content"><AccountTelegramCard />{children}</main>
     </div>
   );
 }

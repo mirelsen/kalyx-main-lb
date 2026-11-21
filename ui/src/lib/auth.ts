@@ -14,6 +14,7 @@ const CSRF_COOKIE = "kalyx_csrf";
 
 let profile: Session | null = null;
 let csrfMemory = "";
+let pendingToken = "";
 
 localStorage.removeItem(LEGACY_SESSION_KEY);
 
@@ -99,6 +100,18 @@ export function setAdminLogoutTimeoutMinutes(minutes: number): void {
 
 export function getAdminIconDataURL(): string {
   return localStorage.getItem(ADMIN_ICON_KEY) ?? "";
+}
+
+export function setPendingToken(token: string): void {
+  pendingToken = token;
+}
+
+export function getPendingToken(): string {
+  return pendingToken;
+}
+
+export function clearPendingToken(): void {
+  pendingToken = "";
 }
 
 export function setAdminIconDataURL(dataURL: string): void {
