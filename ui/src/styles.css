@@ -2338,6 +2338,19 @@ body.mobile-ui {
   width: 100%;
 }
 
+.mobile-ui .mobile-line-actions .action-menu {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  top: auto;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+  max-height: min(70vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  z-index: 90;
+}
+
 .mobile-ui .useredit-grid {
   grid-template-columns: 1fr;
 }

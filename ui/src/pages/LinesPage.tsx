@@ -1162,6 +1162,29 @@ export default function LinesPage() {
     }
   };
 
+  const lineActionItems = (line: Line) => (
+    <>
+      <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>{t("lines.menu.editUser")}</button>
+      <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode(""); void ensureOwnerPackagePrices(line.owner_reseller_id, true); }} disabled={busy}>{t("lines.menu.extendUser")}</button>
+      {role === "ADMIN" ? (
+        <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>{t("lines.menu.addConnections")}</button>
+      ) : null}
+      <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>{t("lines.menu.killConnection")}</button>
+      <button className="action-menu-item" onClick={() => { setOpenActionId(null); setListDownloadDialog({ lineId: line.id, username: line.username }); }} disabled={busy}>{t("lines.menu.downloadList")}</button>
+      <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>{t("lines.menu.regeneratePlaylist")}</button>
+      <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>{t("lines.menu.notes")}</button>
+      {canSelectStreamDNS ? (
+        <button className="action-menu-item" onClick={() => { setOpenActionId(null); openStreamDNSEditor(line); }} disabled={busy}>{t("lines.menu.setStreamDns")}</button>
+      ) : null}
+      {line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? (
+        <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onEnable(line.id); }} disabled={busy}>{t("lines.menu.enableUser")}</button>
+      ) : (
+        <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDisable(line.id); }} disabled={busy}>{t("lines.menu.disableUser")}</button>
+      )}
+      <button className="action-menu-item danger" onClick={() => { setOpenActionId(null); void onDeletePermanent(line.id); }} disabled={busy}>{t("lines.menu.deleteUser")}</button>
+    </>
+  );
+
   return (
     <>
       <PageHeader
@@ -1430,11 +1453,30 @@ export default function LinesPage() {
                         </div>
                       </div>
                       <div className="mobile-line-actions">
+                        <div className="action-menu-wrap">
+                          <button
+                            className="btn btn-secondary"
+                            type="button"
+                            ref={(node) => {
+                              if (openActionId === line.id) openActionButtonRef.current = node;
+                            }}
+                            onClick={() => setOpenActionId((old) => (old === line.id ? null : line.id))}
+                          >
+                            {t("lines.table.action")}
+                          </button>
+                          {openActionId === line.id ? (
+                            <div
+                              className="action-menu"
+                              ref={(node) => {
+                                openActionMenuRef.current = node;
+                              }}
+                            >
+                              {lineActionItems(line)}
+                            </div>
+                          ) : null}
+                        </div>
                         <button className="btn btn-primary" type="button" onClick={() => navigate(`/lines/${line.id}/edit`)}>
                           {t("lines.menu.editUser")}
-                        </button>
-                        <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword(line.id)} disabled={busy}>
-                          {t("lines.actions.showPassword")}
                         </button>
                       </div>
                     </article>
@@ -1612,37 +1654,20 @@ export default function LinesPage() {
                           className="btn btn-secondary"
                           type="button"
                           ref={(node) => {
-                            if (openActionId === line.id) openActionButtonRef.current = node;
+                            if (!isMobileUI && openActionId === line.id) openActionButtonRef.current = node;
                           }}
                           onClick={() => setOpenActionId((old) => (old === line.id ? null : line.id))}
                         >
                           {t("lines.table.action")}
                         </button>
-                        {openActionId === line.id ? (
+                        {!isMobileUI && openActionId === line.id ? (
                           <div
                             className="action-menu"
                             ref={(node) => {
                               openActionMenuRef.current = node;
                             }}
                           >
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); navigate(`/lines/${line.id}/edit`); }}>{t("lines.menu.editUser")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setExtendLine(line); setExtendPackageCode(""); void ensureOwnerPackagePrices(line.owner_reseller_id, true); }} disabled={busy}>{t("lines.menu.extendUser")}</button>
-                            {role === "ADMIN" ? (
-                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>{t("lines.menu.addConnections")}</button>
-                            ) : null}
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>{t("lines.menu.killConnection")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); setListDownloadDialog({ lineId: line.id, username: line.username }); }} disabled={busy}>{t("lines.menu.downloadList")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>{t("lines.menu.regeneratePlaylist")}</button>
-                            <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>{t("lines.menu.notes")}</button>
-                            {canSelectStreamDNS ? (
-                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); openStreamDNSEditor(line); }} disabled={busy}>{t("lines.menu.setStreamDns")}</button>
-                            ) : null}
-                            {line.status === "SUSPENDED" || line.status === "EXPIRED" || line.status === "BANNED" ? (
-                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onEnable(line.id); }} disabled={busy}>{t("lines.menu.enableUser")}</button>
-                            ) : (
-                              <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onDisable(line.id); }} disabled={busy}>{t("lines.menu.disableUser")}</button>
-                            )}
-                            <button className="action-menu-item danger" onClick={() => { setOpenActionId(null); void onDeletePermanent(line.id); }} disabled={busy}>{t("lines.menu.deleteUser")}</button>
+                            {lineActionItems(line)}
                           </div>
                         ) : null}
                         <button className="btn btn-secondary" type="button" onClick={() => void onShowPassword(line.id)} style={{ marginLeft: 6 }}>{t("lines.actions.showPassword")}</button>
