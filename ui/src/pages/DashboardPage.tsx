@@ -58,6 +58,7 @@ type ServerItem = {
   streams_total?: number;
   streams_online?: number;
   streams_offline?: number;
+  streams_on_demand?: number;
   ping_ms?: number;
   stream_http_port?: string;
   stream_https_port?: string;
@@ -1108,7 +1109,12 @@ export default function DashboardPage() {
                       />
                     </div>
                     {node.role === "LB" ? (
-                      <div className="lb-card-meta">{`Streams: ${node.streams_online ?? 0} online / ${node.streams_offline ?? 0} offline / ${node.streams_total ?? 0} total`}</div>
+                      <div className="lb-card-meta">{t("dashboard.lb.streams", {
+                        online: node.streams_online ?? 0,
+                        offline: node.streams_offline ?? 0,
+                        ondemand: node.streams_on_demand ?? 0,
+                        total: node.streams_total ?? 0
+                      })}</div>
                     ) : null}
                   </article>
                 );

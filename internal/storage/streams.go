@@ -1500,7 +1500,7 @@ per_stream AS (
 )
 SELECT
 	COUNT(*)::int AS total_assigned,
-	COUNT(*) FILTER (WHERE runtime_state IN ('online', 'on_demand'))::int AS online_effective,
+	COUNT(*) FILTER (WHERE runtime_state = 'online')::int AS online_only,
 	COUNT(*) FILTER (WHERE runtime_state = 'on_demand')::int AS on_demand_only
 FROM per_stream
 `, nodeID).Scan(&out.Total, &out.Online, &out.OnDemand)
@@ -1516,7 +1516,7 @@ FROM per_stream
 	if out.OnDemand < 0 {
 		out.OnDemand = 0
 	}
-	out.Offline = out.Total - out.Online
+	out.Offline = out.Total - out.Online - out.OnDemand
 	if out.Offline < 0 {
 		out.Offline = 0
 	}

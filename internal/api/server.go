@@ -4083,6 +4083,7 @@ type AdminServerItem struct {
 	StreamsTotal            int    `json:"streams_total"`
 	StreamsOnline           int    `json:"streams_online"`
 	StreamsOffline          int    `json:"streams_offline"`
+	StreamsOnDemand         int    `json:"streams_on_demand"`
 	PingMs                  int    `json:"ping_ms"`
 	StreamMonitorApplyNonce int64  `json:"stream_monitor_apply_nonce,omitempty"`
 	WatchdogApplyNonce      int64  `json:"watchdog_apply_nonce,omitempty"`
@@ -4391,6 +4392,7 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			StreamsTotal:            streamCounts.Total,
 			StreamsOnline:           streamCounts.Online,
 			StreamsOffline:          streamCounts.Offline,
+			StreamsOnDemand:         streamCounts.OnDemand,
 			PingMs:                  pingMS,
 			StreamMonitorApplyNonce: md.StreamMonitorApplyNonce,
 			WatchdogApplyNonce:      md.WatchdogApplyNonce,
