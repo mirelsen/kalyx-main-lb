@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { apiGet } from "../lib/api";
+import { apiGet, apiPost } from "../lib/api";
 import { clearSession, getAdminIconDataURL, getAdminLogoutTimeoutMinutes, getRole, getSession, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
 import { Locale, SUPPORTED_LOCALES, useI18n } from "../i18n";
 import { navItems } from "../lib/navigation";
@@ -103,16 +103,33 @@ export default function AppShell({ children }: AppShellProps) {
     };
   }, [isCreditRole, location.pathname]);
 
+  const endSession = () => {
+    void apiPost("/api/auth/logout", {})
+      .catch(() => undefined)
+      .finally(() => {
+        clearSession();
+        navigate("/login");
+      });
+  };
+
   useEffect(() => {
-    const timeoutMs = getAdminLogoutTimeoutMinutes() * 60_000;
+    const onExpired = () => {
+      clearSession();
+      navigate("/login");
+    };
+    window.addEventListener("kalyx-session-expired", onExpired);
+    return () => window.removeEventListener("kalyx-session-expired", onExpired);
+  }, [navigate]);
+
+  useEffect(() => {
+    const timeoutMs = Math.min(getAdminLogoutTimeoutMinutes(), 30) * 60_000;
     let timer: number | null = null;
     const touch = () => {
       if (timer !== null) {
         window.clearTimeout(timer);
       }
       timer = window.setTimeout(() => {
-        clearSession();
-        navigate("/login");
+        endSession();
       }, timeoutMs);
     };
     touch();
@@ -130,8 +147,7 @@ export default function AppShell({ children }: AppShellProps) {
   };
 
   const onLogout = () => {
-    clearSession();
-    navigate("/login");
+    endSession();
   };
 
   if (isMobileUI) {

@@ -70,6 +70,7 @@ type Server struct {
 	geoCatalogLoaded    time.Time
 	playbackAuthz       *edge.PlaybackAuthorizer
 	gatewayRedis        *redis.Client
+	panelSessions       panelSessionStore
 	gatewayPolicyMu     sync.RWMutex
 	gatewayPolicy       gatewayPolicyCache
 	xtreamAuthMu        sync.RWMutex
@@ -190,6 +191,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		geoCountryCatalog: []gatewayGeoContinent{},
 		playbackAuthz:     edge.NewPlaybackAuthorizerWithTTL(cfg.RedisAddr, time.Duration(cfg.PlaybackSessionIdleSec)*time.Second),
 		gatewayRedis:      gatewayRedis,
+		panelSessions:     newRedisPanelSessions(gatewayRedis),
 		xtreamAuthCache:   map[string]xtreamAuthSession{},
 		liveRedirectCache: map[string]liveRedirectTargetCacheEntry{},
 		streamViewers:     map[int64]int{},
@@ -320,6 +322,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/internal/sessions/presence", s.handleInternalSessionPresence)
 	s.mux.HandleFunc("/api/internal/ip-pool/rotate", s.handleInternalIPPoolRotate)
 	s.mux.HandleFunc("/api/internal/dns-pool/rotate", s.handleInternalDNSPoolRotate)
+	s.mux.HandleFunc("/api/auth/login", s.handlePanelLogin)
+	s.mux.HandleFunc("/api/auth/logout", s.handlePanelLogout)
 	s.mux.Handle("/api/auth/me", s.authMiddleware(http.HandlerFunc(s.handleAuthMe)))
 
 	// Admin/reseller protected placeholders.
@@ -3776,23 +3780,17 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	ip := clientIP(r)
-	geo := s.lookupGeoIPInfo(ip)
 	username := ""
-	if n, err := s.repo.GetUsernameByID(r.Context(), user.ID); err == nil {
-		username = strings.TrimSpace(n)
+	if s.repo != nil {
+		if n, err := s.repo.GetUsernameByID(r.Context(), user.ID); err == nil {
+			username = strings.TrimSpace(n)
+		}
 	}
-	_ = s.repo.InsertAuditEvent(r.Context(), &user.ID, "PANEL_LOGIN", "user", fmt.Sprintf("%d", user.ID), ip, r.UserAgent(), map[string]any{
-		"username": username,
-		"role":     user.Role,
-		"city":     geo.City,
-		"country":  geo.Country,
-		"asn":      geo.ASN,
-		"isp":      geo.ISP,
-	})
 	writeJSON(w, http.StatusOK, map[string]any{
+		"csrf_token": s.currentPanelCSRF(r),
 		"user": map[string]any{
 			"id":                user.ID,
+			"username":          username,
 			"role":              user.Role,
 			"owner_reseller_id": user.OwnerResellerID,
 		},
@@ -10309,6 +10307,10 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 			OwnerUsername: ownerUsername,
 			Status:        "ACTIVE",
 		}, s.cfg.EncKey)
+		if errors.Is(err, storage.ErrAdminExists) {
+			http.Error(w, "admin already exists", http.StatusConflict)
+			return
+		}
 		if err != nil {
 			http.Error(w, "failed to create user", http.StatusBadRequest)
 			return
@@ -17660,28 +17662,9 @@ var authenticatePanelUser = func(s *Server, ctx context.Context, username, passw
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		username, password, ok := r.BasicAuth()
+		user, ok := s.authenticatePanelRequest(w, r)
 		if !ok {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
-		}
-		authUser, err := authenticatePanelUser(s, r.Context(), username, password)
-		if err != nil {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		role := strings.ToUpper(strings.TrimSpace(authUser.Role))
-		if !isValidRole(role) {
-			http.Error(w, "invalid role", http.StatusForbidden)
-			return
-		}
-		user := RequestUser{
-			ID:              authUser.ID,
-			Role:            Role(role),
-			OwnerResellerID: authUser.OwnerResellerID,
-		}
-		if s.repo != nil {
-			_ = s.repo.TouchUserLogin(r.Context(), authUser.ID, clientIP(r))
 		}
 		ctx := context.WithValue(r.Context(), requestUserKey, user)
 		next.ServeHTTP(w, r.WithContext(ctx))

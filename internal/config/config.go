@@ -56,6 +56,8 @@ type Config struct {
 	UIPort                   string
 	UIWhitelist              string
 	EnableSSL                bool
+	PanelAllowBasicAuth      bool
+	PanelBasicAuthExplicit   bool
 	StreamMonitorEnabled     bool
 	StreamMonitorShadowMode  bool
 	StreamMonitorPort        string
@@ -68,6 +70,12 @@ type Config struct {
 func Load() Config {
 	rawDatabaseURL := getEnv("DATABASE_URL", "")
 	resolvedDatabaseURL := os.ExpandEnv(rawDatabaseURL)
+	panelBasicAllowed := false
+	panelBasicExplicit := false
+	if value, ok := lookupBoolEnv("PANEL_ALLOW_BASIC_AUTH"); ok {
+		panelBasicAllowed = value
+		panelBasicExplicit = true
+	}
 
 	return Config{
 		Env:                      getEnv("APP_ENV", "development"),
@@ -119,6 +127,8 @@ func Load() Config {
 		UIPort:                   getEnv("UI_PORT", "8443"),
 		UIWhitelist:              getEnv("UI_WHITELIST", ""),
 		EnableSSL:                getEnvBool("ENABLE_SSL", false),
+		PanelAllowBasicAuth:      panelBasicAllowed,
+		PanelBasicAuthExplicit:   panelBasicExplicit,
 		StreamMonitorEnabled:     getEnvBool("STREAM_MONITOR_ENABLED", true),
 		StreamMonitorShadowMode:  getEnvBool("STREAM_MONITOR_SHADOW_MODE", false),
 		StreamMonitorPort:        getEnv("STREAM_MONITOR_PORT", "8093"),
@@ -149,9 +159,17 @@ func getEnvInt(key string, fallback int) int {
 }
 
 func getEnvBool(key string, fallback bool) bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
-	if v == "" {
+	v, ok := lookupBoolEnv(key)
+	if !ok {
 		return fallback
 	}
-	return v == "1" || v == "true" || v == "yes" || v == "y"
+	return v
+}
+
+func lookupBoolEnv(key string) (bool, bool) {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	if v == "" {
+		return false, false
+	}
+	return v == "1" || v == "true" || v == "yes" || v == "y", true
 }

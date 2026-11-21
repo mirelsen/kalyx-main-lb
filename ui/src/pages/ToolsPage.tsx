@@ -1587,8 +1587,7 @@ export default function ToolsPage() {
   const onDownloadBackup = async (item: BackupFileItem) => {
     const path = String(item.download_path || "").trim();
     if (!path) return;
-    const session = getSession();
-    if (!session) {
+    if (!getSession()) {
       setError(t("tools.errors.downloadBackup"));
       return;
     }
@@ -1597,12 +1596,7 @@ export default function ToolsPage() {
       setError("");
       const resp = await fetch(path, {
         method: "GET",
-        headers: {
-          Authorization: session.authorization,
-          "X-Role": session.role,
-          "X-Owner-Reseller-ID": String(session.ownerResellerId ?? 0),
-          "X-User-ID": String(session.userId ?? 0)
-        }
+        credentials: "same-origin"
       });
       if (!resp.ok) {
         const msg = (await resp.text()).trim();

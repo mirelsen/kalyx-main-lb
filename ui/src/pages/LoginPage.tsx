@@ -1,6 +1,6 @@
 import { FormEvent, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { setSession, type Role } from "../lib/auth";
+import { setCSRFToken, setSession, type Role } from "../lib/auth";
 import { getHomePathForUI } from "../lib/uiMode";
 import { useI18n } from "../i18n";
 
@@ -21,25 +21,27 @@ export default function LoginPage() {
     try {
       setBusy(true);
       setError("");
-      const authorization = `Basic ${window.btoa(`${username}:${password}`)}`;
-      const resp = await fetch("/api/auth/me", {
-        method: "GET",
-        headers: {
-          Authorization: authorization
-        }
+      const resp = await fetch("/api/auth/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password })
       });
       if (!resp.ok) {
         const text = await resp.text();
         throw new Error(text || t("login.errors.invalidCredentials"));
       }
       const data = (await resp.json()) as {
+        csrf_token?: string;
         user: { id: number; role: Role; owner_reseller_id: number; username?: string };
       };
       if (!data?.user?.role) {
         throw new Error(t("login.errors.missingRole"));
       }
+      if (data.csrf_token) {
+        setCSRFToken(data.csrf_token);
+      }
       setSession({
-        authorization,
         role: data.user.role,
         ownerResellerId: data.user.owner_reseller_id ?? 0,
         userId: data.user.id ?? 0,

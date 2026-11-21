@@ -10,8 +10,22 @@ import (
 
 	"kalyx/internal/security"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 )
+
+const singleAdminLockSQL = `SELECT pg_advisory_xact_lock(8726105401)`
+
+var ErrAdminExists = errors.New("admin already exists")
+
+type PanelPrincipal struct {
+	ID              int64
+	Username        string
+	Role            string
+	OwnerResellerID int64
+	Status          string
+	SessionVersion  int64
+}
 
 type AuthUser struct {
 	ID              int64
@@ -21,6 +35,7 @@ type AuthUser struct {
 	OwnerUserID     int64
 	OwnerUsername   string
 	Status          string
+	SessionVersion  int64
 }
 
 type UserAccount struct {
@@ -44,10 +59,10 @@ func (r *Repository) AuthenticateUser(ctx context.Context, username, password st
 	var ownerUser sql.NullInt64
 	var ownerUsername sql.NullString
 	err := r.db.QueryRowContext(ctx, `
-SELECT id, username, password_hash, role, owner_reseller_id, owner_user_id, owner_username_cache, status
+SELECT id, username, password_hash, role, owner_reseller_id, owner_user_id, owner_username_cache, status, session_version
 FROM users
 WHERE username = $1
-`, username).Scan(&out.ID, &out.Username, &pwHash, &out.Role, &owner, &ownerUser, &ownerUsername, &out.Status)
+`, username).Scan(&out.ID, &out.Username, &pwHash, &out.Role, &owner, &ownerUser, &ownerUsername, &out.Status, &out.SessionVersion)
 	if err != nil {
 		return AuthUser{}, err
 	}
@@ -79,23 +94,120 @@ func (r *Repository) EnsureAdmin(ctx context.Context, username, password string)
 	if username == "" || password == "" {
 		return nil
 	}
-	var exists bool
-	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE username = $1)`, username).Scan(&exists); err != nil {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	if exists {
-		return nil
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, singleAdminLockSQL); err != nil {
+		return err
 	}
-
+	adminCount, err := countAdminUsers(ctx, tx)
+	if err != nil {
+		return err
+	}
+	var usernameTaken bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE username = $1)`, username).Scan(&usernameTaken); err != nil {
+		return err
+	}
+	if !shouldCreateBootstrapAdmin(adminCount, usernameTaken) {
+		return tx.Commit()
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO users (username, password_hash, role, owner_reseller_id, owner_user_id, owner_username_cache, status)
 VALUES ($1, $2, 'ADMIN', NULL, NULL, '', 'ACTIVE')
-`, username, string(hash))
-	return err
+`, username, string(hash)); err != nil {
+		if isSingleAdminConstraint(err) {
+			return nil
+		}
+		return err
+	}
+	return tx.Commit()
+}
+
+func shouldCreateBootstrapAdmin(existingAdmins int, usernameTaken bool) bool {
+	return existingAdmins == 0 && !usernameTaken
+}
+
+func errIfAdminExists(existingAdmins int) error {
+	if existingAdmins > 0 {
+		return ErrAdminExists
+	}
+	return nil
+}
+
+func isSingleAdminConstraint(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		return false
+	}
+	return pgErr.ConstraintName == "users_single_admin" || strings.Contains(pgErr.Message, "users_single_admin")
+}
+
+type adminQueryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func countAdminUsers(ctx context.Context, q adminQueryer) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE UPPER(TRIM(role)) = 'ADMIN'`).Scan(&n)
+	return n, err
+}
+
+func (r *Repository) GetPanelPrincipal(ctx context.Context, userID int64) (PanelPrincipal, error) {
+	var out PanelPrincipal
+	var owner sql.NullInt64
+	err := r.db.QueryRowContext(ctx, `
+SELECT id, username, role, owner_reseller_id, status, session_version
+FROM users
+WHERE id = $1
+`, userID).Scan(&out.ID, &out.Username, &out.Role, &owner, &out.Status, &out.SessionVersion)
+	if err != nil {
+		return PanelPrincipal{}, err
+	}
+	if owner.Valid {
+		out.OwnerResellerID = owner.Int64
+	}
+	return out, nil
+}
+
+func (r *Repository) insertSoleAdmin(ctx context.Context, insertSQL string, args []any, out *UserAccount, ownerReseller, ownerUser *sql.NullInt64, ownerUserName *sql.NullString) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, singleAdminLockSQL); err != nil {
+		return err
+	}
+	existing, err := countAdminUsers(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := errIfAdminExists(existing); err != nil {
+		return err
+	}
+	err = tx.QueryRowContext(ctx, insertSQL, args...).Scan(
+		&out.ID, &out.Username, &out.Role, ownerReseller, ownerUser, ownerUserName, &out.Status,
+	)
+	if err != nil {
+		if isSingleAdminConstraint(err) {
+			return ErrAdminExists
+		}
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		if isSingleAdminConstraint(err) {
+			return ErrAdminExists
+		}
+		return err
+	}
+	return nil
 }
 
 func (r *Repository) TouchUserLogin(ctx context.Context, userID int64, ip string) error {
@@ -370,13 +482,18 @@ func (r *Repository) CreateManagedUser(ctx context.Context, in CreateUserInput, 
 	var ownerReseller sql.NullInt64
 	var ownerUser sql.NullInt64
 	var ownerUserName sql.NullString
-	err = r.db.QueryRowContext(ctx, `
+	insertSQL := `
 INSERT INTO users (username, password_hash, password_enc, enc_version, role, owner_reseller_id, owner_user_id, owner_username_cache, status)
 VALUES ($1, $2, $3, 1, $4, $5, $5, COALESCE($6, ''), $7)
-RETURNING id, username, role, owner_reseller_id, owner_user_id, owner_username_cache, status
-`, strings.TrimSpace(in.Username), string(hash), passwordEnc, role, owner, ownerUsername, status).Scan(
-		&out.ID, &out.Username, &out.Role, &ownerReseller, &ownerUser, &ownerUserName, &out.Status,
-	)
+RETURNING id, username, role, owner_reseller_id, owner_user_id, owner_username_cache, status`
+	args := []any{strings.TrimSpace(in.Username), string(hash), passwordEnc, role, owner, ownerUsername, status}
+	if role == "ADMIN" {
+		err = r.insertSoleAdmin(ctx, insertSQL, args, &out, &ownerReseller, &ownerUser, &ownerUserName)
+	} else {
+		err = r.db.QueryRowContext(ctx, insertSQL, args...).Scan(
+			&out.ID, &out.Username, &out.Role, &ownerReseller, &ownerUser, &ownerUserName, &out.Status,
+		)
+	}
 	if err != nil {
 		return UserAccount{}, err
 	}
@@ -427,7 +544,8 @@ func (r *Repository) SetManagedUserPassword(ctx context.Context, userID int64, p
 UPDATE users
 SET password_hash = $2,
     password_enc = $3,
-    enc_version = 1
+    enc_version = 1,
+    session_version = session_version + 1
 WHERE id = $1
 `, userID, string(hash), passwordEnc)
 	return err
@@ -444,7 +562,12 @@ func (r *Repository) UpdateManagedUser(ctx context.Context, userID int64, in Upd
 	if status != "ACTIVE" && status != "SUSPENDED" {
 		return fmt.Errorf("invalid status")
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE users SET status = $2 WHERE id = $1`, userID, status)
+	_, err := r.db.ExecContext(ctx, `
+UPDATE users
+SET status = $2,
+    session_version = CASE WHEN $2 <> 'ACTIVE' THEN session_version + 1 ELSE session_version END
+WHERE id = $1
+`, userID, status)
 	return err
 }
 

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"testing"
 
+	"kalyx/internal/config"
 	"kalyx/internal/storage"
 )
 
@@ -30,7 +31,7 @@ func TestAuthMiddlewarePanelBasicAuth(t *testing.T) {
 		}
 	}
 
-	s := &Server{}
+	s := &Server{cfg: config.Config{PanelBasicAuthExplicit: true, PanelAllowBasicAuth: true}}
 	protected := s.authMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, ok := userFromContext(r.Context())
 		if !ok {

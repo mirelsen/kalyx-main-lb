@@ -1,4 +1,4 @@
-import { getSession } from "./auth";
+import { clearSession, getCSRFToken } from "./auth";
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.trim() ?? "";
 
@@ -7,17 +7,20 @@ function buildUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
 
-function buildHeaders(json = true): HeadersInit {
-  const session = getSession();
+function buildHeaders(method: string, json = true): HeadersInit {
   const headers: Record<string, string> = {};
   if (json) headers["Content-Type"] = "application/json";
-  if (session) {
-    headers.Authorization = session.authorization;
-    headers["X-Role"] = session.role;
-    headers["X-Owner-Reseller-ID"] = String(session.ownerResellerId ?? 0);
-    headers["X-User-ID"] = String(session.userId ?? 0);
+  if (method !== "GET" && method !== "HEAD") {
+    const csrf = getCSRFToken();
+    if (csrf) headers["X-CSRF-Token"] = csrf;
   }
   return headers;
+}
+
+function expireSession(resp: Response, path: string): void {
+  if (resp.status !== 401 || path.startsWith("/api/auth/login")) return;
+  clearSession();
+  window.dispatchEvent(new Event("kalyx-session-expired"));
 }
 
 async function buildHttpError(resp: Response, method: string, path: string): Promise<Error> {
@@ -50,9 +53,11 @@ async function buildHttpError(resp: Response, method: string, path: string): Pro
 export async function apiGet<T>(path: string): Promise<T> {
   const resp = await fetch(buildUrl(path), {
     method: "GET",
-    headers: buildHeaders(false)
+    credentials: "same-origin",
+    headers: buildHeaders("GET", false)
   });
   if (!resp.ok) {
+    expireSession(resp, path);
     throw await buildHttpError(resp, "GET", path);
   }
   return (await resp.json()) as T;
@@ -61,10 +66,12 @@ export async function apiGet<T>(path: string): Promise<T> {
 export async function apiPost<T>(path: string, payload: unknown): Promise<T> {
   const resp = await fetch(buildUrl(path), {
     method: "POST",
-    headers: buildHeaders(true),
+    credentials: "same-origin",
+    headers: buildHeaders("POST", true),
     body: JSON.stringify(payload)
   });
   if (!resp.ok) {
+    expireSession(resp, path);
     throw await buildHttpError(resp, "POST", path);
   }
   const contentType = resp.headers.get("content-type") ?? "";
@@ -77,10 +84,12 @@ export async function apiPost<T>(path: string, payload: unknown): Promise<T> {
 export async function apiPostForm<T>(path: string, formData: FormData): Promise<T> {
   const resp = await fetch(buildUrl(path), {
     method: "POST",
-    headers: buildHeaders(false),
+    credentials: "same-origin",
+    headers: buildHeaders("POST", false),
     body: formData
   });
   if (!resp.ok) {
+    expireSession(resp, path);
     throw await buildHttpError(resp, "POST", path);
   }
   const contentType = resp.headers.get("content-type") ?? "";
@@ -93,10 +102,12 @@ export async function apiPostForm<T>(path: string, formData: FormData): Promise<
 export async function apiPatch<T>(path: string, payload: unknown): Promise<T> {
   const resp = await fetch(buildUrl(path), {
     method: "PATCH",
-    headers: buildHeaders(true),
+    credentials: "same-origin",
+    headers: buildHeaders("PATCH", true),
     body: JSON.stringify(payload)
   });
   if (!resp.ok) {
+    expireSession(resp, path);
     throw await buildHttpError(resp, "PATCH", path);
   }
   return (await resp.json()) as T;
@@ -105,10 +116,12 @@ export async function apiPatch<T>(path: string, payload: unknown): Promise<T> {
 export async function apiPut<T>(path: string, payload: unknown): Promise<T> {
   const resp = await fetch(buildUrl(path), {
     method: "PUT",
-    headers: buildHeaders(true),
+    credentials: "same-origin",
+    headers: buildHeaders("PUT", true),
     body: JSON.stringify(payload)
   });
   if (!resp.ok) {
+    expireSession(resp, path);
     throw await buildHttpError(resp, "PUT", path);
   }
   const contentType = resp.headers.get("content-type") ?? "";
@@ -121,9 +134,11 @@ export async function apiPut<T>(path: string, payload: unknown): Promise<T> {
 export async function apiDownload(path: string, filename: string): Promise<void> {
   const resp = await fetch(buildUrl(path), {
     method: "GET",
-    headers: buildHeaders(false)
+    credentials: "same-origin",
+    headers: buildHeaders("GET", false)
   });
   if (!resp.ok) {
+    expireSession(resp, path);
     throw await buildHttpError(resp, "GET", path);
   }
   const blob = await resp.blob();
@@ -140,9 +155,11 @@ export async function apiDownload(path: string, filename: string): Promise<void>
 export async function apiDelete<T>(path: string): Promise<T> {
   const resp = await fetch(buildUrl(path), {
     method: "DELETE",
-    headers: buildHeaders(false)
+    credentials: "same-origin",
+    headers: buildHeaders("DELETE", false)
   });
   if (!resp.ok) {
+    expireSession(resp, path);
     throw await buildHttpError(resp, "DELETE", path);
   }
   if (resp.status === 204) {

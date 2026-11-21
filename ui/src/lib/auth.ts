@@ -1,43 +1,88 @@
 export type Role = "ADMIN" | "RESELLER" | "SUBRESELLER" | "CLIENT";
 
 export type Session = {
-  authorization: string;
   role: Role;
   ownerResellerId: number;
   userId: number;
   username?: string;
 };
 
-const SESSION_KEY = "kalyx_ui_session";
+const LEGACY_SESSION_KEY = "kalyx_ui_session";
 const ADMIN_LOGOUT_TIMEOUT_KEY = "kalyx_admin_logout_timeout_minutes";
 const ADMIN_ICON_KEY = "kalyx_admin_icon_data_url";
+const CSRF_COOKIE = "kalyx_csrf";
+
+let profile: Session | null = null;
+let csrfMemory = "";
+
+localStorage.removeItem(LEGACY_SESSION_KEY);
 
 export function getSession(): Session | null {
-  const raw = localStorage.getItem(SESSION_KEY);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Session;
-    if (!parsed.authorization || !parsed.role) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
+  return profile;
 }
 
 export function getToken(): string | null {
-  return getSession()?.authorization ?? null;
+  return profile ? "session" : null;
 }
 
 export function getRole(): Role {
-  return getSession()?.role ?? "ADMIN";
+  return profile?.role ?? "CLIENT";
 }
 
 export function setSession(session: Session): void {
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  profile = session;
 }
 
 export function clearSession(): void {
-  localStorage.removeItem(SESSION_KEY);
+  profile = null;
+  csrfMemory = "";
+  localStorage.removeItem(LEGACY_SESSION_KEY);
+}
+
+export function setCSRFToken(token: string): void {
+  csrfMemory = token.trim();
+}
+
+export function getCSRFToken(): string {
+  const fromCookie = readCookie(CSRF_COOKIE);
+  return fromCookie || csrfMemory;
+}
+
+export async function refreshProfile(): Promise<boolean> {
+  const resp = await fetch("/api/auth/me", { credentials: "same-origin" });
+  if (!resp.ok) {
+    clearSession();
+    return false;
+  }
+  const data = (await resp.json()) as {
+    csrf_token?: string;
+    user?: { id?: number; role?: Role; owner_reseller_id?: number; username?: string };
+  };
+  if (!data.user?.role) {
+    clearSession();
+    return false;
+  }
+  setSession({
+    role: data.user.role,
+    ownerResellerId: data.user.owner_reseller_id ?? 0,
+    userId: data.user.id ?? 0,
+    username: String(data.user.username ?? "").trim()
+  });
+  if (data.csrf_token) {
+    setCSRFToken(data.csrf_token);
+  }
+  return true;
+}
+
+function readCookie(name: string): string {
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(";")) {
+    const item = part.trim();
+    if (item.startsWith(prefix)) {
+      return decodeURIComponent(item.slice(prefix.length));
+    }
+  }
+  return "";
 }
 
 export function getAdminLogoutTimeoutMinutes(): number {

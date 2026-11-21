@@ -1,6 +1,7 @@
+import { useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import AppShell from "./components/AppShell";
-import { getRole, getToken, type Role } from "./lib/auth";
+import { getRole, refreshProfile, type Role } from "./lib/auth";
 import { getHomePathForUI } from "./lib/uiMode";
 import CatalogPage from "./pages/CatalogPage";
 import BouquetsPage from "./pages/BouquetsPage";
@@ -29,7 +30,20 @@ import SeriesPage from "./pages/SeriesPage";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const location = useLocation();
-  if (!getToken()) {
+  const [state, setState] = useState<"loading" | "in" | "out">("loading");
+  useEffect(() => {
+    let cancelled = false;
+    void refreshProfile().then((ok) => {
+      if (!cancelled) setState(ok ? "in" : "out");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  if (state === "loading") {
+    return null;
+  }
+  if (state === "out") {
     return <Navigate to="/login" state={{ from: location.pathname }} replace />;
   }
   return <>{children}</>;
