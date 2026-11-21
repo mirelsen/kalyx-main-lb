@@ -246,6 +246,7 @@ function parseDateTimeMs(raw?: string): number | null {
 }
 
 const SAMPLE_KEY = "kalyx.dash.samples.v1";
+const REFRESH_KEY = "kalyx.dash.refreshSec";
 const SAMPLE_MAX_AGE = 24 * 60 * 60 * 1000;
 const SAMPLE_GAP = 60 * 1000;
 const SAMPLE_CAP = 1440;
@@ -263,6 +264,16 @@ function loadSamples(): DashSample[] {
   } catch {
     return [];
   }
+}
+
+function loadRefreshSeconds(): number {
+  try {
+    const parsed = Number(window.localStorage.getItem(REFRESH_KEY));
+    if (parsed >= 1 && parsed <= 5) return Math.round(parsed);
+  } catch {
+    // keep the default
+  }
+  return 2;
 }
 
 function saveSamples(items: DashSample[]) {
@@ -510,13 +521,17 @@ export default function DashboardPage() {
   const [expirationSort, setExpirationSort] = useState<SortDirection>("asc");
   const [samples, setSamples] = useState<DashSample[]>(() => loadSamples());
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [refreshSeconds, setRefreshSeconds] = useState(loadRefreshSeconds);
   const [range, setRange] = useState<DashRange>("24h");
   const role = getRole();
   const canViewRestreamingTab = role === "ADMIN";
 
   useEffect(() => {
     let mounted = true;
+    let busy = false;
     async function load() {
+      if (busy) return;
+      busy = true;
       try {
         const [linesResp, streamsResp, bouquetsResp] = await Promise.all([
           apiGet<{ items: Line[] }>("/api/lines?limit=all"),
@@ -570,6 +585,8 @@ export default function DashboardPage() {
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : t("dashboard.errors.loadFailed"));
+      } finally {
+        busy = false;
       }
     }
     void load();
@@ -580,12 +597,12 @@ export default function DashboardPage() {
     }
     const timerID = window.setInterval(() => {
       void load();
-    }, 5000);
+    }, refreshSeconds * 1000);
     return () => {
       mounted = false;
       window.clearInterval(timerID);
     };
-  }, [role, t, autoRefresh]);
+  }, [role, t, autoRefresh, refreshSeconds]);
 
   useEffect(() => {
     if (role !== "ADMIN" || servers.length === 0) return;
@@ -977,11 +994,32 @@ export default function DashboardPage() {
               <option value="6h">{t("dashboard.live.range6h")}</option>
               <option value="24h">{t("dashboard.live.range24h")}</option>
             </select>
-            <label className={autoRefresh ? "dash-auto on" : "dash-auto"}>
-              <input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />
-              <span className="dash-auto-dot" />
-              {t("dashboard.live.autoUpdate")}
-            </label>
+            <div className={autoRefresh ? "dash-auto on" : "dash-auto"}>
+              <label>
+                <input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />
+                <span className="dash-auto-dot" />
+                {t("dashboard.live.autoUpdate")}
+              </label>
+              <select
+                className="dash-refresh"
+                value={refreshSeconds}
+                disabled={!autoRefresh}
+                aria-label={t("dashboard.live.autoUpdate")}
+                onChange={(event) => {
+                  const next = Math.max(1, Math.min(5, Number(event.target.value) || 2));
+                  setRefreshSeconds(next);
+                  try {
+                    window.localStorage.setItem(REFRESH_KEY, String(next));
+                  } catch {
+                    // the choice still applies for this visit
+                  }
+                }}
+              >
+                {[1, 2, 3, 4, 5].map((seconds) => (
+                  <option key={seconds} value={seconds}>{seconds}s</option>
+                ))}
+              </select>
+            </div>
           </div>
         ) : null}
       />

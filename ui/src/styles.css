@@ -2383,8 +2383,14 @@ body.mobile-ui {
   background: #10261c;
   color: #8ee0b2;
   border-radius: 999px;
-  padding: 6px 12px;
+  padding: 4px 8px 4px 12px;
   font-size: 12px;
+}
+
+.dash-auto label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   cursor: pointer;
 }
 
@@ -2392,6 +2398,20 @@ body.mobile-ui {
   position: absolute;
   opacity: 0;
   pointer-events: none;
+}
+
+.dash-refresh {
+  background: transparent;
+  color: inherit;
+  border: 1px solid rgba(61, 214, 140, 0.45);
+  border-radius: 999px;
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.dash-auto:not(.on) .dash-refresh {
+  opacity: 0.55;
 }
 
 .dash-auto-dot {
