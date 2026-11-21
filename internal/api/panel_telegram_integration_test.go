@@ -145,7 +145,7 @@ func TestTelegramPostgresRedisFlow(t *testing.T) {
 			}
 			return nil
 		}, func() error { return nil }, func() error {
-			return s.activateStagedPanelSession(ctx, stagedID)
+			return s.activateStagedPanelSession(ctx, user, stagedID)
 		}, func() error {
 			return s.discardStagedPanelSession(ctx, stagedID)
 		})
@@ -285,7 +285,7 @@ func TestTelegramPostgresRedisFlow(t *testing.T) {
 			stagedID, _, stageErr = s.stagePanelSession(ctx, user, 1)
 			return stageErr
 		}, func() error { return nil }, func() error {
-			return s.activateStagedPanelSession(ctx, stagedID)
+			return s.activateStagedPanelSession(ctx, user, stagedID)
 		}, func() error {
 			return s.discardStagedPanelSession(ctx, stagedID)
 		})
@@ -345,7 +345,7 @@ func TestTelegramPostgresRedisFlow(t *testing.T) {
 					stagedID, _, stageErr = s.stagePanelSession(ctx, user, 1)
 					return stageErr
 				}, func() error { return nil }, func() error {
-					if err := s.activateStagedPanelSession(ctx, stagedID); err != nil {
+					if err := s.activateStagedPanelSession(ctx, user, stagedID); err != nil {
 						return err
 					}
 					wins.Add(1)

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,9 +28,72 @@ const (
 	panelCSRFCookie       = "kalyx_csrf"
 	panelCSRFHeader       = "X-CSRF-Token"
 	panelSessionKeyPrefix = "kalyx:panel:sess:"
+	panelCurrentPrefix    = "kalyx:panel:current:"
 	panelSessionIdle      = 30 * time.Minute
 	panelSessionAbsolute  = 12 * time.Hour
 )
+
+// panelClaimScript publishes a reseller session and retires the previous id.
+// The pointer lives outside the session prefix, so a session scan cannot treat it as a session.
+const panelClaimScript = `
+local previous = redis.call('GET', KEYS[2])
+redis.call('SET', KEYS[1], ARGV[1], 'PX', tonumber(ARGV[2]))
+redis.call('SET', KEYS[2], ARGV[3], 'PX', tonumber(ARGV[2]))
+if previous and previous ~= false and previous ~= '' and previous ~= ARGV[3] then
+  redis.call('DEL', ARGV[4] .. previous)
+end
+return 1
+`
+
+// panelAdoptScript lets one legacy session become current. A missing pointer is claimed
+// with SET NX. An empty pointer is a logout tombstone and cannot be recreated here.
+const panelAdoptScript = `
+local current = redis.call('GET', KEYS[2])
+if current == false then
+  local ok = redis.call('SET', KEYS[2], ARGV[1], 'PX', tonumber(ARGV[2]), 'NX')
+  if ok then return 2 end
+  current = redis.call('GET', KEYS[2])
+end
+if current == ARGV[1] then
+  redis.call('PEXPIRE', KEYS[2], tonumber(ARGV[2]))
+  return 1
+end
+redis.call('DEL', KEYS[1])
+return 0
+`
+
+// panelRefreshScript rewrites a session only while its pointer still names it.
+const panelRefreshScript = `
+local current = redis.call('GET', KEYS[2])
+if current ~= ARGV[1] then
+  redis.call('DEL', KEYS[1])
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[3], 'PX', tonumber(ARGV[2]))
+redis.call('PEXPIRE', KEYS[2], tonumber(ARGV[2]))
+return 1
+`
+
+// panelRetireScript deletes one sibling only while the pointer still names the session being kept.
+const panelRetireScript = `
+if redis.call('GET', KEYS[2]) ~= ARGV[1] then
+  return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
+`
+
+// panelLogoutScript removes one session. It clears the pointer only when that session still owns it.
+const panelLogoutScript = `
+local current = redis.call('GET', KEYS[2])
+if current == ARGV[1] then
+  redis.call('SET', KEYS[2], '', 'PX', tonumber(ARGV[2]))
+end
+redis.call('DEL', KEYS[1])
+return 1
+`
+
+var errPanelSessionNotCurrent = errors.New("panel session is not current")
 
 var panelNow = func() time.Time { return time.Now().UTC() }
 
@@ -42,6 +106,7 @@ type panelSession struct {
 	PolicyEpochGlobal  int64     `json:"policy_epoch_global"`
 	PolicyEpochRole    int64     `json:"policy_epoch_role"`
 	TelegramGeneration int64     `json:"telegram_generation"`
+	CurrentBound       bool      `json:"current_bound"`
 }
 
 type panelSessionStore interface {
@@ -182,6 +247,143 @@ func panelSessionExpired(sess panelSession, now time.Time) bool {
 	return false
 }
 
+func panelRoleLimited(role Role) bool {
+	return role == RoleReseller || role == RoleSubreseller
+}
+
+func panelCurrentKey(userID int64) string {
+	return panelCurrentPrefix + strconv.FormatInt(userID, 10)
+}
+
+func (s *Server) limitedSessionRedis() *redis.Client {
+	store, ok := s.panelSessions.(*redisPanelSessions)
+	if !ok || store == nil || store.rdb == nil {
+		return nil
+	}
+	return store.rdb
+}
+
+func (s *Server) publishLivePanelSession(ctx context.Context, user RequestUser, id string, sess panelSession) error {
+	if s.panelSessions == nil || strings.TrimSpace(id) == "" {
+		return errors.New("panel session store unavailable")
+	}
+	sess.CurrentBound = panelRoleLimited(user.Role)
+	ttl := panelSessionTTL(sess, panelNow())
+	rdb := s.limitedSessionRedis()
+	if rdb == nil || !sess.CurrentBound {
+		return s.panelSessions.Save(ctx, id, sess, ttl)
+	}
+	raw, err := json.Marshal(sess)
+	if err != nil {
+		return err
+	}
+	_, err = rdb.Eval(ctx, panelClaimScript, []string{panelSessionKeyPrefix + id, panelCurrentKey(user.ID)}, raw, ttl.Milliseconds(), id, panelSessionKeyPrefix).Result()
+	return err
+}
+
+func (s *Server) adoptLegacyPanelSession(ctx context.Context, sess panelSession, sessionID string) (int, error) {
+	rdb := s.limitedSessionRedis()
+	if rdb == nil {
+		return 1, nil
+	}
+	ttl := panelSessionTTL(sess, panelNow())
+	code, err := rdb.Eval(ctx, panelAdoptScript, []string{panelSessionKeyPrefix + sessionID, panelCurrentKey(sess.UserID)}, sessionID, ttl.Milliseconds()).Int()
+	return code, err
+}
+
+func (s *Server) refreshPanelSession(ctx context.Context, role Role, sessionID string, sess panelSession) error {
+	if s.panelSessions == nil {
+		return errors.New("panel session store unavailable")
+	}
+	if !panelRoleLimited(role) || s.limitedSessionRedis() == nil {
+		return s.panelSessions.Save(ctx, sessionID, sess, panelSessionTTL(sess, panelNow()))
+	}
+	if !sess.CurrentBound {
+		code, err := s.adoptLegacyPanelSession(ctx, sess, sessionID)
+		if err != nil {
+			return err
+		}
+		if code == 0 {
+			return errPanelSessionNotCurrent
+		}
+		sess.CurrentBound = true
+		s.retireOtherPanelSessions(ctx, sess.UserID, sessionID)
+	}
+	raw, err := json.Marshal(sess)
+	if err != nil {
+		return err
+	}
+	ttl := panelSessionTTL(sess, panelNow())
+	code, err := s.limitedSessionRedis().Eval(ctx, panelRefreshScript, []string{panelSessionKeyPrefix + sessionID, panelCurrentKey(sess.UserID)}, sessionID, ttl.Milliseconds(), raw).Int()
+	if err != nil {
+		return err
+	}
+	if code != 1 {
+		return errPanelSessionNotCurrent
+	}
+	return nil
+}
+
+func (s *Server) dropPanelSession(ctx context.Context, role Role, sess panelSession, sessionID string) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	if role == "" && sess.CurrentBound {
+		role = RoleReseller
+	}
+	rdb := s.limitedSessionRedis()
+	if panelRoleLimited(role) && rdb != nil {
+		ttl := panelSessionTTL(sess, panelNow())
+		_, _ = rdb.Eval(ctx, panelLogoutScript, []string{panelSessionKeyPrefix + sessionID, panelCurrentKey(sess.UserID)}, sessionID, ttl.Milliseconds()).Result()
+		return
+	}
+	if s.panelSessions != nil {
+		_ = s.panelSessions.Delete(ctx, sessionID)
+	}
+}
+
+// retireOtherPanelSessions removes sibling panel sessions for one user.
+// It reads only kalyx:panel:sess:* and ignores keys whose payload is not that user's session.
+func (s *Server) retireOtherPanelSessions(ctx context.Context, userID int64, keepID string) {
+	rdb := s.limitedSessionRedis()
+	if rdb == nil || userID <= 0 || strings.TrimSpace(keepID) == "" {
+		return
+	}
+	var cursor uint64
+	for {
+		keys, next, err := rdb.Scan(ctx, cursor, panelSessionKeyPrefix+"*", 100).Result()
+		if err != nil {
+			return
+		}
+		for _, key := range keys {
+			id := strings.TrimPrefix(key, panelSessionKeyPrefix)
+			if id == "" || id == keepID {
+				continue
+			}
+			current, err := rdb.Get(ctx, panelCurrentKey(userID)).Result()
+			if err != nil || current != keepID {
+				return
+			}
+			raw, err := rdb.Get(ctx, key).Bytes()
+			if err != nil {
+				continue
+			}
+			var other panelSession
+			if json.Unmarshal(raw, &other) != nil || other.UserID != userID {
+				continue
+			}
+			code, err := rdb.Eval(ctx, panelRetireScript, []string{key, panelCurrentKey(userID)}, keepID).Int()
+			if err != nil || code == 0 {
+				return
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			break
+		}
+	}
+}
+
 func (s *Server) issuePanelSession(ctx context.Context, user RequestUser, sessionVersion int64) (string, string, error) {
 	if s.panelSessions == nil {
 		return "", "", errors.New("panel session store unavailable")
@@ -208,18 +410,21 @@ func (s *Server) issuePanelSession(ctx context.Context, user RequestUser, sessio
 		PolicyEpochGlobal:  epochGlobal,
 		PolicyEpochRole:    epochRole,
 		TelegramGeneration: generation,
-	}
-	if err := s.panelSessions.Save(ctx, id, sess, panelSessionTTL(sess, now)); err != nil {
-		return "", "", err
+		CurrentBound:       panelRoleLimited(user.Role),
 	}
 	stale, err := sessionMatchesTelegramPolicy(s, ctx, user, sess)
+	if err != nil {
+		return "", "", err
+	}
+	if stale {
+		return "", "", errTelegramPolicyChanged
+	}
+	if err := s.publishLivePanelSession(ctx, user, id, sess); err != nil {
+		return "", "", err
+	}
+	stale, err = sessionMatchesTelegramPolicy(s, ctx, user, sess)
 	if err != nil || stale {
-		if delErr := s.panelSessions.Delete(ctx, id); delErr != nil {
-			if err != nil {
-				return "", "", errors.Join(err, delErr)
-			}
-			return "", "", delErr
-		}
+		s.dropPanelSession(ctx, user.Role, sess, id)
 		if err != nil {
 			return "", "", err
 		}
@@ -410,28 +615,31 @@ func (s *Server) authenticatePanelSession(r *http.Request, sessionID string) (Re
 		return RequestUser{}, http.StatusUnauthorized, false
 	}
 	sess, err := s.panelSessions.Get(r.Context(), sessionID)
-	if err != nil {
+	if errors.Is(err, errPanelSessionNotFound) {
 		return RequestUser{}, http.StatusUnauthorized, false
+	}
+	if err != nil {
+		return RequestUser{}, http.StatusServiceUnavailable, false
 	}
 	now := panelNow()
 	if panelSessionExpired(sess, now) {
-		_ = s.panelSessions.Delete(r.Context(), sessionID)
+		s.dropPanelSession(r.Context(), Role(""), sess, sessionID)
 		return RequestUser{}, http.StatusUnauthorized, false
 	}
 	principal, err := loadPanelPrincipal(s, r.Context(), sess.UserID)
 	if err != nil {
-		_ = s.panelSessions.Delete(r.Context(), sessionID)
+		s.dropPanelSession(r.Context(), Role(""), sess, sessionID)
 		return RequestUser{}, http.StatusUnauthorized, false
 	}
+	role := Role(strings.ToUpper(strings.TrimSpace(principal.Role)))
 	if !panelPrincipalActive(principal) || principal.SessionVersion != sess.SessionVersion {
-		_ = s.panelSessions.Delete(r.Context(), sessionID)
+		s.dropPanelSession(r.Context(), role, sess, sessionID)
 		return RequestUser{}, http.StatusUnauthorized, false
 	}
-	role := strings.ToUpper(strings.TrimSpace(principal.Role))
-	if !isValidRole(role) {
+	if !isValidRole(string(role)) {
 		return RequestUser{}, http.StatusForbidden, false
 	}
-	currentUser := RequestUser{ID: principal.ID, Role: Role(role), OwnerResellerID: principal.OwnerResellerID}
+	currentUser := RequestUser{ID: principal.ID, Role: role, OwnerResellerID: principal.OwnerResellerID}
 	// Policy is checked as the request enters. A handler that has already passed
 	// this point keeps running if the policy changes; its next request is rejected.
 	stale, err := sessionMatchesTelegramPolicy(s, r.Context(), currentUser, sess)
@@ -439,7 +647,7 @@ func (s *Server) authenticatePanelSession(r *http.Request, sessionID string) (Re
 		return RequestUser{}, http.StatusServiceUnavailable, false
 	}
 	if stale {
-		_ = s.panelSessions.Delete(r.Context(), sessionID)
+		s.dropPanelSession(r.Context(), role, sess, sessionID)
 		return RequestUser{}, http.StatusUnauthorized, false
 	}
 	if panelMutatingMethod(r.Method) {
@@ -451,7 +659,13 @@ func (s *Server) authenticatePanelSession(r *http.Request, sessionID string) (Re
 		}
 	}
 	sess.LastSeen = now
-	if err := s.panelSessions.Save(r.Context(), sessionID, sess, panelSessionTTL(sess, now)); err != nil {
+	if err := s.refreshPanelSession(r.Context(), role, sessionID, sess); err != nil {
+		if errors.Is(err, errPanelSessionNotCurrent) {
+			return RequestUser{}, http.StatusUnauthorized, false
+		}
+		if panelRoleLimited(role) && s.limitedSessionRedis() != nil {
+			return RequestUser{}, http.StatusServiceUnavailable, false
+		}
 		log.Printf("panel session refresh failed: %v", err)
 	}
 	return RequestUser{
@@ -534,7 +748,13 @@ func (s *Server) handlePanelLogout(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
-			_ = s.panelSessions.Delete(r.Context(), sessionID)
+			role := Role("")
+			if s.repo != nil {
+				if principal, err := s.repo.GetPanelPrincipal(r.Context(), sess.UserID); err == nil {
+					role = Role(strings.ToUpper(strings.TrimSpace(principal.Role)))
+				}
+			}
+			s.dropPanelSession(r.Context(), role, sess, sessionID)
 		}
 	}
 	clearPanelSessionCookies(w)

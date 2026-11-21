@@ -1022,7 +1022,7 @@ func (s *Server) stagePanelSession(ctx context.Context, user RequestUser, sessio
 	return id, panelCSRFToken(id, secret), nil
 }
 
-func (s *Server) activateStagedPanelSession(ctx context.Context, id string) error {
+func (s *Server) activateStagedPanelSession(ctx context.Context, user RequestUser, id string) error {
 	if s.gatewayRedis == nil || s.panelSessions == nil || strings.TrimSpace(id) == "" {
 		return errors.New("panel session store unavailable")
 	}
@@ -1034,11 +1034,11 @@ func (s *Server) activateStagedPanelSession(ctx context.Context, id string) erro
 	if err := json.Unmarshal(raw, &sess); err != nil {
 		return err
 	}
-	if err := s.panelSessions.Save(ctx, id, sess, panelSessionTTL(sess, panelNow())); err != nil {
+	if err := s.publishLivePanelSession(ctx, user, id, sess); err != nil {
 		return err
 	}
 	if err := s.gatewayRedis.Del(ctx, panelRecoveryStagedPrefix+id).Err(); err != nil {
-		_ = s.panelSessions.Delete(ctx, id)
+		s.dropPanelSession(ctx, user.Role, sess, id)
 		return err
 	}
 	return nil
@@ -1048,7 +1048,7 @@ func (s *Server) publishRecoverySession(ctx context.Context, user RequestUser, f
 	if err := s.pendingStillCurrent(ctx, fields); err != nil {
 		return err
 	}
-	if err := s.activateStagedPanelSession(ctx, sessionID); err != nil {
+	if err := s.activateStagedPanelSession(ctx, user, sessionID); err != nil {
 		return err
 	}
 	sess, err := s.panelSessions.Get(ctx, sessionID)
@@ -1057,12 +1057,7 @@ func (s *Server) publishRecoverySession(ctx context.Context, user RequestUser, f
 	}
 	stale, err := sessionMatchesTelegramPolicy(s, ctx, user, sess)
 	if err != nil || stale {
-		if delErr := s.panelSessions.Delete(ctx, sessionID); delErr != nil {
-			if err != nil {
-				return errors.Join(err, delErr)
-			}
-			return delErr
-		}
+		s.dropPanelSession(ctx, user.Role, sess, sessionID)
 		if err != nil {
 			return err
 		}
