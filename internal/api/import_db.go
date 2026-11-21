@@ -969,63 +969,6 @@ func (s *Server) assignImportedResellerDNS(ctx context.Context, userID int64, ra
 	_ = s.repo.UpdateResellerSettings(ctx, userID, storage.UpdateResellerSettingsInput{ResellerDNS: &dns})
 }
 
-type xtreamPanelRepairCounts struct {
-	Accounts  int
-	Passwords int
-	DNS       int
-}
-
-func xtreamPanelRepairSQL(reg *mysqlDumpTable) (string, xtreamPanelRepairCounts) {
-	return xtreamPanelRepairSQLMapped(reg, nil)
-}
-
-func xtreamPanelRepairSQLMapped(reg *mysqlDumpTable, kalyxByXtream map[string]string) (string, xtreamPanelRepairCounts) {
-	var counts xtreamPanelRepairCounts
-	if reg == nil {
-		return "", counts
-	}
-	seen := map[string]bool{}
-	var b strings.Builder
-	b.WriteString("BEGIN;\n")
-	for _, row := range reg.Rows {
-		username := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "username"))
-		key := strings.ToLower(username)
-		if username == "" || seen[key] {
-			continue
-		}
-		target := username
-		if kalyxByXtream != nil {
-			mapped, ok := kalyxByXtream[key]
-			if !ok {
-				continue
-			}
-			target = mapped
-		}
-		seen[key] = true
-		counts.Accounts++
-		userSQL := sqlLiteral(target)
-		if hash := strings.TrimSpace(mysqlRowGet(reg.Columns, row, "password")); xtreamPanelHashUsable(hash) {
-			counts.Passwords++
-			fmt.Fprintf(&b, `UPDATE users SET password_hash = %s, password_enc = '', session_version = session_version + 1 WHERE lower(username) = lower(%s) AND role IN ('RESELLER', 'SUBRESELLER') AND password_hash IS DISTINCT FROM %s;
-`, sqlLiteral(hash), userSQL, sqlLiteral(hash))
-		}
-		if dns := normalizeImportedResellerDNS(mysqlRowGet(reg.Columns, row, "reseller_dns")); dns != "" {
-			counts.DNS++
-			fmt.Fprintf(&b, `INSERT INTO reseller_settings (user_id, reseller_dns)
-SELECT id, %s FROM users WHERE lower(username) = lower(%s) AND role IN ('RESELLER', 'SUBRESELLER')
-ON CONFLICT (user_id) DO UPDATE SET reseller_dns = EXCLUDED.reseller_dns, updated_at = NOW()
-WHERE reseller_settings.reseller_dns = '';
-`, sqlLiteral(dns), userSQL)
-		}
-	}
-	b.WriteString("COMMIT;\n")
-	return b.String(), counts
-}
-
-func sqlLiteral(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
-}
-
 func xtreamPanelHashUsable(hash string) bool {
 	h := strings.TrimSpace(hash)
 	return strings.HasPrefix(h, "$6$") ||
