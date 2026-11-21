@@ -856,10 +856,13 @@ export default function DashboardPage() {
       });
   }, [bouquets, streams, t]);
 
+  const panelReseller = role === "RESELLER" || role === "SUBRESELLER";
+
   const overviewRows = useMemo(() => {
     const now = Date.now();
     const in7d = now + 7 * 24 * 60 * 60 * 1000;
     const normalizeStatus = (line: Line) => String(line.status || "").trim().toUpperCase();
+    const expiresMs = (line: Line) => parseDateTimeMs(line.expires_at) ?? Number.POSITIVE_INFINITY;
     let filtered: Line[];
     if (overviewTab === "expired") {
       filtered = lines.filter((line) => {
@@ -872,6 +875,15 @@ export default function DashboardPage() {
       filtered = lines.filter((line) => isDisplayDemoLine(line.status, line.expires_at));
     } else if (overviewTab === "restreaming") {
       filtered = lines.filter((line) => Boolean(line.restream_profile));
+    } else if (panelReseller) {
+      filtered = lines
+        .filter((line) => {
+          if (!line.expires_at) return false;
+          const expires = parseDateTimeMs(line.expires_at);
+          return expires != null && expires >= now;
+        })
+        .sort((a, b) => expiresMs(a) - expiresMs(b))
+        .slice(0, 20);
     } else {
       filtered = lines.filter((line) => {
         if (!line.expires_at) return false;
@@ -886,7 +898,7 @@ export default function DashboardPage() {
       const right = parseDateTimeMs(b.expires_at) ?? Number.POSITIVE_INFINITY;
       return expirationSort === "asc" ? left - right : right - left;
     });
-  }, [lines, overviewTab, expirationSort]);
+  }, [lines, overviewTab, expirationSort, panelReseller]);
 
   const tabItems: Array<{ id: OverviewTab; label: string }> = canViewRestreamingTab
     ? [
@@ -909,6 +921,10 @@ export default function DashboardPage() {
     const hoursLeft = Math.floor((expires - now) / (1000 * 60 * 60));
     if (overviewTab === "expired") return t("dashboard.note.expired");
     if (hoursLeft <= 0) return t("dashboard.note.expiringNow");
+    if (panelReseller) {
+      const days = Math.max(1, Math.ceil((expires - now) / (1000 * 60 * 60 * 24)));
+      return t(days === 1 ? "dashboard.note.dayLeft" : "dashboard.note.daysLeft", { days });
+    }
     return t("dashboard.note.hoursLeft", { hours: hoursLeft });
   };
 
@@ -930,7 +946,13 @@ export default function DashboardPage() {
   };
 
   const formatExpiration = (value?: string) => {
-    return formatDateTimeUniversal(value);
+    if (!panelReseller) return formatDateTimeUniversal(value);
+    const expires = parseDateTimeMs(value);
+    if (expires == null) return "-";
+    const date = new Date(expires);
+    const dd = String(date.getDate()).padStart(2, "0");
+    const mm = String(date.getMonth() + 1).padStart(2, "0");
+    return `${dd}-${mm}-${date.getFullYear()}`;
   };
 
   const expirationChip = (line: Line) => {
@@ -941,6 +963,10 @@ export default function DashboardPage() {
     const diffHours = Math.ceil((expires - now) / (1000 * 60 * 60));
     if (diffHours <= 0 || line.status === "EXPIRED") {
       return <span className="time-left-chip expired">{t("dashboard.expiration.expired")}</span>;
+    }
+    if (panelReseller) {
+      const days = Math.max(1, Math.ceil((expires - now) / (1000 * 60 * 60 * 24)));
+      return <span className="time-left-chip days">{t(days === 1 ? "dashboard.expiration.dayLeft" : "dashboard.expiration.daysLeft", { days })}</span>;
     }
     return <span className="time-left-chip">{t("dashboard.expiration.hoursLeft", { hours: diffHours })}</span>;
   };

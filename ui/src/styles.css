@@ -1702,6 +1702,15 @@ input[type="number"]::-webkit-inner-spin-button {
   color: #ffd37a;
 }
 
+.time-left-chip.days {
+  margin-top: 2px;
+  padding: 0;
+  background: transparent;
+  color: #3ec6ff;
+  font-size: 13px;
+  font-weight: 700;
+}
+
 .sort-arrow {
   margin-left: 4px;
   border: 1px solid #2a3858;
