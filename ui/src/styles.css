@@ -315,174 +315,21 @@ a {
 
 .servers-overview-grid {
   display: grid;
-  gap: 10px;
-  width: 100%;
-  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
 }
 
-.server-blade {
-  position: relative;
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-  padding: 12px 14px 12px 18px;
+.server-overview-card {
+  min-height: 188px;
+  display: flex;
+  flex-direction: column;
+}
+
+.server-overview-metrics {
+  margin-top: 8px;
   display: grid;
-  gap: 10px;
-  overflow: hidden;
-}
-
-.server-blade::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 4px;
-  background: #3dce86;
-}
-
-.server-blade.is-offline::before {
-  background: #ff6b7a;
-}
-
-.server-blade-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 14px;
-}
-
-.server-blade-id {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.server-blade-id strong {
-  font-size: 15px;
-}
-
-.server-blade-ip {
-  color: #9bb0d4;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.server-blade-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.blade-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  border-radius: 999px;
-  background: #0c1423;
-  border: 1px solid #243552;
-  font-size: 12px;
-  color: #a9bddc;
-  line-height: 1.2;
-}
-
-.blade-chip strong {
-  color: #eef4ff;
-  font-weight: 600;
-}
-
-.blade-chip-ok {
-  color: #48d88f;
-}
-
-.server-blade-meters {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
-}
-
-.blade-meter {
-  min-width: 0;
-  background: #0c1423;
-  border: 1px solid #1e2c48;
-  border-radius: 8px;
-  padding: 7px 8px 6px;
-}
-
-.blade-meter-top {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: #8ea6cc;
-}
-
-.blade-meter-top strong {
-  color: #e7f0ff;
-  font-size: 12px;
-  letter-spacing: 0;
-}
-
-.blade-meter-track {
-  margin-top: 6px;
-  height: 6px;
-  border-radius: 99px;
-  background: #1c2942;
-  overflow: hidden;
-}
-
-.blade-meter-fill {
-  height: 100%;
-  width: 0;
-  border-radius: 99px;
-  background: var(--blade-color, #6fd0ff);
-}
-
-.blade-meter-cpu { --blade-color: #6fd0ff; }
-.blade-meter-ram { --blade-color: #5ee0a0; }
-.blade-meter-disk { --blade-color: #ffc676; }
-.blade-meter-net { --blade-color: #7aa2ff; }
-.blade-meter-conn { --blade-color: #c58dff; }
-
-.blade-meter.is-empty .blade-meter-fill {
-  width: 0;
-}
-
-.blade-meter-sub {
-  margin-top: 5px;
-  display: flex;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 11px;
-  color: #8ea8d4;
-}
-
-.blade-meter-sub span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-@media (max-width: 1180px) {
-  .server-blade-chips {
-    margin-left: 0;
-  }
-
-  .server-blade-meters {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 640px) {
-  .server-blade-meters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .lb-card {
@@ -520,7 +367,7 @@ a {
 }
 
 .server-overview-footer {
-  margin-top: 8px;
+  margin-top: auto;
 }
 
 .lb-card-meta-connections {
@@ -2189,6 +2036,9 @@ input[type="number"]::-webkit-inner-spin-button {
     grid-template-columns: 1fr;
   }
 
+  .server-overview-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 640px) {
@@ -2248,6 +2098,15 @@ input[type="number"]::-webkit-inner-spin-button {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .servers-overview-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .server-overview-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
   .table th,
   .table td {
     font-size: 12px;
@@ -2278,6 +2137,24 @@ input[type="number"]::-webkit-inner-spin-button {
 
   .pool-oneliner {
     font-size: 10px;
+  }
+}
+
+@media (min-width: 760px) and (max-width: 1199px) {
+  .servers-overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1200px) and (max-width: 1599px) {
+  .servers-overview-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1600px) {
+  .servers-overview-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
