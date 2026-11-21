@@ -319,6 +319,36 @@ WHERE id = $1 AND UPPER(TRIM(role)) = 'ADMIN' AND telegram_user_id = $2
 	return nil
 }
 
+func (r *Repository) ClearAdminTelegramAccess(ctx context.Context, userID int64) error {
+	if userID <= 0 {
+		return fmt.Errorf("telegram recovery is admin only")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var role string
+	if err := tx.QueryRowContext(ctx, `SELECT role FROM users WHERE id = $1`, userID).Scan(&role); err != nil {
+		return err
+	}
+	if strings.ToUpper(strings.TrimSpace(role)) != "ADMIN" {
+		return fmt.Errorf("telegram recovery is admin only")
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM panel_admin_telegram WHERE user_id = $1`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE users
+SET telegram_user_id = NULL,
+    telegram_bound_at = NULL
+WHERE id = $1 AND UPPER(TRIM(role)) = 'ADMIN'
+`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (r *Repository) BindTelegram(ctx context.Context, userID, telegramUserID int64) (int64, error) {
 	var generation int64
 	err := r.db.QueryRowContext(ctx, `

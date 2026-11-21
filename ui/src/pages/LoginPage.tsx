@@ -23,8 +23,6 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [challenge, setChallenge] = useState<LoginResponse | null>(null);
-  const [recovery, setRecovery] = useState("");
-  const [shellToken, setShellToken] = useState("");
 
   const acceptSession = (data: LoginResponse) => {
     if (!data.user?.role) throw new Error(t("login.errors.missingRole"));
@@ -95,35 +93,6 @@ export default function LoginPage() {
             await postJSON("/api/auth/otp/resend", { pending_token: challenge.pending_token });
           }}
         />
-        <form
-          className="card login-card"
-          onSubmit={async (event) => {
-            event.preventDefault();
-            try {
-              acceptSession(await postJSON("/api/auth/recovery", { pending_token: challenge.pending_token, code: recovery }));
-            } catch (err) {
-              setError(err instanceof Error ? err.message : t("login.errors.generic"));
-            }
-          }}
-        >
-          <label>{t("login.recovery")}<input value={recovery} onChange={(event) => setRecovery(event.target.value)} autoComplete="off" /></label>
-          <button className="btn btn-secondary" type="submit">{t("login.recoverySubmit")}</button>
-        </form>
-        <form
-          className="card login-card"
-          onSubmit={async (event) => {
-            event.preventDefault();
-            try {
-              const data = await postJSON("/api/auth/telegram/rebind", { pending_token: challenge.pending_token, password, shell_token: shellToken });
-              setChallenge({ ...challenge, status: "rebind_required", enroll_code: data.enroll_code });
-            } catch (err) {
-              setError(err instanceof Error ? err.message : t("login.errors.generic"));
-            }
-          }}
-        >
-          <label>{t("login.shellToken")}<input value={shellToken} onChange={(event) => setShellToken(event.target.value)} autoComplete="off" /></label>
-          <button className="btn btn-secondary" type="submit">{t("login.shellSubmit")}</button>
-        </form>
         {error ? <p className="error-text">{error}</p> : null}
       </div>
     );
@@ -145,7 +114,6 @@ export default function LoginPage() {
           {t("login.telegramID")}
           <input value={telegramID} onChange={(e) => setTelegramID(e.target.value)} inputMode="numeric" autoComplete="off" />
         </label>
-        <p>{t("login.telegramIDHint")}</p>
         {error ? <p className="error-text">{error}</p> : null}
         <button className="btn btn-primary" type="submit" disabled={busy}>{t("login.submit")}</button>
       </form>

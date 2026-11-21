@@ -205,6 +205,51 @@ func TestAdminTelegramDestinations(t *testing.T) {
 	if hookResp.Code != http.StatusOK || len(sender.textsTo(555)) != 1 {
 		t.Fatal("start did not return the telegram id")
 	}
+
+	if err := repo.ClearAdminTelegramAccess(ctx, resellerID); err == nil {
+		t.Fatal("reseller telegram recovery was accepted")
+	}
+	if err := RecoverAdminTelegram(ctx, repo, "reseller-phones"); err == nil {
+		t.Fatal("shell recovery accepted a reseller username")
+	}
+	kept, err := repo.CountAdminTelegramDestinations(ctx, adminID)
+	if err != nil || kept != 2 {
+		t.Fatal("rejected recovery changed the admin phones")
+	}
+	insertRecoveryCode(t, repo, resellerID, "RESELL-2345-6789")
+	if err := s.savePending(ctx, "reseller-pending", map[string]string{
+		"user_id": fmt.Sprintf("%d", resellerID), "username": "reseller-phones", "role": "RESELLER", "purpose": telegramRequirementOTP,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recoveryResp := postPanelJSON(s.handlePanelRecovery, "/api/auth/recovery", `{"pending_token":"reseller-pending","code":"RESELL-2345-6789"}`)
+	if recoveryResp.Code != http.StatusForbidden || unusedCodes(t, repo, resellerID) != 1 {
+		t.Fatalf("reseller recovery status=%d", recoveryResp.Code)
+	}
+	var generationBeforeRecover, versionBeforeRecover int64
+	if err := db.QueryRowContext(ctx, `SELECT telegram_generation, session_version FROM users WHERE id = $1`, adminID).Scan(&generationBeforeRecover, &versionBeforeRecover); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverAdminTelegram(ctx, repo, "admin-phones"); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := repo.CountAdminTelegramDestinations(ctx, adminID)
+	policyAfter, policyErr := repo.GetTelegramPolicy(ctx)
+	if err != nil || policyErr != nil || cleared != 0 || !policyAfter.GlobalEnabled || policyAfter.ResellerPolicy != storage.TelegramPolicyOff {
+		t.Fatal("admin recovery changed the policy or left a phone")
+	}
+	var generationRecovered, versionRecovered int64
+	if err := db.QueryRowContext(ctx, `SELECT telegram_generation, session_version FROM users WHERE id = $1`, adminID).Scan(&generationRecovered, &versionRecovered); err != nil {
+		t.Fatal(err)
+	}
+	if generationRecovered != generationBeforeRecover || versionRecovered != versionBeforeRecover || panelStatus(s, current) != http.StatusOK {
+		t.Fatal("admin recovery closed an existing session")
+	}
+	codesBeforePassword := len(sender.codes())
+	passwordLogin := loginWithTelegram(t, s, "admin-phones", "local-admin-phone-password", "")
+	if passwordLogin.code != http.StatusOK || passwordLogin.kind != "session" || passwordLogin.cookie == "" || len(sender.codes()) != codesBeforePassword {
+		t.Fatalf("admin password recovery status=%d kind=%s", passwordLogin.code, passwordLogin.kind)
+	}
 }
 
 type loginCapture struct {

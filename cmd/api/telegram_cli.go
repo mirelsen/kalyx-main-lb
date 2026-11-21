@@ -34,6 +34,13 @@ func runTelegramCLI(command string) error {
 	repo := storage.NewRepository(db)
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
 	defer rdb.Close()
+	if command == "telegram-recover" {
+		if err := api.RecoverAdminTelegram(ctx, repo, strings.TrimSpace(os.Args[2])); err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stdout, "recovered")
+		return nil
+	}
 	code, err := api.IssueTelegramShell(ctx, command, repo, rdb, strings.TrimSpace(os.Args[2]))
 	if err != nil {
 		return err

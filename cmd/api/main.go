@@ -13,7 +13,7 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "telegram-bootstrap" || os.Args[1] == "telegram-rebind") {
+	if len(os.Args) > 1 && (os.Args[1] == "telegram-bootstrap" || os.Args[1] == "telegram-rebind" || os.Args[1] == "telegram-recover") {
 		if err := runTelegramCLI(os.Args[1]); err != nil {
 			log.Fatal(err)
 		}

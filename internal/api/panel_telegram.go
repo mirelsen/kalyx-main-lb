@@ -216,7 +216,7 @@ func (s *Server) startPanelAuthentication(w http.ResponseWriter, r *http.Request
 		forcedChat = chatID
 	}
 	if user.Role == RoleAdmin && requirement == telegramRequirementEnroll {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		s.finishPanelLogin(w, r, user, authUser)
 		return
 	}
 	if requirement == telegramRequirementNone {
@@ -532,6 +532,10 @@ func (s *Server) handlePanelRecovery(w http.ResponseWriter, r *http.Request) {
 	fields, err := s.pendingFields(r.Context(), strings.TrimSpace(req.PendingToken))
 	if err != nil || fields["purpose"] != telegramRequirementOTP {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if strings.ToUpper(strings.TrimSpace(fields["role"])) != string(RoleAdmin) {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	if err := s.pendingStillCurrent(r.Context(), fields); err != nil {
@@ -1414,6 +1418,31 @@ func normalizeTelegramPolicy(value string) string {
 	default:
 		return storage.TelegramPolicyOff
 	}
+}
+
+func RecoverAdminTelegram(ctx context.Context, repo *storage.Repository, username string) error {
+	if repo == nil {
+		return errors.New("shell store unavailable")
+	}
+	adminID, adminName, err := repo.SoleAdmin(ctx)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(username) == "" || !strings.EqualFold(strings.TrimSpace(username), adminName) {
+		return errors.New("admin username mismatch")
+	}
+	principal, err := repo.GetPanelPrincipal(ctx, adminID)
+	if err != nil {
+		return err
+	}
+	if status := strings.ToUpper(strings.TrimSpace(principal.Status)); status != "" && status != "ACTIVE" {
+		return errors.New("admin is not active")
+	}
+	if err := repo.ClearAdminTelegramAccess(ctx, adminID); err != nil {
+		return err
+	}
+	_ = repo.InsertAuditEvent(ctx, &adminID, "TELEGRAM_ADMIN_RECOVERED", "user", adminName, "", "shell", map[string]any{"command": "telegram-recover"})
+	return nil
 }
 
 func IssueTelegramShell(ctx context.Context, command string, repo *storage.Repository, rdb *goredis.Client, username string) (string, error) {
