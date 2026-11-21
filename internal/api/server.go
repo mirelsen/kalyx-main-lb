@@ -1053,9 +1053,12 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			if v := strings.TrimSpace(r.URL.Query().Get("category_id")); v != "" {
 				categoryFilter = v
 			}
-			out := make([]xtreamSeriesItem, 0)
+			type seriesCatalogRow struct {
+				stream storage.PlayableStream
+				cid    string
+			}
+			seriesRows := make([]seriesCatalogRow, 0)
 			now := strconv.FormatInt(time.Now().Unix(), 10)
-			num := 0
 			for _, ch := range streams {
 				ctype := normalizeStreamType(ch.Type)
 				btype := bouquetTypeByID[ch.BouquetID]
@@ -1069,19 +1072,28 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 				if categoryFilter != "" && categoryFilter != cid {
 					continue
 				}
-				num++
+				seriesRows = append(seriesRows, seriesCatalogRow{stream: ch, cid: cid})
+			}
+			seriesIDs := make([]int64, 0, len(seriesRows))
+			for _, row := range seriesRows {
+				seriesIDs = append(seriesIDs, row.stream.ID)
+			}
+			notesByID, _ := s.repo.MapStreamNotes(r.Context(), seriesIDs)
+			out := make([]xtreamSeriesItem, 0, len(seriesRows))
+			for _, row := range seriesRows {
+				ch := row.stream
 				out = append(out, xtreamSeriesItem{
-					Num:            num,
+					Num:            len(out) + 1,
 					Name:           ch.Name,
 					SeriesID:       ch.ID,
 					Cover:          ch.LogoURL,
-					CategoryID:     cid,
+					CategoryID:     row.cid,
 					Plot:           "",
 					Cast:           "",
 					Director:       "",
 					Genre:          "",
 					ReleaseDate:    "",
-					LastMod:        xtreamCatalogUnix(ch.CreatedAt),
+					LastMod:        strconv.FormatInt(seriesLastModifiedUnix(ch.CreatedAt, notesByID[ch.ID]), 10),
 					Rating:         "0",
 					Rating5:        0,
 					BackdropPath:   []string{},
@@ -1116,6 +1128,17 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 						EpisodeRunTime: "",
 					})
 				}
+			}
+			sort.SliceStable(out, func(i, j int) bool {
+				ii, _ := strconv.ParseInt(out[i].LastMod, 10, 64)
+				jj, _ := strconv.ParseInt(out[j].LastMod, 10, 64)
+				if ii != jj {
+					return ii > jj
+				}
+				return out[i].SeriesID > out[j].SeriesID
+			})
+			for i := range out {
+				out[i].Num = i + 1
 			}
 			logXtreamResponse(action, out)
 			writeJSON(w, http.StatusOK, out)
@@ -1213,7 +1236,11 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			toStr := func(v any) string {
 				return strings.TrimSpace(fmt.Sprintf("%v", v))
 			}
+			seriesCreated := selectedSeries.CreatedAt
+			seriesNotes := ""
 			if full, err := s.repo.GetStreamByID(r.Context(), seriesID); err == nil {
+				seriesCreated = full.CreatedAt
+				seriesNotes = full.Notes
 				if cover == "" {
 					cover = strings.TrimSpace(full.LogoURL)
 				}
@@ -1286,6 +1313,7 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 									if episodeVirtualID <= 0 {
 										episodeVirtualID = seriesID
 									}
+									addedUnix := strconv.FormatInt(episodeAddedUnix(epMap, seriesCreated), 10)
 									epItem := map[string]any{
 										"id":                  episodeVirtualID,
 										"episode_num":         epNo,
@@ -1293,13 +1321,14 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 										"container_extension": containerExt,
 										"direct_source":       "",
 										"season":              seasonNo,
-										"added":               strconv.FormatInt(time.Now().Unix(), 10),
+										"added":               addedUnix,
 										"custom_sid":          "",
 										"info": map[string]any{
 											"plot":         epPlot,
 											"duration":     epRuntime,
 											"release_date": epRelease,
 											"movie_image":  toStr(epMap["poster_url"]),
+											"added":        addedUnix,
 										},
 									}
 									episodesForSeason = append(episodesForSeason, epItem)
@@ -1337,16 +1366,17 @@ func (s *Server) handlePlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			out := xtreamSeriesInfoResponse{
 				Info: map[string]any{
-					"name":        xtreamDisplayText(name),
-					"plot":        plot,
-					"cast":        cast,
-					"director":    director,
-					"genre":       genre,
-					"cover":       cover,
-					"releaseDate": releaseDate,
-					"rating":      rating,
-					"tmdb_id":     tmdbID,
-					"category_id": seriesCategoryID,
+					"name":          xtreamDisplayText(name),
+					"plot":          plot,
+					"cast":          cast,
+					"director":      director,
+					"genre":         genre,
+					"cover":         cover,
+					"releaseDate":   releaseDate,
+					"rating":        rating,
+					"tmdb_id":       tmdbID,
+					"category_id":   seriesCategoryID,
+					"last_modified": strconv.FormatInt(seriesLastModifiedUnix(seriesCreated, seriesNotes), 10),
 				},
 				Seasons:  seasonsOut,
 				Episodes: episodesOut,
@@ -14003,7 +14033,7 @@ func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		streamItem, err := normalizeStreamPayload(req.Name, req.StreamType, req.BouquetID, req.Status, req.LogoURL, req.EPGID, req.Notes)
+		streamItem, err := normalizeStreamPayload(req.Name, req.StreamType, req.BouquetID, req.Status, req.LogoURL, req.EPGID, stampNewSeriesEpisodes("", req.Notes, time.Now().UTC()))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -15163,7 +15193,7 @@ func (s *Server) handleStreamByID(w http.ResponseWriter, r *http.Request) {
 			epgID = *req.EPGID
 		}
 		if req.Notes != nil {
-			notes = *req.Notes
+			notes = stampNewSeriesEpisodes(item.Notes, *req.Notes, time.Now().UTC())
 		}
 		normalized, normErr := normalizeStreamPayload(name, streamType, bouquetID, status, logoURL, epgID, notes)
 		if normErr != nil {

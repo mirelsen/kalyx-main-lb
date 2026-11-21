@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"kalyx/internal/storage"
 )
@@ -137,11 +138,11 @@ func (s *Server) handleAdminSeriesImportMultipleScan(w http.ResponseWriter, r *h
 	existingEpisodePaths := collectExistingSeriesEpisodePaths(allStreams)
 
 	type groupedSeries struct {
-		SeriesName   string
-		SeriesPath   string
+		SeriesName    string
+		SeriesPath    string
 		InferredTitle string
-		InferredYear int
-		Episodes     []seriesImportEpisodeItem
+		InferredYear  int
+		Episodes      []seriesImportEpisodeItem
 	}
 	grouped := map[string]*groupedSeries{}
 	seenSeriesTMDB := map[string][]seriesImportTMDBCandidate{}
@@ -166,11 +167,11 @@ func (s *Server) handleAdminSeriesImportMultipleScan(w http.ResponseWriter, r *h
 		g := grouped[key]
 		if g == nil {
 			g = &groupedSeries{
-				SeriesName:   strings.TrimSpace(seriesName),
-				SeriesPath:   strings.TrimSpace(seriesPath),
+				SeriesName:    strings.TrimSpace(seriesName),
+				SeriesPath:    strings.TrimSpace(seriesPath),
 				InferredTitle: strings.TrimSpace(inferredTitle),
-				InferredYear: inferredYear,
-				Episodes:     make([]seriesImportEpisodeItem, 0, 8),
+				InferredYear:  inferredYear,
+				Episodes:      make([]seriesImportEpisodeItem, 0, 8),
 			}
 			grouped[key] = g
 		}
@@ -433,10 +434,10 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 	}
 
 	type grouped struct {
-		SeriesName      string
-		SeriesPath      string
-		SelectedTMDBID  int64
-		Episodes        []seriesImportEpisodeItem
+		SeriesName     string
+		SeriesPath     string
+		SelectedTMDBID int64
+		Episodes       []seriesImportEpisodeItem
 	}
 	groupedRows := map[string]*grouped{}
 	for _, row := range req.Items {
@@ -459,12 +460,12 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 					continue
 				}
 				episodes = append(episodes, seriesImportEpisodeItem{
-					ID:           ep.ID,
-					FilePath:     path,
-					FileName:     strings.TrimSpace(ep.FileName),
-					SeasonNumber: ep.SeasonNumber,
+					ID:            ep.ID,
+					FilePath:      path,
+					FileName:      strings.TrimSpace(ep.FileName),
+					SeasonNumber:  ep.SeasonNumber,
 					EpisodeNumber: ep.EpisodeNumber,
-					EpisodeTitle: strings.TrimSpace(ep.EpisodeTitle),
+					EpisodeTitle:  strings.TrimSpace(ep.EpisodeTitle),
 				})
 			}
 		} else {
@@ -743,7 +744,11 @@ func (s *Server) handleAdminSeriesImportMultipleApply(w http.ResponseWriter, r *
 		}
 		meta["seasons"] = seasonsOut
 		rawNotes, _ := json.Marshal(meta)
-		notes := string(rawNotes)
+		oldNotes := ""
+		if existing.ID > 0 {
+			oldNotes = existing.Notes
+		}
+		notes := stampNewSeriesEpisodes(oldNotes, string(rawNotes), time.Now().UTC())
 		if existing.ID > 0 {
 			existing.Name = streamName
 			existing.BouquetID = bouquetID

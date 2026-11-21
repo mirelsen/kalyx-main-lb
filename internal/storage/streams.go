@@ -392,6 +392,31 @@ WHERE s.id = $1
 	return out, nil
 }
 
+func (r *Repository) MapStreamNotes(ctx context.Context, ids []int64) (map[int64]string, error) {
+	out := map[int64]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id, COALESCE(notes, '')
+FROM streams
+WHERE id = ANY($1)
+`, pqInt64Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var notes string
+		if err := rows.Scan(&id, &notes); err != nil {
+			return nil, err
+		}
+		out[id] = notes
+	}
+	return out, rows.Err()
+}
+
 func (r *Repository) GetStreamByExactSourceURL(ctx context.Context, sourceURL string) (Stream, error) {
 	sourceURL = strings.TrimSpace(sourceURL)
 	if sourceURL == "" {

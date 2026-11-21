@@ -171,6 +171,20 @@ func sortXtreamVodByAddedDesc(out []xtreamVodStream) {
 	}
 }
 
+func sortXtreamSeriesByModifiedDesc(out []xtreamSeriesItem) {
+	sort.SliceStable(out, func(i, j int) bool {
+		ii, _ := strconv.ParseInt(out[i].LastModified, 10, 64)
+		jj, _ := strconv.ParseInt(out[j].LastModified, 10, 64)
+		if ii != jj {
+			return ii > jj
+		}
+		return out[i].SeriesID > out[j].SeriesID
+	})
+	for i := range out {
+		out[i].Num = i + 1
+	}
+}
+
 func normalizeXtreamType(v string) string {
 	t := strings.ToLower(strings.TrimSpace(v))
 	switch t {
@@ -562,7 +576,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 		case "get_series":
 			loadLineData()
 			categoryFilter := strings.TrimSpace(r.URL.Query().Get("category_id"))
-			out := make([]xtreamSeriesItem, 0)
+			seriesRows := make([]xtreamLineStream, 0)
 			for _, st := range lineStreams {
 				bt := normalizeXtreamType(bouquetByID[st.BouquetID].ContentType)
 				tt := normalizeXtreamType(st.Type)
@@ -573,6 +587,15 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				if categoryFilter != "" && categoryFilter != categoryID {
 					continue
 				}
+				seriesRows = append(seriesRows, st)
+			}
+			seriesIDs := make([]int64, 0, len(seriesRows))
+			for _, st := range seriesRows {
+				seriesIDs = append(seriesIDs, st.ID)
+			}
+			notesByID, _ := s.repo.MapStreamNotes(r.Context(), seriesIDs)
+			out := make([]xtreamSeriesItem, 0, len(seriesRows))
+			for _, st := range seriesRows {
 				out = append(out, xtreamSeriesItem{
 					Num:            len(out) + 1,
 					Name:           xtreamDisplayText(st.Name),
@@ -583,13 +606,13 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					Director:       "",
 					Genre:          "",
 					ReleaseDate:    "",
-					LastModified:   xtreamCatalogUnix(st.CreatedAt),
+					LastModified:   strconv.FormatInt(seriesLastModifiedUnix(st.CreatedAt, notesByID[st.ID]), 10),
 					Rating:         "0",
 					Rating5Based:   0,
 					BackdropPath:   []string{},
 					YoutubeTrailer: "",
 					EpisodeRunTime: "",
-					CategoryID:     categoryID,
+					CategoryID:     strconv.FormatInt(st.BouquetID, 10),
 				})
 			}
 			if len(out) == 0 {
@@ -616,6 +639,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 			}
+			sortXtreamSeriesByModifiedDesc(out)
 			writeJSON(w, http.StatusOK, out)
 			return
 		case "get_vod_info":
@@ -759,6 +783,8 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			if name == "" {
 				name = fmt.Sprintf("SERIES #%d", seriesID)
 			}
+			seriesCreated := st.CreatedAt
+			seriesNotes := ""
 			plot := ""
 			director := ""
 			genre := ""
@@ -791,6 +817,8 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 				return strings.TrimSpace(fmt.Sprintf("%v", v))
 			}
 			if full, err := s.repo.GetStreamByID(r.Context(), seriesID); err == nil {
+				seriesCreated = full.CreatedAt
+				seriesNotes = full.Notes
 				if cover == "" {
 					cover = strings.TrimSpace(full.LogoURL)
 				}
@@ -863,6 +891,7 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 									if episodeVirtualID <= 0 {
 										episodeVirtualID = seriesID
 									}
+									addedUnix := strconv.FormatInt(episodeAddedUnix(epMap, seriesCreated), 10)
 									epItem := map[string]any{
 										"id":                  episodeVirtualID,
 										"episode_num":         epNo,
@@ -870,13 +899,14 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 										"container_extension": containerExt,
 										"direct_source":       "",
 										"season":              seasonNo,
-										"added":               strconv.FormatInt(time.Now().Unix(), 10),
+										"added":               addedUnix,
 										"custom_sid":          "",
 										"info": map[string]any{
 											"plot":         epPlot,
 											"duration":     epRuntime,
 											"release_date": epRelease,
 											"movie_image":  toStr(epMap["poster_url"]),
+											"added":        addedUnix,
 										},
 									}
 									episodesForSeason = append(episodesForSeason, epItem)
@@ -914,16 +944,17 @@ func (s *Server) handleXtreamPlayerAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"info": map[string]any{
-					"name":        xtreamDisplayText(name),
-					"plot":        plot,
-					"cast":        cast,
-					"director":    director,
-					"genre":       genre,
-					"cover":       cover,
-					"releaseDate": releaseDate,
-					"rating":      rating,
-					"tmdb_id":     tmdbID,
-					"category_id": categoryID,
+					"name":          xtreamDisplayText(name),
+					"plot":          plot,
+					"cast":          cast,
+					"director":      director,
+					"genre":         genre,
+					"cover":         cover,
+					"releaseDate":   releaseDate,
+					"rating":        rating,
+					"tmdb_id":       tmdbID,
+					"category_id":   categoryID,
+					"last_modified": strconv.FormatInt(seriesLastModifiedUnix(seriesCreated, seriesNotes), 10),
 				},
 				"seasons":  seasonsOut,
 				"episodes": episodesOut,
