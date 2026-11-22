@@ -252,6 +252,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 		},
 	)
 	go s.statusMonitor.Run(context.Background())
+	go s.runLBStuckExecSweeper(context.Background())
 	s.userMonitor = monitor.NewUserPresenceEngine(
 		monitor.UserPresenceConfig{
 			PollInterval:   3 * time.Second,
@@ -13893,9 +13894,7 @@ func (s *Server) fetchLBLineMetricsRaw(ctx context.Context, lbID int64) (string,
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	authHeader := "Authorization: Bearer " + internalToken
-	remoteBody := "cd /root/kalyx && docker compose -f docker-compose.lb.yml exec -T kalyx-lb-agent sh -lc " +
-		shellSingleQuote("wget --header="+shellSingleQuote(authHeader)+" -q -O- http://127.0.0.1:8080/internal/line-sessions 2>/dev/null || true")
-	remoteCmd := "bash -lc " + shellSingleQuote(remoteBody)
+	remoteCmd := lbLineMetricsRemoteCommand(authHeader)
 	return s.runLBSSH(cctx, lbID, remoteCmd, 8*time.Second)
 }
 
