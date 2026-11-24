@@ -2,6 +2,12 @@ import { FormEvent, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import TelegramOtpForm from "../components/TelegramOtpForm";
 import { clearPendingToken, setCSRFToken, setPendingToken, setSession, type Role } from "../lib/auth";
+import {
+  forgetRememberedTelegramID,
+  loadRememberedTelegramID,
+  persistRememberedTelegramID,
+  telegramIdAsString,
+} from "../lib/rememberedTelegramId";
 import { getHomePathForUI } from "../lib/uiMode";
 import { useI18n } from "../i18n";
 
@@ -20,19 +26,47 @@ export default function LoginPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [telegramID, setTelegramID] = useState("");
+  const [rememberTelegram, setRememberTelegram] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [challenge, setChallenge] = useState<LoginResponse | null>(null);
+
+  const applyUsername = (next: string) => {
+    setUsername(next);
+    const stored = loadRememberedTelegramID(next);
+    setRememberTelegram(Boolean(stored));
+    setTelegramID(stored);
+  };
+
+  const onRememberChange = (checked: boolean) => {
+    setRememberTelegram(checked);
+    if (!checked) {
+      forgetRememberedTelegramID(username);
+    }
+  };
+
+  const rememberOrForgetTelegramID = (sessionUsername: string) => {
+    const id = telegramIdAsString(telegramID);
+    if (rememberTelegram && id) {
+      persistRememberedTelegramID(sessionUsername, id);
+      persistRememberedTelegramID(username, id);
+      return;
+    }
+    forgetRememberedTelegramID(sessionUsername);
+    forgetRememberedTelegramID(username);
+  };
 
   const acceptSession = (data: LoginResponse) => {
     if (!data.user?.role) throw new Error(t("login.errors.missingRole"));
     if (data.csrf_token) setCSRFToken(data.csrf_token);
     clearPendingToken();
+    const sessionUsername = String(data.user.username ?? username).trim();
+    rememberOrForgetTelegramID(sessionUsername);
     setSession({
       role: data.user.role,
       ownerResellerId: data.user.owner_reseller_id ?? 0,
       userId: data.user.id ?? 0,
-      username: String(data.user.username ?? username).trim()
+      username: sessionUsername
     });
     navigate(getHomePathForUI());
   };
@@ -104,7 +138,7 @@ export default function LoginPage() {
         <h1>{t("login.title")}</h1>
         <label>
           {t("login.username")}
-          <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" />
+          <input value={username} onChange={(e) => applyUsername(e.target.value)} autoComplete="username" />
         </label>
         <label>
           {t("login.password")}
@@ -113,6 +147,14 @@ export default function LoginPage() {
         <label>
           {t("login.telegramID")}
           <input value={telegramID} onChange={(e) => setTelegramID(e.target.value)} inputMode="numeric" autoComplete="off" />
+        </label>
+        <label className="login-remember">
+          <input
+            type="checkbox"
+            checked={rememberTelegram}
+            onChange={(e) => onRememberChange(e.target.checked)}
+          />
+          <span>{t("login.rememberTelegramID")}</span>
         </label>
         {error ? <p className="error-text">{error}</p> : null}
         <button className="btn btn-primary" type="submit" disabled={busy}>{t("login.submit")}</button>

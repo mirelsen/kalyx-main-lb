@@ -736,6 +736,25 @@ input[type="number"]::-webkit-inner-spin-button {
   font-size: 14px;
 }
 
+.login-card .login-remember {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: -2px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: #8a97b3;
+  user-select: none;
+}
+
+.login-card .login-remember input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  margin: 1px 0 0;
+  accent-color: #4f6fa0;
+}
+
 .inline-form {
   display: flex;
   gap: 8px;
