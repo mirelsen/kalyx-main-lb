@@ -1753,6 +1753,7 @@ main() {
     fi
     ensure_lb_ffmpeg_executable
     wait_for_lb_upstreams
+    bash "${ROOT_DIR}/scripts/install-lb-stack-watchdog.sh" || echo "LB stack watchdog install skipped" >&2
     echo "LB reconcile complete"
     return 0
   fi

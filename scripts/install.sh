@@ -1018,6 +1018,7 @@ main() {
     render_lb_nginx_conf "${public_domain}" "n"
 
     green "$(t ".env generat pentru LB." ".env generated for LB.")"
+    bash "${ROOT_DIR}/scripts/install-lb-stack-watchdog.sh" || yellow "$(t "Watchdog LB nu s-a instalat." "LB stack watchdog was not installed.")"
     echo "$(t "Optiune: daca alegi Y, scriptul porneste containerele LB acum." "Option: if you choose Y, the script starts LB containers now.")"
     read -r -p "$(t "Pornesc acum stack LB" "Start LB stack now") (docker compose -f docker-compose.lb.yml up -d --build)? [Y/n]: " start_lb
     start_lb="${start_lb:-Y}"
