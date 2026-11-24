@@ -20800,10 +20800,35 @@ func (s *Server) runProvisionLB(jobID string, host string, sshPort int, newSSHPo
 	}
 
 	remoteSSH := func(label string, remoteCmd string) error {
+		args := provisionSSHKeepaliveFlags(sshPortStr)
 		if useKeyAuth {
-			return run(label, "ssh", "-i", s.provisionSSHKey, "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget, remoteCmd)
+			cmd := append([]string{"ssh", "-i", s.provisionSSHKey, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"}, args...)
+			cmd = append(cmd, sshTarget, remoteCmd)
+			return run(label, cmd...)
 		}
-		return run(label, "sshpass", "-p", rootPassword, "ssh", "-o", "StrictHostKeyChecking=no", "-p", sshPortStr, sshTarget, remoteCmd)
+		cmd := append([]string{"sshpass", "-p", rootPassword, "ssh"}, args...)
+		cmd = append(cmd, sshTarget, remoteCmd)
+		return run(label, cmd...)
+	}
+	remoteSSHOut := func(label string, remoteCmd string) (string, error) {
+		args := provisionSSHKeepaliveFlags(sshPortStr)
+		var cmdArgs []string
+		if useKeyAuth {
+			cmdArgs = append([]string{"ssh", "-i", s.provisionSSHKey, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"}, args...)
+		} else {
+			cmdArgs = append([]string{"sshpass", "-p", rootPassword, "ssh"}, args...)
+		}
+		cmdArgs = append(cmdArgs, sshTarget, remoteCmd)
+		cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+		out, err := cmd.CombinedOutput()
+		msg := strings.TrimSpace(string(out))
+		if err != nil {
+			if msg == "" {
+				msg = err.Error()
+			}
+			return msg, fmt.Errorf("%s failed: %w", label, err)
+		}
+		return msg, nil
 	}
 	remoteSCP := func(label string, localPath string, remotePath string) error {
 		if useKeyAuth {
@@ -20911,7 +20936,7 @@ ENABLE_SSL=false
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
-	if err := remoteSSH("run reconcile on lb", "bash -lc 'cd /root/kalyx && bash scripts/reconcile.sh'"); err != nil {
+	if err := s.runDetachedLBReconcile(jobID, remoteSSHOut); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
