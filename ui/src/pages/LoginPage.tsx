@@ -20,6 +20,17 @@ type LoginResponse = {
   user?: { id: number; role: Role; owner_reseller_id: number; username?: string };
 };
 
+function panelLoginErrorMessage(error: string | undefined, invalidCredentials: string, telegramUnavailable: string): string {
+  const code = String(error ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (code.includes("telegram unavailable")) {
+    return telegramUnavailable;
+  }
+  if (!code || code === "unauthorized" || code === "forbidden") {
+    return invalidCredentials;
+  }
+  return String(error ?? "").trim() || invalidCredentials;
+}
+
 export default function LoginPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -78,8 +89,16 @@ export default function LoginPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-    const data = (await resp.json().catch(() => ({}))) as LoginResponse & { error?: string };
-    if (!resp.ok) throw new Error(data.error || t("login.errors.invalidCredentials"));
+    const raw = await resp.text();
+    let data: LoginResponse & { error?: string } = {};
+    if (raw) {
+      try {
+        data = JSON.parse(raw) as LoginResponse & { error?: string };
+      } catch {
+        data = { error: raw };
+      }
+    }
+    if (!resp.ok) throw new Error(panelLoginErrorMessage(data.error, t("login.errors.invalidCredentials"), t("login.errors.telegramUnavailable")));
     return data;
   };
 

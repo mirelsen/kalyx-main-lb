@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -95,52 +96,107 @@ type httpTelegramSender struct {
 	client *http.Client
 }
 
-func (h *httpTelegramSender) SendMessage(ctx context.Context, token string, chatID int64, text string) error {
-	endpoint := "https://api.telegram.org/bot" + token + "/sendMessage"
-	form := url.Values{}
-	form.Set("chat_id", strconv.FormatInt(chatID, 10))
-	form.Set("text", text)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+const telegramSendAttempts = 2
+const telegramHTTPTimeout = 12 * time.Second
+
+var telegramAPIBase = "https://api.telegram.org"
+
+func newTelegramHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	return &http.Client{
+		Timeout: telegramHTTPTimeout,
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if strings.HasPrefix(network, "tcp") {
+					conn, err := dialer.DialContext(ctx, "tcp4", addr)
+					if err == nil {
+						return conn, nil
+					}
+					return dialer.DialContext(ctx, "tcp6", addr)
+				}
+				return dialer.DialContext(ctx, network, addr)
+			},
+			ForceAttemptHTTP2:     true,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: 8 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+		},
+	}
+}
+
+func telegramBotURL(token, method string) string {
+	return strings.TrimRight(telegramAPIBase, "/") + "/bot" + token + "/" + method
+}
+
+func telegramRetryable(err error, status int) bool {
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	switch status {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return err != nil
+}
+
+func (h *httpTelegramSender) postForm(ctx context.Context, token, method string, form url.Values, failMsg string) error {
+	if h == nil || h.client == nil {
+		return errors.New(failMsg)
+	}
+	var last error
+	for attempt := 1; attempt <= telegramSendAttempts; attempt++ {
+		status, err := h.postFormOnce(ctx, token, method, form)
+		if err == nil && status < 300 {
+			return nil
+		}
+		if err != nil {
+			last = err
+		} else {
+			last = errors.New(failMsg)
+		}
+		if attempt == telegramSendAttempts || !telegramRetryable(err, status) {
+			return last
+		}
+	}
+	return last
+}
+
+func (h *httpTelegramSender) postFormOnce(ctx context.Context, token, method string, form url.Values) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, telegramBotURL(token, method), strings.NewReader(form.Encode()))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 300 {
-		return errors.New("telegram send failed")
-	}
-	return nil
+	return resp.StatusCode, nil
+}
+
+func (h *httpTelegramSender) SendMessage(ctx context.Context, token string, chatID int64, text string) error {
+	form := url.Values{}
+	form.Set("chat_id", strconv.FormatInt(chatID, 10))
+	form.Set("text", text)
+	return h.postForm(ctx, token, "sendMessage", form, "telegram send failed")
 }
 
 func (h *httpTelegramSender) SetWebhook(ctx context.Context, token, webhookURL, secret string) error {
-	endpoint := "https://api.telegram.org/bot" + token + "/setWebhook"
 	form := url.Values{}
 	form.Set("url", webhookURL)
 	form.Set("secret_token", secret)
 	form.Set("allowed_updates", `["message"]`)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := h.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 300 {
-		return errors.New("telegram webhook failed")
-	}
-	return nil
+	return h.postForm(ctx, token, "setWebhook", form, "telegram webhook failed")
 }
 
-var sendTelegram telegramSender = &httpTelegramSender{client: &http.Client{Timeout: 8 * time.Second}}
+func writePanelTelegramUnavailable(w http.ResponseWriter) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "telegram unavailable"})
+}
+
+var sendTelegram telegramSender = &httpTelegramSender{client: newTelegramHTTPClient()}
 
 func telegramRequirement(globalEnabled bool, role, rolePolicy string, bound bool) string {
 	role = strings.ToUpper(strings.TrimSpace(role))
@@ -290,7 +346,7 @@ func (s *Server) startPanelAuthentication(w http.ResponseWriter, r *http.Request
 	if requirement == telegramRequirementOTP {
 		if err := s.sendPendingOTP(r.Context(), pendingID); err != nil {
 			_ = s.gatewayRedis.Del(r.Context(), telegramPendingPrefix+pendingID).Err()
-			http.Error(w, "telegram unavailable", http.StatusServiceUnavailable)
+			writePanelTelegramUnavailable(w)
 			return
 		}
 		payload["status"] = "otp_required"
@@ -517,11 +573,11 @@ func (s *Server) handlePanelOTPResend(w http.ResponseWriter, r *http.Request) {
 	chatID, _ := strconv.ParseInt(fields["chat_id"], 10, 64)
 	if chatID == 0 {
 		if err := s.sendPendingOTP(r.Context(), strings.TrimSpace(req.PendingToken)); err != nil {
-			http.Error(w, "telegram unavailable", http.StatusServiceUnavailable)
+			writePanelTelegramUnavailable(w)
 			return
 		}
 	} else if err := s.storeAndSendOTP(r.Context(), strings.TrimSpace(req.PendingToken), chatID); err != nil {
-		http.Error(w, "telegram unavailable", http.StatusServiceUnavailable)
+		writePanelTelegramUnavailable(w)
 		return
 	}
 	_ = s.gatewayRedis.HSet(r.Context(), telegramPendingPrefix+strings.TrimSpace(req.PendingToken), "resends", resends-1, "attempts", telegramOTPAttempts).Err()
@@ -837,7 +893,7 @@ func (s *Server) handleAdminTelegramBot(w http.ResponseWriter, r *http.Request) 
 	if err := sendTelegram.SetWebhook(r.Context(), strings.TrimSpace(req.Token), s.telegramWebhookURL(r), secret); err != nil {
 		_ = s.repo.SaveTelegramBot(r.Context(), current)
 		log.Printf("telegram webhook rotation failed")
-		http.Error(w, "telegram unavailable", http.StatusServiceUnavailable)
+		writePanelTelegramUnavailable(w)
 		return
 	}
 	s.auditTelegram(r, user.ID, "TELEGRAM_BOT_CONFIGURED", "")
@@ -912,7 +968,7 @@ func (s *Server) handleAdminTelegramDestinationAdd(w http.ResponseWriter, r *htt
 	token, err := s.telegramBotToken(r.Context())
 	if err != nil || sendTelegram.SendMessage(r.Context(), token, chatID, "Kalyx: acest telefon poate primi codurile de administrator.") != nil {
 		_ = s.repo.RemoveAdminTelegramDestination(r.Context(), user.ID, chatID)
-		http.Error(w, "telegram unavailable", http.StatusServiceUnavailable)
+		writePanelTelegramUnavailable(w)
 		return
 	}
 	s.auditTelegram(r, user.ID, "TELEGRAM_ADMIN_DESTINATION_ADDED", "")
@@ -1142,7 +1198,7 @@ func (s *Server) handleAdminResellerTelegramID(w http.ResponseWriter, r *http.Re
 	token, err := s.telegramBotToken(r.Context())
 	if err != nil || sendTelegram.SendMessage(r.Context(), token, chatID, "Kalyx: acest telefon este asociat contului.") != nil {
 		_ = s.repo.RestoreResellerTelegramID(r.Context(), req.UserID, previous)
-		http.Error(w, "telegram unavailable", http.StatusServiceUnavailable)
+		writePanelTelegramUnavailable(w)
 		return
 	}
 	s.auditTelegram(r, user.ID, "TELEGRAM_ACCOUNT_ID_SET", strconv.FormatInt(req.UserID, 10))
