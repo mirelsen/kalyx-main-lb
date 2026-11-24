@@ -4757,52 +4757,49 @@ func (s *Server) handleAdminServerByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Uninstall LB via SSH, then remove from DB.
+	// Best-effort uninstall via SSH, then always remove from DB.
+	// An unreachable host (failed install, wrong IP, closed port) must still
+	// be deletable from the panel so it can be provisioned again.
 	node, err := s.repo.GetLBNodeByID(r.Context(), lbID)
 	if err != nil {
 		http.Error(w, "failed to find lb node", http.StatusInternalServerError)
 		return
 	}
 	host := strings.TrimSpace(node.PublicIP)
-	if host == "" {
-		http.Error(w, "lb public ip is missing", http.StatusBadRequest)
-		return
-	}
 	sshPort := node.SSHPort
 	if sshPort <= 0 {
 		sshPort = 22
 	}
-	if _, err := os.Stat(s.provisionSSHKey); err != nil {
-		http.Error(w, "missing provisioning ssh key on main", http.StatusInternalServerError)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	sshTarget := "root@" + host
-	remoteCmd := "bash -lc 'set -e; " +
-		"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null || true; " +
-		"compose(){ if docker compose version >/dev/null 2>&1; then docker compose \"$@\"; elif command -v docker-compose >/dev/null 2>&1; then docker-compose \"$@\"; else return 0; fi; }; " +
-		"if [ -f docker-compose.lb.yml ]; then compose -f docker-compose.lb.yml down -v --remove-orphans || true; fi; " +
-		"if [ -f docker-compose.yml ]; then compose down -v --remove-orphans || true; fi; " +
-		"rm -rf \"$HOME/kalyx\" /root/kalyx || true; " +
-		"echo UNINSTALL_OK'"
-	cmd := exec.CommandContext(ctx,
-		"ssh",
-		"-i", s.provisionSSHKey,
-		"-o", "StrictHostKeyChecking=no",
-		"-p", strconv.Itoa(sshPort),
-		sshTarget,
-		remoteCmd,
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = err.Error()
+	if host != "" {
+		if _, statErr := os.Stat(s.provisionSSHKey); statErr == nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+			sshTarget := "root@" + host
+			remoteCmd := "bash -lc 'set -e; " +
+				"cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null || true; " +
+				"compose(){ if docker compose version >/dev/null 2>&1; then docker compose \"$@\"; elif command -v docker-compose >/dev/null 2>&1; then docker-compose \"$@\"; else return 0; fi; }; " +
+				"if [ -f docker-compose.lb.yml ]; then compose -f docker-compose.lb.yml down -v --remove-orphans || true; fi; " +
+				"if [ -f docker-compose.yml ]; then compose down -v --remove-orphans || true; fi; " +
+				"rm -rf \"$HOME/kalyx\" /root/kalyx || true; " +
+				"echo UNINSTALL_OK'"
+			cmd := exec.CommandContext(ctx,
+				"ssh",
+				"-i", s.provisionSSHKey,
+				"-o", "StrictHostKeyChecking=no",
+				"-o", "BatchMode=yes",
+				"-o", "ConnectTimeout=8",
+				"-p", strconv.Itoa(sshPort),
+				sshTarget,
+				remoteCmd,
+			)
+			if out, sshErr := cmd.CombinedOutput(); sshErr != nil {
+				msg := strings.TrimSpace(string(out))
+				if msg == "" {
+					msg = sshErr.Error()
+				}
+				log.Printf("lb delete: ssh uninstall skipped lb_id=%d host=%s err=%s", lbID, host, msg)
+			}
+			cancel()
 		}
-		http.Error(w, "uninstall via ssh failed: "+msg, http.StatusBadGateway)
-		return
 	}
 
 	if err := s.repo.DeleteLBNodeByID(r.Context(), lbID); err != nil {
