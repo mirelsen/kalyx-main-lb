@@ -79,6 +79,16 @@ func lbHeartbeatStale(node storage.LBNode, maxAge time.Duration) bool {
 	return time.Since(t) > maxAge
 }
 
+func lbNodeAcceptsHostCompose(node storage.LBNode) bool {
+	if node.ID <= 0 {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(node.Status), "ONLINE") {
+		return false
+	}
+	return !lbHeartbeatStale(node, 3*time.Minute)
+}
+
 func (s *Server) lbSSHCmdArgs(port int, jumpHost string, jumpPort int) []string {
 	if port <= 0 {
 		port = 22

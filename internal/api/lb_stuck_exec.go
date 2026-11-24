@@ -60,7 +60,7 @@ func (s *Server) sweepStuckLBExecs(ctx context.Context) {
 	}
 	cmd := lbStuckExecCleanupCommand()
 	for _, node := range nodes {
-		if node.ID <= 0 || lbHeartbeatStale(node, 3*time.Minute) {
+		if !lbNodeAcceptsHostCompose(node) {
 			continue
 		}
 		nodeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)

@@ -240,7 +240,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 			}
 			out := make([]monitor.LBNode, 0, len(nodes))
 			for _, node := range nodes {
-				if node.ID <= 0 {
+				if !lbNodeAcceptsHostCompose(node) {
 					continue
 				}
 				out = append(out, monitor.LBNode{ID: node.ID})

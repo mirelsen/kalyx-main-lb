@@ -36,3 +36,22 @@ func TestLBHeartbeatStale(t *testing.T) {
 		t.Fatal("missing heartbeat should be stale")
 	}
 }
+
+func TestHostComposeSkippedWhileLBIsProvisioning(t *testing.T) {
+	offline := storage.LBNode{
+		ID:              11,
+		Status:          "OFFLINE",
+		LastHeartbeatAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if lbNodeAcceptsHostCompose(offline) {
+		t.Fatal("provisioning/offline nodes must not get docker compose from MAIN")
+	}
+	online := storage.LBNode{
+		ID:              11,
+		Status:          "ONLINE",
+		LastHeartbeatAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if !lbNodeAcceptsHostCompose(online) {
+		t.Fatal("online nodes with a fresh heartbeat should accept compose")
+	}
+}
