@@ -41,6 +41,10 @@ func TestStripIndexM3U8FromSourceURL(t *testing.T) {
 	if StripIndexM3U8FromSourceURL(same) != same {
 		t.Fatal("url without index.m3u8 should stay unchanged")
 	}
+	otherHLS := "http://other.example/live/chan/index.m3u8"
+	if StripIndexM3U8FromSourceURL(otherHLS) != otherHLS {
+		t.Fatal("non /play/id sources must keep index.m3u8")
+	}
 	cluster := "https://lb.example/cluster-live/12/index.m3u8?internal_token=x"
 	if StripIndexM3U8FromSourceURL(cluster) != cluster {
 		t.Fatal("cluster-live urls must not be stripped")

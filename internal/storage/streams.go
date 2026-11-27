@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
+
+var cesboPlayIndexM3U8Path = regexp.MustCompile(`(?i)^/play/[^/]+/index\.m3u8/?$`)
 
 type Stream struct {
 	ID         int64     `json:"id"`
@@ -331,29 +334,25 @@ func StripIndexM3U8FromSourceURL(raw string) string {
 		return raw
 	}
 	if u, err := url.Parse(raw); err == nil && u.Path != "" {
-		if strings.Contains(strings.ToLower(u.Path), "/cluster-live/") {
-			return raw
-		}
-		nextPath := stripIndexM3U8Path(u.Path)
+		nextPath := stripCesboPlayIndexM3U8Path(u.Path)
 		if nextPath == u.Path {
 			return raw
 		}
 		u.Path = nextPath
 		return u.String()
 	}
-	return stripIndexM3U8Path(raw)
+	return stripCesboPlayIndexM3U8Path(raw)
 }
 
-func stripIndexM3U8Path(path string) string {
+func stripCesboPlayIndexM3U8Path(path string) string {
+	if !cesboPlayIndexM3U8Path.MatchString(path) {
+		return path
+	}
 	lower := strings.ToLower(path)
-	const suffix = "/index.m3u8"
-	if strings.HasSuffix(lower, suffix+"/") {
+	if strings.HasSuffix(lower, "/index.m3u8/") {
 		return path[:len(path)-len("index.m3u8/")]
 	}
-	if strings.HasSuffix(lower, suffix) {
-		return path[:len(path)-len("index.m3u8")]
-	}
-	return path
+	return path[:len(path)-len("index.m3u8")]
 }
 
 func (r *Repository) attachStreamSourceHosts(ctx context.Context, items []StreamListItem) error {
