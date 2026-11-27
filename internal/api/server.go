@@ -14134,6 +14134,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		ScheduledRestartDays    []string `json:"scheduled_restart_days"`
 		SourceReplaceFind       string   `json:"source_replace_find"`
 		SourceReplaceWith       string   `json:"source_replace_with"`
+		SourceStripIndexM3U8    bool     `json:"source_strip_index_m3u8"`
 		TargetLBID              int64    `json:"target_lb_id"`
 		TargetLBRole            string   `json:"target_lb_role"`    // primary | backup
 		SourceCloneMode         string   `json:"source_clone_mode"` // nochange | append_template | replace_template | append_primary_lb_template | replace_primary_lb_template
@@ -14291,6 +14292,8 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 
 	findText := req.SourceReplaceFind
 	hasReplace := findText != ""
+	hasStripIndexM3U8 := req.SourceStripIndexM3U8
+	hasSourceRewrite := hasReplace || hasStripIndexM3U8
 	targetLBID := req.TargetLBID
 	targetLBRole := strings.ToLower(strings.TrimSpace(req.TargetLBRole))
 	if targetLBRole == "" {
@@ -14390,7 +14393,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		useCacheMode == "nochange" &&
 		restartOnFailMode == "nochange" &&
 		scheduledRestartMode == "nochange" &&
-		!hasReplace &&
+		!hasSourceRewrite &&
 		targetLBID <= 0 &&
 		sourceCloneMode == "nochange" {
 		http.Error(w, "nothing to update", http.StatusBadRequest)
@@ -14550,7 +14553,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		}
 
 		sourcesTouched := false
-		if hasReplace {
+		if hasSourceRewrite {
 			sources, err := s.repo.ListStreamSources(r.Context(), streamID)
 			if err != nil {
 				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to load stream sources"})
@@ -14558,7 +14561,13 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 			}
 			changed := false
 			for i := range sources {
-				next := strings.ReplaceAll(sources[i].SourceURL, req.SourceReplaceFind, req.SourceReplaceWith)
+				next := sources[i].SourceURL
+				if hasStripIndexM3U8 {
+					next = storage.StripIndexM3U8FromSourceURL(next)
+				}
+				if hasReplace {
+					next = strings.ReplaceAll(next, req.SourceReplaceFind, req.SourceReplaceWith)
+				}
 				if next != sources[i].SourceURL {
 					sources[i].SourceURL = next
 					changed = true

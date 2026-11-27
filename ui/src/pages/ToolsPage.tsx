@@ -883,7 +883,10 @@ export default function ToolsPage() {
       const runtimeState = getBulkRuntimeState(row);
       if (bulkRuntimeFilter !== "all" && runtimeState !== bulkRuntimeFilter) return false;
       if (!q) return true;
-      return [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status, runtimeState, row.source_hosts || ""].join(" ").toLowerCase().includes(q);
+      const hay = [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status, runtimeState, row.source_hosts || ""].join(" ").toLowerCase();
+      if (hay.includes(q)) return true;
+      const noScheme = q.replace(/^https?:\/\//, "");
+      return noScheme !== q && hay.includes(noScheme);
     });
   }, [bulkStreams, bulkBouquetFilter, bulkFilterLBID, bulkRuntimeFilter, bulkSearch]);
   const canReorderBulkStreams = useMemo(
@@ -2543,6 +2546,36 @@ export default function ToolsPage() {
     }
   };
 
+  const onBulkStripIndexM3U8 = async () => {
+    if (bulkSelectedIDs.length <= 0) {
+      setError(t("tools.errors.selectAtLeastOneStream"));
+      return;
+    }
+    if (!(await showConfirmDialog(t("tools.bulk.confirm.stripIndexM3u8", { count: bulkSelectedIDs.length })))) return;
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{
+        matched: number;
+        deleted: number;
+        updated_settings: number;
+        updated_sources: number;
+        updated_nodes: number;
+        errors: Array<{ stream_id: number; error: string }>;
+      }>("/api/admin/streams/bulk", {
+        action: "update",
+        stream_ids: bulkSelectedIDs,
+        source_strip_index_m3u8: true
+      });
+      setBulkResult(resp);
+      await loadBulkStreams();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.applyBulkUpdate"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const toggleBulkScheduledRestartDay = (dayID: string) => {
     setBulkScheduledRestartDays((prev) => {
       if (prev.includes(dayID)) {
@@ -3404,6 +3437,9 @@ export default function ToolsPage() {
               <span>{t("tools.bulk.fields.replaceWith")}</span>
               <input value={bulkReplaceWith} onChange={(e) => setBulkReplaceWith(e.target.value)} placeholder={t("tools.bulk.placeholders.replace")} />
             </label>
+            <button className="btn btn-secondary" onClick={() => void onBulkStripIndexM3U8()} disabled={busy || bulkSelectedIDs.length <= 0}>
+              {t("tools.bulk.actions.stripIndexM3u8", { count: bulkSelectedIDs.length })}
+            </button>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 240 }}>

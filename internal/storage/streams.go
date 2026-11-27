@@ -266,15 +266,47 @@ LEFT JOIN LATERAL (
 }
 
 func sourceHostForSearch(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	tokens := sourceSearchTokens(raw)
+	if len(tokens) == 0 {
 		return ""
 	}
-	if u, err := url.Parse(raw); err == nil {
-		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-		if host != "" {
-			return host
+	return tokens[0]
+}
+
+func sourceSearchTokens(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(value string) {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value == "" || seen[value] {
+			return
 		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	if u, err := url.Parse(raw); err == nil && strings.TrimSpace(u.Host) != "" {
+		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+		port := u.Port()
+		add(host)
+		if host != "" && port != "" {
+			add(host + ":" + port)
+		}
+		u.User = nil
+		if host != "" {
+			authority := host
+			if port != "" {
+				authority = host + ":" + port
+			}
+			if u.Scheme != "" {
+				add(u.Scheme + "://" + authority)
+			}
+		}
+		add(u.String())
+		return out
 	}
 	s := raw
 	if i := strings.Index(s, "://"); i >= 0 {
@@ -286,10 +318,42 @@ func sourceHostForSearch(raw string) string {
 	if i := strings.IndexAny(s, "/?#"); i >= 0 {
 		s = s[:i]
 	}
-	if i := strings.Index(s, ":"); i >= 0 {
-		s = s[:i]
+	add(strings.ToLower(strings.TrimSpace(s)))
+	if i := strings.LastIndex(s, ":"); i > 0 {
+		add(strings.ToLower(strings.TrimSpace(s[:i])))
 	}
-	return strings.ToLower(strings.TrimSpace(s))
+	return out
+}
+
+func StripIndexM3U8FromSourceURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return raw
+	}
+	if u, err := url.Parse(raw); err == nil && u.Path != "" {
+		if strings.Contains(strings.ToLower(u.Path), "/cluster-live/") {
+			return raw
+		}
+		nextPath := stripIndexM3U8Path(u.Path)
+		if nextPath == u.Path {
+			return raw
+		}
+		u.Path = nextPath
+		return u.String()
+	}
+	return stripIndexM3U8Path(raw)
+}
+
+func stripIndexM3U8Path(path string) string {
+	lower := strings.ToLower(path)
+	const suffix = "/index.m3u8"
+	if strings.HasSuffix(lower, suffix+"/") {
+		return path[:len(path)-len("index.m3u8/")]
+	}
+	if strings.HasSuffix(lower, suffix) {
+		return path[:len(path)-len("index.m3u8")]
+	}
+	return path
 }
 
 func (r *Repository) attachStreamSourceHosts(ctx context.Context, items []StreamListItem) error {
@@ -299,18 +363,19 @@ func (r *Repository) attachStreamSourceHosts(ctx context.Context, items []Stream
 	hosts := map[int64][]string{}
 	seen := map[int64]map[string]bool{}
 	add := func(streamID int64, rawURL string) {
-		host := sourceHostForSearch(rawURL)
-		if streamID <= 0 || host == "" {
+		if streamID <= 0 {
 			return
 		}
 		if seen[streamID] == nil {
 			seen[streamID] = map[string]bool{}
 		}
-		if seen[streamID][host] {
-			return
+		for _, token := range sourceSearchTokens(rawURL) {
+			if token == "" || seen[streamID][token] {
+				continue
+			}
+			seen[streamID][token] = true
+			hosts[streamID] = append(hosts[streamID], token)
 		}
-		seen[streamID][host] = true
-		hosts[streamID] = append(hosts[streamID], host)
 	}
 	rows, err := r.db.QueryContext(ctx, `
 SELECT stream_id, source_url
