@@ -883,7 +883,11 @@ export default function ToolsPage() {
       const runtimeState = getBulkRuntimeState(row);
       if (bulkRuntimeFilter !== "all" && runtimeState !== bulkRuntimeFilter) return false;
       if (!q) return true;
-      const hay = [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status, runtimeState, row.source_hosts || ""].join(" ").toLowerCase();
+      const lbHay = (row.stream_nodes ?? [])
+        .filter((node) => node.is_enabled)
+        .map((node) => `${node.node_name || ""} ${node.role || ""} lb:${node.node_id}`)
+        .join(" ");
+      const hay = [String(row.id), row.name, row.bouquet_name, row.stream_type, row.status, runtimeState, row.source_hosts || "", lbHay].join(" ").toLowerCase();
       if (hay.includes(q)) return true;
       const noScheme = q.replace(/^https?:\/\//, "");
       return noScheme !== q && hay.includes(noScheme);
@@ -900,6 +904,26 @@ export default function ToolsPage() {
     }
     return map;
   }, [ffmpegState]);
+  const lbNameByID = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const n of lbNodes) {
+      const id = Number(String(n.id).replace(/^lb:/, ""));
+      if (id > 0) map.set(id, String(n.name || "").trim());
+    }
+    return map;
+  }, [lbNodes]);
+  const formatBulkStreamLBs = (row: BulkStreamItem) => {
+    const labels: string[] = [];
+    for (const node of row.stream_nodes ?? []) {
+      if (!node.is_enabled) continue;
+      const nodeID = Number(node.node_id || 0);
+      if (nodeID <= 0) continue;
+      const name = String(node.node_name || "").trim() || lbNameByID.get(nodeID) || `lb:${nodeID}`;
+      const role = String(node.role || "").trim();
+      labels.push(role ? `${name} (${role})` : name);
+    }
+    return labels;
+  };
   const filteredEPGMatchRows = useMemo(() => {
     const streamQ = epgStreamSearch.trim().toLowerCase();
     const q = epgMatchSearch.trim().toLowerCase();
@@ -3565,6 +3589,7 @@ export default function ToolsPage() {
                   <th>{t("tools.bulk.columns.bouquet")}</th>
                   <th>{t("tools.bulk.columns.type")}</th>
                   <th>{t("tools.bulk.columns.delivery")}</th>
+                  <th>{t("tools.bulk.columns.lbs")}</th>
                   <th>{t("tools.bulk.columns.ffmpegProfile")}</th>
                   <th>{t("tools.bulk.columns.status")}</th>
                   <th>{t("tools.bulk.columns.sources")}</th>
@@ -3572,7 +3597,10 @@ export default function ToolsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filteredBulkStreams.map((row) => (
+                {filteredBulkStreams.map((row) => {
+                  const lbLabels = formatBulkStreamLBs(row);
+                  const lbText = lbLabels.join(", ");
+                  return (
                   <tr
                     key={`bulk-stream-${row.id}`}
                     onDragOver={(e) => {
@@ -3596,6 +3624,9 @@ export default function ToolsPage() {
                     <td>{row.bouquet_name}</td>
                     <td>{row.stream_type}</td>
                     <td>{row.delivery_mode || "direct"}</td>
+                    <td title={lbText || undefined} style={{ maxWidth: 260, whiteSpace: "normal" }}>
+                      {lbText || "—"}
+                    </td>
                     <td>
                       {row.ffmpeg_profile_id
                         ? ffmpegProfileNameByID.get(row.ffmpeg_profile_id) || row.ffmpeg_profile_id
@@ -3621,10 +3652,11 @@ export default function ToolsPage() {
                       </span>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {filteredBulkStreams.length <= 0 ? (
                   <tr>
-                    <td colSpan={10} className="muted-row">
+                    <td colSpan={11} className="muted-row">
                       {t("tools.bulk.empty.noStreamsForFilters")}
                     </td>
                   </tr>
