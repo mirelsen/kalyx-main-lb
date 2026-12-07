@@ -3365,6 +3365,11 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			userAgent = strings.TrimSpace(rec.UserAgent)
 			httpReferrer = strings.TrimSpace(rec.HTTPReferrer)
 			ffmpegProfileID = strings.TrimSpace(rec.FFmpegProfileID)
+			if usesDirectFilePlayback(streamType, bouquetType, rec.StreamType) {
+				// Movie/series files are served as files, not transcoded. Sending a
+				// profile like "ondemand" makes older LB agents return stream unavailable.
+				ffmpegProfileID = ""
+			}
 			onDemandIdleTimeoutSec = rec.OnDemandIdleTimeoutSec
 			for k, v := range rec.CustomHeaders {
 				key := strings.TrimSpace(k)

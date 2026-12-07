@@ -2916,9 +2916,6 @@ func (m *streamManager) ResolveDirectPlaybackSource(streamID string) (string, bo
 	if !ok {
 		return "", false
 	}
-	if strings.TrimSpace(item.FFmpegProfileID) != "" {
-		return "", false
-	}
 	if !isVODLikeStreamType(item.StreamType, item.BouquetType) {
 		return "", false
 	}
@@ -4287,7 +4284,7 @@ func isVODLikeStreamType(streamType string, bouquetType string) bool {
 	st := strings.ToLower(strings.TrimSpace(streamType))
 	bt := strings.ToLower(strings.TrimSpace(bouquetType))
 	switch st {
-	case "vod", "movie", "series":
+	case "vod", "movie", "series", "direct_source":
 		return true
 	}
 	switch bt {
