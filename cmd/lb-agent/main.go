@@ -268,6 +268,7 @@ type liveSessionEntry struct {
 	ServedByLB   string `json:"served_by_lb"`
 	LastSeenAt   string `json:"last_seen_at"`
 	MaxConn      int    `json:"max_connections,omitempty"`
+	Kind         string `json:"kind,omitempty"`
 }
 
 type liveSessionTracker struct {
@@ -285,10 +286,14 @@ type trackedLiveSession struct {
 	ClientIP     string
 	UserAgent    string
 	MaxConn      int
+	Kind         string
 	LastSeen     time.Time
 }
 
 func main() {
+	if runPresenceDumpFromArgs(os.Args[1:]) {
+		return
+	}
 	cfg := config.Load()
 	log.Printf("kalyx-lb-agent started env=%s", cfg.Env)
 	fastHTTPClient := &http.Client{Timeout: 5 * time.Second}
@@ -682,6 +687,7 @@ func main() {
 				r.UserAgent(),
 				buildSessionID(claims, token, clientIP, r.UserAgent()),
 				maxConn,
+				sessionKindLive,
 			)
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -767,6 +773,7 @@ func main() {
 					r.UserAgent(),
 					buildSessionID(claims, token, clientIP, r.UserAgent()),
 					maxConn,
+					sessionKindLive,
 				)
 			}
 			if enforceErr == nil {
@@ -1122,6 +1129,11 @@ func main() {
 	cleanupTicker := time.NewTicker(10 * time.Second)
 	defer cleanupTicker.Stop()
 	socketMissCountBySession := map[string]int{}
+	vodSocketMissCountBySession := map[string]int{}
+	presenceDumpPath := strings.TrimSpace(os.Getenv("LB_PRESENCE_DUMP_PATH"))
+	if presenceDumpPath == "" {
+		presenceDumpPath = defaultPresenceDumpPath
+	}
 	var desiredSyncRunning atomic.Bool
 	applyDesiredSync := func(reason string) {
 		if !desiredSyncRunning.CompareAndSwap(false, true) {
@@ -1155,7 +1167,7 @@ func main() {
 	if err := sendSlotSync(httpClient, cfg, liveSessions, authz, setDeniedSession); err != nil {
 		log.Printf("lb-agent initial slot sync failed: %v", err)
 	}
-	maintainActiveSessionKeepalive(sessionClient, authz, liveSessions, cfg, enforcementTTL, setDeniedSession, socketMissCountBySession)
+	maintainActiveSessionKeepalive(sessionClient, authz, liveSessions, cfg, enforcementTTL, setDeniedSession, socketMissCountBySession, vodSocketMissCountBySession, presenceDumpPath)
 
 	go func() {
 		for range desiredSyncTicker.C {
@@ -1174,7 +1186,7 @@ func main() {
 				log.Printf("lb-agent slot sync failed: %v", err)
 			}
 		case <-sessionKeepaliveTicker.C:
-			maintainActiveSessionKeepalive(sessionClient, authz, liveSessions, cfg, enforcementTTL, setDeniedSession, socketMissCountBySession)
+			maintainActiveSessionKeepalive(sessionClient, authz, liveSessions, cfg, enforcementTTL, setDeniedSession, socketMissCountBySession, vodSocketMissCountBySession, presenceDumpPath)
 		case <-cleanupTicker.C:
 			streams.Cleanup()
 		}
@@ -1189,6 +1201,8 @@ func maintainActiveSessionKeepalive(
 	leaseTTL time.Duration,
 	deny func(sessionID string, lineID int64, reason string),
 	socketMissCountBySession map[string]int,
+	vodSocketMissCountBySession map[string]int,
+	presenceDumpPath string,
 ) {
 	if liveSessions == nil {
 		return
@@ -1198,6 +1212,38 @@ func maintainActiveSessionKeepalive(
 	}
 	now := time.Now().UTC()
 	sessions := liveSessions.Snapshot(now)
+	if len(sessions) == 0 {
+		for key := range socketMissCountBySession {
+			delete(socketMissCountBySession, key)
+		}
+		for key := range vodSocketMissCountBySession {
+			delete(vodSocketMissCountBySession, key)
+		}
+		return
+	}
+	liveOnly := make([]liveSessionEntry, 0, len(sessions))
+	vodOnly := make([]liveSessionEntry, 0)
+	for _, session := range sessions {
+		if isVODSessionKind(session.Kind) {
+			vodOnly = append(vodOnly, session)
+			continue
+		}
+		liveOnly = append(liveOnly, session)
+	}
+	maintainLiveSessionKeepalive(sessionClient, authz, liveSessions, cfg, leaseTTL, deny, socketMissCountBySession, liveOnly)
+	maintainVODSessionKeepalive(sessionClient, authz, liveSessions, cfg, leaseTTL, deny, vodSocketMissCountBySession, vodOnly, presenceDumpPath, now)
+}
+
+func maintainLiveSessionKeepalive(
+	sessionClient *sessionmanager.Client,
+	authz *edge.PlaybackAuthorizer,
+	liveSessions *liveSessionTracker,
+	cfg config.Config,
+	leaseTTL time.Duration,
+	deny func(sessionID string, lineID int64, reason string),
+	socketMissCountBySession map[string]int,
+	sessions []liveSessionEntry,
+) {
 	if len(sessions) == 0 {
 		for key := range socketMissCountBySession {
 			delete(socketMissCountBySession, key)
@@ -1214,92 +1260,7 @@ func maintainActiveSessionKeepalive(
 	}
 	presentSessions := map[string]bool{}
 	for _, session := range sessions {
-		sessionID := strings.TrimSpace(session.SessionID)
-		if sessionID == "" || session.LineID <= 0 {
-			continue
-		}
-		presentSessions[sessionID] = true
-		clientIP := strings.TrimSpace(session.ClientIP)
-		if clientIP != "" {
-			if !establishedIPs[clientIP] {
-				socketMissCountBySession[sessionID]++
-				if socketMissCountBySession[sessionID] < 3 {
-					continue
-				}
-				delete(socketMissCountBySession, sessionID)
-				liveSessions.Remove(sessionID)
-				if sessionClient != nil && sessionClient.Enabled() {
-					cctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
-					_, _ = sessionClient.CloseSession(cctx, session.LineID, sessionID)
-					cancel()
-				}
-				if authz != nil {
-					cctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
-					_ = authz.DropSessionLease(cctx, session.LineID, sessionID)
-					cancel()
-				}
-				continue
-			}
-		}
-		delete(socketMissCountBySession, sessionID)
-		// Keep tracker presence alive while TCP socket is still established.
-		// This is critical for long VOD/SERIES playback where no new auth hits
-		// may arrive for minutes after initial buffering.
-		liveSessions.Touch(
-			sessionID,
-			session.LineID,
-			strings.TrimSpace(session.StreamID),
-			clientIP,
-			strings.TrimSpace(session.UserAgent),
-		)
-		if sessionClient == nil || !sessionClient.Enabled() {
-			continue
-		}
-		cctx, cancel := context.WithTimeout(context.Background(), 1100*time.Millisecond)
-		maxConn := session.MaxConn
-		if maxConn <= 0 {
-			maxConn = 1
-		}
-		refreshID := strings.TrimSpace(session.JWTSessionID)
-		if refreshID == "" {
-			refreshID = sessionID
-		}
-		res, keepErr := sessionClient.OpenOrRefresh(cctx, sessionmanager.OpenOrRefreshInput{
-			LineID:         session.LineID,
-			StreamID:       strings.TrimSpace(session.StreamID),
-			SessionID:      refreshID,
-			ClientIP:       clientIP,
-			UserAgent:      strings.TrimSpace(session.UserAgent),
-			LBID:           strings.TrimSpace(cfg.LBID),
-			MaxConnections: maxConn,
-			TTL:            leaseTTL,
-		})
-		cancel()
-		if keepErr != nil {
-			continue
-		}
-		if !res.Allowed {
-			reason := firstNonEmpty(strings.TrimSpace(res.Reason), "max connections reached")
-			if deny != nil {
-				deny(sessionID, session.LineID, reason)
-				if refreshID != sessionID {
-					deny(refreshID, session.LineID, reason)
-				}
-			}
-			liveSessions.Remove(sessionID)
-			continue
-		}
-		for _, dropped := range res.DroppedSessionIDs {
-			dropped = strings.TrimSpace(dropped)
-			if dropped == "" || deny == nil {
-				continue
-			}
-			deny(dropped, session.LineID, "overflow_trim")
-			if item, ok := liveSessions.LookupByJWT(dropped); ok {
-				liveSessions.Remove(item.SessionID)
-			}
-			liveSessions.Remove(dropped)
-		}
+		refreshOrCloseTrackedSession(sessionClient, authz, liveSessions, cfg, leaseTTL, deny, socketMissCountBySession, presentSessions, establishedIPs, session, true)
 	}
 	for sessionID := range socketMissCountBySession {
 		if !presentSessions[sessionID] {
@@ -1308,73 +1269,179 @@ func maintainActiveSessionKeepalive(
 	}
 }
 
-func readEstablishedClientIPv4Set(listenPorts map[int]struct{}) (map[string]bool, error) {
-	out := map[string]bool{}
-	f, err := os.Open("/proc/net/tcp")
-	if err != nil {
-		return out, err
+func maintainVODSessionKeepalive(
+	sessionClient *sessionmanager.Client,
+	authz *edge.PlaybackAuthorizer,
+	liveSessions *liveSessionTracker,
+	cfg config.Config,
+	leaseTTL time.Duration,
+	deny func(sessionID string, lineID int64, reason string),
+	socketMissCountBySession map[string]int,
+	sessions []liveSessionEntry,
+	presenceDumpPath string,
+	now time.Time,
+) {
+	if socketMissCountBySession == nil {
+		return
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	first := true
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+	if len(sessions) == 0 {
+		for key := range socketMissCountBySession {
+			delete(socketMissCountBySession, key)
 		}
-		if first {
-			first = false
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 4 {
-			continue
-		}
-		if strings.TrimSpace(fields[3]) != "01" { // TCP_ESTABLISHED
-			continue
-		}
-		_, localPort, localErr := parseProcNetTCPEndpoint(strings.TrimSpace(fields[1]))
-		if localErr != nil {
-			continue
-		}
-		if _, ok := listenPorts[localPort]; !ok {
-			continue
-		}
-		remoteIP, _, remoteErr := parseProcNetTCPEndpoint(strings.TrimSpace(fields[2]))
-		if remoteErr != nil || remoteIP == "" {
-			continue
-		}
-		out[remoteIP] = true
+		return
 	}
-	if err := sc.Err(); err != nil {
-		return out, err
+	establishedIPs, dumpOK := readPresenceDumpFile(presenceDumpPath, now, presenceDumpMaxAge)
+	presentSessions := map[string]bool{}
+	for _, session := range sessions {
+		sessionID := strings.TrimSpace(session.SessionID)
+		if sessionID == "" || session.LineID <= 0 {
+			continue
+		}
+		presentSessions[sessionID] = true
+		clientIP := normalizePresenceIP(session.ClientIP)
+		decision := decideVODKeepalive(dumpOK, clientIP != "" && establishedIPs[clientIP], socketMissCountBySession[sessionID])
+		socketMissCountBySession[sessionID] = decision.MissCount
+		if decision.CloseSession {
+			delete(socketMissCountBySession, sessionID)
+			closeTrackedPlaybackSession(sessionClient, authz, liveSessions, deny, session, "vod_socket_gone")
+			continue
+		}
+		if !decision.Refresh {
+			continue
+		}
+		refreshTrackedPlaybackSession(sessionClient, authz, liveSessions, cfg, leaseTTL, deny, session)
 	}
-	return out, nil
+	for sessionID := range socketMissCountBySession {
+		if !presentSessions[sessionID] {
+			delete(socketMissCountBySession, sessionID)
+		}
+	}
 }
 
-func parseProcNetTCPEndpoint(raw string) (string, int, error) {
-	parts := strings.Split(strings.TrimSpace(raw), ":")
-	if len(parts) != 2 {
-		return "", 0, fmt.Errorf("invalid endpoint")
+func refreshOrCloseTrackedSession(
+	sessionClient *sessionmanager.Client,
+	authz *edge.PlaybackAuthorizer,
+	liveSessions *liveSessionTracker,
+	cfg config.Config,
+	leaseTTL time.Duration,
+	deny func(sessionID string, lineID int64, reason string),
+	socketMissCountBySession map[string]int,
+	presentSessions map[string]bool,
+	establishedIPs map[string]bool,
+	session liveSessionEntry,
+	closeOnSocketMiss bool,
+) {
+	sessionID := strings.TrimSpace(session.SessionID)
+	if sessionID == "" || session.LineID <= 0 {
+		return
 	}
-	ipHex := strings.TrimSpace(parts[0])
-	portHex := strings.TrimSpace(parts[1])
-	if len(ipHex) != 8 {
-		return "", 0, fmt.Errorf("unsupported ip hex")
+	presentSessions[sessionID] = true
+	clientIP := strings.TrimSpace(session.ClientIP)
+	if closeOnSocketMiss && clientIP != "" {
+		if !establishedIPs[clientIP] {
+			socketMissCountBySession[sessionID]++
+			if socketMissCountBySession[sessionID] < 3 {
+				return
+			}
+			delete(socketMissCountBySession, sessionID)
+			closeTrackedPlaybackSession(sessionClient, authz, liveSessions, deny, session, "")
+			return
+		}
 	}
-	port, err := strconv.ParseInt(portHex, 16, 32)
-	if err != nil {
-		return "", 0, err
+	delete(socketMissCountBySession, sessionID)
+	refreshTrackedPlaybackSession(sessionClient, authz, liveSessions, cfg, leaseTTL, deny, session)
+}
+
+func refreshTrackedPlaybackSession(
+	sessionClient *sessionmanager.Client,
+	authz *edge.PlaybackAuthorizer,
+	liveSessions *liveSessionTracker,
+	cfg config.Config,
+	leaseTTL time.Duration,
+	deny func(sessionID string, lineID int64, reason string),
+	session liveSessionEntry,
+) {
+	sessionID := strings.TrimSpace(session.SessionID)
+	clientIP := strings.TrimSpace(session.ClientIP)
+	liveSessions.Touch(
+		sessionID,
+		session.LineID,
+		strings.TrimSpace(session.StreamID),
+		clientIP,
+		strings.TrimSpace(session.UserAgent),
+	)
+	if sessionClient == nil || !sessionClient.Enabled() {
+		return
 	}
-	b0, err0 := strconv.ParseUint(ipHex[0:2], 16, 8)
-	b1, err1 := strconv.ParseUint(ipHex[2:4], 16, 8)
-	b2, err2 := strconv.ParseUint(ipHex[4:6], 16, 8)
-	b3, err3 := strconv.ParseUint(ipHex[6:8], 16, 8)
-	if err0 != nil || err1 != nil || err2 != nil || err3 != nil {
-		return "", 0, fmt.Errorf("invalid ip bytes")
+	cctx, cancel := context.WithTimeout(context.Background(), 1100*time.Millisecond)
+	maxConn := session.MaxConn
+	if maxConn <= 0 {
+		maxConn = 1
 	}
-	ip := fmt.Sprintf("%d.%d.%d.%d", b3, b2, b1, b0)
-	return ip, int(port), nil
+	refreshID := strings.TrimSpace(session.JWTSessionID)
+	if refreshID == "" {
+		refreshID = sessionID
+	}
+	res, keepErr := sessionClient.OpenOrRefresh(cctx, sessionmanager.OpenOrRefreshInput{
+		LineID:         session.LineID,
+		StreamID:       strings.TrimSpace(session.StreamID),
+		SessionID:      refreshID,
+		ClientIP:       clientIP,
+		UserAgent:      strings.TrimSpace(session.UserAgent),
+		LBID:           strings.TrimSpace(cfg.LBID),
+		MaxConnections: maxConn,
+		TTL:            leaseTTL,
+	})
+	cancel()
+	if keepErr != nil {
+		return
+	}
+	if !res.Allowed {
+		reason := firstNonEmpty(strings.TrimSpace(res.Reason), "max connections reached")
+		if deny != nil {
+			deny(sessionID, session.LineID, reason)
+			if refreshID != sessionID {
+				deny(refreshID, session.LineID, reason)
+			}
+		}
+		liveSessions.Remove(sessionID)
+		return
+	}
+	for _, dropped := range res.DroppedSessionIDs {
+		dropped = strings.TrimSpace(dropped)
+		if dropped == "" || deny == nil {
+			continue
+		}
+		deny(dropped, session.LineID, "overflow_trim")
+		if item, ok := liveSessions.LookupByJWT(dropped); ok {
+			liveSessions.Remove(item.SessionID)
+		}
+		liveSessions.Remove(dropped)
+	}
+}
+
+func closeTrackedPlaybackSession(
+	sessionClient *sessionmanager.Client,
+	authz *edge.PlaybackAuthorizer,
+	liveSessions *liveSessionTracker,
+	deny func(sessionID string, lineID int64, reason string),
+	session liveSessionEntry,
+	reason string,
+) {
+	sessionID := strings.TrimSpace(session.SessionID)
+	liveSessions.Remove(sessionID)
+	if sessionClient != nil && sessionClient.Enabled() {
+		cctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
+		_, _ = sessionClient.CloseSession(cctx, session.LineID, sessionID)
+		cancel()
+	}
+	if authz != nil {
+		cctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		_ = authz.DropSessionLease(cctx, session.LineID, sessionID)
+		cancel()
+	}
+	_ = reason
+	_ = deny
 }
 
 func validatePlaybackJWT(tokenString, signKey string) (jwt.MapClaims, error) {
@@ -1564,6 +1631,7 @@ func handleDirectMediaRequestViaNginx(
 				r.UserAgent(),
 				buildSessionID(claims, token, clientIP, r.UserAgent()),
 				maxConn,
+				sessionKindFromMediaPrefix(prefix),
 			)
 		}
 		if enforceErr == nil && refreshSessionKeepalive != nil && prefix != "movie" && prefix != "series" {
@@ -4968,10 +5036,10 @@ func newLiveSessionTracker(ttl time.Duration, lbName string) *liveSessionTracker
 }
 
 func (t *liveSessionTracker) Touch(sessionID string, lineID int64, streamID string, clientIP string, userAgent string) {
-	t.TouchAdmission(sessionID, lineID, streamID, clientIP, userAgent, "", 0)
+	t.TouchAdmission(sessionID, lineID, streamID, clientIP, userAgent, "", 0, "")
 }
 
-func (t *liveSessionTracker) TouchAdmission(sessionID string, lineID int64, streamID, clientIP, userAgent, jwtSessionID string, maxConn int) {
+func (t *liveSessionTracker) TouchAdmission(sessionID string, lineID int64, streamID, clientIP, userAgent, jwtSessionID string, maxConn int, kind string) {
 	if t == nil || lineID <= 0 {
 		return
 	}
@@ -4993,6 +5061,11 @@ func (t *liveSessionTracker) TouchAdmission(sessionID string, lineID int64, stre
 	if maxConn <= 0 {
 		maxConn = 1
 	}
+	kind = strings.TrimSpace(kind)
+	if kind == "" && ok {
+		kind = prev.Kind
+	}
+	kind = normalizeSessionKind(kind)
 	t.items[sessionID] = trackedLiveSession{
 		SessionID:    sessionID,
 		JWTSessionID: jwtSessionID,
@@ -5001,6 +5074,7 @@ func (t *liveSessionTracker) TouchAdmission(sessionID string, lineID int64, stre
 		ClientIP:     strings.TrimSpace(clientIP),
 		UserAgent:    strings.TrimSpace(userAgent),
 		MaxConn:      maxConn,
+		Kind:         kind,
 		LastSeen:     now,
 	}
 	t.mu.Unlock()
@@ -5059,6 +5133,7 @@ func (t *liveSessionTracker) Snapshot(now time.Time) []liveSessionEntry {
 			ServedByLB:   t.lbName,
 			LastSeenAt:   item.LastSeen.Format(time.RFC3339),
 			MaxConn:      item.MaxConn,
+			Kind:         item.Kind,
 		})
 	}
 	t.mu.Unlock()

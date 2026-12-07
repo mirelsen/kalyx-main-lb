@@ -348,6 +348,21 @@ wait_for_upstreams() {
   exit 1
 }
 
+start_lb_presence_sidecar() {
+  if [[ "${1:-}" == "--build" ]]; then
+    compose_run -f docker-compose.lb.yml up -d --no-deps --force-recreate --build kalyx-lb-presence \
+      || echo "LB presence sidecar skipped" >&2
+    return 0
+  fi
+  if [[ "${1:-}" == "--ensure" ]]; then
+    compose_run -f docker-compose.lb.yml up -d --no-deps kalyx-lb-presence \
+      || echo "LB presence sidecar skipped" >&2
+    return 0
+  fi
+  compose_run -f docker-compose.lb.yml up -d --no-deps --force-recreate kalyx-lb-presence \
+    || echo "LB presence sidecar skipped" >&2
+}
+
 wait_for_lb_upstreams() {
   local max_tries=45
   local try=1
@@ -430,7 +445,7 @@ prepare_main_compose_up() {
 }
 
 prepare_lb_compose_up() {
-  local suffixes=("kalyx-lb-agent" "kalyx-lb-nginx" "kalyx-lb-redis" "kalyx-stream-monitor" "kalyx-lb-placeholder")
+  local suffixes=("kalyx-lb-agent" "kalyx-lb-nginx" "kalyx-lb-redis" "kalyx-stream-monitor" "kalyx-lb-placeholder" "kalyx-lb-presence")
   local suffix stale stale_created
   for suffix in "${suffixes[@]}"; do
     stale="$(docker ps -aq --filter "name=_${suffix}" --filter "status=exited" || true)"
@@ -445,7 +460,7 @@ prepare_lb_compose_up() {
     fi
   done
   resolve_fixed_container_name_conflicts \
-    kalyx-lb-redis kalyx-lb-agent kalyx-stream-monitor kalyx-lb-placeholder kalyx-lb-nginx
+    kalyx-lb-redis kalyx-lb-agent kalyx-stream-monitor kalyx-lb-placeholder kalyx-lb-nginx kalyx-lb-presence
 }
 
 # Prefer normal compose recreate. Only rm -f a fixed name when Docker
@@ -1732,13 +1747,19 @@ main() {
       prepare_lb_compose_up
       if docker ps -a --format '{{.Names}}' | grep -qx 'kalyx-lb-nginx'; then
         if [[ "$(docker inspect -f '{{.State.Running}}' kalyx-lb-nginx 2>/dev/null || echo false)" == "true" ]]; then
-          docker exec kalyx-lb-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || \
+          if docker exec kalyx-lb-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1; then
+            start_lb_presence_sidecar --ensure
+          else
             safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --remove-orphans nginx
+            start_lb_presence_sidecar
+          fi
         else
           safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --remove-orphans nginx
+          start_lb_presence_sidecar
         fi
       else
         compose_run -f docker-compose.lb.yml up -d --remove-orphans nginx
+        start_lb_presence_sidecar
       fi
     else
       prepare_lb_compose_up
@@ -1746,9 +1767,11 @@ main() {
         echo "SKIP_LB_IMAGE_BUILD=1: restart existing images, do not rebuild from incomplete source"
         compose_run -f docker-compose.lb.yml up -d --remove-orphans redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
         safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --remove-orphans nginx
+        start_lb_presence_sidecar
       else
         compose_run -f docker-compose.lb.yml up -d --build --remove-orphans redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
         safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --build --remove-orphans --force-recreate nginx
+        start_lb_presence_sidecar --build
       fi
     fi
     ensure_lb_ffmpeg_executable

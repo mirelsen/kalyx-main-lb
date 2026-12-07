@@ -24,6 +24,7 @@ services:
     volumes:
       - ./deploy/letsencrypt:/etc/letsencrypt:ro
       - kalyx_lb_archive:/var/lib/kalyx/archive
+      - kalyx_lb_presence:/var/lib/kalyx/presence:ro
       # Host VOD libraries exposed read-only inside ffmpeg runtime container.
       - /home:/home:ro
       - /home2:/home2:ro
@@ -85,5 +86,20 @@ services:
       - kalyx-lb-agent
       - ffmpeg-placeholder
 
+  kalyx-lb-presence:
+    build:
+      context: .
+      dockerfile: services/lb-agent/Dockerfile
+    container_name: kalyx-lb-presence
+    restart: unless-stopped
+    user: "0"
+    network_mode: "service:nginx"
+    command: ["-presence-dump", "/var/lib/kalyx/presence/established-ips"]
+    volumes:
+      - kalyx_lb_presence:/var/lib/kalyx/presence
+    depends_on:
+      - nginx
+
 volumes:
   kalyx_lb_archive:
+  kalyx_lb_presence:
