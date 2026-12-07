@@ -235,8 +235,8 @@ func (s *Server) recoverDeadLBAgent(ctx context.Context, lbID int64, logFn func(
 		logFn("Trying to bring LB agent back online via SSH (docker start, no rebuild)")
 	}
 	cmd := "bash -lc 'cd /root/kalyx 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || true; " +
-		"docker start kalyx-lb-agent kalyx-stream-monitor kalyx-lb-nginx >/dev/null 2>&1 || true; " +
-		"if [ -f docker-compose.lb.yml ]; then docker compose -f docker-compose.lb.yml up -d --no-build >/dev/null 2>&1 || true; fi; " +
+		"docker start kalyx-lb-redis kalyx-lb-placeholder kalyx-lb-nginx kalyx-lb-agent kalyx-stream-monitor >/dev/null 2>&1 || true; " +
+		"if [ -f docker-compose.lb.yml ]; then docker compose -f docker-compose.lb.yml up -d --no-build redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder nginx >/dev/null 2>&1 || true; fi; " +
 		"echo RECOVER_DONE'"
 	out, err := s.runLBSSHResilient(ctx, lbID, cmd, lbSSHRecoverTimeout, logFn)
 	if err != nil {

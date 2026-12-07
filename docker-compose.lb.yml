@@ -8,6 +8,7 @@ services:
     build:
       context: .
       dockerfile: services/lb-agent/Dockerfile
+    image: kalyx-lb-agent
     container_name: kalyx-lb-agent
     restart: unless-stopped
     env_file:
@@ -87,9 +88,8 @@ services:
       - ffmpeg-placeholder
 
   kalyx-lb-presence:
-    build:
-      context: .
-      dockerfile: services/lb-agent/Dockerfile
+    image: kalyx-lb-agent
+    profiles: ["presence"]
     container_name: kalyx-lb-presence
     restart: unless-stopped
     user: "0"

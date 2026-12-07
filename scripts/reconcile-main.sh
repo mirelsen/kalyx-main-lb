@@ -349,17 +349,19 @@ wait_for_upstreams() {
 }
 
 start_lb_presence_sidecar() {
+  # Sidecar shares the lb-agent image and lives behind compose profile "presence".
   if [[ "${1:-}" == "--build" ]]; then
-    compose_run -f docker-compose.lb.yml up -d --no-deps --force-recreate --build kalyx-lb-presence \
+    compose_run -f docker-compose.lb.yml build kalyx-lb-agent \
+      && compose_run -f docker-compose.lb.yml --profile presence up -d --no-deps --force-recreate kalyx-lb-presence \
       || echo "LB presence sidecar skipped" >&2
     return 0
   fi
   if [[ "${1:-}" == "--ensure" ]]; then
-    compose_run -f docker-compose.lb.yml up -d --no-deps kalyx-lb-presence \
+    compose_run -f docker-compose.lb.yml --profile presence up -d --no-deps kalyx-lb-presence \
       || echo "LB presence sidecar skipped" >&2
     return 0
   fi
-  compose_run -f docker-compose.lb.yml up -d --no-deps --force-recreate kalyx-lb-presence \
+  compose_run -f docker-compose.lb.yml --profile presence up -d --no-deps --force-recreate kalyx-lb-presence \
     || echo "LB presence sidecar skipped" >&2
 }
 

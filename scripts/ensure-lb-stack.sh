@@ -34,9 +34,10 @@ if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'kalyx-lb-agent'; then
   exit 0
 fi
 
+docker start kalyx-lb-redis kalyx-lb-placeholder kalyx-lb-nginx kalyx-lb-agent kalyx-stream-monitor >/dev/null 2>&1 || true
 if command -v timeout >/dev/null 2>&1; then
-  timeout -k 15 90 docker compose -f docker-compose.lb.yml up -d --no-build >/dev/null 2>&1 || true
+  timeout -k 15 90 docker compose -f docker-compose.lb.yml up -d --no-build redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder nginx >/dev/null 2>&1 || true
 else
-  docker compose -f docker-compose.lb.yml up -d --no-build >/dev/null 2>&1 || true
+  docker compose -f docker-compose.lb.yml up -d --no-build redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder nginx >/dev/null 2>&1 || true
 fi
 exit 0
