@@ -1,12 +1,13 @@
 import { ChangeEvent, useEffect, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import { apiGet, apiPatch } from "../lib/api";
-import { getAdminLogoutTimeoutMinutes, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
+import { ADMIN_LOGOUT_TIMEOUT_MAX_MINUTES, getAdminLogoutNever, getAdminLogoutTimeoutMinutes, setAdminIconDataURL, setAdminLogoutNever, setAdminLogoutTimeoutMinutes } from "../lib/auth";
 import { useI18n } from "../i18n";
 
 type AdminProfileResponse = {
   email: string;
   logout_timeout_minutes: number;
+  logout_never?: boolean;
   icon_data_url?: string;
 };
 
@@ -17,6 +18,7 @@ export default function AdminSettingsPage() {
   const [ok, setOk] = useState("");
   const [email, setEmail] = useState("");
   const [timeoutMinutes, setTimeoutMinutes] = useState(getAdminLogoutTimeoutMinutes());
+  const [logoutNever, setLogoutNever] = useState(getAdminLogoutNever());
   const [iconDataURL, setIconDataURLValue] = useState("");
   const [newPassword, setNewPassword] = useState("");
 
@@ -26,7 +28,12 @@ export default function AdminSettingsPage() {
         const resp = await apiGet<AdminProfileResponse>("/api/admin/profile");
         setEmail(String(resp.email ?? ""));
         const timeout = Number(resp.logout_timeout_minutes ?? 30);
-        setTimeoutMinutes(Number.isFinite(timeout) ? Math.min(1440, Math.max(1, timeout)) : 30);
+        const normalizedTimeout = Number.isFinite(timeout) ? Math.min(ADMIN_LOGOUT_TIMEOUT_MAX_MINUTES, Math.max(1, timeout)) : 30;
+        setTimeoutMinutes(normalizedTimeout);
+        setAdminLogoutTimeoutMinutes(normalizedTimeout);
+        const never = Boolean(resp.logout_never);
+        setLogoutNever(never);
+        setAdminLogoutNever(never);
         const icon = String(resp.icon_data_url ?? "");
         setIconDataURLValue(icon);
         setAdminIconDataURL(icon);
@@ -59,15 +66,20 @@ export default function AdminSettingsPage() {
       setOk("");
       const resp = await apiPatch<AdminProfileResponse>("/api/admin/profile", {
         email: email.trim(),
-        logout_timeout_minutes: Math.min(1440, Math.max(1, Math.floor(timeoutMinutes || 30))),
+        logout_timeout_minutes: Math.min(ADMIN_LOGOUT_TIMEOUT_MAX_MINUTES, Math.max(1, Math.floor(timeoutMinutes || 30))),
+        logout_never: logoutNever,
         icon_data_url: iconDataURL || "",
         password: newPassword.trim() || undefined
       });
       setEmail(String(resp.email ?? ""));
       const timeout = Number(resp.logout_timeout_minutes ?? 30);
-      const normalizedTimeout = Number.isFinite(timeout) ? Math.min(1440, Math.max(1, timeout)) : 30;
+      const normalizedTimeout = Number.isFinite(timeout) ? Math.min(ADMIN_LOGOUT_TIMEOUT_MAX_MINUTES, Math.max(1, timeout)) : 30;
       setTimeoutMinutes(normalizedTimeout);
       setAdminLogoutTimeoutMinutes(normalizedTimeout);
+      const never = Boolean(resp.logout_never);
+      setLogoutNever(never);
+      setAdminLogoutNever(never);
+      window.dispatchEvent(new Event("kalyx-admin-session-settings"));
       const icon = String(resp.icon_data_url ?? "");
       setIconDataURLValue(icon);
       setAdminIconDataURL(icon);
@@ -96,10 +108,22 @@ export default function AdminSettingsPage() {
             <input
               type="number"
               min={1}
-              max={1440}
+              max={ADMIN_LOGOUT_TIMEOUT_MAX_MINUTES}
               value={timeoutMinutes}
-              onChange={(e) => setTimeoutMinutes(Math.min(1440, Math.max(1, Number(e.target.value || 30))))}
+              disabled={logoutNever}
+              onChange={(e) => setTimeoutMinutes(Math.min(ADMIN_LOGOUT_TIMEOUT_MAX_MINUTES, Math.max(1, Number(e.target.value || 30))))}
             />
+          </label>
+          <label className="field">
+            <span>{t("adminSettings.logoutNever")}</span>
+            <div className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={logoutNever}
+                onChange={(e) => setLogoutNever(e.target.checked)}
+              />
+              <span>{t("adminSettings.logoutNeverHint")}</span>
+            </div>
           </label>
           <label className="field">
             <span>{t("adminSettings.newPassword")}</span>

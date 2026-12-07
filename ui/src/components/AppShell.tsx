@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { apiGet, apiPost } from "../lib/api";
-import { clearSession, getAdminIconDataURL, getAdminLogoutTimeoutMinutes, getRole, getSession, setAdminIconDataURL, setAdminLogoutTimeoutMinutes } from "../lib/auth";
+import { clearSession, getAdminIconDataURL, getAdminLogoutNever, getAdminLogoutTimeoutMinutes, getRole, getSession, setAdminIconDataURL, setAdminLogoutNever, setAdminLogoutTimeoutMinutes } from "../lib/auth";
 import { Locale, SUPPORTED_LOCALES, useI18n } from "../i18n";
 import AccountTelegramCard from "./AccountTelegramCard";
 import { navItems } from "../lib/navigation";
@@ -30,6 +30,8 @@ export default function AppShell({ children }: AppShellProps) {
   const accountLabel = String(session?.username || "").trim() || t(`roles.${String(role).toLowerCase()}`);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [adminIcon, setAdminIcon] = useState(getAdminIconDataURL());
+  const [adminLogoutNever, setAdminLogoutNeverState] = useState(getAdminLogoutNever());
+  const [adminLogoutMinutes, setAdminLogoutMinutesState] = useState(getAdminLogoutTimeoutMinutes());
   const [creditBalance, setCreditBalance] = useState<number | null>(null);
   const isCreditRole = role === "RESELLER" || role === "SUBRESELLER";
   const creditLabel =
@@ -59,11 +61,15 @@ export default function AppShell({ children }: AppShellProps) {
     if (role !== "ADMIN") return;
     void (async () => {
       try {
-        const resp = await apiGet<{ logout_timeout_minutes?: number; icon_data_url?: string }>("/api/admin/profile");
+        const resp = await apiGet<{ logout_timeout_minutes?: number; logout_never?: boolean; icon_data_url?: string }>("/api/admin/profile");
         const timeout = Number(resp.logout_timeout_minutes ?? 30);
         if (Number.isFinite(timeout)) {
           setAdminLogoutTimeoutMinutes(timeout);
+          setAdminLogoutMinutesState(getAdminLogoutTimeoutMinutes());
         }
+        const never = Boolean(resp.logout_never);
+        setAdminLogoutNever(never);
+        setAdminLogoutNeverState(never);
         const icon = String(resp.icon_data_url ?? "");
         setAdminIconDataURL(icon);
         setAdminIcon(icon);
@@ -118,12 +124,24 @@ export default function AppShell({ children }: AppShellProps) {
       clearSession();
       navigate("/login");
     };
+    const onAdminSessionSettings = () => {
+      setAdminLogoutNeverState(getAdminLogoutNever());
+      setAdminLogoutMinutesState(getAdminLogoutTimeoutMinutes());
+    };
     window.addEventListener("kalyx-session-expired", onExpired);
-    return () => window.removeEventListener("kalyx-session-expired", onExpired);
+    window.addEventListener("kalyx-admin-session-settings", onAdminSessionSettings);
+    return () => {
+      window.removeEventListener("kalyx-session-expired", onExpired);
+      window.removeEventListener("kalyx-admin-session-settings", onAdminSessionSettings);
+    };
   }, [navigate]);
 
   useEffect(() => {
-    const timeoutMs = Math.min(getAdminLogoutTimeoutMinutes(), 30) * 60_000;
+    if (role === "ADMIN" && adminLogoutNever) {
+      return;
+    }
+    const minutes = role === "ADMIN" ? adminLogoutMinutes : 30;
+    const timeoutMs = Math.max(1, minutes) * 60_000;
     let timer: number | null = null;
     const touch = () => {
       if (timer !== null) {
@@ -140,7 +158,7 @@ export default function AppShell({ children }: AppShellProps) {
       if (timer !== null) window.clearTimeout(timer);
       events.forEach((evt) => window.removeEventListener(evt, touch));
     };
-  }, [navigate, location.pathname]);
+  }, [navigate, location.pathname, role, adminLogoutNever, adminLogoutMinutes]);
 
   const onLanguageChange = (value: string) => {
     if (!SUPPORTED_LOCALES.includes(value as Locale)) return;

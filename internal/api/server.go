@@ -7522,6 +7522,7 @@ func callTMDB(ctx context.Context, apiKey, endpointPath string, params neturl.Va
 type adminProfileSettings struct {
 	Email                string `json:"email"`
 	LogoutTimeoutMinutes int    `json:"logout_timeout_minutes"`
+	LogoutNever          bool   `json:"logout_never"`
 	IconDataURL          string `json:"icon_data_url"`
 	UpdatedAt            string `json:"updated_at,omitempty"`
 }
@@ -7549,6 +7550,7 @@ func (s *Server) handleAdminProfile(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Email                *string `json:"email"`
 			LogoutTimeoutMinutes *int    `json:"logout_timeout_minutes"`
+			LogoutNever          *bool   `json:"logout_never"`
 			IconDataURL          *string `json:"icon_data_url"`
 			Password             *string `json:"password"`
 		}
@@ -7559,13 +7561,16 @@ func (s *Server) handleAdminProfile(w http.ResponseWriter, r *http.Request) {
 		if req.Email != nil {
 			cfg.Email = strings.TrimSpace(*req.Email)
 		}
+		if req.LogoutNever != nil {
+			cfg.LogoutNever = *req.LogoutNever
+		}
 		if req.LogoutTimeoutMinutes != nil {
 			minutes := *req.LogoutTimeoutMinutes
 			if minutes < 1 {
 				minutes = 1
 			}
-			if minutes > 1440 {
-				minutes = 1440
+			if minutes > adminLogoutTimeoutMaxMinutes {
+				minutes = adminLogoutTimeoutMaxMinutes
 			}
 			cfg.LogoutTimeoutMinutes = minutes
 		}
@@ -7592,6 +7597,7 @@ func (s *Server) handleAdminProfile(w http.ResponseWriter, r *http.Request) {
 			"email_set":       cfg.Email != "",
 			"icon_set":        cfg.IconDataURL != "",
 			"timeout_minutes": cfg.LogoutTimeoutMinutes,
+			"logout_never":    cfg.LogoutNever,
 		})
 		writeJSON(w, http.StatusOK, cfg)
 	default:
@@ -11166,9 +11172,7 @@ func (s *Server) loadAdminProfileSettings(ctx context.Context, userID int64) (ad
 			IconDataURL:          "",
 		}, nil
 	}
-	if cfg.LogoutTimeoutMinutes < 1 || cfg.LogoutTimeoutMinutes > 1440 {
-		cfg.LogoutTimeoutMinutes = 30
-	}
+	cfg.LogoutTimeoutMinutes = clampAdminLogoutTimeoutMinutes(cfg.LogoutTimeoutMinutes)
 	return cfg, nil
 }
 
@@ -11226,8 +11230,8 @@ func (s *Server) saveAdminProfileSettings(ctx context.Context, userID int64, cfg
 	if cfg.LogoutTimeoutMinutes < 1 {
 		cfg.LogoutTimeoutMinutes = 1
 	}
-	if cfg.LogoutTimeoutMinutes > 1440 {
-		cfg.LogoutTimeoutMinutes = 1440
+	if cfg.LogoutTimeoutMinutes > adminLogoutTimeoutMaxMinutes {
+		cfg.LogoutTimeoutMinutes = adminLogoutTimeoutMaxMinutes
 	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {

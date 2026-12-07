@@ -9,7 +9,9 @@ export type Session = {
 
 const LEGACY_SESSION_KEY = "kalyx_ui_session";
 const ADMIN_LOGOUT_TIMEOUT_KEY = "kalyx_admin_logout_timeout_minutes";
+const ADMIN_LOGOUT_NEVER_KEY = "kalyx_admin_logout_never";
 const ADMIN_ICON_KEY = "kalyx_admin_icon_data_url";
+export const ADMIN_LOGOUT_TIMEOUT_MAX_MINUTES = 10080;
 const CSRF_COOKIE = "kalyx_csrf";
 
 let profile: Session | null = null;
@@ -90,12 +92,24 @@ export function getAdminLogoutTimeoutMinutes(): number {
   const raw = localStorage.getItem(ADMIN_LOGOUT_TIMEOUT_KEY);
   const parsed = Number(raw ?? "30");
   if (!Number.isFinite(parsed)) return 30;
-  return Math.min(1440, Math.max(1, Math.floor(parsed)));
+  return Math.min(ADMIN_LOGOUT_TIMEOUT_MAX_MINUTES, Math.max(1, Math.floor(parsed)));
 }
 
 export function setAdminLogoutTimeoutMinutes(minutes: number): void {
-  const normalized = Math.min(1440, Math.max(1, Math.floor(minutes)));
+  const normalized = Math.min(ADMIN_LOGOUT_TIMEOUT_MAX_MINUTES, Math.max(1, Math.floor(minutes)));
   localStorage.setItem(ADMIN_LOGOUT_TIMEOUT_KEY, String(normalized));
+}
+
+export function getAdminLogoutNever(): boolean {
+  return localStorage.getItem(ADMIN_LOGOUT_NEVER_KEY) === "1";
+}
+
+export function setAdminLogoutNever(never: boolean): void {
+  if (never) {
+    localStorage.setItem(ADMIN_LOGOUT_NEVER_KEY, "1");
+    return;
+  }
+  localStorage.removeItem(ADMIN_LOGOUT_NEVER_KEY);
 }
 
 export function getAdminIconDataURL(): string {

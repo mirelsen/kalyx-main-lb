@@ -537,3 +537,40 @@ func TestPanelLoginRejectsBadJSON(t *testing.T) {
 		t.Fatalf("status=%d body=%s", rr.Code, body)
 	}
 }
+
+func TestAdminPanelSessionCanStaySignedIn(t *testing.T) {
+	now := time.Now().UTC()
+	sess := panelSession{CreatedAt: now.Add(-time.Hour), LastSeen: now.Add(-40 * time.Minute)}
+	if !panelSessionExpiredWithLimits(sess, now, panelSessionIdle, panelSessionAbsolute) {
+		t.Fatal("reseller idle timeout should still expire after 30 minutes")
+	}
+	if panelSessionExpiredWithLimits(sess, now, adminLogoutNeverDuration, adminLogoutNeverDuration) {
+		t.Fatal("admin stay-signed-in should not expire after 40 idle minutes")
+	}
+	idle24h := 24 * time.Hour
+	if panelSessionExpiredWithLimits(sess, now, idle24h, idle24h) {
+		t.Fatal("admin 24h timeout should still be valid after 40 idle minutes")
+	}
+	if clampAdminLogoutTimeoutMinutes(1440) != 1440 {
+		t.Fatal("1440 minutes should stay allowed")
+	}
+	if clampAdminLogoutTimeoutMinutes(20000) != adminLogoutTimeoutMaxMinutes {
+		t.Fatal("timeout above 7 days should clamp")
+	}
+}
+
+func TestPanelIdleAndAbsoluteKeepsResellerLimits(t *testing.T) {
+	s := &Server{}
+	idle, abs := s.panelIdleAndAbsolute(context.Background(), RoleReseller, 20)
+	if idle != panelSessionIdle || abs != panelSessionAbsolute {
+		t.Fatalf("reseller idle=%s abs=%s", idle, abs)
+	}
+	idle, abs = s.panelIdleAndAbsolute(context.Background(), RoleSubreseller, 30)
+	if idle != panelSessionIdle || abs != panelSessionAbsolute {
+		t.Fatalf("subreseller idle=%s abs=%s", idle, abs)
+	}
+	idle, abs = s.panelIdleAndAbsolute(context.Background(), RoleAdmin, 10)
+	if idle != panelSessionIdle || abs != panelSessionAbsolute {
+		t.Fatalf("admin without profile store should keep default idle=%s abs=%s", idle, abs)
+	}
+}

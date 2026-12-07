@@ -24,13 +24,15 @@ import (
 )
 
 const (
-	panelSessionCookie    = "kalyx_session"
-	panelCSRFCookie       = "kalyx_csrf"
-	panelCSRFHeader       = "X-CSRF-Token"
-	panelSessionKeyPrefix = "kalyx:panel:sess:"
-	panelCurrentPrefix    = "kalyx:panel:current:"
-	panelSessionIdle      = 30 * time.Minute
-	panelSessionAbsolute  = 12 * time.Hour
+	panelSessionCookie           = "kalyx_session"
+	panelCSRFCookie              = "kalyx_csrf"
+	panelCSRFHeader              = "X-CSRF-Token"
+	panelSessionKeyPrefix        = "kalyx:panel:sess:"
+	panelCurrentPrefix           = "kalyx:panel:current:"
+	panelSessionIdle             = 30 * time.Minute
+	panelSessionAbsolute         = 12 * time.Hour
+	adminLogoutTimeoutMaxMinutes = 10080 // 7 days
+	adminLogoutNeverDuration     = 365 * 24 * time.Hour
 )
 
 // panelClaimScript publishes a reseller session and retires the previous id.
@@ -225,11 +227,26 @@ func panelCSRFMatches(sessionID string, secret []byte, presented string) bool {
 	return hmac.Equal([]byte(expected), []byte(presented))
 }
 
-func panelSessionTTL(sess panelSession, now time.Time) time.Duration {
-	idle := panelSessionIdle
-	absolute := sess.CreatedAt.Add(panelSessionAbsolute).Sub(now)
-	if absolute < idle {
-		idle = absolute
+func clampAdminLogoutTimeoutMinutes(minutes int) int {
+	if minutes < 1 {
+		return 30
+	}
+	if minutes > adminLogoutTimeoutMaxMinutes {
+		return adminLogoutTimeoutMaxMinutes
+	}
+	return minutes
+}
+
+func panelSessionTTLWithLimits(sess panelSession, now time.Time, idle, absolute time.Duration) time.Duration {
+	if idle <= 0 {
+		idle = panelSessionIdle
+	}
+	if absolute <= 0 {
+		absolute = panelSessionAbsolute
+	}
+	left := sess.CreatedAt.Add(absolute).Sub(now)
+	if left < idle {
+		idle = left
 	}
 	if idle < time.Second {
 		return time.Second
@@ -237,14 +254,69 @@ func panelSessionTTL(sess panelSession, now time.Time) time.Duration {
 	return idle
 }
 
-func panelSessionExpired(sess panelSession, now time.Time) bool {
-	if now.Sub(sess.CreatedAt) >= panelSessionAbsolute {
+func panelSessionExpiredWithLimits(sess panelSession, now time.Time, idle, absolute time.Duration) bool {
+	if idle <= 0 {
+		idle = panelSessionIdle
+	}
+	if absolute <= 0 {
+		absolute = panelSessionAbsolute
+	}
+	if now.Sub(sess.CreatedAt) >= absolute {
 		return true
 	}
-	if now.Sub(sess.LastSeen) >= panelSessionIdle {
+	if now.Sub(sess.LastSeen) >= idle {
 		return true
 	}
 	return false
+}
+
+func panelSessionTTL(sess panelSession, now time.Time) time.Duration {
+	return panelSessionTTLWithLimits(sess, now, panelSessionIdle, panelSessionAbsolute)
+}
+
+func panelSessionExpired(sess panelSession, now time.Time) bool {
+	return panelSessionExpiredWithLimits(sess, now, panelSessionIdle, panelSessionAbsolute)
+}
+
+func (s *Server) panelIdleAndAbsolute(ctx context.Context, role Role, userID int64) (time.Duration, time.Duration) {
+	if role != RoleAdmin {
+		return panelSessionIdle, panelSessionAbsolute
+	}
+	if s == nil || s.repo == nil {
+		return panelSessionIdle, panelSessionAbsolute
+	}
+	cfg, err := s.loadAdminProfileSettings(ctx, userID)
+	if err != nil {
+		return panelSessionIdle, panelSessionAbsolute
+	}
+	if cfg.LogoutNever {
+		return adminLogoutNeverDuration, adminLogoutNeverDuration
+	}
+	idle := time.Duration(clampAdminLogoutTimeoutMinutes(cfg.LogoutTimeoutMinutes)) * time.Minute
+	absolute := panelSessionAbsolute
+	if idle > absolute {
+		absolute = idle
+	}
+	return idle, absolute
+}
+
+func (s *Server) panelSessionTTLFor(ctx context.Context, role Role, sess panelSession, now time.Time) time.Duration {
+	idle, absolute := s.panelIdleAndAbsolute(ctx, role, sess.UserID)
+	return panelSessionTTLWithLimits(sess, now, idle, absolute)
+}
+
+func (s *Server) panelSessionExpiredFor(ctx context.Context, role Role, sess panelSession, now time.Time) bool {
+	idle, absolute := s.panelIdleAndAbsolute(ctx, role, sess.UserID)
+	return panelSessionExpiredWithLimits(sess, now, idle, absolute)
+}
+
+func (s *Server) panelCookieMaxAge(ctx context.Context, role Role, userID int64) int {
+	_, absolute := s.panelIdleAndAbsolute(ctx, role, userID)
+	sec := int(absolute.Seconds())
+	if sec < 1 {
+		return int(panelSessionAbsolute.Seconds())
+	}
+	return sec
 }
 
 func panelRoleLimited(role Role) bool {
@@ -268,7 +340,7 @@ func (s *Server) publishLivePanelSession(ctx context.Context, user RequestUser, 
 		return errors.New("panel session store unavailable")
 	}
 	sess.CurrentBound = panelRoleLimited(user.Role)
-	ttl := panelSessionTTL(sess, panelNow())
+	ttl := s.panelSessionTTLFor(ctx, user.Role, sess, panelNow())
 	rdb := s.limitedSessionRedis()
 	if rdb == nil || !sess.CurrentBound {
 		return s.panelSessions.Save(ctx, id, sess, ttl)
@@ -296,7 +368,7 @@ func (s *Server) refreshPanelSession(ctx context.Context, role Role, sessionID s
 		return errors.New("panel session store unavailable")
 	}
 	if !panelRoleLimited(role) || s.limitedSessionRedis() == nil {
-		return s.panelSessions.Save(ctx, sessionID, sess, panelSessionTTL(sess, panelNow()))
+		return s.panelSessions.Save(ctx, sessionID, sess, s.panelSessionTTLFor(ctx, role, sess, panelNow()))
 	}
 	if !sess.CurrentBound {
 		code, err := s.adoptLegacyPanelSession(ctx, sess, sessionID)
@@ -313,7 +385,7 @@ func (s *Server) refreshPanelSession(ctx context.Context, role Role, sessionID s
 	if err != nil {
 		return err
 	}
-	ttl := panelSessionTTL(sess, panelNow())
+	ttl := s.panelSessionTTLFor(ctx, role, sess, panelNow())
 	code, err := s.limitedSessionRedis().Eval(ctx, panelRefreshScript, []string{panelSessionKeyPrefix + sessionID, panelCurrentKey(sess.UserID)}, sessionID, ttl.Milliseconds(), raw).Int()
 	if err != nil {
 		return err
@@ -333,7 +405,7 @@ func (s *Server) dropPanelSession(ctx context.Context, role Role, sess panelSess
 	}
 	rdb := s.limitedSessionRedis()
 	if panelRoleLimited(role) && rdb != nil {
-		ttl := panelSessionTTL(sess, panelNow())
+		ttl := s.panelSessionTTLFor(ctx, role, sess, panelNow())
 		_, _ = rdb.Eval(ctx, panelLogoutScript, []string{panelSessionKeyPrefix + sessionID, panelCurrentKey(sess.UserID)}, sessionID, ttl.Milliseconds()).Result()
 		return
 	}
@@ -433,12 +505,15 @@ func (s *Server) issuePanelSession(ctx context.Context, user RequestUser, sessio
 	return id, panelCSRFToken(id, secret), nil
 }
 
-func (s *Server) setPanelSessionCookies(w http.ResponseWriter, sessionID, csrfToken string) {
+func (s *Server) setPanelSessionCookies(w http.ResponseWriter, sessionID, csrfToken string, maxAge int) {
+	if maxAge < 1 {
+		maxAge = int(panelSessionAbsolute.Seconds())
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     panelSessionCookie,
 		Value:    sessionID,
 		Path:     "/",
-		MaxAge:   int(panelSessionAbsolute.Seconds()),
+		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   true,
 		SameSite: http.SameSiteStrictMode,
@@ -447,7 +522,7 @@ func (s *Server) setPanelSessionCookies(w http.ResponseWriter, sessionID, csrfTo
 		Name:     panelCSRFCookie,
 		Value:    csrfToken,
 		Path:     "/",
-		MaxAge:   int(panelSessionAbsolute.Seconds()),
+		MaxAge:   maxAge,
 		HttpOnly: false,
 		Secure:   true,
 		SameSite: http.SameSiteStrictMode,
@@ -587,6 +662,14 @@ func (s *Server) authenticatePanelRequest(w http.ResponseWriter, r *http.Request
 			return RequestUser{}, false
 		}
 		s.touchPanelLogin(r, user.ID)
+		if user.Role == RoleAdmin {
+			if cookie, err := r.Cookie(panelSessionCookie); err == nil {
+				csrf := s.currentPanelCSRF(r)
+				if csrf != "" {
+					s.setPanelSessionCookies(w, cookie.Value, csrf, s.panelCookieMaxAge(r.Context(), user.Role, user.ID))
+				}
+			}
+		}
 		return user, true
 	}
 	user, ok, err := s.authenticatePanelBasic(r)
@@ -622,16 +705,16 @@ func (s *Server) authenticatePanelSession(r *http.Request, sessionID string) (Re
 		return RequestUser{}, http.StatusServiceUnavailable, false
 	}
 	now := panelNow()
-	if panelSessionExpired(sess, now) {
-		s.dropPanelSession(r.Context(), Role(""), sess, sessionID)
-		return RequestUser{}, http.StatusUnauthorized, false
-	}
 	principal, err := loadPanelPrincipal(s, r.Context(), sess.UserID)
 	if err != nil {
 		s.dropPanelSession(r.Context(), Role(""), sess, sessionID)
 		return RequestUser{}, http.StatusUnauthorized, false
 	}
 	role := Role(strings.ToUpper(strings.TrimSpace(principal.Role)))
+	if s.panelSessionExpiredFor(r.Context(), role, sess, now) {
+		s.dropPanelSession(r.Context(), role, sess, sessionID)
+		return RequestUser{}, http.StatusUnauthorized, false
+	}
 	if !panelPrincipalActive(principal) || principal.SessionVersion != sess.SessionVersion {
 		s.dropPanelSession(r.Context(), role, sess, sessionID)
 		return RequestUser{}, http.StatusUnauthorized, false

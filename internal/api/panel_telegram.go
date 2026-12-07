@@ -373,7 +373,7 @@ func (s *Server) finishPanelLogin(w http.ResponseWriter, r *http.Request, user R
 		return
 	}
 	s.clearPanelLoginLimit(r, authUser.Username)
-	s.setPanelSessionCookies(w, sessionID, csrfToken)
+	s.setPanelSessionCookies(w, sessionID, csrfToken, s.panelCookieMaxAge(r.Context(), user.Role, user.ID))
 	s.recordPanelLogin(r, user, authUser.Username)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":     "session",
@@ -537,7 +537,7 @@ func (s *Server) handlePanelOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.gatewayRedis.Del(r.Context(), telegramPendingPrefix+strings.TrimSpace(req.PendingToken)).Err()
-	s.setPanelSessionCookies(w, sessionID, csrfToken)
+	s.setPanelSessionCookies(w, sessionID, csrfToken, s.panelCookieMaxAge(r.Context(), user.Role, user.ID))
 	s.recordPanelLogin(r, user, authUser.Username)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":     "session",
@@ -643,7 +643,7 @@ func (s *Server) handlePanelRecovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.gatewayRedis.Del(r.Context(), telegramPendingPrefix+strings.TrimSpace(req.PendingToken)).Err()
-	s.setPanelSessionCookies(w, sessionID, csrfToken)
+	s.setPanelSessionCookies(w, sessionID, csrfToken, s.panelCookieMaxAge(r.Context(), user.Role, user.ID))
 	s.recordPanelLogin(r, user, authUser.Username)
 	s.auditTelegram(r, user.ID, "TELEGRAM_RECOVERY_USED", authUser.Username)
 	writeJSON(w, http.StatusOK, map[string]any{
