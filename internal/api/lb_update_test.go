@@ -23,6 +23,9 @@ func TestIsTransientSSHError(t *testing.T) {
 	if isTransientSSHError(fmt.Errorf("Permission denied (publickey,password)")) {
 		t.Fatal("permission denied is not transient")
 	}
+	if !isTransientSSHError(fmt.Errorf("exit status 255")) {
+		t.Fatal("ssh exit 255 should be retried")
+	}
 }
 
 func TestLBHeartbeatStale(t *testing.T) {
@@ -78,6 +81,47 @@ func TestLBUpdateKeepsAgentOnlineDuringSync(t *testing.T) {
 	}
 	if !strings.Contains(src, "Keeping LB agent online during source sync") {
 		t.Fatal("update must keep agent online during source sync")
+	}
+	if !strings.Contains(src, "lb-update-background.sh") {
+		t.Fatal("update must start reconcile in the background")
+	}
+	if strings.Contains(src, "bash scripts/reconcile.sh; ") {
+		t.Fatal("SSH session must not wait on reconcile.sh")
+	}
+}
+
+func TestLBUpdateStartAcceptedAndStatusParse(t *testing.T) {
+	if !lbUpdateStartAccepted("INFO_NO_GIT_REPO=1\nUPDATE_STARTED=1") {
+		t.Fatal("started marker must be accepted")
+	}
+	if !lbUpdateStartAccepted("UPDATE_ALREADY_RUNNING=1") {
+		t.Fatal("already-running marker must be accepted")
+	}
+	if lbUpdateStartAccepted("INFO_NO_GIT_REPO=1\n#0 building") {
+		t.Fatal("a dropped docker build must not look like a finished start")
+	}
+	if parseLBUpdateStatus("STATUS=OK\n---\nUPDATE_OK") != "OK" {
+		t.Fatal("expected OK status")
+	}
+	if parseLBUpdateStatus("STATUS=FAIL") != "FAIL" {
+		t.Fatal("expected FAIL status")
+	}
+}
+
+func TestLBUpdateBackgroundScriptDetaches(t *testing.T) {
+	body, err := os.ReadFile("../../scripts/lb-update-background.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(body)
+	if !strings.Contains(src, "nohup") || !strings.Contains(src, "UPDATE_STARTED=1") {
+		t.Fatal("background script must nohup reconcile and print UPDATE_STARTED")
+	}
+	if !strings.Contains(src, "UPDATE_ALREADY_RUNNING=1") {
+		t.Fatal("background script must refuse a second concurrent reconcile")
+	}
+	if strings.Contains(src, "pkill") || strings.Contains(src, "killall") {
+		t.Fatal("background update must not kill ffmpeg")
 	}
 }
 

@@ -20,7 +20,35 @@ const (
 	lbHeartbeatStaleForRecover = 90 * time.Second
 	lbSSHProbeTimeout          = 20 * time.Second
 	lbSSHRecoverTimeout        = 75 * time.Second
+	lbUpdateStartTimeout       = 25 * time.Second
+	lbUpdatePollTimeout        = 15 * time.Second
+	lbUpdatePollEvery          = 8 * time.Second
+	lbUpdateWaitMax            = 12 * time.Minute
 )
+
+const lbUpdatePollShell = "bash -lc 'd=/root/kalyx; if [ -f \"$HOME/kalyx/.kalyx_update.status\" ]; then d=\"$HOME/kalyx\"; fi; " +
+	"printf \"STATUS=%s\\n\" \"$(tr -d \"\\r\\n\" < \"$d/.kalyx_update.status\" 2>/dev/null)\"; echo ---; " +
+	"tail -n 20 \"$d/.kalyx_update.log\" 2>/dev/null || true'"
+
+func lbUpdateStartAccepted(out string) bool {
+	return strings.Contains(out, "UPDATE_STARTED=1") || strings.Contains(out, "UPDATE_ALREADY_RUNNING=1")
+}
+
+func parseLBUpdateStatus(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "STATUS=") {
+			return strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(line, "STATUS=")))
+		}
+	}
+	if strings.Contains(out, "UPDATE_OK") {
+		return "OK"
+	}
+	if strings.Contains(out, "UPDATE_FAIL") {
+		return "FAIL"
+	}
+	return ""
+}
 
 func isTransientSSHError(err error) bool {
 	if err == nil {
@@ -49,6 +77,7 @@ func isTransientSSHError(err error) bool {
 		"context deadline exceeded",
 		"signal: killed",
 		"wait: no child processes",
+		"exit status 255",
 	}
 	for _, n := range needles {
 		if strings.Contains(raw, n) {
@@ -158,9 +187,9 @@ func (s *Server) runLBSSHOpts(ctx context.Context, lbID int64, remoteCmd string,
 			msg = err.Error()
 		}
 		if jumpHost != "" {
-			return "", fmt.Errorf("via %s: %s", jumpHost, msg)
+			return msg, fmt.Errorf("via %s: %s", jumpHost, msg)
 		}
-		return "", fmt.Errorf("%s", msg)
+		return msg, fmt.Errorf("%s", msg)
 	}
 	return msg, nil
 }
@@ -486,10 +515,7 @@ func (s *Server) updateOneLB(ctx context.Context, jobID string, lbID int64) (ret
 		"mkdir -p \"$(dirname \"$repo_dir\")\"; " +
 		"mkdir -p \"$repo_dir\"; " +
 		"if [ -d \"$repo_dir/.git\" ]; then " +
-		"if ! command -v git >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y git >/dev/null 2>&1 || true; fi; " +
-		"git fetch origin main >/dev/null 2>&1 || true; " +
-		"git checkout main >/dev/null 2>&1 || true; " +
-		"git pull --ff-only origin main >/dev/null 2>&1 || true; " +
+		"echo INFO_GIT_REPO=1; " +
 		"else " +
 		"echo INFO_NO_GIT_REPO=1; " +
 		"src_ok=0; if [ -f \"$repo_dir/.kalyx_src_ok\" ]; then src_ok=1; fi; " +
@@ -506,7 +532,7 @@ func (s *Server) updateOneLB(ctx context.Context, jobID string, lbID int64) (ret
 		"fi; " +
 		"cd \"$repo_dir\"; " +
 		"if [ ! -f scripts/reconcile.sh ]; then echo ERROR_MISSING_RECONCILE_SCRIPT=1; exit 1; fi; " +
-		"if ! docker compose version >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; " +
+		"if [ ! -f scripts/lb-update-background.sh ]; then echo ERROR_MISSING_BACKGROUND_UPDATE=1; exit 1; fi; " +
 		"tls_domain='" + tlsDomain + "'; tls_mode='" + tlsMode + "'; tls_email='" + tlsEmail + "'; " +
 		"upsert(){ k=\"$1\"; v=\"$2\"; f=.env; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
 		"upsert APP_ENV production; " +
@@ -520,33 +546,40 @@ func (s *Server) updateOneLB(ctx context.Context, jobID string, lbID int64) (ret
 		"upsert LB_PUBLIC_IP \"" + lbPublicIP + "\"; " +
 		"upsert LB_DNS_ALIASES \"" + lbDNSAliases + "\"; " +
 		"upsert ENABLE_SSL true; upsert PUBLIC_DOMAIN \"$tls_domain\"; " +
-		"mkdir -p deploy/letsencrypt deploy/acme; cert_dir=\"deploy/letsencrypt/live/${tls_domain}\"; cert_file=\"${cert_dir}/fullchain.pem\"; key_file=\"${cert_dir}/privkey.pem\"; " +
-		"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
-		"if [ \"$tls_mode\" = \"letsencrypt\" ]; then docker compose -f docker-compose.lb.yml stop nginx >/dev/null 2>&1 || true; docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -p 80:80 certbot/certbot:latest certonly --standalone --preferred-challenges http -d \"$tls_domain\" --email \"$tls_email\" --agree-tos --no-eff-email --non-interactive >/dev/null 2>&1 || true; fi; " +
-		"fi; " +
-		"if [ ! -s \"$cert_file\" ] || [ ! -s \"$key_file\" ]; then " +
-		"if ! command -v openssl >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y openssl >/dev/null 2>&1 || true; fi; " +
-		"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
-		"fi; " +
-		"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
-		"if [ -d .git ]; then echo LB_HEAD=$(git rev-parse --short HEAD); else echo LB_HEAD=source_bundle; fi; " +
-		"echo UPDATE_OK'"
-	logFn("Executing LB update + reconcile via SSH")
-	out, err := s.runLBSSHResilient(ctx, lbID, remoteCmd, 12*time.Minute, logFn)
+		"chmod +x scripts/*.sh; bash scripts/lb-update-background.sh'"
+	logFn("Starting LB reconcile in background (keeps running if SSH drops)")
+	startOut, startErr := s.runLBSSHResilient(ctx, lbID, remoteCmd, lbUpdateStartTimeout, logFn)
+	startCombined := strings.TrimSpace(startOut)
+	if startCombined == "" && startErr != nil {
+		startCombined = strings.TrimSpace(startErr.Error())
+	}
+	if strings.TrimSpace(startCombined) != "" {
+		for _, line := range strings.Split(startCombined, "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" {
+				logFn(line)
+			}
+		}
+	}
+	if !lbUpdateStartAccepted(startCombined) {
+		if startErr == nil {
+			startErr = fmt.Errorf("lb update did not start in background")
+		}
+		_ = s.repo.MergeLBNodeMetadataByID(ctx, lbID, map[string]any{
+			"last_error": strings.TrimSpace(startErr.Error()),
+		})
+		logFn("ERROR: " + startErr.Error())
+		return fmt.Errorf("lb update via ssh failed: %w", startErr)
+	}
+	logFn("Background reconcile is running on the LB. Polling status; jump hosts will not start a second build.")
+	pollOut, err := s.waitLBBackgroundUpdate(ctx, lbID, logFn)
+	out := strings.TrimSpace(startCombined + "\n" + pollOut)
 	if err != nil {
 		_ = s.repo.MergeLBNodeMetadataByID(ctx, lbID, map[string]any{
 			"last_error": strings.TrimSpace(err.Error()),
 		})
 		logFn("ERROR: " + err.Error())
 		return fmt.Errorf("lb update via ssh failed: %w", err)
-	}
-	if strings.TrimSpace(out) != "" {
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" {
-				logFn(line)
-			}
-		}
 	}
 	noGitRepo := strings.Contains(out, "INFO_NO_GIT_REPO=1")
 	headFromBundle := strings.Contains(out, "LB_HEAD=source_bundle")
@@ -573,6 +606,58 @@ func (s *Server) updateOneLB(ctx context.Context, jobID string, lbID int64) (ret
 	}
 	logFn("LB updated and reconciled successfully")
 	return nil
+}
+
+func (s *Server) waitLBBackgroundUpdate(ctx context.Context, lbID int64, logFn func(string)) (string, error) {
+	deadline := time.Now().Add(lbUpdateWaitMax)
+	lastShown := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("timed out waiting for background LB reconcile")
+		}
+		out, err := s.runLBSSHResilient(ctx, lbID, lbUpdatePollShell, lbUpdatePollTimeout, nil)
+		text := strings.TrimSpace(out)
+		if text == "" && err != nil {
+			text = strings.TrimSpace(err.Error())
+		}
+		st := parseLBUpdateStatus(text)
+		if st == "OK" {
+			if logFn != nil {
+				logFn("Background reconcile finished: UPDATE_OK")
+			}
+			return text, nil
+		}
+		if st == "FAIL" {
+			return text, fmt.Errorf("background LB reconcile failed")
+		}
+		if logFn != nil && text != "" && text != lastShown {
+			lastShown = text
+			logFn("Background update status=" + st)
+			if i := strings.Index(text, "---"); i >= 0 {
+				tail := strings.TrimSpace(text[i+3:])
+				if tail != "" {
+					lines := strings.Split(tail, "\n")
+					if len(lines) > 8 {
+						lines = lines[len(lines)-8:]
+					}
+					for _, line := range lines {
+						line = strings.TrimSpace(line)
+						if line != "" {
+							logFn(line)
+						}
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(lbUpdatePollEvery):
+		}
+	}
 }
 
 func (s *Server) runBulkLBUpdateJob(jobID string) {
