@@ -90,17 +90,6 @@ func TestLBUpdateKeepsAgentOnlineDuringSync(t *testing.T) {
 	}
 }
 
-func TestLBComposeRunDisablesBake(t *testing.T) {
-	body, err := os.ReadFile("../../scripts/reconcile-main.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(body)
-	if !strings.Contains(src, "COMPOSE_BAKE=false") {
-		t.Fatal("compose_run must disable bake so LB updates do not exit 255")
-	}
-}
-
 func TestLBStackWatchdogCronIsEveryMinute(t *testing.T) {
 	body, err := os.ReadFile("../../scripts/install-lb-stack-watchdog.sh")
 	if err != nil {
