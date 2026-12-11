@@ -115,6 +115,7 @@ export default function NodesPage() {
   const [busyServerID, setBusyServerID] = useState("");
   const [busyRebootServerID, setBusyRebootServerID] = useState("");
   const [busyRestartContainersServerID, setBusyRestartContainersServerID] = useState("");
+  const [busyRecoverServerID, setBusyRecoverServerID] = useState("");
   const [busyDeleteServerID, setBusyDeleteServerID] = useState("");
   const [busyBulkUpdate, setBusyBulkUpdate] = useState(false);
   const [showAddLB, setShowAddLB] = useState(false);
@@ -451,6 +452,35 @@ export default function NodesPage() {
     }
   };
 
+  const onRecoverStack = async (serverID: string, serverName: string) => {
+    const ok = await showConfirmDialog(t("nodes.confirm.recoverStack", { name: serverName }));
+    if (!ok) return;
+    try {
+      setBusyRecoverServerID(serverID);
+      appendActionLog(`Start stack recover for ${serverName} (${serverID})`);
+      const resp = await apiPost<{ status?: string; mode?: string; message?: string; command?: string; executed_command?: string; output?: string }>(
+        "/api/admin/servers/recover-stack",
+        { server_id: serverID }
+      );
+      if (resp.message) {
+        appendActionLog(resp.message);
+      }
+      const executed = resp.executed_command || resp.command;
+      if (executed) {
+        appendActionLog(`$ ${executed}`);
+      }
+      if (resp.output) {
+        appendActionLog(resp.output);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("nodes.errors.recoverStack");
+      appendActionLog(`ERROR: ${msg}`);
+      setError(msg);
+    } finally {
+      setBusyRecoverServerID("");
+    }
+  };
+
   const onRestartContainers = async (serverID: string, serverName: string) => {
     const ok = await showConfirmDialog(
       `Restart Kalyx containers on "${serverName}" now?\n\nThis will restart only Kalyx containers on this node, without OS reboot and without update.`
@@ -640,6 +670,15 @@ export default function NodesPage() {
                     >
                       {t("common.settings")}
                     </button>
+                    {node.role === "LB" || String(node.id || "").startsWith("lb:") ? (
+                      <button
+                        className="btn btn-secondary"
+                        onClick={() => void onRecoverStack(node.id, node.name)}
+                        disabled={busyRecoverServerID === node.id}
+                      >
+                        {t("common.recoverStack")}
+                      </button>
+                    ) : null}
                     <button
                       className="btn btn-primary"
                       onClick={() => void onUpdateFFmpeg(node.id)}

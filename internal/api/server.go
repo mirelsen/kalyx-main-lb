@@ -362,6 +362,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/servers/ffmpeg/update/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerFFmpegUpdateByID)))
 	s.mux.Handle("/api/admin/servers/reboot", s.authMiddleware(http.HandlerFunc(s.handleAdminServerReboot)))
 	s.mux.Handle("/api/admin/servers/restart-containers", s.authMiddleware(http.HandlerFunc(s.handleAdminServerRestartContainers)))
+	s.mux.Handle("/api/admin/servers/recover-stack", s.authMiddleware(http.HandlerFunc(s.handleAdminServerRecoverStack)))
 	s.mux.Handle("/api/admin/servers/provision-lb", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLB)))
 	s.mux.Handle("/api/admin/servers/provision-lb/", s.authMiddleware(http.HandlerFunc(s.handleAdminProvisionLBByID)))
 	s.mux.Handle("/api/admin/servers/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerByID)))
@@ -4617,6 +4618,57 @@ echo lb-containers-restarted
 		"message":          "LB containers restarted.",
 		"executed_command": remoteBody,
 		"output":           strings.TrimSpace(out),
+	})
+}
+
+func (s *Server) handleAdminServerRecoverStack(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, ok := userFromContext(r.Context())
+	if !ok || !isAdmin(user) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		ServerID string `json:"server_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	target := strings.TrimSpace(req.ServerID)
+	if target == "" || target == "main" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "queued",
+			"mode":    "manual",
+			"message": "MAIN stack recover must be executed on host. Run command below on MAIN host shell.",
+			"command": "cd /root/kalyx && docker start kalyx-postgres kalyx-redis kalyx-api kalyx-ui kalyx-nginx kalyx-session-manager kalyx-worker kalyx-main-agent >/dev/null 2>&1 || true",
+		})
+		return
+	}
+	lbID, err := parseLBServerID(target)
+	if err != nil {
+		http.Error(w, "invalid lb server id", http.StatusBadRequest)
+		return
+	}
+	var logs []string
+	if recErr := s.recoverDeadLBAgent(r.Context(), lbID, func(line string) {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			logs = append(logs, line)
+		}
+	}); recErr != nil {
+		http.Error(w, "failed to recover lb stack via ssh: "+recErr.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "ok",
+		"mode":             "ssh",
+		"message":          "LB stack recover started (docker start, no rebuild).",
+		"executed_command": lbRecoverStackShell,
+		"output":           strings.Join(logs, "\n"),
 	})
 }
 

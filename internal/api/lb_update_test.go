@@ -2,6 +2,8 @@ package api
 
 import (
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +36,62 @@ func TestLBHeartbeatStale(t *testing.T) {
 	}
 	if !lbHeartbeatStale(storage.LBNode{}, 90*time.Second) {
 		t.Fatal("missing heartbeat should be stale")
+	}
+}
+
+func TestLBRecoverStackShellDoesNotRebuildOrStopFFmpeg(t *testing.T) {
+	if !strings.Contains(lbRecoverStackShell, "docker start") {
+		t.Fatal("recover must docker start existing containers")
+	}
+	if !strings.Contains(lbRecoverStackShell, "kalyx-lb-agent") {
+		t.Fatal("recover must start the agent")
+	}
+	if strings.Contains(lbRecoverStackShell, "kalyx-lb-presence") {
+		t.Fatal("recover must not require the presence sidecar image")
+	}
+	if strings.Contains(lbRecoverStackShell, "docker compose build") || strings.Contains(lbRecoverStackShell, "docker stop") {
+		t.Fatal("recover must not rebuild or stop containers")
+	}
+	if !strings.Contains(lbRecoverStackShell, "--no-build") {
+		t.Fatal("compose up must not rebuild images")
+	}
+	if !strings.Contains(lbRecoverStackShell, "--no-recreate") {
+		t.Fatal("compose up must not recreate running containers")
+	}
+	lower := strings.ToLower(lbRecoverStackShell)
+	if strings.Contains(lower, "pkill") || strings.Contains(lower, "killall") {
+		t.Fatal("recover must not kill ffmpeg")
+	}
+}
+
+func TestLBUpdateKeepsAgentOnlineDuringSync(t *testing.T) {
+	body, err := os.ReadFile("lb_update.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(body)
+	if strings.Contains(src, "STOP_FFMPEG_BEFORE_UPDATE") {
+		t.Fatal("update must not kill ffmpeg before rebuild")
+	}
+	if strings.Contains(src, "docker stop kalyx-lb-agent") {
+		t.Fatal("update must not stop agent before source sync")
+	}
+	if !strings.Contains(src, "Keeping LB agent online during source sync") {
+		t.Fatal("update must keep agent online during source sync")
+	}
+}
+
+func TestLBStackWatchdogCronIsEveryMinute(t *testing.T) {
+	body, err := os.ReadFile("../../scripts/install-lb-stack-watchdog.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(body)
+	if !strings.Contains(src, "* * * * * root") {
+		t.Fatal("watchdog cron must run every minute")
+	}
+	if strings.Contains(src, "*/10 * * * *") {
+		t.Fatal("watchdog must not stay on a 10-minute schedule")
 	}
 }
 

@@ -230,24 +230,26 @@ func (s *Server) runLBSSHResilient(ctx context.Context, lbID int64, remoteCmd st
 	return "", lastErr
 }
 
-func (s *Server) recoverDeadLBAgent(ctx context.Context, lbID int64, logFn func(string)) {
+const lbRecoverStackShell = "bash -lc 'cd /root/kalyx 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || true; " +
+	"docker start kalyx-lb-redis kalyx-lb-placeholder kalyx-lb-nginx kalyx-lb-agent kalyx-stream-monitor >/dev/null 2>&1 || true; " +
+	"if [ -f docker-compose.lb.yml ]; then docker compose -f docker-compose.lb.yml up -d --no-build --no-recreate redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder nginx >/dev/null 2>&1 || true; fi; " +
+	"echo RECOVER_DONE'"
+
+func (s *Server) recoverDeadLBAgent(ctx context.Context, lbID int64, logFn func(string)) error {
 	if logFn != nil {
 		logFn("Trying to bring LB agent back online via SSH (docker start, no rebuild)")
 	}
-	cmd := "bash -lc 'cd /root/kalyx 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || true; " +
-		"docker start kalyx-lb-redis kalyx-lb-placeholder kalyx-lb-nginx kalyx-lb-agent kalyx-stream-monitor >/dev/null 2>&1 || true; " +
-		"if [ -f docker-compose.lb.yml ]; then docker compose -f docker-compose.lb.yml up -d --no-build redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder nginx >/dev/null 2>&1 || true; fi; " +
-		"echo RECOVER_DONE'"
-	out, err := s.runLBSSHResilient(ctx, lbID, cmd, lbSSHRecoverTimeout, logFn)
+	out, err := s.runLBSSHResilient(ctx, lbID, lbRecoverStackShell, lbSSHRecoverTimeout, logFn)
 	if err != nil {
 		if logFn != nil {
 			logFn("Recover agent failed: " + err.Error())
 		}
-		return
+		return err
 	}
 	if logFn != nil && strings.TrimSpace(out) != "" {
 		logFn(strings.TrimSpace(out))
 	}
+	return nil
 }
 
 func (s *Server) probeLBSSH(ctx context.Context, lbID int64, logFn func(string)) error {
@@ -422,35 +424,23 @@ func (s *Server) updateOneLB(ctx context.Context, jobID string, lbID int64) (ret
 	if label == "" {
 		label = fmt.Sprintf("lb:%d", lbID)
 	}
-	agentStopped := false
 	defer func() {
-		if retErr != nil && agentStopped {
-			s.recoverDeadLBAgent(context.Background(), lbID, logFn)
+		if retErr != nil {
+			_ = s.recoverDeadLBAgent(context.Background(), lbID, logFn)
 		}
 	}()
 
 	if lbHeartbeatStale(node, lbHeartbeatStaleForRecover) {
 		logFn(fmt.Sprintf("%s looks offline (stale heartbeat). Trying to start agent before update.", label))
-		s.recoverDeadLBAgent(ctx, lbID, logFn)
+		_ = s.recoverDeadLBAgent(ctx, lbID, logFn)
 	}
 
-	logFn("Probing SSH before touching the agent")
+	logFn("Probing SSH before source sync")
 	if err := s.probeLBSSH(ctx, lbID, logFn); err != nil {
 		return err
 	}
 
-	logFn("Stopping leftover ffmpeg and LB agent before source sync")
-	if _, stopErr := s.runLBSSHResilient(
-		ctx,
-		lbID,
-		"bash -lc 'docker stop kalyx-stream-monitor kalyx-lb-agent >/dev/null 2>&1 || true; for d in /proc/[0-9]*; do comm=$(cat \"$d/comm\" 2>/dev/null || true); [ \"$comm\" = ffmpeg ] || continue; tr \"\\0\" \" \" < \"$d/cmdline\" 2>/dev/null | grep -q /tmp/kalyx-streams || continue; kill -9 \"${d#/proc/}\" >/dev/null 2>&1 || true; done'",
-		2*time.Minute,
-		logFn,
-	); stopErr != nil {
-		logFn("Warning: pre-sync stream stop failed: " + stopErr.Error())
-	} else {
-		agentStopped = true
-	}
+	logFn("Keeping LB agent online during source sync and image build")
 
 	bundleSyncUsed := false
 	bundleSyncErr := s.syncLBSourceBundleResilient(ctx, lbID, logFn)
@@ -538,7 +528,6 @@ func (s *Server) updateOneLB(ctx context.Context, jobID string, lbID int64) (ret
 		"if ! command -v openssl >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y openssl >/dev/null 2>&1 || true; fi; " +
 		"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
 		"fi; " +
-		"echo STOP_FFMPEG_BEFORE_UPDATE=1; for d in /proc/[0-9]*; do comm=$(cat \"$d/comm\" 2>/dev/null || true); [ \"$comm\" = ffmpeg ] || continue; tr \"\\0\" \" \" < \"$d/cmdline\" 2>/dev/null | grep -q /tmp/kalyx-streams || continue; kill -9 \"${d#/proc/}\" >/dev/null 2>&1 || true; done; " +
 		"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
 		"if [ -d .git ]; then echo LB_HEAD=$(git rev-parse --short HEAD); else echo LB_HEAD=source_bundle; fi; " +
 		"echo UPDATE_OK'"
@@ -583,7 +572,6 @@ func (s *Server) updateOneLB(ctx context.Context, jobID string, lbID int64) (ret
 		logFn("Source bundle sync: skipped; git checkout used")
 	}
 	logFn("LB updated and reconciled successfully")
-	agentStopped = false
 	return nil
 }
 
