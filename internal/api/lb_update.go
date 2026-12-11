@@ -20,7 +20,13 @@ const (
 	lbHeartbeatStaleForRecover = 90 * time.Second
 	lbSSHProbeTimeout          = 20 * time.Second
 	lbSSHRecoverTimeout        = 75 * time.Second
+	lbSSHStartTimeout          = 3 * time.Minute
+	lbSSHStatusTimeout         = 15 * time.Second
+	lbUpdateWaitMax            = 12 * time.Minute
+	lbUpdateStatusPoll         = 5 * time.Second
 )
+
+const lbUpdateStatusShell = "bash -lc 'repo_dir=$HOME/kalyx; if [ ! -d \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; cd \"$repo_dir\" && bash scripts/lb-update-run.sh status'"
 
 func isTransientSSHError(err error) bool {
 	if err == nil {
@@ -254,6 +260,77 @@ func (s *Server) recoverDeadLBAgent(ctx context.Context, lbID int64, logFn func(
 		logFn(strings.TrimSpace(out))
 	}
 	return nil
+}
+
+func parseLBUpdateStatus(out string) (rc string, running bool, logTail string) {
+	running = strings.Contains(out, "RUNNING=1")
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "RC=") {
+			rc = strings.TrimSpace(strings.TrimPrefix(line, "RC="))
+		}
+	}
+	if i := strings.Index(out, "---LOG---"); i >= 0 {
+		logTail = strings.TrimSpace(out[i+len("---LOG---"):])
+	}
+	return rc, running, logTail
+}
+
+func lbUpdateStartAccepted(out string) bool {
+	return strings.Contains(out, "UPDATE_STARTED") || strings.Contains(out, "UPDATE_ALREADY_RUNNING")
+}
+
+func (s *Server) waitLBUpdateFinish(ctx context.Context, lbID int64, logFn func(string)) (string, error) {
+	deadline := time.Now().Add(lbUpdateWaitMax)
+	graceUntil := time.Now().Add(45 * time.Second)
+	var lastOut string
+	var lastSSHErr error
+	var lastTail string
+	nextHeartbeat := time.Now()
+	for {
+		if err := ctx.Err(); err != nil {
+			return lastOut, err
+		}
+		out, err := s.runLBSSHResilient(ctx, lbID, lbUpdateStatusShell, lbSSHStatusTimeout, nil)
+		lastOut = out
+		lastSSHErr = err
+		rc, running, logTail := parseLBUpdateStatus(out)
+		if logFn != nil && logTail != "" && logTail != lastTail {
+			lastTail = logTail
+			for _, line := range strings.Split(logTail, "\n") {
+				line = strings.TrimSpace(line)
+				if line != "" {
+					logFn(line)
+				}
+			}
+		}
+		if err == nil {
+			if rc != "" {
+				if rc == "0" {
+					return out, nil
+				}
+				return out, fmt.Errorf("reconcile exited rc=%s", rc)
+			}
+			if !running && time.Now().After(graceUntil) {
+				return out, fmt.Errorf("reconcile stopped without an exit code")
+			}
+		}
+		if time.Now().After(deadline) {
+			if lastSSHErr != nil {
+				return lastOut, fmt.Errorf("timed out waiting for reconcile: %w", lastSSHErr)
+			}
+			return lastOut, fmt.Errorf("timed out waiting for reconcile")
+		}
+		if logFn != nil && !time.Now().Before(nextHeartbeat) {
+			logFn("Waiting for reconcile to finish (SSH drop here is OK; build continues on the LB)")
+			nextHeartbeat = time.Now().Add(30 * time.Second)
+		}
+		select {
+		case <-ctx.Done():
+			return lastOut, ctx.Err()
+		case <-time.After(lbUpdateStatusPoll):
+		}
+	}
 }
 
 func (s *Server) probeLBSSH(ctx context.Context, lbID int64, logFn func(string)) error {
@@ -532,17 +609,25 @@ func (s *Server) updateOneLB(ctx context.Context, jobID string, lbID int64) (ret
 		"if ! command -v openssl >/dev/null 2>&1; then apt-get update >/dev/null 2>&1 || true; DEBIAN_FRONTEND=noninteractive apt-get install -y openssl >/dev/null 2>&1 || true; fi; " +
 		"mkdir -p \"$cert_dir\"; openssl req -x509 -nodes -newkey rsa:2048 -days 825 -subj \"/CN=${tls_domain}\" -keyout \"$key_file\" -out \"$cert_file\" >/dev/null 2>&1; " +
 		"fi; " +
-		"chmod +x scripts/*.sh; bash scripts/reconcile.sh; " +
-		"if [ -d .git ]; then echo LB_HEAD=$(git rev-parse --short HEAD); else echo LB_HEAD=source_bundle; fi; " +
-		"echo UPDATE_OK'"
-	logFn("Executing LB update + reconcile via SSH")
-	out, err := s.runLBSSHResilient(ctx, lbID, remoteCmd, 12*time.Minute, logFn)
-	if err != nil {
-		combined := strings.TrimSpace(out + "\n" + err.Error())
-		if strings.Contains(combined, "UPDATE_OK") {
-			out = combined
-			err = nil
-			logFn("SSH dropped after UPDATE_OK; treating update as successful")
+		"chmod +x scripts/*.sh; bash scripts/lb-update-run.sh start'"
+	logFn("Starting LB reconcile (keeps running if SSH drops; same path for every LB)")
+	out, err := s.runLBSSHResilient(ctx, lbID, remoteCmd, lbSSHStartTimeout, logFn)
+	started := lbUpdateStartAccepted(out)
+	if err != nil && !started {
+		st, stErr := s.runLBSSHResilient(ctx, lbID, lbUpdateStatusShell, lbSSHStatusTimeout, nil)
+		stRC, running, _ := parseLBUpdateStatus(st)
+		if stErr == nil && (running || stRC != "") {
+			started = true
+			logFn("SSH dropped after starting reconcile; waiting for it to finish")
+			out = strings.TrimSpace(out + "\n" + st)
+		}
+	}
+	if started || err == nil {
+		waitOut, waitErr := s.waitLBUpdateFinish(ctx, lbID, logFn)
+		out = strings.TrimSpace(out + "\n" + waitOut)
+		err = waitErr
+		if err == nil {
+			out = strings.TrimSpace(out + "\nUPDATE_OK")
 		}
 	}
 	if err != nil {

@@ -82,11 +82,38 @@ func TestLBUpdateKeepsAgentOnlineDuringSync(t *testing.T) {
 	if !strings.Contains(src, "Keeping LB agent online during source sync") {
 		t.Fatal("update must keep agent online during source sync")
 	}
-	if !strings.Contains(src, "bash scripts/reconcile.sh") {
-		t.Fatal("update must run reconcile over SSH like the working UI path")
+	if !strings.Contains(src, "bash scripts/lb-update-run.sh start") {
+		t.Fatal("update must start reconcile through the shared runner")
+	}
+	if !strings.Contains(src, "lb-update-run.sh status") {
+		t.Fatal("update must poll reconcile with short SSH so a drop cannot cancel docker")
 	}
 	if strings.Contains(src, "lb-update-background.sh") {
 		t.Fatal("update must not use the background wrapper that returned rc=255")
+	}
+}
+
+func TestLBUpdateRunScriptIsSingleFlightAndSurvivesHangup(t *testing.T) {
+	body, err := os.ReadFile("../../scripts/lb-update-run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(body)
+	for _, need := range []string{"flock", "nohup", "setsid", "scripts/reconcile.sh", "UPDATE_STARTED", "UPDATE_ALREADY_RUNNING"} {
+		if !strings.Contains(src, need) {
+			t.Fatalf("lb-update-run.sh must contain %q", need)
+		}
+	}
+}
+
+func TestParseLBUpdateStatus(t *testing.T) {
+	rc, running, logTail := parseLBUpdateStatus("RC=\nRUNNING=1\nLB_HEAD=abc\n---LOG---\n#18 go build")
+	if rc != "" || !running || !strings.Contains(logTail, "go build") {
+		t.Fatalf("running parse got rc=%q running=%v tail=%q", rc, running, logTail)
+	}
+	rc, running, _ = parseLBUpdateStatus("RC=0\nRUNNING=0\n---LOG---\nok")
+	if rc != "0" || running {
+		t.Fatalf("done parse got rc=%q running=%v", rc, running)
 	}
 }
 
