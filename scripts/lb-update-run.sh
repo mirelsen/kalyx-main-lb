@@ -51,8 +51,25 @@ if ! docker buildx version >/dev/null 2>&1; then
 else
   docker buildx version
 fi
-bash scripts/reconcile.sh </dev/null >> '${LOG}' 2>&1
-rc=\$?
+# Closed stdin makes bake cancel with rc=255 when the first image finishes.
+# Default provenance attestation does the same on Compose 2.40.
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
+rc=1
+attempt=1
+while [ "\$attempt" -le 3 ]; do
+  echo "reconcile attempt \$attempt"
+  bash scripts/reconcile.sh < <(exec tail -f /dev/null) >> '${LOG}' 2>&1
+  rc=\$?
+  if [ "\$rc" -eq 0 ]; then
+    break
+  fi
+  if [ "\$rc" != 255 ]; then
+    break
+  fi
+  echo "reconcile exited 255; retrying, build cache is kept"
+  attempt=\$((attempt + 1))
+  sleep 3
+done
 echo "\$rc" > '${RC}'
 exit "\$rc"
 EOF

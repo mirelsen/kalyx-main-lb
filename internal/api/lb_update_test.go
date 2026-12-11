@@ -99,13 +99,16 @@ func TestLBUpdateRunScriptIsSingleFlightAndSurvivesHangup(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(body)
-	for _, need := range []string{"flock", "nohup", "setsid -f", "systemd-run", "unset COMPOSE_BAKE", "docker buildx missing; installing", "docker-buildx-plugin", "scripts/reconcile.sh", "UPDATE_STARTED", "UPDATE_ALREADY_RUNNING"} {
+	for _, need := range []string{"flock", "nohup", "setsid -f", "systemd-run", "unset COMPOSE_BAKE", "docker buildx missing; installing", "docker-buildx-plugin", "BUILDX_NO_DEFAULT_ATTESTATIONS=1", "tail -f /dev/null", "reconcile exited 255; retrying", "scripts/reconcile.sh", "UPDATE_STARTED", "UPDATE_ALREADY_RUNNING"} {
 		if !strings.Contains(src, need) {
 			t.Fatalf("lb-update-run.sh must contain %q", need)
 		}
 	}
 	if strings.Contains(src, "COMPOSE_BAKE=false") || strings.Contains(src, "DOCKER_BUILDKIT=0") {
 		t.Fatal("LB update must not force the legacy builder; it exits 255 when buildx is absent")
+	}
+	if strings.Contains(src, "reconcile.sh </dev/null") {
+		t.Fatal("closed stdin makes bake cancel with rc=255 when the first image finishes")
 	}
 	if strings.Contains(src, "nohup setsid ") {
 		t.Fatal("setsid on a background job is already a process-group leader and dies with SSH")
