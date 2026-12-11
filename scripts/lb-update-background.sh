@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Start LB reconcile in a new session so a dropped MAIN SSH session cannot cancel it.
+# Docker compose exits 255 if stdin is /dev/null (the old UI SSH pipe stayed open).
 # One reconcile at a time. Does not stop ffmpeg processes.
 set -u
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -43,10 +44,15 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 export COMPOSE_BAKE=false
 export BUILDKIT_PROGRESS=plain
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 chmod +x scripts/*.sh || true
-bash scripts/reconcile.sh >>'${LOG}' 2>&1
-echo \$? > '${RC}'
-" </dev/null >/dev/null 2>&1 &
+if command -v script >/dev/null 2>&1; then
+  script -q -c 'bash scripts/reconcile.sh; echo \$? > ${RC}' ${LOG}
+else
+  bash scripts/reconcile.sh < <(exec tail -f /dev/null) >>'${LOG}' 2>&1
+  echo \$? > '${RC}'
+fi
+" >/dev/null 2>&1 &
 echo $! > "${PIDF}"
 echo UPDATE_STARTED=1
 exit 0

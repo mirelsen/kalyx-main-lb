@@ -129,6 +129,12 @@ func TestLBUpdateBackgroundScriptDetaches(t *testing.T) {
 	if !strings.Contains(src, "COMPOSE_BAKE=false") {
 		t.Fatal("background update must disable compose bake (no buildx on LBs)")
 	}
+	if !strings.Contains(src, "script -q") && !strings.Contains(src, "tail -f /dev/null") {
+		t.Fatal("background update must keep stdin open so docker compose does not exit 255")
+	}
+	if strings.Contains(src, "</dev/null") {
+		t.Fatal("background reconcile must not attach stdin to /dev/null")
+	}
 }
 
 func TestLBComposeRunDisablesBake(t *testing.T) {

@@ -127,7 +127,7 @@ func (s *Server) lbSSHCmdArgs(port int, jumpHost string, jumpPort int) []string 
 		"-o", "ConnectionAttempts=1",
 		"-o", "ConnectTimeout=10",
 		"-o", "ServerAliveInterval=5",
-		"-o", "ServerAliveCountMax=2",
+		"-o", "ServerAliveCountMax=12",
 	}
 	if jumpHost != "" {
 		jp := jumpPort
@@ -452,7 +452,7 @@ func (s *Server) updateOneLB(ctx context.Context, jobID string, lbID int64) (ret
 		label = fmt.Sprintf("lb:%d", lbID)
 	}
 	defer func() {
-		if retErr != nil {
+		if retErr != nil && !strings.Contains(retErr.Error(), "rc=255") {
 			_ = s.recoverDeadLBAgent(context.Background(), lbID, logFn)
 		}
 	}()

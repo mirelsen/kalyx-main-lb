@@ -280,7 +280,7 @@ compose_run() {
   # COMPOSE_BAKE=false: Compose v2 tries Bake by default; LBs without buildx
   # then abort `up --build` with rc=255 while go build is still running.
   env -u STREAM_HTTP_PORT -u STREAM_HTTPS_PORT -u STREAM_HTTP_BIND -u STREAM_HTTPS_BIND -u UI_PORT \
-    COMPOSE_BAKE=false BUILDKIT_PROGRESS=plain \
+    COMPOSE_BAKE=false BUILDKIT_PROGRESS=plain BUILDX_NO_DEFAULT_ATTESTATIONS=1 \
     "${COMPOSE_BIN[@]}" --project-name "${COMPOSE_PROJECT_NAME}" "$@"
 }
 
