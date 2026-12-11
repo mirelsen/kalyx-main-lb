@@ -99,7 +99,7 @@ func TestLBUpdateRunScriptIsSingleFlightAndSurvivesHangup(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(body)
-	for _, need := range []string{"flock", "nohup", "setsid -f", "systemd-run", "unset COMPOSE_BAKE", "scripts/reconcile.sh", "UPDATE_STARTED", "UPDATE_ALREADY_RUNNING"} {
+	for _, need := range []string{"flock", "nohup", "setsid -f", "systemd-run", "unset COMPOSE_BAKE", "docker buildx missing; installing", "docker-buildx-plugin", "scripts/reconcile.sh", "UPDATE_STARTED", "UPDATE_ALREADY_RUNNING"} {
 		if !strings.Contains(src, need) {
 			t.Fatalf("lb-update-run.sh must contain %q", need)
 		}

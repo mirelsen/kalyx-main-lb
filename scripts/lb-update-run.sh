@@ -40,6 +40,17 @@ set +e
 echo \$\$ > '${PIDF}'
 cd '${ROOT_DIR}' || exit 1
 unset COMPOSE_BAKE DOCKER_BUILDKIT COMPOSE_DOCKER_CLI_BUILD
+if ! docker buildx version >/dev/null 2>&1; then
+  echo "docker buildx missing; installing"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update >/dev/null 2>&1 || true
+  apt-get install -y docker-buildx || apt-get install -y docker-buildx-plugin || true
+fi
+if ! docker buildx version >/dev/null 2>&1; then
+  echo "WARNING: docker buildx is still missing"
+else
+  docker buildx version
+fi
 bash scripts/reconcile.sh </dev/null >> '${LOG}' 2>&1
 rc=\$?
 echo "\$rc" > '${RC}'
