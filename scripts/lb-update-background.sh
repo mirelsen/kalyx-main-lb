@@ -41,6 +41,8 @@ if ! docker compose version >/dev/null 2>&1; then
   apt-get update >/dev/null 2>&1 || true
   DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true
 fi
+export COMPOSE_BAKE=false
+export BUILDKIT_PROGRESS=plain
 chmod +x scripts/*.sh || true
 bash scripts/reconcile.sh >>'${LOG}' 2>&1
 echo \$? > '${RC}'

@@ -126,6 +126,20 @@ func TestLBUpdateBackgroundScriptDetaches(t *testing.T) {
 	if strings.Contains(src, "pkill") || strings.Contains(src, "killall") {
 		t.Fatal("background update must not kill ffmpeg")
 	}
+	if !strings.Contains(src, "COMPOSE_BAKE=false") {
+		t.Fatal("background update must disable compose bake (no buildx on LBs)")
+	}
+}
+
+func TestLBComposeRunDisablesBake(t *testing.T) {
+	body, err := os.ReadFile("../../scripts/reconcile-main.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(body)
+	if !strings.Contains(src, "COMPOSE_BAKE=false") {
+		t.Fatal("compose_run must disable bake so LB updates do not exit 255")
+	}
 }
 
 func TestLBStackWatchdogCronIsEveryMinute(t *testing.T) {
