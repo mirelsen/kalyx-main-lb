@@ -106,6 +106,9 @@ func TestLBUpdateStartAcceptedAndStatusParse(t *testing.T) {
 	if parseLBUpdateStatus("STATUS=FAIL") != "FAIL" {
 		t.Fatal("expected FAIL status")
 	}
+	if got := parseLBUpdateStatus("STATUS=RUNNING\n---\n#23 ERROR: failed to solve"); got != "RUNNING" {
+		t.Fatalf("docker build log must not mark FAIL, got %q", got)
+	}
 }
 
 func TestLBUpdateBackgroundScriptDetaches(t *testing.T) {
@@ -114,8 +117,8 @@ func TestLBUpdateBackgroundScriptDetaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(body)
-	if !strings.Contains(src, "nohup") || !strings.Contains(src, "UPDATE_STARTED=1") {
-		t.Fatal("background script must nohup reconcile and print UPDATE_STARTED")
+	if !strings.Contains(src, "setsid") || !strings.Contains(src, "UPDATE_STARTED=1") {
+		t.Fatal("background script must setsid reconcile and print UPDATE_STARTED")
 	}
 	if !strings.Contains(src, "UPDATE_ALREADY_RUNNING=1") {
 		t.Fatal("background script must refuse a second concurrent reconcile")

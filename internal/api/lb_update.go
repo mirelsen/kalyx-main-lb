@@ -26,26 +26,21 @@ const (
 	lbUpdateWaitMax            = 12 * time.Minute
 )
 
-const lbUpdatePollShell = "bash -lc 'd=/root/kalyx; if [ -f \"$HOME/kalyx/.kalyx_update.status\" ]; then d=\"$HOME/kalyx\"; fi; " +
-	"printf \"STATUS=%s\\n\" \"$(tr -d \"\\r\\n\" < \"$d/.kalyx_update.status\" 2>/dev/null)\"; echo ---; " +
-	"tail -n 20 \"$d/.kalyx_update.log\" 2>/dev/null || true'"
-
 func lbUpdateStartAccepted(out string) bool {
 	return strings.Contains(out, "UPDATE_STARTED=1") || strings.Contains(out, "UPDATE_ALREADY_RUNNING=1")
 }
 
 func parseLBUpdateStatus(out string) string {
-	for _, line := range strings.Split(out, "\n") {
+	text := strings.ReplaceAll(out, "\r\n", "\n")
+	head := text
+	if i := strings.Index(text, "\n---"); i >= 0 {
+		head = text[:i]
+	}
+	for _, line := range strings.Split(head, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "STATUS=") {
 			return strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(line, "STATUS=")))
 		}
-	}
-	if strings.Contains(out, "UPDATE_OK") {
-		return "OK"
-	}
-	if strings.Contains(out, "UPDATE_FAIL") {
-		return "FAIL"
 	}
 	return ""
 }
@@ -214,9 +209,11 @@ func (s *Server) listLBJumpCandidates(ctx context.Context, excludeID int64) []st
 }
 
 func (s *Server) runLBSSHResilient(ctx context.Context, lbID int64, remoteCmd string, timeout time.Duration, logFn func(string)) (string, error) {
+	var lastOut string
 	var lastErr error
 	for attempt := 1; attempt <= 4; attempt++ {
 		out, err := s.runLBSSHOpts(ctx, lbID, remoteCmd, timeout, 0)
+		lastOut = out
 		if err == nil {
 			return out, nil
 		}
@@ -229,7 +226,7 @@ func (s *Server) runLBSSHResilient(ctx context.Context, lbID int64, remoteCmd st
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return lastOut, ctx.Err()
 		case <-time.After(time.Duration(attempt) * 2 * time.Second):
 		}
 	}
@@ -242,6 +239,7 @@ func (s *Server) runLBSSHResilient(ctx context.Context, lbID int64, remoteCmd st
 			logFn(fmt.Sprintf("Retrying SSH via jump host %s (lb:%d)", strings.TrimSpace(jump.Name), jump.ID))
 		}
 		out, err := s.runLBSSHOpts(ctx, lbID, remoteCmd, timeout, jump.ID)
+		lastOut = out
 		if err == nil {
 			if logFn != nil {
 				logFn("SSH via jump host succeeded")
@@ -256,7 +254,7 @@ func (s *Server) runLBSSHResilient(ctx context.Context, lbID int64, remoteCmd st
 	if lastErr == nil {
 		lastErr = fmt.Errorf("ssh failed")
 	}
-	return "", lastErr
+	return lastOut, lastErr
 }
 
 const lbRecoverStackShell = "bash -lc 'cd /root/kalyx 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || true; " +
@@ -610,7 +608,8 @@ func (s *Server) updateOneLB(ctx context.Context, jobID string, lbID int64) (ret
 
 func (s *Server) waitLBBackgroundUpdate(ctx context.Context, lbID int64, logFn func(string)) (string, error) {
 	deadline := time.Now().Add(lbUpdateWaitMax)
-	lastShown := ""
+	lastTail := ""
+	misses := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -618,39 +617,50 @@ func (s *Server) waitLBBackgroundUpdate(ctx context.Context, lbID int64, logFn f
 		if time.Now().After(deadline) {
 			return "", fmt.Errorf("timed out waiting for background LB reconcile")
 		}
-		out, err := s.runLBSSHResilient(ctx, lbID, lbUpdatePollShell, lbUpdatePollTimeout, nil)
-		text := strings.TrimSpace(out)
-		if text == "" && err != nil {
-			text = strings.TrimSpace(err.Error())
-		}
-		st := parseLBUpdateStatus(text)
-		if st == "OK" {
-			if logFn != nil {
-				logFn("Background reconcile finished: UPDATE_OK")
+		out, err := s.runLBSSHResilient(ctx, lbID, pollDetachedLBReconcileCommand(), lbUpdatePollTimeout, nil)
+		if err != nil {
+			misses++
+			if logFn != nil && (misses == 1 || misses%6 == 0) {
+				logFn("SSH poll missed (build still runs on the LB)")
 			}
-			return text, nil
+			if misses >= 40 {
+				return out, fmt.Errorf("lost SSH while waiting for background LB reconcile")
+			}
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(lbUpdatePollEvery):
+			}
+			continue
 		}
-		if st == "FAIL" {
-			return text, fmt.Errorf("background LB reconcile failed")
+		misses = 0
+		status, rc, tail := parseDetachedReconcilePoll(out)
+		if logFn != nil && tail != "" && tail != lastTail {
+			lastTail = tail
+			logFn("Background update status=" + status)
+			for _, line := range strings.Split(tail, "\n") {
+				if keepProvisionReconcileLogLine(line) {
+					logFn(line)
+				}
+			}
 		}
-		if logFn != nil && text != "" && text != lastShown {
-			lastShown = text
-			logFn("Background update status=" + st)
-			if i := strings.Index(text, "---"); i >= 0 {
-				tail := strings.TrimSpace(text[i+3:])
-				if tail != "" {
-					lines := strings.Split(tail, "\n")
-					if len(lines) > 8 {
-						lines = lines[len(lines)-8:]
-					}
-					for _, line := range lines {
-						line = strings.TrimSpace(line)
-						if line != "" {
-							logFn(line)
-						}
+		if status == "done" {
+			if rc == 0 {
+				if logFn != nil {
+					logFn("Background reconcile finished: UPDATE_OK")
+				}
+				return out, nil
+			}
+			if logFn != nil {
+				logFn(fmt.Sprintf("Background reconcile finished with rc=%d", rc))
+				for _, line := range strings.Split(tail, "\n") {
+					line = strings.TrimSpace(line)
+					if line != "" {
+						logFn(line)
 					}
 				}
 			}
+			return out, fmt.Errorf("background LB reconcile failed rc=%d", rc)
 		}
 		select {
 		case <-ctx.Done():
