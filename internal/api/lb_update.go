@@ -263,15 +263,17 @@ func (s *Server) recoverDeadLBAgent(ctx context.Context, lbID int64, logFn func(
 }
 
 func parseLBUpdateStatus(out string) (rc string, running bool, logTail string) {
-	running = strings.Contains(out, "RUNNING=1")
-	for _, line := range strings.Split(out, "\n") {
+	head := out
+	if i := strings.Index(out, "---LOG---"); i >= 0 {
+		head = out[:i]
+		logTail = strings.TrimSpace(out[i+len("---LOG---"):])
+	}
+	running = strings.Contains(head, "RUNNING=1")
+	for _, line := range strings.Split(head, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "RC=") {
 			rc = strings.TrimSpace(strings.TrimPrefix(line, "RC="))
 		}
-	}
-	if i := strings.Index(out, "---LOG---"); i >= 0 {
-		logTail = strings.TrimSpace(out[i+len("---LOG---"):])
 	}
 	return rc, running, logTail
 }

@@ -99,10 +99,16 @@ func TestLBUpdateRunScriptIsSingleFlightAndSurvivesHangup(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(body)
-	for _, need := range []string{"flock", "nohup", "setsid", "scripts/reconcile.sh", "UPDATE_STARTED", "UPDATE_ALREADY_RUNNING"} {
+	for _, need := range []string{"flock", "nohup", "setsid -f", "systemd-run", "COMPOSE_BAKE=false", "tail -f /dev/null", "scripts/reconcile.sh", "UPDATE_STARTED", "UPDATE_ALREADY_RUNNING"} {
 		if !strings.Contains(src, need) {
 			t.Fatalf("lb-update-run.sh must contain %q", need)
 		}
+	}
+	if strings.Contains(src, "</dev/null") {
+		t.Fatal("reconcile stdin must stay open; /dev/null makes docker compose exit 255")
+	}
+	if strings.Contains(src, "nohup setsid ") {
+		t.Fatal("setsid on a background job is already a process-group leader and dies with SSH")
 	}
 }
 
@@ -114,6 +120,10 @@ func TestParseLBUpdateStatus(t *testing.T) {
 	rc, running, _ = parseLBUpdateStatus("RC=0\nRUNNING=0\n---LOG---\nok")
 	if rc != "0" || running {
 		t.Fatalf("done parse got rc=%q running=%v", rc, running)
+	}
+	rc, running, logTail = parseLBUpdateStatus("RC=\nRUNNING=1\n---LOG---\nRC=255\n#22 go build")
+	if rc != "" || !running || !strings.Contains(logTail, "go build") {
+		t.Fatalf("log body must not override RC header: rc=%q running=%v tail=%q", rc, running, logTail)
 	}
 }
 

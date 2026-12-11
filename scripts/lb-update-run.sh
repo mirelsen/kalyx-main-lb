@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
-set -euo pipefail
-
-# One reconcile at a time, survives SSH hangup. Same path for every LB.
+# One reconcile at a time, for every LB.
+# Do not use "setsid cmd &": that job is already a process-group leader,
+# setsid fails, and the SSH session HUP-kills docker compose (~20s, rc=255).
+# Docker compose also exits 255 when stdin is /dev/null; keep stdin open.
+set -u
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCK="/tmp/kalyx-lb-update.lock"
 RC="/tmp/kalyx-lb-update.rc"
 LOG="/tmp/kalyx-lb-update.log"
 PIDF="/tmp/kalyx-lb-update.pid"
+OFF="/tmp/kalyx-lb-update.off"
+INNER="/tmp/kalyx-lb-update-inner.sh"
+UNIT="kalyx-lb-update"
 
 is_running() {
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet "${UNIT}.service"; then
+      return 0
+    fi
+  fi
   local pid
   pid="$(cat "$PIDF" 2>/dev/null || true)"
   if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
@@ -22,21 +32,56 @@ is_running() {
   return 1
 }
 
+write_inner() {
+  cat > "$INNER" << EOF
+#!/usr/bin/env bash
+set +e
+echo \$\$ > '${PIDF}'
+cd '${ROOT_DIR}' || exit 1
+# Bake without a working buildx aborts up --build with rc=255 during go build.
+# Only the LB update sets this. MAIN reconcile keeps its own console progress.
+export COMPOSE_BAKE=false
+if ! docker buildx version >/dev/null 2>&1; then
+  export DOCKER_BUILDKIT=0
+  export COMPOSE_DOCKER_CLI_BUILD=0
+fi
+bash scripts/reconcile.sh < <(exec tail -f /dev/null) >> '${LOG}' 2>&1
+echo \$? > '${RC}'
+EOF
+  chmod +x "$INNER"
+}
+
 case "${1:-}" in
 start)
   if is_running; then
     echo UPDATE_ALREADY_RUNNING
     exit 0
   fi
-  rm -f "$RC"
+  touch "$LOCK"
+  rm -f "$RC" "$OFF"
   : > "$LOG"
-  nohup setsid flock "$LOCK" bash -c "cd \"$ROOT_DIR\" && bash scripts/reconcile.sh; echo \$? > \"$RC\"" >>"$LOG" 2>&1 </dev/null &
-  echo $! > "$PIDF"
+  write_inner
+  started=0
+  if command -v systemd-run >/dev/null 2>&1 && command -v flock >/dev/null 2>&1; then
+    systemctl reset-failed "${UNIT}.service" >/dev/null 2>&1 || true
+    if systemd-run --unit="${UNIT}" --collect --quiet --no-block -- \
+      flock "$LOCK" "$INNER"; then
+      started=1
+    fi
+  fi
+  if [ "$started" != 1 ]; then
+    if setsid -f true >/dev/null 2>&1 && command -v flock >/dev/null 2>&1; then
+      setsid -f flock "$LOCK" "$INNER" >/dev/null 2>&1 || true
+    else
+      nohup flock "$LOCK" "$INNER" >/dev/null 2>&1 &
+      disown || true
+    fi
+  fi
   echo UPDATE_STARTED
   ;;
 status)
   if [ -f "$RC" ]; then
-    echo "RC=$(tr -d '[:space:]' < "$RC" | head -c 8)"
+    echo "RC=$(tr -cd '0-9' < "$RC" | head -c 8)"
   else
     echo "RC="
   fi
@@ -51,7 +96,24 @@ status)
     echo LB_HEAD=source_bundle
   fi
   echo '---LOG---'
-  tail -n 40 "$LOG" 2>/dev/null || true
+  off=0
+  if [ -f "$OFF" ]; then
+    off="$(tr -cd '0-9' < "$OFF" | head -c 12)"
+  fi
+  if [ -z "${off}" ]; then
+    off=0
+  fi
+  size=0
+  if [ -f "$LOG" ]; then
+    size="$(wc -c < "$LOG" | tr -cd '0-9')"
+  fi
+  if [ -z "${size}" ]; then
+    size=0
+  fi
+  if [ "${size}" -gt "${off}" ]; then
+    tail -c +$((off + 1)) "$LOG" 2>/dev/null || true
+  fi
+  echo "${size}" > "$OFF"
   ;;
 *)
   echo "usage: $0 start|status" >&2
