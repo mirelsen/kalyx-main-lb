@@ -99,13 +99,13 @@ func TestLBUpdateRunScriptIsSingleFlightAndSurvivesHangup(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(body)
-	for _, need := range []string{"flock", "nohup", "setsid -f", "systemd-run", "COMPOSE_BAKE=false", "tail -f /dev/null", "scripts/reconcile.sh", "UPDATE_STARTED", "UPDATE_ALREADY_RUNNING"} {
+	for _, need := range []string{"flock", "nohup", "setsid -f", "systemd-run", "unset COMPOSE_BAKE", "scripts/reconcile.sh", "UPDATE_STARTED", "UPDATE_ALREADY_RUNNING"} {
 		if !strings.Contains(src, need) {
 			t.Fatalf("lb-update-run.sh must contain %q", need)
 		}
 	}
-	if strings.Contains(src, "</dev/null") {
-		t.Fatal("reconcile stdin must stay open; /dev/null makes docker compose exit 255")
+	if strings.Contains(src, "COMPOSE_BAKE=false") || strings.Contains(src, "DOCKER_BUILDKIT=0") {
+		t.Fatal("LB update must not force the legacy builder; it exits 255 when buildx is absent")
 	}
 	if strings.Contains(src, "nohup setsid ") {
 		t.Fatal("setsid on a background job is already a process-group leader and dies with SSH")

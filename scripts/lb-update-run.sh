@@ -2,7 +2,8 @@
 # One reconcile at a time, for every LB.
 # Do not use "setsid cmd &": that job is already a process-group leader,
 # setsid fails, and the SSH session HUP-kills docker compose (~20s, rc=255).
-# Docker compose also exits 255 when stdin is /dev/null; keep stdin open.
+# Leave Compose on its default BuildKit builder. Forcing the legacy builder
+# makes Compose 2.40 exit 255 mid-build when the buildx CLI is absent.
 set -u
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCK="/tmp/kalyx-lb-update.lock"
@@ -38,15 +39,11 @@ write_inner() {
 set +e
 echo \$\$ > '${PIDF}'
 cd '${ROOT_DIR}' || exit 1
-# Bake without a working buildx aborts up --build with rc=255 during go build.
-# Only the LB update sets this. MAIN reconcile keeps its own console progress.
-export COMPOSE_BAKE=false
-if ! docker buildx version >/dev/null 2>&1; then
-  export DOCKER_BUILDKIT=0
-  export COMPOSE_DOCKER_CLI_BUILD=0
-fi
-bash scripts/reconcile.sh < <(exec tail -f /dev/null) >> '${LOG}' 2>&1
-echo \$? > '${RC}'
+unset COMPOSE_BAKE DOCKER_BUILDKIT COMPOSE_DOCKER_CLI_BUILD
+bash scripts/reconcile.sh </dev/null >> '${LOG}' 2>&1
+rc=\$?
+echo "\$rc" > '${RC}'
+exit "\$rc"
 EOF
   chmod +x "$INNER"
 }
