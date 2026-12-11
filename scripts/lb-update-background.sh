@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Start LB reconcile in a new session so a dropped MAIN SSH session cannot cancel it.
-# Docker compose exits 255 if stdin is /dev/null (the old UI SSH pipe stayed open).
-# One reconcile at a time. Does not stop ffmpeg processes.
+# Daemonize LB reconcile so closing MAIN SSH cannot SIGHUP docker compose.
+# setsid ... & is wrong: the background job is already a process-group leader,
+# setsid fails, and bash still HUP-kills it when this script exits (~20s).
+# Docker compose also exits 255 if stdin hits EOF; keep a never-closing stdin.
+# Does not stop ffmpeg processes.
 set -u
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}" || exit 1
@@ -30,8 +32,9 @@ rm -f "${RC}"
 : > "${LOG}"
 echo "===== kalyx lb background update $(date -u +%Y-%m-%dT%H:%M:%SZ) =====" >> "${LOG}"
 
-setsid bash -c "
+run_cmd="
 set +e
+echo \$\$ > '${PIDF}'
 cd '${ROOT_DIR}'
 if [ -d .git ] && command -v git >/dev/null 2>&1; then
   git fetch origin main >/dev/null 2>&1 || true
@@ -46,13 +49,16 @@ export COMPOSE_BAKE=false
 export BUILDKIT_PROGRESS=plain
 export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 chmod +x scripts/*.sh || true
-if command -v script >/dev/null 2>&1; then
-  script -q -c 'bash scripts/reconcile.sh; echo \$? > ${RC}' ${LOG}
+bash scripts/reconcile.sh < <(exec tail -f /dev/null) >>'${LOG}' 2>&1
+echo \$? > '${RC}'
+"
+
+if setsid -f true >/dev/null 2>&1; then
+  # Parent returns immediately; child is a new session, not a bash job, so no HUP on exit.
+  setsid -f bash -c "${run_cmd}" >/dev/null 2>&1
 else
-  bash scripts/reconcile.sh < <(exec tail -f /dev/null) >>'${LOG}' 2>&1
-  echo \$? > '${RC}'
+  nohup bash -c "${run_cmd}" >/dev/null 2>&1 &
+  disown || true
 fi
-" >/dev/null 2>&1 &
-echo $! > "${PIDF}"
 echo UPDATE_STARTED=1
 exit 0

@@ -117,8 +117,11 @@ func TestLBUpdateBackgroundScriptDetaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(body)
-	if !strings.Contains(src, "setsid") || !strings.Contains(src, "UPDATE_STARTED=1") {
-		t.Fatal("background script must setsid reconcile and print UPDATE_STARTED")
+	if !strings.Contains(src, "setsid -f") || !strings.Contains(src, "UPDATE_STARTED=1") {
+		t.Fatal("background script must setsid -f so SSH logout does not HUP reconcile")
+	}
+	if !strings.Contains(src, "disown") {
+		t.Fatal("fallback path must disown the update job")
 	}
 	if !strings.Contains(src, "UPDATE_ALREADY_RUNNING=1") {
 		t.Fatal("background script must refuse a second concurrent reconcile")
@@ -129,11 +132,11 @@ func TestLBUpdateBackgroundScriptDetaches(t *testing.T) {
 	if !strings.Contains(src, "COMPOSE_BAKE=false") {
 		t.Fatal("background update must disable compose bake (no buildx on LBs)")
 	}
-	if !strings.Contains(src, "script -q") && !strings.Contains(src, "tail -f /dev/null") {
+	if !strings.Contains(src, "tail -f /dev/null") {
 		t.Fatal("background update must keep stdin open so docker compose does not exit 255")
 	}
-	if strings.Contains(src, "</dev/null") {
-		t.Fatal("background reconcile must not attach stdin to /dev/null")
+	if strings.Contains(src, "script -q") {
+		t.Fatal("script(1) PTY is tied to the SSH session and reintroduces rc=255")
 	}
 }
 
