@@ -130,6 +130,23 @@ func TestParseLBUpdateStatus(t *testing.T) {
 	}
 }
 
+func TestLBReconcileBuildsWithDockerBuild(t *testing.T) {
+	body, err := os.ReadFile("../../scripts/reconcile-main.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(body)
+	if !strings.Contains(src, "func build_lb_images") && !strings.Contains(src, "build_lb_images()") {
+		t.Fatal("LB reconcile must build images with docker build")
+	}
+	if !strings.Contains(src, "docker build --progress plain") {
+		t.Fatal("LB images must be built with docker build, not compose build")
+	}
+	if strings.Contains(src, "docker-compose.lb.yml up -d --build") {
+		t.Fatal("LB compose up must not build; compose build exits 255 on Docker 29")
+	}
+}
+
 func TestLBStackWatchdogCronIsEveryMinute(t *testing.T) {
 	body, err := os.ReadFile("../../scripts/install-lb-stack-watchdog.sh")
 	if err != nil {

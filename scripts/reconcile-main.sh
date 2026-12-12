@@ -348,11 +348,26 @@ wait_for_upstreams() {
   exit 1
 }
 
+build_lb_image() {
+  local dockerfile="$1"
+  local tag="$2"
+  echo "Building ${tag}"
+  docker build --progress plain -f "${ROOT_DIR}/${dockerfile}" -t "${tag}" "${ROOT_DIR}"
+}
+
+build_lb_images() {
+  # docker compose build on Docker 29 cancels with rc=255 and no error.
+  # docker build completes the same Dockerfiles.
+  build_lb_image services/lb-agent/Dockerfile kalyx-lb-agent:latest
+  build_lb_image services/stream-monitor/Dockerfile "${COMPOSE_PROJECT_NAME}-kalyx-stream-monitor:latest"
+  build_lb_image services/nginx/Dockerfile "${COMPOSE_PROJECT_NAME}-nginx:latest"
+}
+
 start_lb_presence_sidecar() {
   # Sidecar shares the lb-agent image and lives behind compose profile "presence".
   if [[ "${1:-}" == "--build" ]]; then
-    compose_run -f docker-compose.lb.yml build kalyx-lb-agent \
-      && compose_run -f docker-compose.lb.yml --profile presence up -d --no-deps --force-recreate kalyx-lb-presence \
+    build_lb_image services/lb-agent/Dockerfile kalyx-lb-agent:latest \
+      && compose_run -f docker-compose.lb.yml --profile presence up -d --no-build --no-deps --force-recreate kalyx-lb-presence \
       || echo "LB presence sidecar skipped" >&2
     return 0
   fi
@@ -1771,9 +1786,10 @@ main() {
         safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --remove-orphans nginx
         start_lb_presence_sidecar
       else
-        compose_run -f docker-compose.lb.yml up -d --build --remove-orphans redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
-        safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --build --remove-orphans --force-recreate nginx
-        start_lb_presence_sidecar --build
+        build_lb_images
+        compose_run -f docker-compose.lb.yml up -d --no-build --remove-orphans redis kalyx-lb-agent kalyx-stream-monitor ffmpeg-placeholder
+        safe_recreate_named_service kalyx-lb-nginx -f docker-compose.lb.yml up -d --no-build --remove-orphans --force-recreate nginx
+        start_lb_presence_sidecar
       fi
     fi
     ensure_lb_ffmpeg_executable
