@@ -1,6 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import { apiDownload, apiGet } from "../lib/api";
+
+type PlaylistDNSChoice = {
+  hostname: string;
+  state?: string;
+  active?: boolean;
+};
 
 type PlaylistKeyResponse = {
   playlist_url?: string;
@@ -8,6 +14,7 @@ type PlaylistKeyResponse = {
   playlist_url_http?: string;
   base_url_https?: string;
   base_url_http?: string;
+  dns_choices?: PlaylistDNSChoice[];
 };
 
 type ListOptionID =
@@ -31,6 +38,18 @@ type Props = {
   onClose: () => void;
   onInfo: (message: string) => void | Promise<void>;
 };
+
+function replaceURLHost(base: string, host: string): string {
+  const nextHost = host.trim();
+  if (!nextHost) return base;
+  try {
+    const url = new URL(base);
+    url.hostname = nextHost;
+    return url.toString().replace(/\/$/, "");
+  } catch {
+    return base;
+  }
+}
 
 function xtreamURL(base: string, username: string, password: string, hls: boolean): string {
   const root = base.replace(/\/+$/, "");
@@ -60,6 +79,9 @@ export default function LineListDownloadCard(props: Props) {
   const { t } = useI18n();
   const [selected, setSelected] = useState<ListOptionID>("copy_playlist_https");
   const [working, setWorking] = useState(false);
+  const [dnsChoices, setDnsChoices] = useState<PlaylistDNSChoice[]>([]);
+  const [dnsHost, setDnsHost] = useState("");
+  const [bases, setBases] = useState<{ httpsBase: string; httpBase: string; httpsPlaylist: string; httpPlaylist: string } | null>(null);
 
   const options = useMemo(
     () =>
@@ -83,16 +105,42 @@ export default function LineListDownloadCard(props: Props) {
   const isDownload = selected.startsWith("download_");
   const disabled = Boolean(props.busy) || working;
 
-  const loadBases = async () => {
-    const resp = await apiGet<PlaylistKeyResponse>(`/api/lines/${props.lineId}/playlist-key`);
-    const httpsBase = String(resp.base_url_https || "").trim();
-    const httpBase = String(resp.base_url_http || "").trim();
-    const httpsPlaylist = String(resp.playlist_url_https || resp.playlist_url || "").trim();
-    const httpPlaylist = String(resp.playlist_url_http || "").trim();
-    if (!httpsBase || !httpBase || !httpsPlaylist || !httpPlaylist) {
-      throw new Error(t("lines.errors.playlistMissing"));
-    }
-    return { httpsBase, httpBase, httpsPlaylist, httpPlaylist };
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const resp = await apiGet<PlaylistKeyResponse>(`/api/lines/${props.lineId}/playlist-key`);
+      const httpsBase = String(resp.base_url_https || "").trim();
+      const httpBase = String(resp.base_url_http || "").trim();
+      const httpsPlaylist = String(resp.playlist_url_https || resp.playlist_url || "").trim();
+      const httpPlaylist = String(resp.playlist_url_http || "").trim();
+      if (!httpsBase || !httpBase || !httpsPlaylist || !httpPlaylist) {
+        throw new Error(t("lines.errors.playlistMissing"));
+      }
+      const choices = (resp.dns_choices ?? []).filter((item) => String(item.hostname || "").trim() !== "");
+      const active = choices.find((item) => item.active) ?? choices[0];
+      if (cancelled) return;
+      setBases({ httpsBase, httpBase, httpsPlaylist, httpPlaylist });
+      setDnsChoices(choices);
+      setDnsHost(active ? active.hostname : "");
+    };
+    void load().catch(async (err) => {
+      if (!cancelled) {
+        await props.onInfo(err instanceof Error ? err.message : t("lines.errors.playlistMissing"));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [props.lineId]);
+
+  const selectedBases = () => {
+    if (!bases) throw new Error(t("lines.errors.playlistMissing"));
+    return {
+      httpsBase: replaceURLHost(bases.httpsBase, dnsHost),
+      httpBase: replaceURLHost(bases.httpBase, dnsHost),
+      httpsPlaylist: replaceURLHost(bases.httpsPlaylist, dnsHost),
+      httpPlaylist: replaceURLHost(bases.httpPlaylist, dnsHost)
+    };
   };
 
   const loadCredentials = async () => {
@@ -112,7 +160,8 @@ export default function LineListDownloadCard(props: Props) {
   const onConfirm = async () => {
     try {
       setWorking(true);
-      const bases = await loadBases();
+      const bases = selectedBases();
+      const dnsQuery = dnsHost ? `&dns_host=${encodeURIComponent(dnsHost)}` : "";
       switch (selected) {
         case "copy_playlist_https":
           await copyText(bases.httpsPlaylist, "lines.info.playlistCopied");
@@ -141,7 +190,7 @@ export default function LineListDownloadCard(props: Props) {
           triggerPublicDownload(bases.httpsPlaylist, `${props.username}.m3u`);
           break;
         case "download_m3u_http":
-          await apiDownload(`/api/lines/${props.lineId}/playlist/m3u?scheme=http`, `${props.username}_http.m3u`);
+          await apiDownload(`/api/lines/${props.lineId}/playlist/m3u?scheme=http${dnsQuery}`, `${props.username}_http.m3u`);
           break;
         case "download_m3u_hls_https": {
           const creds = await loadCredentials();
@@ -150,7 +199,7 @@ export default function LineListDownloadCard(props: Props) {
         }
         case "download_m3u_hls_http":
           await apiDownload(
-            `/api/lines/${props.lineId}/playlist/m3u?scheme=http&compat=xtream_hls&output=m3u8`,
+            `/api/lines/${props.lineId}/playlist/m3u?scheme=http&compat=xtream_hls&output=m3u8${dnsQuery}`,
             `${props.username}_hls_http.m3u`
           );
           break;
@@ -175,6 +224,18 @@ export default function LineListDownloadCard(props: Props) {
           </button>
         </div>
         <div className="modal-body">
+          {dnsChoices.length > 0 ? (
+            <label className="field">
+              <span>{t("lines.listCard.dns")}</span>
+              <select value={dnsHost} onChange={(e) => setDnsHost(e.target.value)} disabled={disabled}>
+                {dnsChoices.map((item) => (
+                  <option key={item.hostname} value={item.hostname}>
+                    {item.hostname} ({item.active ? t("lines.listCard.dnsActive") : t("lines.listCard.dnsDisabled")})
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           <label className="field">
             <span>{t("lines.listCard.choose")}</span>
             <select value={selected} onChange={(e) => setSelected(e.target.value as ListOptionID)} disabled={disabled}>

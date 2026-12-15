@@ -16102,7 +16102,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			linePassword = strings.TrimSpace(pass)
 		}
 		scheme := s.playbackSchemeFromRequest(r)
-		publicBase := s.buildPublicBaseURLWithOwnerScheme(r, line.OwnerResellerID, scheme)
+		publicBase := s.playlistBaseOverride(r, line.OwnerResellerID, scheme, s.buildPublicBaseURLWithOwnerScheme(r, line.OwnerResellerID, scheme))
 		opts := playlistRenderOptions{
 			EPGURL:         s.buildXMLTVURLWithKeyFromRequestWithOwner(r, keyPlain, line.OwnerResellerID),
 			PublicBaseURL:  publicBase,
@@ -16138,6 +16138,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			"playlist_url_http":  httpBase + "/p/" + keyPlain,
 			"base_url_https":     httpsBase,
 			"base_url_http":      httpBase,
+			"dns_choices":        s.playlistDNSChoices(r.Context(), ownerID),
 		})
 		return
 	}
@@ -17486,6 +17487,103 @@ func (s *Server) resolveDNSOwnerCandidates(ctx context.Context, ownerUserID int6
 	return candidates
 }
 
+type playlistDNSChoice struct {
+	Hostname string `json:"hostname"`
+	State    string `json:"state"`
+	Active   bool   `json:"active"`
+}
+
+func filterPlaylistDNSChoices(entries []storage.DNSEntry, ownerCandidates []int64, uiHost string, mainPool bool) []playlistDNSChoice {
+	uiHost = strings.TrimSpace(uiHost)
+	eligible := func(entry storage.DNSEntry) (string, bool) {
+		if entry.LBNodeID != nil || entry.ProxyNodeID != nil {
+			return "", false
+		}
+		host := strings.TrimSpace(entry.Hostname)
+		if host == "" || (uiHost != "" && strings.EqualFold(host, uiHost)) {
+			return "", false
+		}
+		return host, true
+	}
+	ownerID := int64(0)
+	if !mainPool {
+		for _, id := range ownerCandidates {
+			if id <= 0 {
+				continue
+			}
+			for _, entry := range entries {
+				host, ok := eligible(entry)
+				if !ok || host == "" {
+					continue
+				}
+				if entry.OwnerUserID != nil && *entry.OwnerUserID == id {
+					ownerID = id
+					break
+				}
+			}
+			if ownerID > 0 {
+				break
+			}
+		}
+		if ownerID == 0 {
+			return nil
+		}
+	}
+	out := make([]playlistDNSChoice, 0)
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		host, ok := eligible(entry)
+		if !ok {
+			continue
+		}
+		if mainPool {
+			if entry.OwnerUserID != nil && *entry.OwnerUserID > 0 {
+				continue
+			}
+		} else if entry.OwnerUserID == nil || *entry.OwnerUserID != ownerID {
+			continue
+		}
+		key := strings.ToLower(host)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		state := strings.ToUpper(strings.TrimSpace(entry.State))
+		out = append(out, playlistDNSChoice{
+			Hostname: host,
+			State:    state,
+			Active:   state == "ACTIVE",
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Active != out[j].Active {
+			return out[i].Active
+		}
+		return strings.ToLower(out[i].Hostname) < strings.ToLower(out[j].Hostname)
+	})
+	return out
+}
+
+func playlistDNSChoiceHost(choices []playlistDNSChoice, requestHost string) string {
+	requestHost = strings.ToLower(strings.TrimSpace(requestHost))
+	active := ""
+	for _, choice := range choices {
+		if requestHost != "" && strings.EqualFold(choice.Hostname, requestHost) {
+			return strings.TrimSpace(choice.Hostname)
+		}
+		if choice.Active && active == "" {
+			active = strings.TrimSpace(choice.Hostname)
+		}
+	}
+	if active != "" {
+		return active
+	}
+	if len(choices) > 0 {
+		return strings.TrimSpace(choices[0].Hostname)
+	}
+	return ""
+}
+
 func pickOwnerAssignedDNSHost(entries []storage.DNSEntry, ownerIDs []int64, uiHost string) string {
 	uiHost = strings.TrimSpace(uiHost)
 	for _, ownerID := range ownerIDs {
@@ -17536,22 +17634,93 @@ func (s *Server) resolveOwnerAssignedStreamHost(ctx context.Context, ownerUserID
 	return pickOwnerAssignedDNSHost(entries, candidates, uiHost)
 }
 
+func (s *Server) mainUIDNS(ctx context.Context) string {
+	mainCfg := s.readMainSettingsSnapshot()
+	uiHost := strings.TrimSpace(mainCfg.MainUIDNS)
+	if uiHost == "" && ctx != nil {
+		if secret, err := s.repo.GetRuntimeSecret(ctx, "main_ui_dns"); err == nil {
+			uiHost = strings.TrimSpace(secret)
+		}
+	}
+	return uiHost
+}
+
+func (s *Server) playlistDNSChoices(ctx context.Context, lineOwnerID int64) []playlistDNSChoice {
+	entries, err := s.repo.ListDNSEntries(ctx)
+	if err != nil {
+		return nil
+	}
+	uiHost := s.mainUIDNS(ctx)
+	if lineOwnerID > 0 {
+		if owner, ownerErr := s.repo.GetUserByID(ctx, lineOwnerID); ownerErr == nil {
+			role := strings.ToUpper(strings.TrimSpace(owner.Role))
+			if role == string(RoleReseller) || role == string(RoleSubreseller) {
+				return filterPlaylistDNSChoices(entries, s.resolveDNSOwnerCandidates(ctx, lineOwnerID), uiHost, false)
+			}
+		}
+	}
+	return filterPlaylistDNSChoices(entries, nil, uiHost, true)
+}
+
+func (s *Server) playlistBaseOverride(r *http.Request, lineOwnerID int64, scheme, fallback string) string {
+	if r == nil || r.URL == nil {
+		return fallback
+	}
+	host := strings.TrimSpace(r.URL.Query().Get("dns_host"))
+	if host == "" {
+		return fallback
+	}
+	for _, choice := range s.playlistDNSChoices(r.Context(), lineOwnerID) {
+		if strings.EqualFold(choice.Hostname, host) {
+			return s.playlistBaseForHost(choice.Hostname, scheme)
+		}
+	}
+	return fallback
+}
+
+func (s *Server) playlistBaseForHost(host, scheme string) string {
+	host = strings.TrimSpace(host)
+	scheme = normalizePlaybackScheme(scheme)
+	if scheme == "" {
+		scheme = "https"
+	}
+	if scheme == "https" && !hasLocalCertForHost(host) {
+		scheme = "http"
+	}
+	mainCfg := s.readMainSettingsSnapshot()
+	port := strings.TrimSpace(mainCfg.StreamHTTPPort)
+	defaultPort := "80"
+	if scheme == "https" {
+		port = strings.TrimSpace(mainCfg.StreamHTTPSPort)
+		defaultPort = "443"
+	}
+	if port == "" {
+		port = defaultPort
+	}
+	if port == defaultPort {
+		return fmt.Sprintf("%s://%s", scheme, host)
+	}
+	return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(host, port))
+}
+
 func (s *Server) resolveStreamHostFromRequestWithOwner(r *http.Request, ownerUserID int64) string {
 	mainCfg := s.readMainSettingsSnapshot()
 	streamHost := strings.TrimSpace(mainCfg.PublicDomain)
 	if streamHost == "" {
 		streamHost = strings.TrimSpace(s.cfg.PublicDomain)
 	}
-	uiHost := strings.TrimSpace(mainCfg.MainUIDNS)
-	if uiHost == "" {
-		if secret, err := s.repo.GetRuntimeSecret(r.Context(), "main_ui_dns"); err == nil {
-			uiHost = strings.TrimSpace(secret)
-		}
+	uiHost := s.mainUIDNS(r.Context())
+	requestHost := normalizeHostFromRequest(r.Header.Get("X-Forwarded-Host"))
+	if requestHost == "" {
+		requestHost = normalizeHostFromRequest(r.Host)
+	}
+	if chosen := playlistDNSChoiceHost(s.playlistDNSChoices(r.Context(), ownerUserID), requestHost); chosen != "" {
+		return chosen
 	}
 	if ownerHost := s.resolveOwnerAssignedStreamHost(r.Context(), ownerUserID, uiHost); ownerHost != "" {
 		return ownerHost
 	}
-	requestHost := normalizeHostFromRequest(r.Header.Get("X-Forwarded-Host"))
+	requestHost = normalizeHostFromRequest(r.Header.Get("X-Forwarded-Host"))
 	if requestHost == "" {
 		requestHost = normalizeHostFromRequest(r.Host)
 	}
