@@ -39,6 +39,7 @@ type ResellerSettings = {
   credit_expiration_enabled: boolean;
   credit_expire_at?: string;
   package_override_enabled: boolean;
+  allow_main_playlist_dns: boolean;
   notes: string;
 };
 
@@ -292,6 +293,7 @@ export default function ResellersPage() {
       credit_expiration_enabled: nextSettings.credit_expiration_enabled,
       credit_expire_at: nextSettings.credit_expire_at || "",
       package_override_enabled: nextSettings.package_override_enabled,
+      allow_main_playlist_dns: nextSettings.allow_main_playlist_dns,
       notes: nextSettings.notes
     } : null,
     overrides: Object.keys(nextOverrides).sort().map((key) => [key, (nextOverrides[key] ?? "").trim()])
@@ -587,6 +589,7 @@ export default function ResellersPage() {
         credit_expiration_enabled: settings.credit_expiration_enabled,
         credit_expire_at: settings.credit_expiration_enabled && settings.credit_expire_at ? new Date(settings.credit_expire_at).toISOString() : null,
         package_override_enabled: settings.package_override_enabled,
+        allow_main_playlist_dns: settings.allow_main_playlist_dns,
         notes: settings.notes
       };
       if (canManagePackageCredits) {
@@ -1086,7 +1089,15 @@ export default function ResellersPage() {
             <label className="field"><span>{t("resellers.fields.owner")}</span><input value={editingUser.owner_username_cache || String(editingUser.owner_user_id || "-")} readOnly /></label>
             <label className="field"><span>{t("resellers.fields.memberGroup")}</span><input value={defaultMemberGroupForRole(editingUser.role)} readOnly /></label>
             {showResellerDNSEditable ? (
-              <label className="field"><span>{t("resellers.fields.resellerDns")}</span><input value={settings.reseller_dns} onChange={(e) => setSettings((old) => old ? { ...old, reseller_dns: e.target.value } : old)} /></label>
+              <>
+                <label className="field"><span>{t("resellers.fields.resellerDns")}</span><input value={settings.reseller_dns} onChange={(e) => setSettings((old) => old ? { ...old, reseller_dns: e.target.value } : old)} /></label>
+                <label className="field">
+                  <span className="checkbox-row">
+                    <input type="checkbox" checked={Boolean(settings.allow_main_playlist_dns)} onChange={(e) => setSettings((old) => old ? { ...old, allow_main_playlist_dns: e.target.checked } : old)} />
+                    {t("resellers.fields.allowMainPlaylistDns")}
+                  </span>
+                </label>
+              </>
             ) : null}
             {showResellerDNSReadonly ? (
               <label className="field"><span>{t("resellers.fields.assignedDns")}</span><input value={settings.reseller_dns || "-"} readOnly /></label>

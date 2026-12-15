@@ -5,9 +5,32 @@ import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useI18n } from "../i18n";
 
+function DNSNoteCell({ note, disabled, onCommit }: { note: string; disabled: boolean; onCommit: (value: string) => void }) {
+  const [value, setValue] = useState(note);
+  useEffect(() => {
+    setValue(note);
+  }, [note]);
+  return (
+    <input
+      value={value}
+      maxLength={80}
+      disabled={disabled}
+      placeholder=""
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={() => {
+        if (value.trim() !== note.trim()) onCommit(value);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+      }}
+    />
+  );
+}
+
 type DNSEntry = {
   id: number;
   hostname: string;
+  note?: string;
   lb_node_id?: number;
   lb_node_name?: string;
   proxy_node_id?: number;
@@ -68,6 +91,7 @@ export default function DNSPoolPage() {
   const [state, setState] = useState("");
   const [target, setTarget] = useState("main");
   const [hostname, setHostname] = useState("");
+  const [note, setNote] = useState("");
   const [timerDraft, setTimerDraft] = useState<Record<string, { enabled: boolean; hours: number; minutes: number }>>({});
   const [timerDirtyByScope, setTimerDirtyByScope] = useState<Record<string, boolean>>({});
   const [rotateTokenBusy, setRotateTokenBusy] = useState(false);
@@ -211,7 +235,8 @@ export default function DNSPoolPage() {
     return items.filter((item) => {
       if (state && item.state !== state) return false;
       if (!search.trim()) return true;
-      return item.hostname.toLowerCase().includes(search.trim().toLowerCase());
+      const query = search.trim().toLowerCase();
+      return item.hostname.toLowerCase().includes(query) || String(item.note || "").toLowerCase().includes(query);
     });
   }, [items, search, state]);
 
@@ -342,14 +367,27 @@ export default function DNSPoolPage() {
         lb_node_id: lbNodeID,
         proxy_node_id: proxyNodeID,
         owner_user_id: ownerUserID && ownerUserID > 0 ? ownerUserID : null,
-        state: desiredState
+        state: desiredState,
+        note: customHostname ? "" : note.trim()
       });
       setHostname("");
+      if (!customHostname) setNote("");
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("dnsPool.errors.create"));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const onSaveNote = async (id: number, nextNote: string) => {
+    const trimmed = nextNote.trim();
+    try {
+      setError("");
+      await apiPatch(`/api/admin/dns-pool/${id}`, { note: trimmed });
+      setItems((old) => old.map((item) => (item.id === id ? { ...item, note: trimmed } : item)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("dnsPool.errors.update"));
     }
   };
 
@@ -618,6 +656,7 @@ export default function DNSPoolPage() {
               ))}
             </select>
             <input placeholder={t("dnsPool.placeholderDns")} value={hostname} onChange={(e) => setHostname(e.target.value)} />
+            <input placeholder={t("dnsPool.placeholderNote")} value={note} maxLength={80} onChange={(e) => setNote(e.target.value)} />
             <button className="btn btn-primary" onClick={() => void onCreate("DISABLED")} disabled={busy || !hostname.trim()}>
               {t("dnsPool.actions.addDns")}
             </button>
@@ -663,10 +702,10 @@ export default function DNSPoolPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th colSpan={5}>{t("dnsPool.mainDnsPool")}</th>
+                  <th colSpan={6}>{t("dnsPool.mainDnsPool")}</th>
                 </tr>
                 <tr>
-                  <th colSpan={5}>
+                  <th colSpan={6}>
                     <div className="pool-active-banner">
                       <span>{t("dnsPool.activeDns", { value: mainPool.find((item) => item.state === "ACTIVE")?.hostname ?? "-" })}</span>
                       <span>{t("dnsPool.nodeMain")}</span>
@@ -760,6 +799,7 @@ export default function DNSPoolPage() {
                 </tr>
                 <tr>
                   <th>{t("dnsPool.columns.hostname")}</th>
+                  <th>{t("dnsPool.columns.note")}</th>
                   <th>{t("dnsPool.columns.state")}</th>
                   <th>{t("dnsPool.columns.node")}</th>
                   <th>{t("dnsPool.columns.cert")}</th>
@@ -771,6 +811,9 @@ export default function DNSPoolPage() {
                   mainPool.map((item) => (
                     <tr key={item.id}>
                       <td>{item.hostname}</td>
+                      <td>
+                        <DNSNoteCell note={item.note || ""} disabled={busy} onCommit={(value) => void onSaveNote(item.id, value)} />
+                      </td>
                       <td>
                         <span className={`status status-${String(item.state).toLowerCase()}`}>
                           {String(item.state).toUpperCase() === "ACTIVE" ? t("dnsPool.enabled") : t("dnsPool.disabled")}
@@ -804,7 +847,7 @@ export default function DNSPoolPage() {
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={5} className="muted-row">
+                    <td colSpan={6} className="muted-row">
                       {t("dnsPool.noMainDns")}
                     </td>
                   </tr>
@@ -817,10 +860,10 @@ export default function DNSPoolPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th colSpan={5}>{t("dnsPool.lbDnsPool", { name: activeLBGroup.node.name })}</th>
+                  <th colSpan={6}>{t("dnsPool.lbDnsPool", { name: activeLBGroup.node.name })}</th>
                 </tr>
                 <tr>
-                  <th colSpan={5}>
+                  <th colSpan={6}>
                     <div className="pool-active-banner">
                       <span>{t("dnsPool.activeDns", { value: activeLBGroup.entries.find((item) => item.state === "ACTIVE")?.hostname ?? "-" })}</span>
                       <span>{t("dnsPool.nodeName", { name: activeLBGroup.node.name })}</span>
@@ -882,6 +925,7 @@ export default function DNSPoolPage() {
                 </tr>
                 <tr>
                   <th>{t("dnsPool.columns.hostname")}</th>
+                  <th>{t("dnsPool.columns.note")}</th>
                   <th>{t("dnsPool.columns.state")}</th>
                   <th>{t("dnsPool.columns.node")}</th>
                   <th>{t("dnsPool.columns.cert")}</th>
@@ -893,6 +937,9 @@ export default function DNSPoolPage() {
                   activeLBGroup.entries.map((item) => (
                     <tr key={item.id}>
                       <td>{item.hostname}</td>
+                      <td>
+                        <DNSNoteCell note={item.note || ""} disabled={busy} onCommit={(value) => void onSaveNote(item.id, value)} />
+                      </td>
                       <td>
                         <span className={`status status-${String(item.state).toLowerCase()}`}>
                           {String(item.state).toUpperCase() === "ACTIVE" ? t("dnsPool.enabled") : t("dnsPool.disabled")}
@@ -926,7 +973,7 @@ export default function DNSPoolPage() {
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={5} className="muted-row">
+                    <td colSpan={6} className="muted-row">
                       {t("dnsPool.noDnsForNode", { name: activeLBGroup.node.name })}
                     </td>
                   </tr>
@@ -939,10 +986,10 @@ export default function DNSPoolPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th colSpan={5}>{t("dnsPool.proxyDnsPool", { name: activeProxyGroup.proxy.name })}</th>
+                  <th colSpan={6}>{t("dnsPool.proxyDnsPool", { name: activeProxyGroup.proxy.name })}</th>
                 </tr>
                 <tr>
-                  <th colSpan={5}>
+                  <th colSpan={6}>
                     <div className="pool-active-banner">
                       <span>{t("dnsPool.activeDns", { value: activeProxyGroup.entries.find((item) => item.state === "ACTIVE")?.hostname ?? "-" })}</span>
                       <span>{t("dnsPool.nodeProxy", { name: activeProxyGroup.proxy.name })}</span>
@@ -951,6 +998,7 @@ export default function DNSPoolPage() {
                 </tr>
                 <tr>
                   <th>{t("dnsPool.columns.hostname")}</th>
+                  <th>{t("dnsPool.columns.note")}</th>
                   <th>{t("dnsPool.columns.state")}</th>
                   <th>{t("dnsPool.columns.node")}</th>
                   <th>{t("dnsPool.columns.cert")}</th>
@@ -962,6 +1010,9 @@ export default function DNSPoolPage() {
                   activeProxyGroup.entries.map((item) => (
                     <tr key={item.id}>
                       <td>{item.hostname}</td>
+                      <td>
+                        <DNSNoteCell note={item.note || ""} disabled={busy} onCommit={(value) => void onSaveNote(item.id, value)} />
+                      </td>
                       <td>
                         <span className={`status status-${String(item.state).toLowerCase()}`}>
                           {String(item.state).toUpperCase() === "ACTIVE" ? t("dnsPool.enabled") : t("dnsPool.disabled")}
@@ -995,7 +1046,7 @@ export default function DNSPoolPage() {
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={5} className="muted-row">
+                    <td colSpan={6} className="muted-row">
                       {t("dnsPool.noDnsForProxy", { name: activeProxyGroup.proxy.name })}
                     </td>
                   </tr>
@@ -1055,6 +1106,7 @@ export default function DNSPoolPage() {
               <thead>
                 <tr>
                   <th>{t("dnsPool.columns.hostname")}</th>
+                  <th>{t("dnsPool.columns.note")}</th>
                   <th>{t("dnsPool.columns.state")}</th>
                   <th>{t("dnsPool.columns.node")}</th>
                   <th>{t("dnsPool.ownership.owner")}</th>
@@ -1066,6 +1118,9 @@ export default function DNSPoolPage() {
                   ownershipRows.map((item) => (
                     <tr key={`ownership-row-${item.id}`}>
                       <td>{item.hostname}</td>
+                      <td>
+                        <DNSNoteCell note={item.note || ""} disabled={busy} onCommit={(value) => void onSaveNote(item.id, value)} />
+                      </td>
                       <td>{String(item.state).toUpperCase() === "ACTIVE" ? t("dnsPool.enabled") : t("dnsPool.disabled")}</td>
                       <td>{item.proxy_node_id ? t("dnsPool.proxyNodeName", { name: item.proxy_node_name || item.proxy_node_id }) : t("dnsPool.main")}</td>
                       <td>{ownerLabel(item)}</td>
@@ -1082,7 +1137,7 @@ export default function DNSPoolPage() {
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={5} className="muted-row">{t("dnsPool.ownership.none")}</td>
+                    <td colSpan={6} className="muted-row">{t("dnsPool.ownership.none")}</td>
                   </tr>
                 )}
               </tbody>

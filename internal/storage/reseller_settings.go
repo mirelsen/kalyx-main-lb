@@ -16,6 +16,7 @@ type ResellerSettings struct {
 	CreditExpirationEnabled bool       `json:"credit_expiration_enabled"`
 	CreditExpireAt          *time.Time `json:"credit_expire_at,omitempty"`
 	PackageOverrideEnabled  bool       `json:"package_override_enabled"`
+	AllowMainPlaylistDNS    bool       `json:"allow_main_playlist_dns"`
 	Notes                   string     `json:"notes"`
 	UpdatedAt               time.Time  `json:"updated_at"`
 }
@@ -28,19 +29,20 @@ type UpdateResellerSettingsInput struct {
 	CreditExpirationEnabled *bool
 	CreditExpireAt          *time.Time
 	PackageOverrideEnabled  *bool
+	AllowMainPlaylistDNS    *bool
 	Notes                   *string
 }
 
 type ResellerPackageCredit struct {
-	PackageCode     string   `json:"package_code"`
-	PackageName     string   `json:"package_name"`
-	DefaultCredits  float64  `json:"default_credits"`
-	OverrideCredits *float64 `json:"override_credits,omitempty"`
-	DurationHours   int      `json:"duration_hours"`
-	MaxConnections  int      `json:"max_connections"`
-	ConnectionIncrement int   `json:"connection_increment"`
-	AllowCreate     bool     `json:"allow_create"`
-	AllowExtend     bool     `json:"allow_extend"`
+	PackageCode         string   `json:"package_code"`
+	PackageName         string   `json:"package_name"`
+	DefaultCredits      float64  `json:"default_credits"`
+	OverrideCredits     *float64 `json:"override_credits,omitempty"`
+	DurationHours       int      `json:"duration_hours"`
+	MaxConnections      int      `json:"max_connections"`
+	ConnectionIncrement int      `json:"connection_increment"`
+	AllowCreate         bool     `json:"allow_create"`
+	AllowExtend         bool     `json:"allow_extend"`
 }
 
 func (r *Repository) EnsureResellerSettings(ctx context.Context, userID int64) error {
@@ -87,7 +89,7 @@ func (r *Repository) GetResellerSettings(ctx context.Context, userID int64) (Res
 	var out ResellerSettings
 	var creditExpireAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, `
-SELECT user_id, email, member_group, reseller_dns, verified, credit_expiration_enabled, credit_expire_at, package_override_enabled, notes, updated_at
+SELECT user_id, email, member_group, reseller_dns, verified, credit_expiration_enabled, credit_expire_at, package_override_enabled, allow_main_playlist_dns, notes, updated_at
 FROM reseller_settings
 WHERE user_id = $1
 `, userID).Scan(
@@ -99,6 +101,7 @@ WHERE user_id = $1
 		&out.CreditExpirationEnabled,
 		&creditExpireAt,
 		&out.PackageOverrideEnabled,
+		&out.AllowMainPlaylistDNS,
 		&out.Notes,
 		&out.UpdatedAt,
 	)
@@ -131,10 +134,11 @@ SET
 		ELSE COALESCE($7, credit_expire_at)
 	END,
 	package_override_enabled = COALESCE($8, package_override_enabled),
-	notes = COALESCE($9, notes),
+	allow_main_playlist_dns = COALESCE($9, allow_main_playlist_dns),
+	notes = COALESCE($10, notes),
 	updated_at = NOW()
 WHERE user_id = $1
-`, userID, in.Email, in.MemberGroup, in.ResellerDNS, in.Verified, in.CreditExpirationEnabled, in.CreditExpireAt, in.PackageOverrideEnabled, in.Notes)
+`, userID, in.Email, in.MemberGroup, in.ResellerDNS, in.Verified, in.CreditExpirationEnabled, in.CreditExpireAt, in.PackageOverrideEnabled, in.AllowMainPlaylistDNS, in.Notes)
 	return err
 }
 

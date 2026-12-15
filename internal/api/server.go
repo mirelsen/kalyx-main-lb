@@ -5530,6 +5530,7 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 			OwnerUserID   *int64     `json:"owner_user_id"`
 			State         string     `json:"state"`
 			CooldownUntil *time.Time `json:"cooldown_until"`
+			Note          string     `json:"note"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -5553,6 +5554,7 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 			Weight:         1,
 			State:          strings.ToUpper(strings.TrimSpace(req.State)),
 			CooldownUntil:  req.CooldownUntil,
+			Note:           req.Note,
 		})
 		if err != nil {
 			http.Error(w, "failed to create dns pool entry", http.StatusBadRequest)
@@ -5638,6 +5640,7 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		SetOwnerUserID bool       `json:"set_owner_user_id"`
 		State          string     `json:"state"`
 		CooldownUntil  *time.Time `json:"cooldown_until"`
+		Note           *string    `json:"note"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -5653,6 +5656,14 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	normalizedState := strings.ToUpper(strings.TrimSpace(req.State))
+	if req.Note != nil && strings.TrimSpace(req.Hostname) == "" && req.LBNodeID == nil && req.ProxyNodeID == nil && req.OwnerUserID == nil && !req.SetOwnerUserID && req.CooldownUntil == nil && normalizedState == "" {
+		if err := s.repo.SetDNSEntryNote(r.Context(), id, *req.Note); err != nil {
+			http.Error(w, "failed to update dns note", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
+		return
+	}
 	isStateOnlyPatch := strings.TrimSpace(req.Hostname) == "" &&
 		req.LBNodeID == nil &&
 		req.ProxyNodeID == nil &&
@@ -10620,6 +10631,7 @@ func (s *Server) handleAdminUserSettings(w http.ResponseWriter, r *http.Request,
 			CreditExpirationEnabled *bool      `json:"credit_expiration_enabled"`
 			CreditExpireAt          *time.Time `json:"credit_expire_at"`
 			PackageOverrideEnabled  *bool      `json:"package_override_enabled"`
+			AllowMainPlaylistDNS    *bool      `json:"allow_main_playlist_dns"`
 			Notes                   *string    `json:"notes"`
 			PackageOverrides        []struct {
 				PackageCode     string   `json:"package_code"`
@@ -10640,7 +10652,7 @@ func (s *Server) handleAdminUserSettings(w http.ResponseWriter, r *http.Request,
 				return
 			}
 		}
-		err = s.repo.UpdateResellerSettings(r.Context(), userID, storage.UpdateResellerSettingsInput{
+		settingsInput := storage.UpdateResellerSettingsInput{
 			Email:                   req.Email,
 			MemberGroup:             req.MemberGroup,
 			ResellerDNS:             req.ResellerDNS,
@@ -10649,7 +10661,11 @@ func (s *Server) handleAdminUserSettings(w http.ResponseWriter, r *http.Request,
 			CreditExpireAt:          req.CreditExpireAt,
 			PackageOverrideEnabled:  req.PackageOverrideEnabled,
 			Notes:                   req.Notes,
-		})
+		}
+		if isAdmin(actor) {
+			settingsInput.AllowMainPlaylistDNS = req.AllowMainPlaylistDNS
+		}
+		err = s.repo.UpdateResellerSettings(r.Context(), userID, settingsInput)
 		if err != nil {
 			http.Error(w, "failed to save settings", http.StatusBadRequest)
 			return
@@ -17489,6 +17505,7 @@ func (s *Server) resolveDNSOwnerCandidates(ctx context.Context, ownerUserID int6
 
 type playlistDNSChoice struct {
 	Hostname string `json:"hostname"`
+	Note     string `json:"note,omitempty"`
 	State    string `json:"state"`
 	Active   bool   `json:"active"`
 }
@@ -17551,6 +17568,7 @@ func filterPlaylistDNSChoices(entries []storage.DNSEntry, ownerCandidates []int6
 		state := strings.ToUpper(strings.TrimSpace(entry.State))
 		out = append(out, playlistDNSChoice{
 			Hostname: host,
+			Note:     strings.TrimSpace(entry.Note),
 			State:    state,
 			Active:   state == "ACTIVE",
 		})
@@ -17561,6 +17579,26 @@ func filterPlaylistDNSChoices(entries []storage.DNSEntry, ownerCandidates []int6
 		}
 		return strings.ToLower(out[i].Hostname) < strings.ToLower(out[j].Hostname)
 	})
+	return out
+}
+
+func mergePlaylistDNSChoices(primary, extra []playlistDNSChoice) []playlistDNSChoice {
+	out := make([]playlistDNSChoice, 0, len(primary)+len(extra))
+	seen := map[string]bool{}
+	add := func(choice playlistDNSChoice) {
+		key := strings.ToLower(strings.TrimSpace(choice.Hostname))
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, choice)
+	}
+	for _, choice := range primary {
+		add(choice)
+	}
+	for _, choice := range extra {
+		add(choice)
+	}
 	return out
 }
 
@@ -17655,7 +17693,15 @@ func (s *Server) playlistDNSChoices(ctx context.Context, lineOwnerID int64) []pl
 		if owner, ownerErr := s.repo.GetUserByID(ctx, lineOwnerID); ownerErr == nil {
 			role := strings.ToUpper(strings.TrimSpace(owner.Role))
 			if role == string(RoleReseller) || role == string(RoleSubreseller) {
-				return filterPlaylistDNSChoices(entries, s.resolveDNSOwnerCandidates(ctx, lineOwnerID), uiHost, false)
+				owned := filterPlaylistDNSChoices(entries, s.resolveDNSOwnerCandidates(ctx, lineOwnerID), uiHost, false)
+				allowMain := false
+				if settings, settingsErr := s.repo.GetResellerSettings(ctx, lineOwnerID); settingsErr == nil {
+					allowMain = settings.AllowMainPlaylistDNS
+				}
+				if !allowMain {
+					return owned
+				}
+				return mergePlaylistDNSChoices(owned, filterPlaylistDNSChoices(entries, nil, uiHost, true))
 			}
 		}
 	}

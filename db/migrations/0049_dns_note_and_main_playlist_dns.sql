@@ -1,0 +1,5 @@
+ALTER TABLE dns_entries
+    ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE reseller_settings
+    ADD COLUMN IF NOT EXISTS allow_main_playlist_dns BOOLEAN NOT NULL DEFAULT FALSE;

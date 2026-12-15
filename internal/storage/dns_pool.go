@@ -18,6 +18,7 @@ type DNSEntry struct {
 	OwnerUserID   *int64     `json:"owner_user_id,omitempty"`
 	OwnerUsername string     `json:"owner_username_cache,omitempty"`
 	OwnerRole     string     `json:"owner_role,omitempty"`
+	Note          string     `json:"note,omitempty"`
 	Weight        int        `json:"weight"`
 	State         string     `json:"state"`
 	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
@@ -31,6 +32,8 @@ type UpsertDNSEntryInput struct {
 	ProxyNodeID    *int64
 	OwnerUserID    *int64
 	OwnerUserIDSet bool
+	Note           string
+	NoteSet        bool
 	Weight         int
 	State          string
 	CooldownUntil  *time.Time
@@ -46,7 +49,7 @@ type DNSRotateSetting struct {
 
 func (r *Repository) ListDNSEntries(ctx context.Context) ([]DNSEntry, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.proxy_node_id, COALESCE(p.name, ''), d.owner_user_id, COALESCE(u.username, ''), COALESCE(u.role, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
+SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.proxy_node_id, COALESCE(p.name, ''), d.owner_user_id, COALESCE(u.username, ''), COALESCE(u.role, ''), COALESCE(d.note, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
 FROM dns_entries d
 LEFT JOIN lb_nodes n ON n.id = d.lb_node_id
 LEFT JOIN proxy_nodes p ON p.id = d.proxy_node_id
@@ -76,6 +79,7 @@ ORDER BY d.id DESC
 			&ownerUserID,
 			&item.OwnerUsername,
 			&item.OwnerRole,
+			&item.Note,
 			&item.Weight,
 			&item.State,
 			&cooldown,
@@ -120,7 +124,7 @@ func (r *Repository) GetDNSEntryByID(ctx context.Context, id int64) (DNSEntry, e
 	var cooldown sql.NullTime
 	var lastOK sql.NullTime
 	err := r.db.QueryRowContext(ctx, `
-SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.proxy_node_id, COALESCE(p.name, ''), d.owner_user_id, COALESCE(u.username, ''), COALESCE(u.role, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
+SELECT d.id, d.hostname, d.lb_node_id, COALESCE(n.name, ''), d.proxy_node_id, COALESCE(p.name, ''), d.owner_user_id, COALESCE(u.username, ''), COALESCE(u.role, ''), COALESCE(d.note, ''), d.weight, d.state, d.cooldown_until, d.last_ok_at, d.fail_count
 FROM dns_entries d
 LEFT JOIN lb_nodes n ON n.id = d.lb_node_id
 LEFT JOIN proxy_nodes p ON p.id = d.proxy_node_id
@@ -136,6 +140,7 @@ WHERE d.id = $1
 		&ownerUserID,
 		&item.OwnerUsername,
 		&item.OwnerRole,
+		&item.Note,
 		&item.Weight,
 		&item.State,
 		&cooldown,
@@ -181,11 +186,11 @@ func (r *Repository) CreateDNSEntry(ctx context.Context, in UpsertDNSEntryInput)
 
 	var out DNSEntry
 	err := r.db.QueryRowContext(ctx, `
-INSERT INTO dns_entries (hostname, lb_node_id, proxy_node_id, owner_user_id, weight, state, cooldown_until)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO dns_entries (hostname, lb_node_id, proxy_node_id, owner_user_id, weight, state, cooldown_until, note)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING id
 `,
-		in.Hostname, in.LBNodeID, in.ProxyNodeID, in.OwnerUserID, in.Weight, in.State, in.CooldownUntil,
+		in.Hostname, in.LBNodeID, in.ProxyNodeID, in.OwnerUserID, in.Weight, in.State, in.CooldownUntil, normalizeDNSNote(in.Note),
 	).Scan(
 		&out.ID,
 	)
@@ -208,9 +213,31 @@ SET
     weight = COALESCE($5, weight),
     state = COALESCE(NULLIF($6, ''), state),
     cooldown_until = $7,
-    owner_user_id = CASE WHEN $9 THEN $8 ELSE owner_user_id END
+    owner_user_id = CASE WHEN $9 THEN $8 ELSE owner_user_id END,
+    note = CASE WHEN $10 THEN $11 ELSE note END
 WHERE id = $1
-`, id, in.Hostname, in.LBNodeID, in.ProxyNodeID, in.Weight, in.State, in.CooldownUntil, in.OwnerUserID, in.OwnerUserIDSet)
+`, id, in.Hostname, in.LBNodeID, in.ProxyNodeID, in.Weight, in.State, in.CooldownUntil, in.OwnerUserID, in.OwnerUserIDSet, in.NoteSet, normalizeDNSNote(in.Note))
+	return err
+}
+
+func normalizeDNSNote(raw string) string {
+	note := strings.TrimSpace(raw)
+	runes := []rune(note)
+	if len(runes) > 80 {
+		note = string(runes[:80])
+	}
+	return note
+}
+
+func (r *Repository) SetDNSEntryNote(ctx context.Context, id int64, note string) error {
+	if id <= 0 {
+		return fmt.Errorf("invalid dns entry id")
+	}
+	_, err := r.db.ExecContext(ctx, `
+UPDATE dns_entries
+SET note = $2
+WHERE id = $1
+`, id, normalizeDNSNote(note))
 	return err
 }
 

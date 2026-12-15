@@ -4,6 +4,7 @@ import { apiDownload, apiGet } from "../lib/api";
 
 type PlaylistDNSChoice = {
   hostname: string;
+  note?: string;
   state?: string;
   active?: boolean;
 };
@@ -228,11 +229,11 @@ export default function LineListDownloadCard(props: Props) {
             <label className="field">
               <span>{t("lines.listCard.dns")}</span>
               <select value={dnsHost} onChange={(e) => setDnsHost(e.target.value)} disabled={disabled}>
-                {dnsChoices.map((item) => (
-                  <option key={item.hostname} value={item.hostname}>
-                    {item.hostname} ({item.active ? t("lines.listCard.dnsActive") : t("lines.listCard.dnsDisabled")})
-                  </option>
-                ))}
+              {dnsChoices.map((item) => (
+                <option key={item.hostname} value={item.hostname}>
+                  {item.note?.trim() ? `${item.hostname} (${item.note.trim()})` : item.hostname}
+                </option>
+              ))}
               </select>
             </label>
           ) : null}

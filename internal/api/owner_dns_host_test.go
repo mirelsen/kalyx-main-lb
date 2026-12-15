@@ -82,3 +82,18 @@ func TestPickOwnerAssignedDNSHostFallsBackToParentReseller(t *testing.T) {
 		t.Fatalf("got %q, want parent reseller dns", got)
 	}
 }
+
+func TestMergePlaylistDNSChoicesKeepsAssignedThenMain(t *testing.T) {
+	owned := []playlistDNSChoice{{Hostname: "reseller.example", Note: "RO", Active: true}}
+	main := []playlistDNSChoice{
+		{Hostname: "reseller.example", Note: "ignored"},
+		{Hostname: "k2026.eu", Note: "Italia", Active: true},
+	}
+	got := mergePlaylistDNSChoices(owned, main)
+	if len(got) != 2 || got[0].Hostname != "reseller.example" || got[0].Note != "RO" || got[1].Hostname != "k2026.eu" || got[1].Note != "Italia" {
+		t.Fatalf("merged = %+v", got)
+	}
+	if len(mergePlaylistDNSChoices(nil, main)) != 2 {
+		t.Fatalf("main-only merge dropped a choice")
+	}
+}
