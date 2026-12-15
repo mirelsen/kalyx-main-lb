@@ -97,3 +97,32 @@ func TestMergePlaylistDNSChoicesKeepsAssignedThenMain(t *testing.T) {
 		t.Fatalf("main-only merge dropped a choice")
 	}
 }
+
+func TestAllPlaylistDNSChoicesIncludesEveryOwner(t *testing.T) {
+	reseller := int64(10)
+	other := int64(20)
+	lb := int64(4)
+	entries := []storage.DNSEntry{
+		{Hostname: "kalyx-panel.com", State: "ACTIVE"},
+		{Hostname: "k2026.eu", State: "ACTIVE", Note: "Italia"},
+		{Hostname: "reseller.example", State: "DISABLED", OwnerUserID: &reseller, OwnerUsername: "res1", Note: "RO"},
+		{Hostname: "other.example", State: "ACTIVE", OwnerUserID: &other, OwnerUsername: "res2"},
+		{Hostname: "lb.example", State: "ACTIVE", LBNodeID: &lb},
+	}
+	got := allPlaylistDNSChoices(entries, "kalyx-panel.com", []int64{reseller})
+	if len(got) != 3 {
+		t.Fatalf("len %d %+v", len(got), got)
+	}
+	if got[0].Hostname != "reseller.example" || got[0].Owner != "res1" || got[0].Note != "RO" {
+		t.Fatalf("owner first = %+v", got[0])
+	}
+	if got[1].Hostname != "k2026.eu" || got[1].Note != "Italia" || got[1].Owner != "" {
+		t.Fatalf("main = %+v", got[1])
+	}
+	if got[2].Hostname != "other.example" || got[2].Owner != "res2" {
+		t.Fatalf("other = %+v", got[2])
+	}
+	if match := playlistDNSChoiceMatches(got, "other.example"); match != "other.example" {
+		t.Fatalf("match = %q", match)
+	}
+}

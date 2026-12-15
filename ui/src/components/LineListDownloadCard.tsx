@@ -5,9 +5,20 @@ import { apiDownload, apiGet } from "../lib/api";
 type PlaylistDNSChoice = {
   hostname: string;
   note?: string;
+  owner?: string;
   state?: string;
   active?: boolean;
 };
+
+function dnsChoiceLabel(item: PlaylistDNSChoice): string {
+  const host = String(item.hostname || "").trim();
+  const note = String(item.note || "").trim();
+  const owner = String(item.owner || "").trim();
+  let label = host;
+  if (note) label += ` (${note})`;
+  if (owner) label += ` (${owner})`;
+  return label;
+}
 
 type PlaylistKeyResponse = {
   playlist_url?: string;
@@ -231,7 +242,7 @@ export default function LineListDownloadCard(props: Props) {
               <select value={dnsHost} onChange={(e) => setDnsHost(e.target.value)} disabled={disabled}>
               {dnsChoices.map((item) => (
                 <option key={item.hostname} value={item.hostname}>
-                  {item.note?.trim() ? `${item.hostname} (${item.note.trim()})` : item.hostname}
+                  {dnsChoiceLabel(item)}
                 </option>
               ))}
               </select>

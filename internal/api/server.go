@@ -16154,7 +16154,7 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			"playlist_url_http":  httpBase + "/p/" + keyPlain,
 			"base_url_https":     httpsBase,
 			"base_url_http":      httpBase,
-			"dns_choices":        s.playlistDNSChoices(r.Context(), ownerID),
+			"dns_choices":        s.playlistDNSChoices(r.Context(), ownerID, isAdmin(user)),
 		})
 		return
 	}
@@ -17506,6 +17506,7 @@ func (s *Server) resolveDNSOwnerCandidates(ctx context.Context, ownerUserID int6
 type playlistDNSChoice struct {
 	Hostname string `json:"hostname"`
 	Note     string `json:"note,omitempty"`
+	Owner    string `json:"owner,omitempty"`
 	State    string `json:"state"`
 	Active   bool   `json:"active"`
 }
@@ -17569,6 +17570,7 @@ func filterPlaylistDNSChoices(entries []storage.DNSEntry, ownerCandidates []int6
 		out = append(out, playlistDNSChoice{
 			Hostname: host,
 			Note:     strings.TrimSpace(entry.Note),
+			Owner:    strings.TrimSpace(entry.OwnerUsername),
 			State:    state,
 			Active:   state == "ACTIVE",
 		})
@@ -17600,6 +17602,19 @@ func mergePlaylistDNSChoices(primary, extra []playlistDNSChoice) []playlistDNSCh
 		add(choice)
 	}
 	return out
+}
+
+func playlistDNSChoiceMatches(choices []playlistDNSChoice, requestHost string) string {
+	requestHost = strings.ToLower(strings.TrimSpace(requestHost))
+	if requestHost == "" {
+		return ""
+	}
+	for _, choice := range choices {
+		if strings.EqualFold(choice.Hostname, requestHost) {
+			return strings.TrimSpace(choice.Hostname)
+		}
+	}
+	return ""
 }
 
 func playlistDNSChoiceHost(choices []playlistDNSChoice, requestHost string) string {
@@ -17683,12 +17698,84 @@ func (s *Server) mainUIDNS(ctx context.Context) string {
 	return uiHost
 }
 
-func (s *Server) playlistDNSChoices(ctx context.Context, lineOwnerID int64) []playlistDNSChoice {
+func allPlaylistDNSChoices(entries []storage.DNSEntry, uiHost string, preferredOwnerIDs []int64) []playlistDNSChoice {
+	uiHost = strings.TrimSpace(uiHost)
+	type rankedChoice struct {
+		choice  playlistDNSChoice
+		ownerID int64
+	}
+	out := make([]rankedChoice, 0)
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		if entry.LBNodeID != nil || entry.ProxyNodeID != nil {
+			continue
+		}
+		host := strings.TrimSpace(entry.Hostname)
+		if host == "" || (uiHost != "" && strings.EqualFold(host, uiHost)) {
+			continue
+		}
+		key := strings.ToLower(host)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		state := strings.ToUpper(strings.TrimSpace(entry.State))
+		ownerID := int64(0)
+		if entry.OwnerUserID != nil && *entry.OwnerUserID > 0 {
+			ownerID = *entry.OwnerUserID
+		}
+		out = append(out, rankedChoice{
+			ownerID: ownerID,
+			choice: playlistDNSChoice{
+				Hostname: host,
+				Note:     strings.TrimSpace(entry.Note),
+				Owner:    strings.TrimSpace(entry.OwnerUsername),
+				State:    state,
+				Active:   state == "ACTIVE",
+			},
+		})
+	}
+	rank := func(ownerID int64) int {
+		if ownerID > 0 {
+			for i, id := range preferredOwnerIDs {
+				if id == ownerID {
+					return i
+				}
+			}
+			return 2000
+		}
+		return 1000
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		left := rank(out[i].ownerID)
+		right := rank(out[j].ownerID)
+		if left != right {
+			return left < right
+		}
+		if left >= 2000 && !strings.EqualFold(out[i].choice.Owner, out[j].choice.Owner) {
+			return strings.ToLower(out[i].choice.Owner) < strings.ToLower(out[j].choice.Owner)
+		}
+		if out[i].choice.Active != out[j].choice.Active {
+			return out[i].choice.Active
+		}
+		return strings.ToLower(out[i].choice.Hostname) < strings.ToLower(out[j].choice.Hostname)
+	})
+	choices := make([]playlistDNSChoice, 0, len(out))
+	for _, item := range out {
+		choices = append(choices, item.choice)
+	}
+	return choices
+}
+
+func (s *Server) playlistDNSChoices(ctx context.Context, lineOwnerID int64, includeAll bool) []playlistDNSChoice {
 	entries, err := s.repo.ListDNSEntries(ctx)
 	if err != nil {
 		return nil
 	}
 	uiHost := s.mainUIDNS(ctx)
+	if includeAll {
+		return allPlaylistDNSChoices(entries, uiHost, s.resolveDNSOwnerCandidates(ctx, lineOwnerID))
+	}
 	if lineOwnerID > 0 {
 		if owner, ownerErr := s.repo.GetUserByID(ctx, lineOwnerID); ownerErr == nil {
 			role := strings.ToUpper(strings.TrimSpace(owner.Role))
@@ -17716,7 +17803,11 @@ func (s *Server) playlistBaseOverride(r *http.Request, lineOwnerID int64, scheme
 	if host == "" {
 		return fallback
 	}
-	for _, choice := range s.playlistDNSChoices(r.Context(), lineOwnerID) {
+	includeAll := false
+	if user, ok := userFromContext(r.Context()); ok && isAdmin(user) {
+		includeAll = true
+	}
+	for _, choice := range s.playlistDNSChoices(r.Context(), lineOwnerID, includeAll) {
 		if strings.EqualFold(choice.Hostname, host) {
 			return s.playlistBaseForHost(choice.Hostname, scheme)
 		}
@@ -17760,7 +17851,10 @@ func (s *Server) resolveStreamHostFromRequestWithOwner(r *http.Request, ownerUse
 	if requestHost == "" {
 		requestHost = normalizeHostFromRequest(r.Host)
 	}
-	if chosen := playlistDNSChoiceHost(s.playlistDNSChoices(r.Context(), ownerUserID), requestHost); chosen != "" {
+	if match := playlistDNSChoiceMatches(s.playlistDNSChoices(r.Context(), ownerUserID, true), requestHost); match != "" {
+		return match
+	}
+	if chosen := playlistDNSChoiceHost(s.playlistDNSChoices(r.Context(), ownerUserID, false), ""); chosen != "" {
 		return chosen
 	}
 	if ownerHost := s.resolveOwnerAssignedStreamHost(r.Context(), ownerUserID, uiHost); ownerHost != "" {
