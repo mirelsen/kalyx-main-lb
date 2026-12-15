@@ -18882,16 +18882,11 @@ func prefersHLSLiveRedirect(userAgent string) bool {
 	if ua == "" {
 		return false
 	}
+	// TV agents follow the URL extension, same as Xtream: .ts stays a continuous TS stream.
 	markers := []string{
 		"hotplayer",
 		"stedigivibes",
 		"maxplayer",
-		"tizen",
-		"webos",
-		"web0s",
-		"netcast",
-		"lgtv",
-		"lg tv",
 		"dart/",
 		"flutter",
 	}
