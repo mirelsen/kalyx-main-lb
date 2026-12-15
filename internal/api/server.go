@@ -1793,12 +1793,11 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "max connections reached", http.StatusTooManyRequests)
 			return
 		}
-		forceHLS := prefersHLSLiveRedirect(r.UserAgent())
 		redirectURL := target + "/live/" + leasedToken + "/" + xtreamStreamID + ".m3u8"
 		ext := strings.ToLower(strings.TrimSpace(extractXtreamLivePathExtension(r.URL.Path)))
 		if ext == "stream" || ext == "radio" || ext == "m3u8" {
-			// Keep HLS redirect as default for named markers.
-		} else if (ext == "" || ext == "ts") && !forceHLS {
+			// .m3u8, .stream and .radio stay HLS.
+		} else if ext == "" || ext == "ts" {
 			redirectTS := target + "/live/" + leasedToken + "/" + xtreamStreamID + ".ts"
 			s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 				"line_id":      line.ID,
@@ -1817,20 +1816,15 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		if mediaExt := normalizeDirectMediaExt(ext); mediaExt != "" {
 			redirectURL = target + "/live/" + leasedToken + "/" + xtreamStreamID + mediaExt
 		}
-		source := "xtream_live_path"
-		if forceHLS && (ext == "" || ext == "ts") {
-			source = "xtream_live_path_hls_compat"
-		}
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", line.ID), ip, r.UserAgent(), map[string]any{
 			"line_id":      line.ID,
 			"stream_id":    xtreamStreamID,
 			"redirect_url": redirectURL,
-			"source":       source,
+			"source":       "xtream_live_path",
 			"country":      geo.Country,
 			"city":         geo.City,
 			"isp":          geo.ISP,
 			"asn":          geo.ASN,
-			"hls_compat":   forceHLS && (ext == "" || ext == "ts"),
 		})
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, redirectURL, http.StatusFound)
@@ -1940,12 +1934,11 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "max connections reached", http.StatusTooManyRequests)
 		return
 	}
-	forceHLS := prefersHLSLiveRedirect(r.UserAgent())
 	redirectURL := target + "/live/" + tokenForTarget + "/" + streamID + ".m3u8"
 	tokenExt := strings.ToLower(strings.TrimSpace(extractJWTLivePathExtension(r.URL.Path)))
 	if tokenExt == "stream" || tokenExt == "radio" || tokenExt == "m3u8" {
-		// Keep HLS redirect as default for named markers.
-	} else if (tokenExt == "" || tokenExt == "ts") && !forceHLS {
+		// .m3u8, .stream and .radio stay HLS.
+	} else if tokenExt == "" || tokenExt == "ts" {
 		redirectTS := target + "/live/" + tokenForTarget + "/" + streamID + ".ts"
 		s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
 			"line_id":        lineID,
@@ -1966,18 +1959,13 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 	if mediaExt := normalizeDirectMediaExt(tokenExt); mediaExt != "" {
 		redirectURL = target + "/live/" + tokenForTarget + "/" + streamID + mediaExt
 	}
-	source := "jwt_live_path"
-	if forceHLS && (tokenExt == "" || tokenExt == "ts") {
-		source = "jwt_live_path_hls_compat"
-	}
 	s.insertAuditEventAsync(nil, "ENDUSER_STREAM_REDIRECT", "line", fmt.Sprintf("%d", lineID), ip, r.UserAgent(), map[string]any{
 		"line_id":        lineID,
 		"stream_id":      streamID,
 		"redirect_url":   redirectURL,
 		"redirect_lb_id": strings.TrimSpace(lbClaim),
 		"redirect_base":  target,
-		"source":         source,
-		"hls_compat":     forceHLS && (tokenExt == "" || tokenExt == "ts"),
+		"source":         "jwt_live_path",
 		"country":        geo.Country,
 		"city":           geo.City,
 		"isp":            geo.ISP,
@@ -18875,27 +18863,6 @@ func extractXtreamLivePathExtension(path string) string {
 		return ""
 	}
 	return strings.TrimSpace(strings.ToLower(lastPart[dot+1:]))
-}
-
-func prefersHLSLiveRedirect(userAgent string) bool {
-	ua := strings.ToLower(strings.TrimSpace(userAgent))
-	if ua == "" {
-		return false
-	}
-	// TV agents follow the URL extension, same as Xtream: .ts stays a continuous TS stream.
-	markers := []string{
-		"hotplayer",
-		"stedigivibes",
-		"maxplayer",
-		"dart/",
-		"flutter",
-	}
-	for _, marker := range markers {
-		if strings.Contains(ua, marker) {
-			return true
-		}
-	}
-	return false
 }
 
 const (
