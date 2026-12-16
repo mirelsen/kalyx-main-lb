@@ -1724,7 +1724,9 @@ func (s *Server) handleOpaquePlaylist(w http.ResponseWriter, r *http.Request) {
 		XtreamPassword: linePassword,
 		UserAgent:      r.UserAgent(),
 	}
-	opts.URLMode = opaquePlaylistURLMode(playlistCompatModeFromRequest(r), line.Username, linePassword)
+	if compatMode := playlistCompatModeFromRequest(r); compatMode != "" {
+		opts.URLMode = compatMode
+	}
 	playlist, err := s.renderLinePlaylistM3U(r.Context(), line, opts)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -2409,16 +2411,6 @@ type playlistRenderOptions struct {
 	XtreamUsername string
 	XtreamPassword string
 	UserAgent      string
-}
-
-func opaquePlaylistURLMode(compatMode, username, password string) string {
-	if strings.TrimSpace(compatMode) != "" {
-		return strings.TrimSpace(compatMode)
-	}
-	if strings.TrimSpace(username) != "" && strings.TrimSpace(password) != "" {
-		return playlistURLModeXtreamTS
-	}
-	return ""
 }
 
 func playlistCompatModeFromRequest(r *http.Request) string {
@@ -16126,7 +16118,9 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			XtreamPassword: linePassword,
 			UserAgent:      r.UserAgent(),
 		}
-		opts.URLMode = opaquePlaylistURLMode(playlistCompatModeFromRequest(r), line.Username, linePassword)
+		if compatMode := playlistCompatModeFromRequest(r); compatMode != "" {
+			opts.URLMode = compatMode
+		}
 		playlist, err := s.renderLinePlaylistM3U(r.Context(), line, opts)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
