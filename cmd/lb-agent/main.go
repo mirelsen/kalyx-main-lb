@@ -1788,6 +1788,90 @@ func streamLocalSegmentFile(ctx context.Context, w http.ResponseWriter, segmentP
 	}
 }
 
+type segmentSnapshot struct {
+	path    string
+	size    int64
+	modTime time.Time
+}
+
+func listSegmentSnapshots(dir string) []segmentSnapshot {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	out := make([]segmentSnapshot, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".ts") {
+			continue
+		}
+		info, statErr := entry.Info()
+		if statErr != nil {
+			continue
+		}
+		out = append(out, segmentSnapshot{
+			path:    filepath.Join(dir, entry.Name()),
+			size:    info.Size(),
+			modTime: info.ModTime(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].modTime.Equal(out[j].modTime) {
+			return out[i].path < out[j].path
+		}
+		return out[i].modTime.Before(out[j].modTime)
+	})
+	return out
+}
+
+// chooseSegmentToRead follows the segment ffmpeg is writing.
+// A new viewer starts at the newest file that already has bytes, so the first
+// packet leaves without waiting for the segment to close. A file already being
+// read is finished before the reader moves to a newer one.
+func chooseSegmentToRead(files []segmentSnapshot, current string, offset int64) (string, int64, bool) {
+	if len(files) == 0 {
+		return "", 0, true
+	}
+	newestReady := ""
+	for i := len(files) - 1; i >= 0; i-- {
+		if files[i].size > 0 {
+			newestReady = files[i].path
+			break
+		}
+	}
+	if current == "" {
+		if newestReady == "" {
+			return "", 0, true
+		}
+		return newestReady, 0, false
+	}
+	var currentIdx = -1
+	for i := range files {
+		if files[i].path == current {
+			currentIdx = i
+			break
+		}
+	}
+	if currentIdx < 0 {
+		if newestReady == "" {
+			return "", 0, true
+		}
+		return newestReady, 0, false
+	}
+	currentFile := files[currentIdx]
+	if currentFile.size < offset {
+		return current, 0, false
+	}
+	if currentFile.size > offset {
+		return current, offset, false
+	}
+	for i := currentIdx + 1; i < len(files); i++ {
+		if files[i].size > 0 {
+			return files[i].path, 0, false
+		}
+	}
+	return current, offset, true
+}
+
 func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir string, checkAccess func() error) error {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
@@ -1801,12 +1885,12 @@ func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir 
 	}
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
-	playlistPath := filepath.Join(streamDir, "index.m3u8")
-	lastSequence := int64(-1)
+	started := time.Now()
+	sentAny := false
+	current := ""
+	offset := int64(0)
 	nextAccessCheck := time.Time{}
-	shouldCheckAccess := func(now time.Time) bool {
-		return checkAccess != nil && (nextAccessCheck.IsZero() || now.After(nextAccessCheck))
-	}
+	buf := make([]byte, 64*1024)
 	for {
 		select {
 		case <-r.Context().Done():
@@ -1814,57 +1898,99 @@ func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir 
 		default:
 		}
 		now := time.Now()
-		if shouldCheckAccess(now) {
+		if checkAccess != nil && (nextAccessCheck.IsZero() || now.After(nextAccessCheck)) {
 			if err := checkAccess(); err != nil {
 				return context.Canceled
 			}
 			nextAccessCheck = now.Add(2 * time.Second)
 		}
-		playlist, err := parseLocalMediaPlaylist(playlistPath)
-		if err != nil {
-			time.Sleep(500 * time.Millisecond)
+		nextPath, nextOffset, wait := chooseSegmentToRead(listSegmentSnapshots(streamDir), current, offset)
+		if wait || nextPath == "" {
+			if !sentAny && time.Since(started) > 20*time.Second {
+				return fmt.Errorf("stream not ready")
+			}
+			select {
+			case <-r.Context().Done():
+				return r.Context().Err()
+			case <-time.After(25 * time.Millisecond):
+			}
 			continue
 		}
-		if playlist.MediaSequence > lastSequence+1 {
-			lastSequence = playlist.MediaSequence - 1
+		if nextPath != current {
+			current = nextPath
+			offset = nextOffset
 		}
-		streamedAny := false
-		for idx, segmentName := range playlist.Segments {
-			seq := playlist.MediaSequence + int64(idx)
-			if seq <= lastSequence {
-				continue
-			}
-			segmentPath := filepath.Join(streamDir, filepath.Base(strings.TrimSpace(segmentName)))
-			if _, statErr := os.Stat(segmentPath); statErr != nil {
-				continue
-			}
-			if err := streamLocalSegmentFile(r.Context(), w, segmentPath); err != nil {
-				return err
-			}
-			lastSequence = seq
-			streamedAny = true
-			if flusher != nil {
-				flusher.Flush()
-			}
+		wrote, nextOff, err := writeSegmentGrowth(r.Context(), w, flusher, current, offset, buf)
+		if err != nil {
+			return err
 		}
-		sleepFor := 600 * time.Millisecond
-		if playlist.TargetDurationSec > 0 {
-			sleepFor = time.Duration(float64(time.Second) * playlist.TargetDurationSec * 0.45)
-			if sleepFor < 400*time.Millisecond {
-				sleepFor = 400 * time.Millisecond
-			}
-			if sleepFor > 2*time.Second {
-				sleepFor = 2 * time.Second
-			}
-		} else if streamedAny {
-			sleepFor = 350 * time.Millisecond
+		offset = nextOff
+		if wrote > 0 {
+			sentAny = true
+			continue
 		}
 		select {
 		case <-r.Context().Done():
 			return r.Context().Err()
-		case <-time.After(sleepFor):
+		case <-time.After(25 * time.Millisecond):
 		}
 	}
+}
+
+func writeSegmentGrowth(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, path string, offset int64, buf []byte) (int64, int64, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, 0, nil
+		}
+		return 0, offset, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return 0, offset, err
+	}
+	if info.Size() < offset {
+		return 0, 0, nil
+	}
+	if info.Size() == offset {
+		return 0, offset, nil
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return 0, offset, err
+	}
+	remain := info.Size() - offset
+	var wrote int64
+	for remain > 0 {
+		select {
+		case <-ctx.Done():
+			return wrote, offset, ctx.Err()
+		default:
+		}
+		chunk := buf
+		if int64(len(chunk)) > remain {
+			chunk = chunk[:remain]
+		}
+		n, readErr := file.Read(chunk)
+		if n > 0 {
+			if _, writeErr := w.Write(chunk[:n]); writeErr != nil {
+				return wrote, offset, writeErr
+			}
+			offset += int64(n)
+			remain -= int64(n)
+			wrote += int64(n)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return wrote, offset, readErr
+		}
+	}
+	return wrote, offset, nil
 }
 
 func extractJWTFromURI(uri string) string {
@@ -3205,7 +3331,12 @@ func (m *streamManager) WatchdogApplyNonce() int64 {
 	return normalizeWatchdogConfig(m.watchdogCfg).ApplyNonce
 }
 
-func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string, ffmpegProfileID string, dnsFallback bool) (*streamProc, error) {
+const (
+	onDemandProbeSizeCeiling = 1000000
+	onDemandAnalyzeCeiling   = 1000000
+)
+
+func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string, ffmpegProfileID string, dnsFallback bool, onDemand bool) (*streamProc, error) {
 	source := strings.TrimSpace(sourceOverride)
 	if source == "" {
 		source = renderSource(m.cfg.StreamSourceTpl, streamID)
@@ -3238,6 +3369,9 @@ func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims
 	ctx, cancel := context.WithCancel(context.Background())
 	activeCfg := resolveEffectiveFFmpegConfig(m.ffmpegCfg, strings.TrimSpace(ffmpegProfileID))
 	args := buildFFmpegPreInputArgs(activeCfg, strings.TrimSpace(userAgent), usesHTTPInputOptions)
+	if onDemand {
+		args = clampOnDemandProbeArgs(args)
+	}
 	headerLines := []string{}
 	if hostHeader != "" {
 		headerLines = append(headerLines, "Host: "+hostHeader)
@@ -4121,7 +4255,191 @@ func (m *streamManager) handleFailureLocked(streamID string, proc *streamProc, n
 	return wasForced
 }
 
+func clampOnDemandProbeArgs(args []string) []string {
+	seenProbe := false
+	seenAnalyze := false
+	out := make([]string, 0, len(args)+4)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if (arg == "-probesize" || arg == "-analyzeduration") && i+1 < len(args) {
+			ceiling := int64(onDemandProbeSizeCeiling)
+			if arg == "-analyzeduration" {
+				ceiling = onDemandAnalyzeCeiling
+				seenAnalyze = true
+			} else {
+				seenProbe = true
+			}
+			val := args[i+1]
+			if n, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64); err == nil && n > ceiling {
+				val = strconv.FormatInt(ceiling, 10)
+			}
+			out = append(out, arg, val)
+			i++
+			continue
+		}
+		out = append(out, arg)
+	}
+	if !seenProbe {
+		out = append(out, "-probesize", strconv.Itoa(onDemandProbeSizeCeiling))
+	}
+	if !seenAnalyze {
+		out = append(out, "-analyzeduration", strconv.Itoa(onDemandAnalyzeCeiling))
+	}
+	return out
+}
+
+func probeCandidateIndexes(req startRequest, now time.Time) []int {
+	n := len(req.sourceOptions)
+	if n < 2 {
+		return nil
+	}
+	start := req.sourceIndex
+	if start < 0 || start >= n {
+		start = 0
+	}
+	out := make([]int, 0, 3)
+	for step := 0; step < n && len(out) < 3; step++ {
+		idx := (start + step) % n
+		if until, cooling := req.sourceCooldowns[idx]; cooling && until.After(now) {
+			continue
+		}
+		if strings.TrimSpace(req.sourceOptions[idx].SourceURL) == "" {
+			continue
+		}
+		out = append(out, idx)
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+func (m *streamManager) precheckStartSource(req *startRequest) {
+	if req == nil {
+		return
+	}
+	now := time.Now()
+	candidates := probeCandidateIndexes(*req, now)
+	if len(candidates) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	type probeResult struct {
+		idx int
+		ok  bool
+	}
+	results := make(chan probeResult, len(candidates))
+	for _, idx := range candidates {
+		idx := idx
+		src := req.sourceOptions[idx]
+		go func() {
+			ok := probeSourcePlayable(ctx, src.SourceURL, req.userAgent, req.httpReferrer, req.customHeaders)
+			results <- probeResult{idx: idx, ok: ok}
+		}()
+	}
+	preferred := candidates[0]
+	preferredDone := false
+	preferredOK := false
+	alt := -1
+	pending := len(candidates)
+	for pending > 0 {
+		select {
+		case res := <-results:
+			pending--
+			if res.idx == preferred {
+				preferredDone = true
+				preferredOK = res.ok
+			} else if res.ok && (alt < 0 || res.idx < alt) {
+				alt = res.idx
+			}
+			if preferredOK {
+				return
+			}
+			if preferredDone && alt >= 0 {
+				m.usePrecheckedSource(req, alt)
+				return
+			}
+		case <-ctx.Done():
+			pending = 0
+		}
+	}
+	if !preferredOK && alt >= 0 {
+		m.usePrecheckedSource(req, alt)
+	}
+}
+
+func (m *streamManager) usePrecheckedSource(req *startRequest, idx int) {
+	if req == nil || idx < 0 || idx >= len(req.sourceOptions) {
+		return
+	}
+	src := req.sourceOptions[idx]
+	url := strings.TrimSpace(src.SourceURL)
+	if url == "" || idx == req.sourceIndex {
+		return
+	}
+	log.Printf("stream source precheck stream_id=%s from_index=%d to_index=%d", req.streamID, req.sourceIndex, idx)
+	req.source = url
+	req.sourceIndex = idx
+	req.currentSourceID = src.ID
+}
+
+func probeSourcePlayable(ctx context.Context, rawURL, userAgent, referrer string, headers map[string]string) bool {
+	source, hostHeader, err := prepareFFmpegSource(strings.TrimSpace(rawURL), false)
+	if err != nil || strings.TrimSpace(source) == "" {
+		return false
+	}
+	lower := strings.ToLower(source)
+	httpSource := strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+	args := []string{
+		"-v", "error",
+		"-rw_timeout", "3000000",
+		"-probesize", "500000",
+		"-analyzeduration", "500000",
+	}
+	if httpSource {
+		ua := strings.TrimSpace(userAgent)
+		if ua == "" {
+			ua = "Kalyx"
+		}
+		args = append(args, "-user_agent", ua)
+		headerLines := make([]string, 0, 4)
+		if strings.TrimSpace(hostHeader) != "" {
+			headerLines = append(headerLines, "Host: "+strings.TrimSpace(hostHeader))
+		}
+		if strings.TrimSpace(referrer) != "" {
+			headerLines = append(headerLines, "Referer: "+strings.TrimSpace(referrer))
+		}
+		for key, val := range headers {
+			k := strings.TrimSpace(key)
+			v := strings.TrimSpace(val)
+			if k == "" || v == "" {
+				continue
+			}
+			lk := strings.ToLower(k)
+			if lk == "host" || lk == "user-agent" || lk == "referer" {
+				continue
+			}
+			headerLines = append(headerLines, k+": "+v)
+		}
+		if len(headerLines) > 0 {
+			args = append(args, "-headers", strings.Join(headerLines, "\r\n")+"\r\n")
+		}
+	}
+	args = append(args, "-show_entries", "stream=codec_type", "-of", "csv=p=0", source)
+	cmd := exec.CommandContext(ctx, resolveFFProbeBin(), args...)
+	out, err := cmd.Output()
+	if err != nil && ctx.Err() != nil {
+		return false
+	}
+	text := strings.ToLower(string(out))
+	return strings.Contains(text, "video") || strings.Contains(text, "audio")
+}
+
 func (m *streamManager) startQueuedStream(req startRequest) {
+	if !req.auto {
+		m.precheckStartSource(&req)
+	}
 	started, err := m.startFFmpegProcess(
 		req.streamID,
 		jwt.MapClaims{},
@@ -4131,6 +4449,7 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 		req.customHeaders,
 		strings.TrimSpace(req.ffmpegProfileID),
 		req.dnsFallback,
+		!req.auto,
 	)
 	m.mu.Lock()
 	defer m.mu.Unlock()

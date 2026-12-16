@@ -29,6 +29,9 @@ tmp/
 data/
 node_modules/
 
+# Local copies of other panels, never commit
+xtreammasters/
+
 # Local SSH key files
 id_user1*
 private.ppk
