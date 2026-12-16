@@ -2763,6 +2763,7 @@ type streamProc struct {
 	lastOKAt               time.Time
 	lastOutputAt           time.Time
 	lastSwitchAt           time.Time
+	downSince              time.Time
 	lastPlayabilityCheckAt time.Time
 	lastError              string
 }
@@ -2790,6 +2791,9 @@ type startRequest struct {
 	exhaustedBackoff  int
 	sourceCooldowns   map[int]time.Time
 	lastSwitchAt      time.Time
+	lastOutputAt      time.Time
+	downSince         time.Time
+	lastError         string
 }
 
 func newStreamManager(cfg config.Config) *streamManager {
@@ -3154,6 +3158,31 @@ func (m *streamManager) Count() int {
 	return len(m.streams)
 }
 
+const (
+	restartOfflineAfterOutput  = 60 * time.Second
+	restartOfflineBeforeOutput = 180 * time.Second
+)
+
+func pendingRuntimeStatus(req startRequest, now time.Time) string {
+	if !req.lastOutputAt.IsZero() {
+		if now.Sub(req.lastOutputAt) >= restartOfflineAfterOutput {
+			return "offline"
+		}
+	} else {
+		start := req.downSince
+		if start.IsZero() {
+			start = now
+		}
+		if now.Sub(start) >= restartOfflineBeforeOutput {
+			return "offline"
+		}
+	}
+	if req.sourceSwitchCount > 0 && !req.lastSwitchAt.IsZero() && now.Sub(req.lastSwitchAt) <= 30*time.Second {
+		return "switching_source"
+	}
+	return "restarting"
+}
+
 func (m *streamManager) RuntimeSnapshot() []runtimeSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -3196,18 +3225,18 @@ func (m *streamManager) RuntimeSnapshot() []runtimeSnapshot {
 		if seen[streamID] {
 			continue
 		}
-		status := "restarting"
-		if req.readyAt.Sub(now) >= 15*time.Second {
-			status = "offline"
-		} else if req.sourceSwitchCount > 0 && !req.lastSwitchAt.IsZero() && now.Sub(req.lastSwitchAt) <= 30*time.Second {
-			status = "switching_source"
-		}
+		status := pendingRuntimeStatus(req, now)
 		snap := runtimeSnapshot{
 			StreamID:        streamID,
 			CurrentSourceID: req.currentSourceID,
 			RuntimeStatus:   status,
 			RestartCount:    req.restartCount,
 			SourceFailCount: req.sourceFailCount,
+			LastError:       strings.TrimSpace(req.lastError),
+		}
+		if !req.lastOutputAt.IsZero() {
+			snap.LastOutputAt = req.lastOutputAt.UTC().Format(time.RFC3339)
+			snap.LastOKAt = snap.LastOutputAt
 		}
 		if until, _, forced := m.forcedOnDemandStatusLocked(streamID, now); forced {
 			snap.RuntimeStatus = "on_demand_forced"
@@ -4041,6 +4070,8 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 		if age < startupGrace {
 			if !latestOutput.IsZero() {
 				proc.lastOKAt = latestOutput
+				proc.lastOutputAt = latestOutput
+				proc.downSince = time.Time{}
 				proc.runtimeStatus = "running"
 				proc.lastError = ""
 				proc.sourceFailCount = 0
@@ -4076,6 +4107,7 @@ func (m *streamManager) RunWatchdogPass(dryRun bool) watchdogPassStats {
 			continue
 		}
 		proc.lastOKAt = latestOutput
+		proc.downSince = time.Time{}
 		proc.runtimeStatus = "running"
 		proc.lastError = ""
 		proc.sourceFailCount = 0
@@ -4487,9 +4519,18 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 	started.exhaustedBackoff = req.exhaustedBackoff
 	started.sourceCooldowns = cloneSourceCooldownMap(req.sourceCooldowns)
 	started.lastSwitchAt = req.lastSwitchAt
+	started.downSince = req.downSince
 	started.runtimeStatus = "running"
 	started.lastOKAt = time.Now()
-	started.lastOutputAt = detectLastOutputTime(started.outDir)
+	detectedOutput := detectLastOutputTime(started.outDir)
+	if detectedOutput.After(req.lastOutputAt) {
+		started.lastOutputAt = detectedOutput
+	} else {
+		started.lastOutputAt = req.lastOutputAt
+	}
+	if !started.lastOutputAt.IsZero() && time.Since(started.lastOutputAt) < restartOfflineAfterOutput {
+		started.downSince = time.Time{}
+	}
 	started.lastError = ""
 	m.streams[req.streamID] = started
 }
@@ -5073,6 +5114,12 @@ func (m *streamManager) startRequestFromProc(proc *streamProc, readyAt time.Time
 		exhaustedBackoff:  proc.exhaustedBackoff,
 		sourceCooldowns:   cloneSourceCooldownMap(proc.sourceCooldowns),
 		lastSwitchAt:      proc.lastSwitchAt,
+		lastOutputAt:      proc.lastOutputAt,
+		downSince:         proc.downSince,
+		lastError:         strings.TrimSpace(proc.lastError),
+	}
+	if req.downSince.IsZero() {
+		req.downSince = time.Now()
 	}
 	req.hostKey = sourceHostKey(req.source)
 	return req
@@ -5129,6 +5176,9 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 		req.source = renderSource(m.cfg.StreamSourceTpl, req.streamID)
 	}
 	req.hostKey = sourceHostKey(req.source)
+	if req.downSince.IsZero() {
+		req.downSince = time.Now()
+	}
 	if existing, ok := m.pendingStarts[req.streamID]; ok {
 		if existing.readyAt.Before(req.readyAt) {
 			req.readyAt = existing.readyAt
@@ -5165,6 +5215,15 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 		}
 		if req.lastSwitchAt.IsZero() {
 			req.lastSwitchAt = existing.lastSwitchAt
+		}
+		if existing.lastOutputAt.After(req.lastOutputAt) {
+			req.lastOutputAt = existing.lastOutputAt
+		}
+		if !existing.downSince.IsZero() && (req.downSince.IsZero() || existing.downSince.Before(req.downSince)) {
+			req.downSince = existing.downSince
+		}
+		if strings.TrimSpace(req.lastError) == "" {
+			req.lastError = existing.lastError
 		}
 		if req.idleTimeout <= 0 {
 			req.idleTimeout = existing.idleTimeout

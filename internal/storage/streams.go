@@ -176,7 +176,7 @@ JOIN bouquets b ON b.id = s.bouquet_id
 LEFT JOIN stream_settings st ON st.stream_id = s.id
 LEFT JOIN LATERAL (
     SELECT
-        bool_or(sr.is_running OR LOWER(COALESCE(sr.runtime_status, '')) = 'running') AS running,
+        bool_or(sr.is_running OR LOWER(COALESCE(sr.runtime_status, '')) IN ('running', 'restarting', 'switching_source')) AS running,
         CASE
             WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'running') THEN 'running'
             WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'restarting') THEN 'restarting'
@@ -1732,7 +1732,7 @@ func (r *Repository) GetLBStreamRuntimeCounts(ctx context.Context, nodeID int64)
 WITH runtime_state AS (
 	SELECT
 		sr.stream_id,
-		bool_or(sr.is_running OR LOWER(COALESCE(sr.runtime_status, '')) = 'running') AS running,
+		bool_or(sr.is_running OR LOWER(COALESCE(sr.runtime_status, '')) IN ('running', 'restarting', 'switching_source')) AS running,
 		CASE
 			WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'running') THEN 'running'
 			WHEN bool_or(LOWER(COALESCE(sr.runtime_status, '')) = 'restarting') THEN 'restarting'

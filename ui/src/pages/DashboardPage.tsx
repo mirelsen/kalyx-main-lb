@@ -135,7 +135,7 @@ function splitBandwidthValue(raw: string): { numberPart: string; unitPart: strin
 
 function getStreamRuntimeState(row: Pick<StreamItem, "runtime_status" | "on_demand">): "online" | "on_demand" | "offline" {
   const runtime = String(row.runtime_status || "").toLowerCase();
-  const running = runtime === "running";
+  const running = runtime === "running" || runtime === "restarting" || runtime === "switching_source";
   if (running) return "online";
   if (runtime === "on_demand_forced") return "on_demand";
   if (Boolean(row.on_demand)) return "on_demand";
