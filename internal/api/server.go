@@ -14825,6 +14825,7 @@ func (s *Server) handleAdminStreamsReorder(w http.ResponseWriter, r *http.Reques
 	}
 	var req struct {
 		StreamIDs []int64 `json:"stream_ids"`
+		BouquetID int64   `json:"bouquet_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -14841,6 +14842,22 @@ func (s *Server) handleAdminStreamsReorder(w http.ResponseWriter, r *http.Reques
 	}
 	if len(orderedIDs) == 0 {
 		http.Error(w, "stream_ids is required", http.StatusBadRequest)
+		return
+	}
+	if req.BouquetID > 0 {
+		if _, err := s.repo.GetBouquetByID(r.Context(), req.BouquetID); err != nil {
+			http.Error(w, "invalid bouquet_id", http.StatusBadRequest)
+			return
+		}
+		updated, err := s.repo.ApplyBouquetStreamOrder(r.Context(), req.BouquetID, orderedIDs)
+		if err != nil {
+			http.Error(w, "failed to reorder streams", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "ok",
+			"updated": updated,
+		})
 		return
 	}
 	if err := s.repo.ReorderStreams(r.Context(), orderedIDs); err != nil {

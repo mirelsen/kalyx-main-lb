@@ -574,6 +574,179 @@ WHERE id = $1
 	return tx.Commit()
 }
 
+// ApplyBouquetStreamOrder puts leadingIDs first, in that order, then the other
+// streams of the bouquet in their previous order. Playlist order follows
+// streams.list_order, and bouquet_items when that bouquet uses an explicit map.
+func (r *Repository) ApplyBouquetStreamOrder(ctx context.Context, bouquetID int64, leadingIDs []int64) (int, error) {
+	if bouquetID <= 0 {
+		return 0, fmt.Errorf("invalid bouquet")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+SELECT id
+FROM streams
+WHERE bouquet_id = $1
+ORDER BY COALESCE(list_order, 0) ASC, id ASC
+`, bouquetID)
+	if err != nil {
+		return 0, err
+	}
+	existing := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		existing = append(existing, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	ordered := mergeBouquetStreamOrder(existing, leadingIDs)
+	for i, id := range ordered {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE streams
+SET list_order = $2,
+    updated_at = NOW()
+WHERE id = $1 AND bouquet_id = $3
+`, id, i+1, bouquetID); err != nil {
+			return 0, err
+		}
+	}
+
+	itemRows, err := tx.QueryContext(ctx, `
+SELECT id, bouquet_id, content_type, content_id
+FROM bouquet_items
+WHERE bouquet_id = $1
+ORDER BY id ASC
+`, bouquetID)
+	if err != nil {
+		return 0, err
+	}
+	items := make([]BouquetItem, 0)
+	for itemRows.Next() {
+		var item BouquetItem
+		if err := itemRows.Scan(&item.ID, &item.BouquetID, &item.ContentType, &item.ContentID); err != nil {
+			itemRows.Close()
+			return 0, err
+		}
+		items = append(items, item)
+	}
+	if err := itemRows.Err(); err != nil {
+		itemRows.Close()
+		return 0, err
+	}
+	itemRows.Close()
+
+	if len(items) > 0 {
+		merged := mergeBouquetItemOrder(items, ordered)
+		if !sameBouquetItemOrder(items, merged) {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM bouquet_items WHERE bouquet_id = $1`, bouquetID); err != nil {
+				return 0, err
+			}
+			for _, item := range merged {
+				if _, err := tx.ExecContext(ctx, `
+INSERT INTO bouquet_items (bouquet_id, content_type, content_id)
+VALUES ($1, $2, $3)
+`, bouquetID, item.ContentType, item.ContentID); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(ordered), nil
+}
+
+func mergeBouquetStreamOrder(existingIDs []int64, leadingIDs []int64) []int64 {
+	inBouquet := make(map[int64]struct{}, len(existingIDs))
+	for _, id := range existingIDs {
+		if id > 0 {
+			inBouquet[id] = struct{}{}
+		}
+	}
+	seen := make(map[int64]struct{}, len(existingIDs))
+	out := make([]int64, 0, len(existingIDs))
+	for _, id := range leadingIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := inBouquet[id]; !ok {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, id := range existingIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func mergeBouquetItemOrder(items []BouquetItem, streamOrder []int64) []BouquetItem {
+	byContent := make(map[int64]BouquetItem, len(items))
+	for _, item := range items {
+		if _, ok := byContent[item.ContentID]; ok {
+			continue
+		}
+		byContent[item.ContentID] = item
+	}
+	used := make(map[int64]struct{}, len(items))
+	out := make([]BouquetItem, 0, len(items))
+	for _, id := range streamOrder {
+		item, ok := byContent[id]
+		if !ok {
+			continue
+		}
+		if _, already := used[id]; already {
+			continue
+		}
+		used[id] = struct{}{}
+		out = append(out, item)
+	}
+	for _, item := range items {
+		if _, already := used[item.ContentID]; already {
+			continue
+		}
+		used[item.ContentID] = struct{}{}
+		out = append(out, item)
+	}
+	return out
+}
+
+func sameBouquetItemOrder(a []BouquetItem, b []BouquetItem) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ContentType != b[i].ContentType || a[i].ContentID != b[i].ContentID {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *Repository) ReplaceStreamSources(ctx context.Context, streamID int64, sources []StreamSource) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

@@ -291,6 +291,18 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 		}
 	}
 	settingsModesTouched := ffmpegProfileMode != "nochange" || deliveryModeRaw != "nochange" || onDemandMode != "nochange" || useCacheMode != "nochange" || restartOnFailMode != "nochange"
+	orderedStreamIDs := make([]int64, 0, len(req.Items))
+	seenOrder := make(map[int64]struct{}, len(req.Items))
+	remember := func(id int64) {
+		if id <= 0 {
+			return
+		}
+		if _, ok := seenOrder[id]; ok {
+			return
+		}
+		seenOrder[id] = struct{}{}
+		orderedStreamIDs = append(orderedStreamIDs, id)
+	}
 	for _, row := range req.Items {
 		if !row.Selected {
 			continue
@@ -368,6 +380,7 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 				}
 			}
 			updatedCount++
+			remember(targetStreamID)
 			continue
 		}
 		if mode != "direct_source" && targetLBID > 0 {
@@ -393,11 +406,12 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 					}
 				}
 				updatedCount++
+				remember(existingOnLBID)
 				continue
 			}
 		}
 
-		err := s.importOrUpdateOneStream(r.Context(), importStreamInput{
+		streamID, err := s.importOrUpdateOneStream(r.Context(), importStreamInput{
 			Name:            name,
 			SourceURL:       sourceURL,
 			LogoURL:         strings.TrimSpace(row.LogoURL),
@@ -420,7 +434,9 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 				"source_url": sourceURL,
 				"error":      err.Error(),
 			})
+			continue
 		}
+		remember(streamID)
 	}
 
 	if req.ActivateProfileGlobal && ffmpegProfileID != "" {
@@ -452,10 +468,12 @@ func (s *Server) handleAdminToolsStreamToolsM3UImport(w http.ResponseWriter, r *
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"created": createdCount,
-		"updated": updatedCount,
-		"skipped": skippedCount,
-		"errors":  errorRows,
+		"created":            createdCount,
+		"updated":            updatedCount,
+		"skipped":            skippedCount,
+		"errors":             errorRows,
+		"bouquet_id":         bouquetID,
+		"ordered_stream_ids": orderedStreamIDs,
 	})
 }
 
@@ -880,16 +898,16 @@ type importStreamInput struct {
 	PrimaryNodeID   int64
 }
 
-func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInput, createdCount *int, updatedCount *int) error {
+func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInput, createdCount *int, updatedCount *int) (int64, error) {
 	existing, err := s.repo.GetStreamByExactSourceURL(ctx, in.SourceURL)
 	if err != nil && err != sql.ErrNoRows {
-		return err
+		return 0, err
 	}
 	creating := err == sql.ErrNoRows
 	if !creating && in.PrimaryNodeID > 0 && in.Mode != "direct_source" {
 		hasNode, hasNodeErr := s.streamHasEnabledLBNode(ctx, existing.ID, in.PrimaryNodeID)
 		if hasNodeErr != nil {
-			return hasNodeErr
+			return 0, hasNodeErr
 		}
 		// Avoid cross-LB pollution: exact source match on another LB should not update that stream.
 		if !hasNode {
@@ -922,11 +940,11 @@ func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInp
 	if creating {
 		item, err := normalizeStreamPayload(in.Name, streamType, in.BouquetID, in.Status, in.LogoURL, in.EPGID, "Imported from Stream Tools")
 		if err != nil {
-			return err
+			return 0, err
 		}
 		created, err := s.repo.CreateStream(ctx, item)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		streamID = created.ID
 		*createdCount = *createdCount + 1
@@ -942,7 +960,7 @@ func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInp
 			existing.EPGID = epg
 		}
 		if err := s.repo.UpdateStream(ctx, existing); err != nil {
-			return err
+			return 0, err
 		}
 		streamID = existing.ID
 		currentSettings, settingsErr := s.repo.GetStreamSettings(ctx, streamID)
@@ -957,7 +975,7 @@ func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInp
 		*updatedCount = *updatedCount + 1
 	}
 	if err := applyImportModesToSettings(&settings, in.FFmpegMode, strings.TrimSpace(in.FFmpegProfileID), in.DeliveryMode, in.OnDemandMode, in.UseCacheMode, in.RestartMode); err != nil {
-		return err
+		return 0, err
 	}
 
 	sources, err := normalizeStreamSourcesPayload([]storage.StreamSource{
@@ -969,28 +987,28 @@ func (s *Server) importOrUpdateOneStream(ctx context.Context, in importStreamInp
 		},
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if creating {
 		if err := s.repo.ReplaceStreamSources(ctx, streamID, sources); err != nil {
-			return err
+			return 0, err
 		}
 	} else {
 		if err := s.repo.UpsertStreamSource(ctx, streamID, in.SourceURL, inferSourceType(in.SourceURL)); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	settings.StreamID = streamID
 	if err := s.repo.UpsertStreamSettings(ctx, settings); err != nil {
-		return err
+		return 0, err
 	}
 	if in.PrimaryNodeID > 0 && in.Mode != "direct_source" {
 		if err := s.ensureStreamAssignedToLB(ctx, streamID, in.PrimaryNodeID); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	_, _ = s.reconcileStreamRuntime(ctx, streamID, false)
-	return nil
+	return streamID, nil
 }
 
 func applyImportModesToSettings(settings *storage.StreamSettings, ffmpegMode string, ffmpegProfileID string, deliveryMode string, onDemandMode string, useCacheMode string, restartMode string) error {

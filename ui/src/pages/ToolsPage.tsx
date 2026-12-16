@@ -125,6 +125,8 @@ type StreamToolsImportResponse = {
   updated: number;
   skipped: number;
   errors: Array<{ name?: string; error?: string }>;
+  bouquet_id?: number;
+  ordered_stream_ids?: number[];
 };
 
 type StreamToolsBootstrap = {
@@ -1884,6 +1886,9 @@ export default function ToolsPage() {
         errors: []
       };
       const createBouquetName = streamToolsNewBouquet.trim();
+      const orderedStreamIDs: number[] = [];
+      const seenStreamIDs = new Set<number>();
+      let bouquetForOrder = Number(streamToolsBouquetID || 0);
       for (let start = 0; start < selectedItems.length; start += STREAM_TOOLS_IMPORT_BATCH_SIZE) {
         const chunk = selectedItems.slice(start, start + STREAM_TOOLS_IMPORT_BATCH_SIZE);
         const resp = await apiPost<StreamToolsImportResponse>("/api/admin/tools/stream-tools/m3u/import", {
@@ -1905,6 +1910,15 @@ export default function ToolsPage() {
         summary.created += Number(resp.created || 0);
         summary.updated += Number(resp.updated || 0);
         summary.skipped += Number(resp.skipped || 0);
+        if (Number(resp.bouquet_id || 0) > 0) {
+          bouquetForOrder = Number(resp.bouquet_id);
+        }
+        for (const rawID of resp.ordered_stream_ids ?? []) {
+          const streamID = Number(rawID || 0);
+          if (streamID <= 0 || seenStreamIDs.has(streamID)) continue;
+          seenStreamIDs.add(streamID);
+          orderedStreamIDs.push(streamID);
+        }
         if (Array.isArray(resp.errors) && resp.errors.length > 0) {
           summary.errors.push(...resp.errors);
         }
@@ -1913,6 +1927,12 @@ export default function ToolsPage() {
           updated: summary.updated,
           skipped: summary.skipped,
           errors: [...summary.errors]
+        });
+      }
+      if (bouquetForOrder > 0 && orderedStreamIDs.length > 0) {
+        await apiPost("/api/admin/streams/reorder", {
+          stream_ids: orderedStreamIDs,
+          bouquet_id: bouquetForOrder
         });
       }
       await Promise.all([loadStreamToolsBootstrap(), loadBulkStreams()]);

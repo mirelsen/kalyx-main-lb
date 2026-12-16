@@ -15,6 +15,7 @@ type NodeRole = "primary" | "backup" | "cascade";
 type StreamTab = "overview" | "sources" | "delivery" | "nodes" | "runtime";
 type StreamSortKey =
   | "id"
+  | "list_order"
   | "name"
   | "stream_type"
   | "bouquet_name"
@@ -32,6 +33,7 @@ type StreamListItem = {
   stream_type: StreamType;
   bouquet_id: number;
   bouquet_name: string;
+  list_order?: number;
   status: EntityStatus;
   source_count: number;
   source_hosts?: string;
@@ -163,6 +165,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
   const [listLBFilter, setListLBFilter] = useState<number | "all">("all");
   const [runtimeFilter, setRuntimeFilter] = useState<RuntimeFilterValue>("all");
   const [sortKey, setSortKey] = useState<StreamSortKey>("id");
+  const [sortTouched, setSortTouched] = useState(false);
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
 
   const [name, setName] = useState("");
@@ -306,6 +309,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
         return hay.includes(q);
       });
     }
+    const effectiveSortKey: StreamSortKey = !sortTouched && listBouquetFilter !== "all" ? "list_order" : sortKey;
     const sorted = [...rows].sort((a, b) => {
       const runtimeA = String(a.runtime_status || (a.running ? "running" : "offline")).toLowerCase();
       const runtimeB = String(b.runtime_status || (b.running ? "running" : "offline")).toLowerCase();
@@ -313,6 +317,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       const uptimeB = getRuntimeUptimeSeconds(b);
       const values: Record<StreamSortKey, number | string> = {
         id: a.id,
+        list_order: Number(a.list_order || 0),
         name: a.name,
         stream_type: a.stream_type,
         bouquet_name: a.bouquet_name,
@@ -324,6 +329,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       };
       const compareValues: Record<StreamSortKey, number | string> = {
         id: b.id,
+        list_order: Number(b.list_order || 0),
         name: b.name,
         stream_type: b.stream_type,
         bouquet_name: b.bouquet_name,
@@ -333,20 +339,24 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
         runtime_uptime: uptimeB,
         runtime_viewer_count: b.runtime_viewer_count
       };
-      const left = values[sortKey];
-      const right = compareValues[sortKey];
+      const left = values[effectiveSortKey];
+      const right = compareValues[effectiveSortKey];
       let result = 0;
       if (typeof left === "number" && typeof right === "number") {
         result = left - right;
       } else {
         result = String(left).localeCompare(String(right), undefined, { sensitivity: "base", numeric: true });
       }
+      if (result === 0 && effectiveSortKey === "list_order") {
+        result = a.id - b.id;
+      }
       return sortDirection === "asc" ? result : -result;
     });
     return sorted;
-  }, [visibleStreams, searchTerm, listBouquetFilter, listLBFilter, runtimeFilter, sortKey, sortDirection]);
+  }, [visibleStreams, searchTerm, listBouquetFilter, listLBFilter, runtimeFilter, sortKey, sortTouched, sortDirection]);
 
   const toggleSort = (key: StreamSortKey) => {
+    setSortTouched(true);
     if (sortKey === key) {
       setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
       return;
