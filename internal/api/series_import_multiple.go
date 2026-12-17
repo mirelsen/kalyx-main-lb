@@ -1333,22 +1333,26 @@ func (s *Server) ensureSeriesBouquetByName(ctx context.Context, name string, cac
 	if id, ok := cache[key]; ok && id > 0 {
 		return id, nil
 	}
-	bouquets, err := s.repo.ListBouquets(ctx, true, "series")
-	if err != nil {
-		return 0, err
-	}
-	for _, bq := range bouquets {
-		if strings.EqualFold(strings.TrimSpace(bq.Name), strings.TrimSpace(name)) {
-			cache[key] = bq.ID
-			return bq.ID, nil
-		}
-	}
 	item, err := normalizeBouquetPayload(name, "", "series", "Imported from Series Import Multiple", "active")
 	if err != nil {
 		return 0, err
 	}
+	bouquets, err := s.repo.ListBouquets(ctx, true, "series")
+	if err != nil {
+		return 0, err
+	}
+	if id, ok := matchingBouquetID(bouquets, name, item.URLName); ok {
+		cache[key] = id
+		return id, nil
+	}
 	created, err := s.repo.CreateBouquet(ctx, item)
 	if err != nil {
+		if again, listErr := s.repo.ListBouquets(ctx, true, "series"); listErr == nil {
+			if id, ok := matchingBouquetID(again, name, item.URLName); ok {
+				cache[key] = id
+				return id, nil
+			}
+		}
 		return 0, err
 	}
 	if err := s.propagateSuperBouquetToLines(ctx, created); err != nil {

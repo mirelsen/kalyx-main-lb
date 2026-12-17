@@ -726,6 +726,22 @@ func (s *Server) fetchTMDBImportDetails(ctx context.Context, apiKey string, tmdb
 	}
 }
 
+func matchingBouquetID(bouquets []storage.Bouquet, name, urlName string) (int64, bool) {
+	name = strings.TrimSpace(name)
+	urlName = strings.TrimSpace(urlName)
+	for _, bq := range bouquets {
+		if name != "" && strings.EqualFold(strings.TrimSpace(bq.Name), name) {
+			return bq.ID, true
+		}
+	}
+	for _, bq := range bouquets {
+		if urlName != "" && strings.EqualFold(strings.TrimSpace(bq.URLName), urlName) {
+			return bq.ID, true
+		}
+	}
+	return 0, false
+}
+
 func (s *Server) ensureVODBouquetByName(ctx context.Context, name string, cache map[string]int64) (int64, error) {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if key == "" {
@@ -734,22 +750,26 @@ func (s *Server) ensureVODBouquetByName(ctx context.Context, name string, cache 
 	if id, ok := cache[key]; ok && id > 0 {
 		return id, nil
 	}
-	bouquets, err := s.repo.ListBouquets(ctx, true, "vod")
-	if err != nil {
-		return 0, err
-	}
-	for _, bq := range bouquets {
-		if strings.EqualFold(strings.TrimSpace(bq.Name), strings.TrimSpace(name)) {
-			cache[key] = bq.ID
-			return bq.ID, nil
-		}
-	}
 	item, err := normalizeBouquetPayload(name, "", "vod", "Imported from VOD Import Multiple", "active")
 	if err != nil {
 		return 0, err
 	}
+	bouquets, err := s.repo.ListBouquets(ctx, true, "vod")
+	if err != nil {
+		return 0, err
+	}
+	if id, ok := matchingBouquetID(bouquets, name, item.URLName); ok {
+		cache[key] = id
+		return id, nil
+	}
 	created, err := s.repo.CreateBouquet(ctx, item)
 	if err != nil {
+		if again, listErr := s.repo.ListBouquets(ctx, true, "vod"); listErr == nil {
+			if id, ok := matchingBouquetID(again, name, item.URLName); ok {
+				cache[key] = id
+				return id, nil
+			}
+		}
 		return 0, err
 	}
 	if err := s.propagateSuperBouquetToLines(ctx, created); err != nil {
