@@ -3319,6 +3319,9 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 				}
 			}
 		}
+		if rawProbes, ok := metadataMap["source_probes"]; ok {
+			s.ingestSourceProbes(ctx, rawProbes)
+		}
 	}
 	if syncMode == "fast" {
 		writeJSON(w, http.StatusOK, map[string]any{

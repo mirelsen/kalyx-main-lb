@@ -154,6 +154,9 @@ type WatchdogSettingsState = {
   playability_every_sec: number;
   playability_timeout_ms: number;
   playability_max_av_skew_ms: number;
+  source_probe_enabled: boolean;
+  source_probe_every_min: number;
+  source_probe_timeout_sec: number;
   apply_nonce?: number;
 };
 
@@ -182,6 +185,9 @@ type StreamMonitorProfile = {
   playability_every_sec: number;
   playability_timeout_ms: number;
   playability_max_av_skew_ms: number;
+  source_probe_enabled?: boolean;
+  source_probe_every_min?: number;
+  source_probe_timeout_sec?: number;
 };
 
 type BulkStreamItem = {
@@ -507,7 +513,10 @@ export default function ToolsPage() {
     playability_probe_enabled: true,
     playability_every_sec: 90,
     playability_timeout_ms: 2000,
-    playability_max_av_skew_ms: 800
+    playability_max_av_skew_ms: 800,
+    source_probe_enabled: true,
+    source_probe_every_min: 10,
+    source_probe_timeout_sec: 15
   });
   const [streamMonitorProfiles, setStreamMonitorProfiles] = useState<StreamMonitorProfile[]>([]);
   const [streamMonitorProfileID, setStreamMonitorProfileID] = useState("");
@@ -673,6 +682,9 @@ export default function ToolsPage() {
       playability_every_sec: Number(resp.playability_every_sec ?? prev.playability_every_sec),
       playability_timeout_ms: Number(resp.playability_timeout_ms ?? prev.playability_timeout_ms),
       playability_max_av_skew_ms: Number(resp.playability_max_av_skew_ms ?? prev.playability_max_av_skew_ms),
+      source_probe_enabled: Boolean(resp.source_probe_enabled ?? prev.source_probe_enabled),
+      source_probe_every_min: Number(resp.source_probe_every_min ?? prev.source_probe_every_min),
+      source_probe_timeout_sec: Number(resp.source_probe_timeout_sec ?? prev.source_probe_timeout_sec),
       apply_nonce: Number(resp.apply_nonce ?? 0)
     }));
   };
@@ -698,7 +710,10 @@ export default function ToolsPage() {
       playability_probe_enabled: Boolean(profile.playability_probe_enabled ?? prev.playability_probe_enabled),
       playability_every_sec: Number(profile.playability_every_sec ?? prev.playability_every_sec),
       playability_timeout_ms: Number(profile.playability_timeout_ms ?? prev.playability_timeout_ms),
-      playability_max_av_skew_ms: Number(profile.playability_max_av_skew_ms ?? prev.playability_max_av_skew_ms)
+      playability_max_av_skew_ms: Number(profile.playability_max_av_skew_ms ?? prev.playability_max_av_skew_ms),
+      source_probe_enabled: Boolean(profile.source_probe_enabled ?? prev.source_probe_enabled),
+      source_probe_every_min: Number(profile.source_probe_every_min ?? prev.source_probe_every_min),
+      source_probe_timeout_sec: Number(profile.source_probe_timeout_sec ?? prev.source_probe_timeout_sec)
     }));
   };
 
@@ -2077,7 +2092,9 @@ export default function ToolsPage() {
       | "toxic_cooldown_sec"
       | "playability_every_sec"
       | "playability_timeout_ms"
-      | "playability_max_av_skew_ms",
+      | "playability_max_av_skew_ms"
+      | "source_probe_every_min"
+      | "source_probe_timeout_sec",
     value: number
   ) => {
     setWatchdogSettings((prev) => ({ ...prev, [key]: Math.max(0, Number(value || 0)) }));
@@ -4107,6 +4124,39 @@ export default function ToolsPage() {
             </label>
           </div>
           <p className="page-note">{t("tools.watchdog.playabilityHint")}</p>
+          <div className="inline-form" style={{ marginTop: 8 }}>
+            <label className="field" style={{ minWidth: 240 }}>
+              <span>{t("tools.watchdog.fields.sourceProbeEnabled")}</span>
+              <input
+                type="checkbox"
+                checked={watchdogSettings.source_probe_enabled}
+                onChange={(e) => setWatchdogSettings((prev) => ({ ...prev, source_probe_enabled: e.target.checked }))}
+              />
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>{t("tools.watchdog.fields.sourceProbeEveryMin")}</span>
+              <input
+                type="number"
+                min={1}
+                max={180}
+                value={watchdogSettings.source_probe_every_min}
+                onChange={(e) => setWatchdogNumber("source_probe_every_min", Number(e.target.value || 0))}
+                disabled={!watchdogSettings.source_probe_enabled}
+              />
+            </label>
+            <label className="field" style={{ minWidth: 220 }}>
+              <span>{t("tools.watchdog.fields.sourceProbeTimeoutSec")}</span>
+              <input
+                type="number"
+                min={5}
+                max={60}
+                value={watchdogSettings.source_probe_timeout_sec}
+                onChange={(e) => setWatchdogNumber("source_probe_timeout_sec", Number(e.target.value || 0))}
+                disabled={!watchdogSettings.source_probe_enabled}
+              />
+            </label>
+          </div>
+          <p className="page-note">{t("tools.watchdog.sourceProbeHint")}</p>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 760 }}>
               <span>{t("tools.watchdog.fields.toxicErrorNeedles")}</span>

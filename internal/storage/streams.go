@@ -30,14 +30,29 @@ type Stream struct {
 }
 
 type StreamSource struct {
-	ID         int64     `json:"id"`
-	StreamID   int64     `json:"stream_id"`
-	SourceURL  string    `json:"source_url"`
-	Priority   int       `json:"priority"`
-	IsActive   bool      `json:"is_active"`
-	SourceType string    `json:"source_type"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID             int64      `json:"id"`
+	StreamID       int64      `json:"stream_id"`
+	SourceURL      string     `json:"source_url"`
+	Priority       int        `json:"priority"`
+	IsActive       bool       `json:"is_active"`
+	SourceType     string     `json:"source_type"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	ProbeStatus    string     `json:"probe_status,omitempty"`
+	ProbeWidth     int        `json:"probe_width,omitempty"`
+	ProbeHeight    int        `json:"probe_height,omitempty"`
+	ProbeError     string     `json:"probe_error,omitempty"`
+	ProbeCheckedAt *time.Time `json:"probe_checked_at,omitempty"`
+}
+
+type StreamSourceProbeInput struct {
+	SourceID  int64
+	StreamID  int64
+	Status    string
+	Width     int
+	Height    int
+	Error     string
+	CheckedAt time.Time
 }
 
 type StreamSettings struct {
@@ -872,10 +887,12 @@ LIMIT 1
 
 func (r *Repository) ListStreamSources(ctx context.Context, streamID int64) ([]StreamSource, error) {
 	rows, err := r.db.QueryContext(ctx, `
-SELECT id, stream_id, source_url, priority, is_active, source_type, created_at, updated_at
-FROM stream_sources
-WHERE stream_id = $1
-ORDER BY priority ASC, id ASC
+SELECT ss.id, ss.stream_id, ss.source_url, ss.priority, ss.is_active, ss.source_type, ss.created_at, ss.updated_at,
+       COALESCE(p.status, ''), COALESCE(p.width, 0), COALESCE(p.height, 0), COALESCE(p.error_text, ''), p.checked_at
+FROM stream_sources ss
+LEFT JOIN stream_source_probes p ON p.source_id = ss.id
+WHERE ss.stream_id = $1
+ORDER BY ss.priority ASC, ss.id ASC
 `, streamID)
 	if err != nil {
 		return nil, err
@@ -884,12 +901,67 @@ ORDER BY priority ASC, id ASC
 	out := []StreamSource{}
 	for rows.Next() {
 		var item StreamSource
-		if err := rows.Scan(&item.ID, &item.StreamID, &item.SourceURL, &item.Priority, &item.IsActive, &item.SourceType, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		var checkedAt sql.NullTime
+		if err := rows.Scan(
+			&item.ID, &item.StreamID, &item.SourceURL, &item.Priority, &item.IsActive, &item.SourceType, &item.CreatedAt, &item.UpdatedAt,
+			&item.ProbeStatus, &item.ProbeWidth, &item.ProbeHeight, &item.ProbeError, &checkedAt,
+		); err != nil {
 			return nil, err
+		}
+		if checkedAt.Valid {
+			t := checkedAt.Time.UTC()
+			item.ProbeCheckedAt = &t
 		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (r *Repository) UpsertStreamSourceProbe(ctx context.Context, in StreamSourceProbeInput) error {
+	if in.SourceID <= 0 || in.StreamID <= 0 {
+		return nil
+	}
+	status := strings.ToLower(strings.TrimSpace(in.Status))
+	switch status {
+	case "ok", "dead", "timeout":
+	default:
+		return nil
+	}
+	if in.Width < 0 {
+		in.Width = 0
+	}
+	if in.Height < 0 {
+		in.Height = 0
+	}
+	if in.Width > 8000 {
+		in.Width = 8000
+	}
+	if in.Height > 8000 {
+		in.Height = 8000
+	}
+	errText := strings.TrimSpace(in.Error)
+	if len(errText) > 80 {
+		errText = errText[:80]
+	}
+	checkedAt := in.CheckedAt.UTC()
+	if checkedAt.IsZero() {
+		checkedAt = time.Now().UTC()
+	}
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO stream_source_probes (source_id, stream_id, status, width, height, error_text, checked_at)
+SELECT id, stream_id, $2, $3, $4, $5, $6
+FROM stream_sources
+WHERE id = $1 AND stream_id = $7
+ON CONFLICT (source_id) DO UPDATE
+SET status = EXCLUDED.status,
+    width = EXCLUDED.width,
+    height = EXCLUDED.height,
+    error_text = EXCLUDED.error_text,
+    checked_at = EXCLUDED.checked_at,
+    stream_id = EXCLUDED.stream_id
+WHERE stream_source_probes.checked_at <= EXCLUDED.checked_at
+`, in.SourceID, status, in.Width, in.Height, errText, checkedAt, in.StreamID)
+	return err
 }
 
 func (r *Repository) UpsertStreamSettings(ctx context.Context, in StreamSettings) error {

@@ -35,6 +35,9 @@ type streamMonitorSettingsState struct {
 	PlayabilityEverySec      int    `json:"playability_every_sec"`
 	PlayabilityTimeoutMs     int    `json:"playability_timeout_ms"`
 	PlayabilityMaxAVSkewMs   int    `json:"playability_max_av_skew_ms"`
+	SourceProbeEnabled       bool   `json:"source_probe_enabled"`
+	SourceProbeEveryMin      int    `json:"source_probe_every_min"`
+	SourceProbeTimeoutSec    int    `json:"source_probe_timeout_sec"`
 	ApplyNonce               int64  `json:"apply_nonce"`
 }
 
@@ -61,6 +64,9 @@ type streamMonitorProfile struct {
 	PlayabilityEverySec      int    `json:"playability_every_sec"`
 	PlayabilityTimeoutMs     int    `json:"playability_timeout_ms"`
 	PlayabilityMaxAVSkewMs   int    `json:"playability_max_av_skew_ms"`
+	SourceProbeEnabled       bool   `json:"source_probe_enabled"`
+	SourceProbeEveryMin      int    `json:"source_probe_every_min"`
+	SourceProbeTimeoutSec    int    `json:"source_probe_timeout_sec"`
 }
 
 type streamMonitorProfilesState struct {
@@ -88,6 +94,9 @@ func defaultStreamMonitorSettingsState() streamMonitorSettingsState {
 		PlayabilityEverySec:      90,
 		PlayabilityTimeoutMs:     2000,
 		PlayabilityMaxAVSkewMs:   800,
+		SourceProbeEnabled:       true,
+		SourceProbeEveryMin:      10,
+		SourceProbeTimeoutSec:    15,
 		ApplyNonce:               time.Now().UTC().UnixNano(),
 	}
 }
@@ -144,6 +153,11 @@ func normalizeStreamMonitorSettingsState(in streamMonitorSettingsState) streamMo
 	out.PlayabilityEverySec = clamp(out.PlayabilityEverySec, 60, 300, 90)
 	out.PlayabilityTimeoutMs = clamp(out.PlayabilityTimeoutMs, 500, 8000, 2000)
 	out.PlayabilityMaxAVSkewMs = clamp(out.PlayabilityMaxAVSkewMs, 200, 5000, 800)
+	if in.SourceProbeEveryMin <= 0 && in.SourceProbeTimeoutSec <= 0 {
+		out.SourceProbeEnabled = true
+	}
+	out.SourceProbeEveryMin = clamp(out.SourceProbeEveryMin, 1, 180, 10)
+	out.SourceProbeTimeoutSec = clamp(out.SourceProbeTimeoutSec, 5, 60, 15)
 	if out.BackoffStep2Sec < out.BackoffStep1Sec {
 		out.BackoffStep2Sec = out.BackoffStep1Sec
 	}
@@ -184,6 +198,9 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			PlayabilityEverySec:      120,
 			PlayabilityTimeoutMs:     2000,
 			PlayabilityMaxAVSkewMs:   800,
+			SourceProbeEnabled:       true,
+			SourceProbeEveryMin:      10,
+			SourceProbeTimeoutSec:    15,
 		},
 		{
 			ID:                       "profile_less_ok",
@@ -208,6 +225,9 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			PlayabilityEverySec:      90,
 			PlayabilityTimeoutMs:     2000,
 			PlayabilityMaxAVSkewMs:   800,
+			SourceProbeEnabled:       true,
+			SourceProbeEveryMin:      10,
+			SourceProbeTimeoutSec:    15,
 		},
 		{
 			ID:                       "profile_problematic",
@@ -232,6 +252,9 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			PlayabilityEverySec:      60,
 			PlayabilityTimeoutMs:     2000,
 			PlayabilityMaxAVSkewMs:   700,
+			SourceProbeEnabled:       true,
+			SourceProbeEveryMin:      10,
+			SourceProbeTimeoutSec:    15,
 		},
 	}
 }
@@ -257,6 +280,9 @@ func normalizeStreamMonitorProfile(in streamMonitorProfile) streamMonitorProfile
 		PlayabilityEverySec:      in.PlayabilityEverySec,
 		PlayabilityTimeoutMs:     in.PlayabilityTimeoutMs,
 		PlayabilityMaxAVSkewMs:   in.PlayabilityMaxAVSkewMs,
+		SourceProbeEnabled:       in.SourceProbeEnabled,
+		SourceProbeEveryMin:      in.SourceProbeEveryMin,
+		SourceProbeTimeoutSec:    in.SourceProbeTimeoutSec,
 		ApplyNonce:               1,
 	})
 	out := in
@@ -282,6 +308,9 @@ func normalizeStreamMonitorProfile(in streamMonitorProfile) streamMonitorProfile
 	out.PlayabilityEverySec = settings.PlayabilityEverySec
 	out.PlayabilityTimeoutMs = settings.PlayabilityTimeoutMs
 	out.PlayabilityMaxAVSkewMs = settings.PlayabilityMaxAVSkewMs
+	out.SourceProbeEnabled = settings.SourceProbeEnabled
+	out.SourceProbeEveryMin = settings.SourceProbeEveryMin
+	out.SourceProbeTimeoutSec = settings.SourceProbeTimeoutSec
 	return out
 }
 
@@ -306,6 +335,9 @@ func (p streamMonitorProfile) toSettings() streamMonitorSettingsState {
 		PlayabilityEverySec:      p.PlayabilityEverySec,
 		PlayabilityTimeoutMs:     p.PlayabilityTimeoutMs,
 		PlayabilityMaxAVSkewMs:   p.PlayabilityMaxAVSkewMs,
+		SourceProbeEnabled:       p.SourceProbeEnabled,
+		SourceProbeEveryMin:      p.SourceProbeEveryMin,
+		SourceProbeTimeoutSec:    p.SourceProbeTimeoutSec,
 		ApplyNonce:               1,
 	})
 }
@@ -457,6 +489,9 @@ func (s *Server) currentDesiredStreamMonitorConfigForLB(ctx context.Context, lbN
 		state.PlayabilityEverySec = profState.PlayabilityEverySec
 		state.PlayabilityTimeoutMs = profState.PlayabilityTimeoutMs
 		state.PlayabilityMaxAVSkewMs = profState.PlayabilityMaxAVSkewMs
+		state.SourceProbeEnabled = profState.SourceProbeEnabled
+		state.SourceProbeEveryMin = profState.SourceProbeEveryMin
+		state.SourceProbeTimeoutSec = profState.SourceProbeTimeoutSec
 		selectedProfileID = strings.TrimSpace(prof.ID)
 		selectedProfileName = strings.TrimSpace(prof.Name)
 	}
@@ -481,6 +516,9 @@ func (s *Server) currentDesiredStreamMonitorConfigForLB(ctx context.Context, lbN
 		"playability_every_sec":        state.PlayabilityEverySec,
 		"playability_timeout_ms":       state.PlayabilityTimeoutMs,
 		"playability_max_av_skew_ms":   state.PlayabilityMaxAVSkewMs,
+		"source_probe_enabled":         state.SourceProbeEnabled,
+		"source_probe_every_min":       state.SourceProbeEveryMin,
+		"source_probe_timeout_sec":     state.SourceProbeTimeoutSec,
 		"apply_nonce":                  state.ApplyNonce,
 		"profile_id":                   selectedProfileID,
 		"profile_name":                 selectedProfileName,
@@ -627,6 +665,13 @@ func (s *Server) handleAdminToolsStreamMonitorProfiles(w http.ResponseWriter, r 
 			ToxicWindowSec:           req.Settings.ToxicWindowSec,
 			ToxicCooldownSec:         req.Settings.ToxicCooldownSec,
 			ToxicErrorNeedles:        req.Settings.ToxicErrorNeedles,
+			PlayabilityProbeEnabled:  req.Settings.PlayabilityProbeEnabled,
+			PlayabilityEverySec:      req.Settings.PlayabilityEverySec,
+			PlayabilityTimeoutMs:     req.Settings.PlayabilityTimeoutMs,
+			PlayabilityMaxAVSkewMs:   req.Settings.PlayabilityMaxAVSkewMs,
+			SourceProbeEnabled:       req.Settings.SourceProbeEnabled,
+			SourceProbeEveryMin:      req.Settings.SourceProbeEveryMin,
+			SourceProbeTimeoutSec:    req.Settings.SourceProbeTimeoutSec,
 		})
 		replaced := false
 		for i := range state.Items {

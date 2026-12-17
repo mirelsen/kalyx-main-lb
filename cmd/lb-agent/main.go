@@ -100,6 +100,9 @@ type desiredWatchdogConfig struct {
 	PlayabilityEverySec      int    `json:"playability_every_sec"`
 	PlayabilityTimeoutMs     int    `json:"playability_timeout_ms"`
 	PlayabilityMaxAVSkewMs   int    `json:"playability_max_av_skew_ms"`
+	SourceProbeEnabled       bool   `json:"source_probe_enabled"`
+	SourceProbeEveryMin      int    `json:"source_probe_every_min"`
+	SourceProbeTimeoutSec    int    `json:"source_probe_timeout_sec"`
 	ApplyNonce               int64  `json:"apply_nonce"`
 }
 
@@ -124,6 +127,9 @@ func defaultWatchdogConfig() desiredWatchdogConfig {
 		PlayabilityEverySec:      90,
 		PlayabilityTimeoutMs:     2000,
 		PlayabilityMaxAVSkewMs:   800,
+		SourceProbeEnabled:       true,
+		SourceProbeEveryMin:      10,
+		SourceProbeTimeoutSec:    15,
 		ApplyNonce:               0,
 	}
 }
@@ -213,6 +219,11 @@ func normalizeWatchdogConfig(in desiredWatchdogConfig) desiredWatchdogConfig {
 	out.PlayabilityEverySec = clamp(out.PlayabilityEverySec, 60, 300, 90)
 	out.PlayabilityTimeoutMs = clamp(out.PlayabilityTimeoutMs, 500, 8000, 2000)
 	out.PlayabilityMaxAVSkewMs = clamp(out.PlayabilityMaxAVSkewMs, 200, 5000, 800)
+	if in.SourceProbeEveryMin <= 0 && in.SourceProbeTimeoutSec <= 0 {
+		out.SourceProbeEnabled = true
+	}
+	out.SourceProbeEveryMin = clamp(out.SourceProbeEveryMin, 1, 180, 10)
+	out.SourceProbeTimeoutSec = clamp(out.SourceProbeTimeoutSec, 5, 60, 15)
 	return out
 }
 
@@ -2212,6 +2223,11 @@ func sendHeartbeat(client *http.Client, cfg config.Config, authz *edge.PlaybackA
 		metadata["watchdog_apply_nonce"] = streamMonitorApplyNonce
 		metadata["last_error"] = ""
 		metadata["stream_runtime"] = runtimeRows
+		if streams != nil {
+			if probes := streams.SourceProbeSnapshot(); len(probes) > 0 {
+				metadata["source_probes"] = probes
+			}
+		}
 	}
 	reportedPublicIP := strings.TrimSpace(cfg.LBPublicIP)
 	if detectedIP := detectRuntimePrimaryIPv4(); detectedIP != "" {
@@ -2701,6 +2717,8 @@ type streamManager struct {
 	forcedOnDemandUntil map[string]time.Time
 	forcedOnDemandCause map[string]string
 	toxicCounters       map[string]toxicFailureCounter
+	sourceProbes        map[int64]sourceProbeResult
+	sourceProbeBusy     map[int64]bool
 	relay               *cascadeRelay
 }
 
@@ -2794,6 +2812,8 @@ type startRequest struct {
 	lastOutputAt      time.Time
 	downSince         time.Time
 	lastError         string
+	honorSourceProbe  bool
+	skipAutoStart     bool
 }
 
 func newStreamManager(cfg config.Config) *streamManager {
@@ -2816,9 +2836,12 @@ func newStreamManager(cfg config.Config) *streamManager {
 		forcedOnDemandUntil: map[string]time.Time{},
 		forcedOnDemandCause: map[string]string{},
 		toxicCounters:       map[string]toxicFailureCounter{},
+		sourceProbes:        map[int64]sourceProbeResult{},
+		sourceProbeBusy:     map[int64]bool{},
 		relay:               newCascadeRelay(),
 	}
 	go m.runStartScheduler()
+	go m.runSourceProbeLoop()
 	if !externalStreamMonitorActive(cfg) {
 		go m.runWatchdog()
 	} else {
@@ -2914,6 +2937,7 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 			if exists && proc != nil && proc.auto {
 				req := m.startRequestFromProc(proc, until)
 				req.auto = true
+				req.honorSourceProbe = true
 				m.stopFFmpegProcess(key, proc, "toxic_forced_on_demand")
 				delete(m.streams, key)
 				m.enqueueStartLocked(req)
@@ -2921,18 +2945,19 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 			if !exists {
 				sourceURL, sourceID, sourceIdx := pickDesiredSource(sources, 0)
 				m.enqueueStartLocked(startRequest{
-					streamID:        key,
-					source:          sourceURL,
-					userAgent:       strings.TrimSpace(item.UserAgent),
-					httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
-					customHeaders:   item.CustomHeaders,
-					ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
-					idleTimeout:     effectiveIdleTimeout,
-					auto:            true,
-					readyAt:         until,
-					sourceOptions:   sources,
-					sourceIndex:     sourceIdx,
-					currentSourceID: sourceID,
+					streamID:         key,
+					source:           sourceURL,
+					userAgent:        strings.TrimSpace(item.UserAgent),
+					httpReferrer:     strings.TrimSpace(item.HTTPReferrer),
+					customHeaders:    item.CustomHeaders,
+					ffmpegProfileID:  strings.TrimSpace(item.FFmpegProfileID),
+					idleTimeout:      effectiveIdleTimeout,
+					auto:             true,
+					honorSourceProbe: true,
+					readyAt:          until,
+					sourceOptions:    sources,
+					sourceIndex:      sourceIdx,
+					currentSourceID:  sourceID,
 				})
 			}
 			continue
@@ -2956,36 +2981,38 @@ func (m *streamManager) ReconcileDesired(desired []desiredAutoStartStream) {
 				delete(m.pendingStarts, key)
 				delete(m.restartBlockedUntil, key)
 				m.enqueueStartLocked(startRequest{
-					streamID:        key,
-					source:          nextSourceURL,
-					userAgent:       strings.TrimSpace(item.UserAgent),
-					httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
-					customHeaders:   item.CustomHeaders,
-					ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
-					idleTimeout:     effectiveIdleTimeout,
-					auto:            true,
-					readyAt:         time.Now(),
-					sourceOptions:   sources,
-					sourceIndex:     nextSourceIdx,
-					currentSourceID: nextSourceID,
+					streamID:         key,
+					source:           nextSourceURL,
+					userAgent:        strings.TrimSpace(item.UserAgent),
+					httpReferrer:     strings.TrimSpace(item.HTTPReferrer),
+					customHeaders:    item.CustomHeaders,
+					ffmpegProfileID:  strings.TrimSpace(item.FFmpegProfileID),
+					idleTimeout:      effectiveIdleTimeout,
+					auto:             true,
+					honorSourceProbe: true,
+					readyAt:          time.Now(),
+					sourceOptions:    sources,
+					sourceIndex:      nextSourceIdx,
+					currentSourceID:  nextSourceID,
 				})
 			}
 			continue
 		}
 		sourceURL, sourceID, sourceIdx := pickDesiredSource(sources, 0)
 		m.enqueueStartLocked(startRequest{
-			streamID:        key,
-			source:          sourceURL,
-			userAgent:       strings.TrimSpace(item.UserAgent),
-			httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
-			customHeaders:   item.CustomHeaders,
-			ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
-			idleTimeout:     effectiveIdleTimeout,
-			auto:            true,
-			readyAt:         time.Now(),
-			sourceOptions:   sources,
-			sourceIndex:     sourceIdx,
-			currentSourceID: sourceID,
+			streamID:         key,
+			source:           sourceURL,
+			userAgent:        strings.TrimSpace(item.UserAgent),
+			httpReferrer:     strings.TrimSpace(item.HTTPReferrer),
+			customHeaders:    item.CustomHeaders,
+			ffmpegProfileID:  strings.TrimSpace(item.FFmpegProfileID),
+			idleTimeout:      effectiveIdleTimeout,
+			auto:             true,
+			honorSourceProbe: true,
+			readyAt:          time.Now(),
+			sourceOptions:    sources,
+			sourceIndex:      sourceIdx,
+			currentSourceID:  sourceID,
 		})
 	}
 	for streamID, proc := range m.streams {
@@ -3091,18 +3118,19 @@ func (m *streamManager) ensureDesiredAutostartLocked(now time.Time) {
 			continue
 		}
 		m.enqueueStartLocked(startRequest{
-			streamID:        streamID,
-			source:          sourceURL,
-			userAgent:       strings.TrimSpace(item.UserAgent),
-			httpReferrer:    strings.TrimSpace(item.HTTPReferrer),
-			customHeaders:   item.CustomHeaders,
-			ffmpegProfileID: strings.TrimSpace(item.FFmpegProfileID),
-			idleTimeout:     effectiveOnDemandIdleTimeout(item.OnDemandIdleTimeoutSec, m.idleTimeout),
-			auto:            true,
-			readyAt:         now,
-			sourceOptions:   sources,
-			sourceIndex:     sourceIdx,
-			currentSourceID: sourceID,
+			streamID:         streamID,
+			source:           sourceURL,
+			userAgent:        strings.TrimSpace(item.UserAgent),
+			httpReferrer:     strings.TrimSpace(item.HTTPReferrer),
+			customHeaders:    item.CustomHeaders,
+			ffmpegProfileID:  strings.TrimSpace(item.FFmpegProfileID),
+			idleTimeout:      effectiveOnDemandIdleTimeout(item.OnDemandIdleTimeoutSec, m.idleTimeout),
+			auto:             true,
+			honorSourceProbe: true,
+			readyAt:          now,
+			sourceOptions:    sources,
+			sourceIndex:      sourceIdx,
+			currentSourceID:  sourceID,
 		})
 	}
 }
@@ -4281,7 +4309,8 @@ func (m *streamManager) handleFailureLocked(streamID string, proc *streamProc, n
 	m.stopFFmpegProcess(streamID, proc, "watchdog_recovery")
 	delete(m.streams, streamID)
 	m.restartBlockedUntil[streamID] = req.readyAt
-	if req.auto {
+	req.honorSourceProbe = true
+	if req.auto && !req.skipAutoStart {
 		m.enqueueStartLocked(req)
 	}
 	return wasForced
@@ -4472,6 +4501,17 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 	if !req.auto {
 		m.precheckStartSource(&req)
 	}
+	if req.honorSourceProbe {
+		m.mu.Lock()
+		ok := m.retargetHonoredProbeLocked(&req, time.Now())
+		if !ok {
+			delete(m.startingStreams, req.streamID)
+			m.mu.Unlock()
+			log.Printf("stream start skipped dead sources stream_id=%s", req.streamID)
+			return
+		}
+		m.mu.Unlock()
+	}
 	started, err := m.startFFmpegProcess(
 		req.streamID,
 		jwt.MapClaims{},
@@ -4497,7 +4537,7 @@ func (m *streamManager) startQueuedStream(req startRequest) {
 		}
 		blockUntil := req.readyAt
 		m.restartBlockedUntil[req.streamID] = blockUntil
-		if req.auto {
+		if req.auto && !req.skipAutoStart {
 			req.readyAt = blockUntil
 			m.enqueueStartLocked(req)
 		}
@@ -4561,6 +4601,9 @@ func (m *streamManager) applyFailurePolicyLocked(req *startRequest, now time.Tim
 	} else {
 		shouldSwitch = req.softFailCount > cfg.SoftRestartsBeforeSwitch
 	}
+	if m.sourceProbeDeadLocked(req.currentSourceID, now) {
+		shouldSwitch = true
+	}
 	if !shouldSwitch {
 		return "restarting"
 	}
@@ -4568,7 +4611,9 @@ func (m *streamManager) applyFailurePolicyLocked(req *startRequest, now time.Tim
 	if failedIdx >= 0 && cfg.SourceCooldownSec > 0 {
 		req.sourceCooldowns[failedIdx] = now.Add(time.Duration(cfg.SourceCooldownSec) * time.Second)
 	}
-	nextURL, nextSourceID, nextIdx, hasNext := pickNextDesiredSourceWithCooldown(req.sourceOptions, req.sourceIndex, req.sourceCooldowns, now)
+	nextURL, nextSourceID, nextIdx, hasNext := pickNextDesiredSourceWithCooldown(req.sourceOptions, req.sourceIndex, req.sourceCooldowns, now, func(id int64) bool {
+		return m.sourceProbeDeadLocked(id, now)
+	})
 	if hasNext {
 		req.source = nextURL
 		req.currentSourceID = nextSourceID
@@ -4582,6 +4627,11 @@ func (m *streamManager) applyFailurePolicyLocked(req *startRequest, now time.Tim
 		req.readyAt = now.Add(time.Second)
 		delete(m.toxicCounters, req.streamID)
 		return "switching_source"
+	}
+	if m.sourceProbeDeadLocked(req.currentSourceID, now) {
+		req.skipAutoStart = true
+		req.readyAt = now.Add(time.Minute)
+		return "offline"
 	}
 	req.sourceFailCount = 0
 	req.hardFailCount = 0
@@ -4618,7 +4668,7 @@ func classifyWatchdogFailure(lastError string, dnsFallback bool) string {
 	return "soft"
 }
 
-func pickNextDesiredSourceWithCooldown(sources []desiredStreamSource, currentIndex int, cooldowns map[int]time.Time, now time.Time) (string, int64, int, bool) {
+func pickNextDesiredSourceWithCooldown(sources []desiredStreamSource, currentIndex int, cooldowns map[int]time.Time, now time.Time, dead func(int64) bool) (string, int64, int, bool) {
 	if len(sources) == 0 {
 		return "", 0, currentIndex, false
 	}
@@ -4631,6 +4681,9 @@ func pickNextDesiredSourceWithCooldown(sources []desiredStreamSource, currentInd
 		src := sources[idx]
 		url := strings.TrimSpace(src.SourceURL)
 		if url == "" {
+			continue
+		}
+		if dead != nil && src.ID > 0 && dead(src.ID) {
 			continue
 		}
 		if until, ok := cooldowns[idx]; ok && now.Before(until) {
@@ -5228,6 +5281,12 @@ func (m *streamManager) enqueueStartLocked(req startRequest) {
 		if req.idleTimeout <= 0 {
 			req.idleTimeout = existing.idleTimeout
 		}
+		if existing.honorSourceProbe {
+			req.honorSourceProbe = true
+		}
+	}
+	if req.honorSourceProbe && (req.skipAutoStart || !m.retargetHonoredProbeLocked(&req, time.Now())) {
+		return
 	}
 	m.pendingStarts[req.streamID] = req
 	select {

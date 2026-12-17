@@ -48,10 +48,16 @@ type StreamListItem = {
 };
 
 type StreamSource = {
+  id?: number;
   source_url: string;
   priority: number;
   is_active: boolean;
   source_type: SourceType;
+  probe_status?: string;
+  probe_width?: number;
+  probe_height?: number;
+  probe_error?: string;
+  probe_checked_at?: string;
 };
 
 type StreamSettings = {
@@ -116,6 +122,33 @@ const emptySource: StreamSource = {
   is_active: true,
   source_type: "http"
 };
+
+function sourceProbeView(src: StreamSource, t: (key: string, params?: Record<string, string | number>) => string): { color: string; text: string } | null {
+  const status = String(src.probe_status || "").toLowerCase();
+  if (!status) {
+    return null;
+  }
+  const reason = String(src.probe_error || "");
+  const reasonText = (() => {
+    if (reason === "refused") return t("streams.sources.probeRefused");
+    if (reason === "reset") return t("streams.sources.probeReset");
+    if (reason === "no_video") return t("streams.sources.probeNoVideo");
+    if (reason === "timeout") return t("streams.sources.probeTimeout");
+    return reason;
+  })();
+  if (status === "ok") {
+    const width = Number(src.probe_width || 0);
+    const height = Number(src.probe_height || 0);
+    return {
+      color: "#42d98d",
+      text: width > 0 && height > 0 ? `${width}×${height}` : "OK"
+    };
+  }
+  if (status === "dead") {
+    return { color: "#ef4444", text: reasonText || t("streams.sources.probeDead") };
+  }
+  return { color: "#f5c542", text: reasonText || t("streams.sources.probeTimeout") };
+}
 
 const defaultSettings: StreamSettings = {
   delivery_mode: "direct",
@@ -568,6 +601,61 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
     }
   };
 
+  const showLiveProbe = streamType === "live";
+  const runningSourceIDs = new Set(
+    runtimeRows.filter((row) => row.is_running && row.current_source_id).map((row) => Number(row.current_source_id))
+  );
+  const sourceProbeCell = (src: StreamSource) => {
+    if (!showLiveProbe) {
+      return null;
+    }
+    const playing = Boolean(src.id && runningSourceIDs.has(src.id));
+    const probed = sourceProbeView(src, t);
+    const view = playing
+      ? {
+          color: "#42d98d",
+          text: probed && probed.color === "#42d98d" ? probed.text : "OK"
+        }
+      : probed;
+    const title = src.probe_checked_at ? new Date(src.probe_checked_at).toLocaleString() : "";
+    return (
+      <td style={{ whiteSpace: "nowrap" }} title={title}>
+        {view ? (
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span style={{ width: 10, height: 10, borderRadius: "50%", background: view.color, display: "inline-block" }} />
+            <span>{view.text}</span>
+          </span>
+        ) : (
+          <span style={{ color: "#8ea0c3" }}>—</span>
+        )}
+      </td>
+    );
+  };
+
+  const refreshSourceProbes = async (id: number) => {
+    try {
+      const resp = await apiGet<{ sources: StreamSource[] }>(`/api/streams/${id}`);
+      const remote = Array.isArray(resp.sources) ? resp.sources : [];
+      setSources((prev) => prev.map((src, idx) => {
+        const match = remote.find((row) => row.id && src.id && row.id === src.id) || remote[idx];
+        if (!match) {
+          return src;
+        }
+        return {
+          ...src,
+          id: src.id || match.id,
+          probe_status: match.probe_status,
+          probe_width: match.probe_width,
+          probe_height: match.probe_height,
+          probe_error: match.probe_error,
+          probe_checked_at: match.probe_checked_at
+        };
+      }));
+    } catch {
+      // The source editor stays as the user left it.
+    }
+  };
+
   const saveStream = async (opts?: { closeAfterSave?: boolean }): Promise<number | null> => {
     try {
       setLoading(true);
@@ -725,7 +813,12 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
       <button className={`btn ${activeTab === "overview" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("overview")}>
         {t("streams.tabs.overview")}
       </button>
-      <button className={`btn ${activeTab === "sources" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("sources")}>
+      <button className={`btn ${activeTab === "sources" ? "btn-primary" : "btn-secondary"}`} onClick={() => {
+        setActiveTab("sources");
+        if (selectedStreamID && streamType === "live") {
+          void refreshSourceProbes(selectedStreamID);
+        }
+      }}>
         {t("streams.tabs.sources")}
       </button>
       <button className={`btn ${activeTab === "delivery" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("delivery")}>
@@ -1060,6 +1153,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                 <th>{t("streams.sources.priority")}</th>
                 <th>{t("streams.editor.type")}</th>
                 <th>{t("streams.sources.active")}</th>
+                {showLiveProbe ? <th>{t("streams.sources.probe")}</th> : null}
                 <th>{t("streams.table.action")}</th>
               </tr>
             </thead>
@@ -1090,6 +1184,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                   <td>
                     <input type="checkbox" checked={src.is_active} onChange={(e) => updateSource(idx, { is_active: e.target.checked })} />
                   </td>
+                  {sourceProbeCell(src)}
                   <td>
                     <button className="btn btn-danger" type="button" onClick={() => removeSource(idx)} disabled={loading}>
                       {t("streams.actions.remove")}
@@ -1448,6 +1543,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                                     <th>{t("streams.sources.priority")}</th>
                                     <th>{t("streams.editor.type")}</th>
                                     <th>{t("streams.sources.active")}</th>
+                                    {showLiveProbe ? <th>{t("streams.sources.probe")}</th> : null}
                                     <th>{t("streams.table.action")}</th>
                                   </tr>
                                 </thead>
@@ -1478,6 +1574,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                                       <td>
                                         <input type="checkbox" checked={src.is_active} onChange={(e) => updateSource(idx, { is_active: e.target.checked })} />
                                       </td>
+                                      {sourceProbeCell(src)}
                                       <td>
                                         <button className="btn btn-danger" type="button" onClick={() => removeSource(idx)} disabled={loading}>
                                           {t("streams.actions.remove")}
