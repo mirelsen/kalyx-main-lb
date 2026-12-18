@@ -116,6 +116,33 @@ func TestClientRedactsTokenFromError(t *testing.T) {
 	}
 }
 
+func TestClientUsesMembershipWhenAccountListIsDenied(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user/tokens/verify":
+			writeCFJSON(w, http.StatusOK, `{"success":true,"result":{"status":"active"}}`)
+		case "/accounts":
+			writeCFJSON(w, http.StatusForbidden, `{"success":false,"errors":[{"code":10000,"message":"denied"}],"result":null}`)
+		case "/memberships":
+			writeCFJSON(w, http.StatusOK, `{"success":true,"result":[{"account":{"id":"acct-from-membership","name":"Kalyx"}}]}`)
+		case "/zones":
+			writeCFJSON(w, http.StatusOK, `{"success":true,"result":[],"result_info":{"page":1,"total_pages":1}}`)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	client := NewClient(srv.Client())
+	client.BaseURL = srv.URL
+	probe, err := client.Probe(t.Context(), testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(probe.Accounts) != 1 || probe.Accounts[0].ID != "acct-from-membership" {
+		t.Fatal("account id was not taken from memberships")
+	}
+}
+
 func TestClientStopsBeforeMarkingAPartialZoneListComplete(t *testing.T) {
 	previous := maxZonePages
 	maxZonePages = 1

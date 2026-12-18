@@ -100,6 +100,8 @@ export default function CloudflarePage() {
   const missing = zones.filter((zone) => zone.status === "missing_remote");
   const selectedAccount = accounts.find((account) => String(account.id) === zoneAccountID);
   const remoteAccounts = selectedAccount?.permissions?.accounts ?? [];
+  const knownRemote = selectedAccount?.cf_account_id || (remoteAccounts.length === 1 ? remoteAccounts[0].id : "");
+  const needsManualAccount = Boolean(selectedAccount) && !knownRemote;
   const moduleOn = settings?.enabled === true;
 
   async function onSaveSettings() {
@@ -391,13 +393,21 @@ export default function CloudflarePage() {
                 <option key={account.id} value={account.id}>{account.name}</option>
               ))}
             </select>
-            {remoteAccounts.length > 1 ? (
+            {remoteAccounts.length > 1 && !selectedAccount?.cf_account_id ? (
               <select value={zoneRemoteAccount} onChange={(e) => setZoneRemoteAccount(e.target.value)} disabled={busy || !moduleOn}>
                 <option value="">{t("cf.zone.remoteAccount")}</option>
                 {remoteAccounts.map((account) => (
                   <option key={account.id} value={account.id}>{account.name || account.id}</option>
                 ))}
               </select>
+            ) : null}
+            {needsManualAccount ? (
+              <input
+                placeholder={t("cf.zone.accountId")}
+                value={zoneRemoteAccount}
+                onChange={(e) => setZoneRemoteAccount(e.target.value)}
+                disabled={busy || !moduleOn}
+              />
             ) : null}
             <input placeholder={t("cf.zone.name")} value={zoneName} onChange={(e) => setZoneName(e.target.value)} disabled={busy || !moduleOn} />
             <select value={zoneType} onChange={(e) => setZoneType(e.target.value)} disabled={busy || !moduleOn}>
@@ -408,11 +418,12 @@ export default function CloudflarePage() {
             <button
               className="btn btn-primary"
               onClick={() => void onCreateZone()}
-              disabled={busy || !moduleOn || !zoneAccountID || !zoneName.trim() || (remoteAccounts.length > 1 && !selectedAccount?.cf_account_id && !zoneRemoteAccount)}
+              disabled={busy || !moduleOn || !zoneAccountID || !zoneName.trim() || (needsManualAccount && !zoneRemoteAccount.trim())}
             >
               {t("cf.zone.add")}
             </button>
           </div>
+          {needsManualAccount ? <p className="page-note">{t("cf.zone.accountIdHint")}</p> : null}
           <div className="table-wrap">
             <table className="table">
               <thead>

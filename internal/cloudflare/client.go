@@ -181,9 +181,18 @@ func (c *Client) Probe(ctx context.Context, token string) (ProbeResult, error) {
 	if accErr != nil {
 		out.Checks = append(out.Checks, checkFromErr("accounts.read", accErr))
 	} else {
-		out.Accounts = accounts
 		out.Checks = append(out.Checks, Check{Name: "accounts.read", OK: true, Status: http.StatusOK})
 	}
+	if len(accounts) == 0 {
+		members, memberErr := c.ListMemberships(ctx, token)
+		if memberErr != nil {
+			out.Checks = append(out.Checks, checkFromErr("memberships.read", memberErr))
+		} else if len(members) > 0 {
+			accounts = members
+			out.Checks = append(out.Checks, Check{Name: "memberships.read", OK: true, Status: http.StatusOK})
+		}
+	}
+	out.Accounts = accounts
 
 	zoneID, zoneErr := c.firstZoneID(ctx, token)
 	if zoneErr != nil {
@@ -230,6 +239,32 @@ func (c *Client) ListAccounts(ctx context.Context, token string) ([]Account, err
 		accounts = []Account{}
 	}
 	return accounts, nil
+}
+
+func (c *Client) ListMemberships(ctx context.Context, token string) ([]Account, error) {
+	_, env, err := c.do(ctx, token, http.MethodGet, "/memberships?per_page=50", nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(env.Result) == 0 || string(env.Result) == "null" {
+		return []Account{}, nil
+	}
+	var rows []struct {
+		Account Account `json:"account"`
+	}
+	if err := json.Unmarshal(env.Result, &rows); err != nil {
+		return nil, errors.New("cloudflare membership list was not json")
+	}
+	out := make([]Account, 0, len(rows))
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if row.Account.ID == "" || seen[row.Account.ID] {
+			continue
+		}
+		seen[row.Account.ID] = true
+		out = append(out, row.Account)
+	}
+	return out, nil
 }
 
 func (c *Client) ListZones(ctx context.Context, token string) ([]Zone, error) {

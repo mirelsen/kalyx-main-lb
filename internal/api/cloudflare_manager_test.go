@@ -318,10 +318,35 @@ func TestScrubCFAuditDropsSecrets(t *testing.T) {
 	}
 }
 
+func TestCloudflareCreateZoneAcceptsManualAccountID(t *testing.T) {
+	enc := mustEncryptCF(t, cfTestToken)
+	store := &fakeCFStore{
+		settings: storage.CFSettings{Enabled: true, SyncIntervalMinutes: 15},
+		accounts: []storage.CFAccount{{ID: 3, Name: "kalyx-1", TokenEnc: enc, TokenHint: "1111", Status: "active"}},
+	}
+	client := &stubCFAPI{}
+	server := newCFServer(store, client)
+	body := `{"account_id":3,"name":"kalyx.click","type":"full","cf_account_id":"a1b2c3d4e5f60718293a4b5c6d7e8f90"}`
+	req := withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones", strings.NewReader(body)), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("status=%d", resp.Code)
+	}
+	if len(client.created) != 1 || client.created[0].AccountID != "a1b2c3d4e5f60718293a4b5c6d7e8f90" || client.created[0].Name != "kalyx.click" {
+		t.Fatal("manual account id was not sent to Cloudflare")
+	}
+	if store.accounts[0].CFAccountID != "a1b2c3d4e5f60718293a4b5c6d7e8f90" {
+		t.Fatal("manual account id was not saved on the local account")
+	}
+	assertNoCFSecret(t, resp.Body.String(), cfTestToken, enc)
+}
+
 type stubCFAPI struct {
 	zones   []cloudflare.Zone
 	listErr error
 	calls   int
+	created []cloudflare.CreateZoneInput
 }
 
 func (s *stubCFAPI) ListZones(ctx context.Context, token string) ([]cloudflare.Zone, error) {
@@ -334,7 +359,8 @@ func (s *stubCFAPI) ListZones(ctx context.Context, token string) ([]cloudflare.Z
 
 func (s *stubCFAPI) CreateZone(ctx context.Context, token string, in cloudflare.CreateZoneInput) (cloudflare.Zone, error) {
 	s.calls++
-	return cloudflare.Zone{}, fmt.Errorf("unexpected create")
+	s.created = append(s.created, in)
+	return cloudflare.Zone{ID: "zone-new", Name: in.Name, Status: "pending", Type: in.Type, NameServers: []string{"ada.ns.cloudflare.com"}}, nil
 }
 
 func (s *stubCFAPI) Probe(ctx context.Context, token string) (cloudflare.ProbeResult, error) {

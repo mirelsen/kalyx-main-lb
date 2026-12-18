@@ -23,7 +23,7 @@ var (
 	errCFTokenUnreadable = errors.New("stored token could not be read")
 	errCFInvalidToken    = errors.New("invalid token")
 	errCFInvalidDomain   = errors.New("invalid domain")
-	errCFAccountRequired = errors.New("choose the cloudflare account id")
+	errCFAccountRequired = errors.New("Lipsește ID-ul contului Cloudflare. Copiază-l din adresa dashboard-ului, după dash.cloudflare.com/")
 	cfSchemaWarned       atomic.Bool
 )
 
@@ -518,7 +518,19 @@ func (s *Server) cfCreateZone(w http.ResponseWriter, r *http.Request, user Reque
 		if created.Name == "" {
 			created.Name = name
 		}
-		return s.cfStore().UpsertCFZone(r.Context(), created)
+		if err := s.cfStore().UpsertCFZone(r.Context(), created); err != nil {
+			return err
+		}
+		if strings.TrimSpace(acc.CFAccountID) == "" && accountID != "" {
+			status := acc.Status
+			if status == "" {
+				status = "active"
+			}
+			if err := s.cfStore().UpdateCFAccountStatus(r.Context(), acc.ID, status, "", nil, accountID, ""); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		writeCFCallErr(w, err)
