@@ -37,6 +37,16 @@ type CFSettings = { enabled: boolean };
 
 const recordTypes = ["A", "AAAA", "CNAME", "MX", "TXT", "NS"];
 
+type BulkPreviewRow = {
+  id: number;
+  name: string;
+  type: string;
+  before: string;
+  after: string;
+  links: string;
+  skip: boolean;
+};
+
 export default function CloudflareZonePage() {
   const { zoneId = "" } = useParams();
   const navigate = useNavigate();
@@ -56,6 +66,10 @@ export default function CloudflareZonePage() {
   const [proxied, setProxied] = useState(false);
   const [priority, setPriority] = useState("10");
   const [editingID, setEditingID] = useState<number | null>(null);
+  const [selected, setSelected] = useState<number[]>([]);
+  const [bulkAction, setBulkAction] = useState("proxy_on");
+  const [bulkTTL, setBulkTTL] = useState("1");
+  const [preview, setPreview] = useState<BulkPreviewRow[] | null>(null);
 
   async function load() {
     const [detail, settings] = await Promise.all([
@@ -171,6 +185,8 @@ export default function CloudflareZonePage() {
     try {
       await apiDelete(`/api/admin/cloudflare/zones/${zoneId}/records/${item.id}`);
       if (editingID === item.id) clearForm();
+      setSelected((curr) => curr.filter((id) => id !== item.id));
+      setPreview(null);
       await load();
       setNotice(t("cf.record.deleted"));
     } catch (err: unknown) {
@@ -178,6 +194,73 @@ export default function CloudflareZonePage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function recordLine(item: CFRecord, ttl: number, proxy: boolean | null) {
+    const proxyText = proxy == null ? "-" : proxy ? t("cf.record.proxyOn") : t("cf.record.proxyOff");
+    return `${item.content}, TTL ${ttl}, proxy ${proxyText}`;
+  }
+
+  function buildPreview() {
+    const rows: BulkPreviewRow[] = [];
+    for (const id of selected) {
+      const item = records.find((row) => row.id === id);
+      if (!item || item.status !== "present") continue;
+      const links = (item.links ?? []).map((link) => link.label).join(", ");
+      const before = recordLine(item, item.ttl, item.proxied ?? null);
+      const canProxy = item.type === "A" || item.type === "AAAA" || item.type === "CNAME";
+      if (bulkAction === "delete") {
+        rows.push({ id, name: item.name, type: item.type, before, after: t("cf.bulk.delete"), links, skip: false });
+      } else if (bulkAction === "ttl") {
+        rows.push({ id, name: item.name, type: item.type, before, after: recordLine(item, Number(bulkTTL) || 0, item.proxied ?? null), links, skip: false });
+      } else {
+        const next = bulkAction === "proxy_on";
+        rows.push({
+          id,
+          name: item.name,
+          type: item.type,
+          before,
+          after: canProxy ? recordLine(item, item.ttl, next) : t("cf.bulk.skipped"),
+          links,
+          skip: !canProxy,
+        });
+      }
+    }
+    setPreview(rows);
+  }
+
+  async function onBulk() {
+    if (!preview || preview.length === 0) return;
+    if (!(await showConfirmDialog(t("cf.bulk.confirm"), t("cf.bulk.title")))) return;
+    const action = bulkAction === "delete" ? "delete" : bulkAction === "ttl" ? "ttl" : "proxy";
+    const payload: Record<string, unknown> = { ids: preview.map((row) => row.id), action };
+    if (action === "proxy") payload.proxied = bulkAction === "proxy_on";
+    if (action === "ttl") payload.ttl = Number(bulkTTL);
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const resp = await apiPost<{ results: { ok: boolean; skipped: boolean; error?: string }[] }>(`/api/admin/cloudflare/zones/${zoneId}/records/bulk`, payload);
+      const results = resp.results ?? [];
+      const ok = results.filter((row) => row.ok).length;
+      const skipped = results.filter((row) => row.skipped).length;
+      const failed = results.length - ok - skipped;
+      const failedText = results.filter((row) => row.error && !row.skipped).map((row) => row.error).join(" ");
+      setSelected([]);
+      setPreview(null);
+      await load();
+      setNotice(t("cf.bulk.done", { ok, failed, skipped }));
+      if (failedText) setError(failedText);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.record"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleSelected(id: number) {
+    setPreview(null);
+    setSelected((curr) => curr.includes(id) ? curr.filter((item) => item !== id) : [...curr, id]);
   }
 
   async function onDismiss(id: number) {
@@ -266,10 +349,55 @@ export default function CloudflareZonePage() {
       </section>
 
       <section className="card">
+        <h2>{t("cf.bulk.title")}</h2>
+        <div className="inline-actions">
+          <select value={bulkAction} onChange={(e) => { setBulkAction(e.target.value); setPreview(null); }} disabled={busy || !moduleOn}>
+            <option value="proxy_on">{t("cf.bulk.proxyOn")}</option>
+            <option value="proxy_off">{t("cf.bulk.proxyOff")}</option>
+            <option value="ttl">{t("cf.bulk.ttl")}</option>
+            <option value="delete">{t("cf.bulk.delete")}</option>
+          </select>
+          {bulkAction === "ttl" ? (
+            <input value={bulkTTL} onChange={(e) => { setBulkTTL(e.target.value); setPreview(null); }} disabled={busy || !moduleOn} />
+          ) : null}
+          <button className="btn btn-secondary" onClick={buildPreview} disabled={busy || !moduleOn || selected.length === 0}>{t("cf.bulk.preview")}</button>
+          <button className="btn btn-primary" onClick={() => void onBulk()} disabled={busy || !moduleOn || !preview || preview.length === 0}>{t("cf.bulk.apply")}</button>
+        </div>
+        <p className="page-note">{t("cf.bulk.note")}</p>
+        {preview && preview.length > 0 ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>{t("cf.col.type")}</th>
+                  <th>{t("cf.col.name")}</th>
+                  <th>{t("cf.bulk.before")}</th>
+                  <th>{t("cf.bulk.after")}</th>
+                  <th>{t("cf.col.links")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.map((row) => (
+                  <tr key={row.id}>
+                    <td>{row.type}</td>
+                    <td>{row.name}</td>
+                    <td>{row.before}</td>
+                    <td>{row.after}</td>
+                    <td>{row.links || "-"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </section>
+
+      <section className="card">
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
+                <th></th>
                 <th>{t("cf.col.type")}</th>
                 <th>{t("cf.col.name")}</th>
                 <th>{t("cf.col.value")}</th>
@@ -282,11 +410,16 @@ export default function CloudflareZonePage() {
             <tbody>
               {records.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="muted-row">{t("cf.record.empty")}</td>
+                  <td colSpan={8} className="muted-row">{t("cf.record.empty")}</td>
                 </tr>
               ) : (
                 records.map((item) => (
                   <tr key={item.id} className={item.status === "missing_remote" ? "muted-row" : undefined}>
+                    <td>
+                      {item.status === "present" ? (
+                        <input type="checkbox" checked={selected.includes(item.id)} onChange={() => toggleSelected(item.id)} disabled={busy || !moduleOn} />
+                      ) : null}
+                    </td>
                     <td>{item.type}</td>
                     <td>
                       {item.name}

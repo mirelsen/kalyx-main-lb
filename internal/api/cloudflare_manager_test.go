@@ -344,17 +344,18 @@ func TestCloudflareCreateZoneAcceptsManualAccountID(t *testing.T) {
 }
 
 type stubCFAPI struct {
-	zones      []cloudflare.Zone
-	records    []cloudflare.DNSRecord
-	recordErr  error
-	listErr    error
-	calls      int
-	creates    int
-	updates    int
-	deletes    int
-	created    []cloudflare.CreateZoneInput
-	recordIn   []cloudflare.DNSRecordInput
-	deletedIDs []string
+	zones        []cloudflare.Zone
+	records      []cloudflare.DNSRecord
+	recordErr    error
+	listErr      error
+	failRecordID string
+	calls        int
+	creates      int
+	updates      int
+	deletes      int
+	created      []cloudflare.CreateZoneInput
+	recordIn     []cloudflare.DNSRecordInput
+	deletedIDs   []string
 }
 
 func (s *stubCFAPI) ListZones(ctx context.Context, token string) ([]cloudflare.Zone, error) {
@@ -391,6 +392,9 @@ func (s *stubCFAPI) UpdateDNSRecord(ctx context.Context, token, zoneID, recordID
 	s.calls++
 	s.updates++
 	s.recordIn = append(s.recordIn, in)
+	if s.failRecordID != "" && recordID == s.failRecordID {
+		return cloudflare.DNSRecord{}, fmt.Errorf("update failed %s", token)
+	}
 	proxied := in.Proxied
 	return cloudflare.DNSRecord{ID: recordID, Type: in.Type, Name: in.Name, Content: in.Content, TTL: in.TTL, Proxied: proxied, Priority: in.Priority}, nil
 }
@@ -1025,6 +1029,87 @@ func TestCloudflareRecordEditDeleteAndDismiss(t *testing.T) {
 	}
 	if len(store.dns) != 1 {
 		t.Fatal("deleting a cloudflare record changed DNS pool")
+	}
+}
+
+func TestCloudflareBulkRecords(t *testing.T) {
+	off := false
+	store := &fakeCFStore{settings: storage.CFSettings{Enabled: true, SyncIntervalMinutes: 15}}
+	enc := mustEncryptCF(t, cfTestToken)
+	store.accounts = []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111"}}
+	store.zones = []storage.CFZone{{ID: 4, AccountID: 1, CFZoneID: "zone-1", Name: "play.example", Status: "active"}}
+	store.dns = []storage.DNSEntry{{Hostname: "keep.example", State: "ACTIVE"}}
+	store.records = []storage.CFRecord{
+		{ID: 1, ZoneID: 4, CFRecordID: "rec-a", Type: "A", Name: "a.play.example", Content: "1.1.1.1", TTL: 1, Proxied: &off, Status: "present"},
+		{ID: 2, ZoneID: 4, CFRecordID: "rec-b", Type: "A", Name: "play.example", Content: "10.9.9.9", TTL: 1, Proxied: &off, Status: "present"},
+		{ID: 3, ZoneID: 4, CFRecordID: "rec-txt", Type: "TXT", Name: "txt.play.example", Content: "hello", TTL: 1, Status: "present"},
+	}
+	client := &stubCFAPI{}
+	server := newCFServer(store, client)
+	server.cfg.PublicDomain = "play.example"
+
+	body := `{"ids":[1,2,3],"action":"proxy","proxied":true}`
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/bulk", strings.NewReader(body)), RoleAdmin))
+	if resp.Code != http.StatusOK || client.updates != 2 || !strings.Contains(resp.Body.String(), "tipul nu poate fi proxiat") {
+		t.Fatalf("proxy bulk status=%d updates=%d body=%s", resp.Code, client.updates, resp.Body.String())
+	}
+	if strings.Contains(resp.Body.String()+auditText(store), cfTestToken) || len(store.dns) != 1 {
+		t.Fatal("bulk exposed the token or changed DNS pool")
+	}
+	var proxiedA, proxiedB bool
+	for _, item := range store.records {
+		if item.CFRecordID == "rec-a" && item.Proxied != nil && *item.Proxied {
+			proxiedA = true
+		}
+		if item.CFRecordID == "rec-b" && item.Proxied != nil && *item.Proxied {
+			proxiedB = true
+		}
+	}
+	if !proxiedA || !proxiedB || len(store.audits) != 3 {
+		t.Fatal("bulk proxy did not mirror both records or did not audit each row")
+	}
+
+	store.settings.Enabled = false
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/bulk", strings.NewReader(`{"ids":[1],"action":"delete"}`)), RoleAdmin))
+	if resp.Code != http.StatusConflict || client.deletes != 0 {
+		t.Fatal("bulk ran while the module was off")
+	}
+	store.settings.Enabled = true
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/bulk", strings.NewReader(`{"ids":[1]}`)), RoleReseller))
+	if resp.Code != http.StatusForbidden || client.deletes != 0 {
+		t.Fatal("a non-admin ran a bulk change")
+	}
+
+	client.failRecordID = "rec-b"
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/bulk", strings.NewReader(`{"ids":[1,2],"action":"ttl","ttl":120}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "update failed") {
+		t.Fatalf("partial bulk status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var ttlA int
+	var ttlB int
+	for _, item := range store.records {
+		if item.CFRecordID == "rec-a" {
+			ttlA = item.TTL
+		}
+		if item.CFRecordID == "rec-b" {
+			ttlB = item.TTL
+		}
+	}
+	if ttlA != 120 || ttlB == 120 {
+		t.Fatal("a failed row stopped the other row or was stored anyway")
+	}
+
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/bulk", strings.NewReader(`{"ids":[1,3],"action":"delete"}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || client.deletes != 2 || recordExists(store, "rec-a") || recordExists(store, "rec-txt") || !recordExists(store, "rec-b") {
+		t.Fatalf("delete bulk deletes=%d", client.deletes)
+	}
+	if len(store.dns) != 1 {
+		t.Fatal("bulk delete changed DNS pool")
 	}
 }
 

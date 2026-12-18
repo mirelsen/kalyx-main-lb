@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -332,6 +333,201 @@ func (s *Server) cfDeleteRecord(w http.ResponseWriter, r *http.Request, user Req
 		"cloudflare_write": true,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+const cfBulkMax = 100
+
+type cfBulkResult struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	OK      bool   `json:"ok"`
+	Skipped bool   `json:"skipped"`
+	Error   string `json:"error,omitempty"`
+	Before  string `json:"before"`
+	After   string `json:"after"`
+}
+
+func (s *Server) cfBulkRecords(w http.ResponseWriter, r *http.Request, user RequestUser, rawZoneID string) {
+	zoneID, err := parseCFID(rawZoneID)
+	if err != nil {
+		http.Error(w, "invalid id", http.StatusBadRequest)
+		return
+	}
+	var req struct {
+		IDs     []int64 `json:"ids"`
+		Action  string  `json:"action"`
+		Proxied *bool   `json:"proxied"`
+		TTL     *int    `json:"ttl"`
+	}
+	if !decodeCFJSON(w, r, &req) {
+		return
+	}
+	action := strings.TrimSpace(req.Action)
+	switch action {
+	case "proxy", "ttl", "delete":
+	default:
+		writeCFCallErr(w, errCFBulkAction)
+		return
+	}
+	ids := uniqueCFIDs(req.IDs)
+	if len(ids) == 0 {
+		writeCFCallErr(w, errCFBulkEmpty)
+		return
+	}
+	if len(ids) > cfBulkMax {
+		writeCFCallErr(w, errCFBulkLimit)
+		return
+	}
+	if action == "proxy" && req.Proxied == nil {
+		writeCFCallErr(w, errCFInvalidRecord)
+		return
+	}
+	if action == "ttl" {
+		ttl := 0
+		if req.TTL != nil {
+			ttl = *req.TTL
+		}
+		if ttl != 1 && (ttl < 60 || ttl > 86400) {
+			writeCFCallErr(w, errCFInvalidRecord)
+			return
+		}
+	}
+	if !s.cfModuleOn(w, r) {
+		return
+	}
+	batch := strconv.FormatInt(time.Now().UTC().UnixNano(), 36)
+	var results []cfBulkResult
+	err = s.withCFLock(func() error {
+		if err := s.cfRequireEnabled(r.Context()); err != nil {
+			return err
+		}
+		zone, err := s.cfStore().GetCFZone(r.Context(), zoneID)
+		if err != nil {
+			return err
+		}
+		token, err := s.cfZoneToken(r.Context(), zone)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			results = append(results, s.cfBulkOne(r.Context(), token, zone, id, action, req.Proxied, req.TTL))
+		}
+		token = ""
+		return nil
+	})
+	if err != nil {
+		writeCFCallErr(w, err)
+		return
+	}
+	if results == nil {
+		results = []cfBulkResult{}
+	}
+	for _, item := range results {
+		s.auditCF(r.Context(), &user, r, "CF_RECORD_BULK", "cf_record", strconv.FormatInt(item.ID, 10), map[string]any{
+			"batch":            batch,
+			"action":           action,
+			"name":             item.Name,
+			"type":             item.Type,
+			"ok":               item.OK,
+			"skipped":          item.Skipped,
+			"before":           item.Before,
+			"after":            item.After,
+			"error":            item.Error,
+			"dns_pool_write":   false,
+			"cloudflare_write": item.OK && !item.Skipped,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"batch": batch, "results": results})
+}
+
+func (s *Server) cfBulkOne(ctx context.Context, token string, zone storage.CFZone, recordID int64, action string, proxied *bool, ttl *int) cfBulkResult {
+	item, err := s.cfStore().GetCFRecord(ctx, recordID)
+	if err != nil || item.ZoneID != zone.ID {
+		return cfBulkResult{ID: recordID, Skipped: true, Error: "înregistrarea nu este în această zonă"}
+	}
+	before := cfBulkDescribe(item)
+	result := cfBulkResult{ID: item.ID, Name: item.Name, Type: item.Type, Before: before, After: before}
+	if item.Status == "missing_remote" {
+		result.Skipped = true
+		result.Error = errCFRecordMissing.Error()
+		return result
+	}
+	if action == "proxy" && item.Type != "A" && item.Type != "AAAA" && item.Type != "CNAME" {
+		result.Skipped = true
+		result.Error = "tipul nu poate fi proxiat"
+		return result
+	}
+	if action == "delete" {
+		err = s.cfClient().DeleteDNSRecord(ctx, token, zone.CFZoneID, item.CFRecordID)
+		if err != nil {
+			var apiErr *cloudflare.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+				result.Error = cloudflare.RedactToken(err.Error(), token)
+				return result
+			}
+		}
+		_ = s.cfStore().DeleteCFWarningsForRecord(ctx, zone.ID, item.CFRecordID)
+		if err = s.cfStore().DeleteCFRecord(ctx, item.ID); err != nil {
+			result.Error = "copia locală nu a putut fi ștearsă"
+			return result
+		}
+		result.OK = true
+		result.After = "ștearsă"
+		return result
+	}
+	nextTTL := item.TTL
+	nextProxied := item.Proxied
+	if action == "ttl" && ttl != nil {
+		nextTTL = *ttl
+	}
+	if action == "proxy" {
+		nextProxied = proxied
+	}
+	input, err := normalizeCFRecordInput(item.Type, item.Name, item.Content, nextTTL, nextProxied, item.Priority, zone.Name)
+	if err != nil {
+		result.Error = err.Error()
+		return result
+	}
+	remote, err := s.cfClient().UpdateDNSRecord(ctx, token, zone.CFZoneID, item.CFRecordID, input)
+	if err != nil {
+		result.Error = cloudflare.RedactToken(err.Error(), token)
+		return result
+	}
+	updated := cfRecordFromRemote(zone.ID, item.CFRecordID, remote, input)
+	updated.ID = item.ID
+	if err := s.cfStore().UpsertCFRecord(ctx, updated); err != nil {
+		result.Error = "copia locală nu a putut fi actualizată"
+		return result
+	}
+	result.OK = true
+	result.After = cfBulkDescribe(updated)
+	return result
+}
+
+func cfBulkDescribe(item storage.CFRecord) string {
+	proxy := "-"
+	if item.Proxied != nil {
+		if *item.Proxied {
+			proxy = "ON"
+		} else {
+			proxy = "OFF"
+		}
+	}
+	return item.Content + ", TTL " + strconv.Itoa(item.TTL) + ", proxy " + proxy
+}
+
+func uniqueCFIDs(ids []int64) []int64 {
+	seen := map[int64]bool{}
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 func (s *Server) cfDismissWarning(w http.ResponseWriter, r *http.Request, user RequestUser, rawID string) {

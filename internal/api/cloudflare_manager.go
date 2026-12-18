@@ -26,6 +26,9 @@ var (
 	errCFAccountRequired = errors.New("Lipsește ID-ul contului Cloudflare. Copiază-l din adresa dashboard-ului, după dash.cloudflare.com/")
 	errCFInvalidRecord   = errors.New("înregistrarea DNS nu este validă")
 	errCFRecordMissing   = errors.New("înregistrarea nu mai este în Cloudflare")
+	errCFBulkEmpty       = errors.New("alege cel puțin o înregistrare")
+	errCFBulkAction      = errors.New("acțiunea în masă nu este validă")
+	errCFBulkLimit       = errors.New("poți trimite cel mult 100 de înregistrări odată")
 	cfSchemaWarned       atomic.Bool
 )
 
@@ -169,6 +172,8 @@ func (s *Server) handleAdminCloudflare(w http.ResponseWriter, r *http.Request) {
 		s.cfGetZone(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "records" && r.Method == http.MethodPost:
 		s.cfCreateRecord(w, r, user, parts[1])
+	case len(parts) == 4 && parts[0] == "zones" && parts[2] == "records" && parts[3] == "bulk" && r.Method == http.MethodPost:
+		s.cfBulkRecords(w, r, user, parts[1])
 	case len(parts) == 4 && parts[0] == "zones" && parts[2] == "records" && r.Method == http.MethodPatch:
 		s.cfUpdateRecord(w, r, user, parts[1], parts[3])
 	case len(parts) == 4 && parts[0] == "zones" && parts[2] == "records" && r.Method == http.MethodDelete:
@@ -1059,7 +1064,7 @@ func writeCFCallErr(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, storage.ErrCFAccountNotFound):
 		http.Error(w, "cloudflare account not found", http.StatusNotFound)
-	case errors.Is(err, errCFInvalidToken), errors.Is(err, errCFInvalidDomain), errors.Is(err, errCFAccountRequired), errors.Is(err, errCFInvalidRecord):
+	case errors.Is(err, errCFInvalidToken), errors.Is(err, errCFInvalidDomain), errors.Is(err, errCFAccountRequired), errors.Is(err, errCFInvalidRecord), errors.Is(err, errCFBulkEmpty), errors.Is(err, errCFBulkAction), errors.Is(err, errCFBulkLimit):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, errCFRecordMissing):
 		http.Error(w, err.Error(), http.StatusConflict)
