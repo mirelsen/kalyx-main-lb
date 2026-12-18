@@ -103,6 +103,47 @@ func TestCloudflareStoreRoundTrip(t *testing.T) {
 	if gone != "missing_remote" {
 		t.Fatal("missing zone was not marked")
 	}
+	var zoneID int64
+	for _, zone := range zones {
+		if zone.CFZoneID == "zone-1" {
+			zoneID = zone.ID
+		}
+	}
+	off := false
+	if err := repo.UpsertCFRecord(ctx, CFRecord{
+		ZoneID: zoneID, CFRecordID: "rec-1", Type: "A", Name: "keep.example",
+		Content: "1.2.3.4", TTL: 1, Proxied: &off, Status: "present",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	records, err := repo.ListCFRecords(ctx, zoneID)
+	if err != nil || len(records) != 1 || records[0].Proxied == nil || *records[0].Proxied {
+		t.Fatal("imported proxy state was not stored exactly")
+	}
+	if err := repo.MarkCFRecordsMissing(ctx, zoneID, nil); err != nil {
+		t.Fatal(err)
+	}
+	records, err = repo.ListCFRecords(ctx, zoneID)
+	if err != nil || len(records) != 1 || records[0].Status != "missing_remote" {
+		t.Fatal("a missing dns record was deleted instead of kept")
+	}
+	if err := repo.InsertCFWarning(ctx, CFWarning{
+		ZoneID: zoneID, CFRecordID: "rec-1", Name: "keep.example", Kind: "deleted",
+		Before: []byte(`{"name":"keep.example"}`), After: []byte(`{}`), Links: []byte(`[{"kind":"dns_pool","label":"DNS Pool"}]`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	warnings, err := repo.ListCFWarnings(ctx, zoneID)
+	if err != nil || len(warnings) != 1 {
+		t.Fatal("warning was not stored")
+	}
+	if err := repo.DismissCFWarning(ctx, warnings[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	warnings, err = repo.ListCFWarnings(ctx, zoneID)
+	if err != nil || len(warnings) != 0 {
+		t.Fatal("dismissed warning stayed open")
+	}
 	if err := repo.DeleteCFAccount(ctx, id); err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +157,13 @@ func TestCloudflareStoreRoundTrip(t *testing.T) {
 	}
 	if dnsCount != 1 {
 		t.Fatal("cloudflare account delete changed DNS pool")
+	}
+	var recordCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM cf_records`).Scan(&recordCount); err != nil {
+		t.Fatal(err)
+	}
+	if recordCount != 0 {
+		t.Fatal("local account delete left dns record rows behind")
 	}
 }
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
@@ -443,7 +444,7 @@ export default function CloudflarePage() {
                 ) : (
                   zones.map((zone) => (
                     <tr key={zone.id} className={zone.status === "missing_remote" ? "muted-row" : undefined}>
-                      <td>{zone.name}</td>
+                      <td><Link to={`/infrastructure/cloudflare/zones/${zone.id}`}>{zone.name}</Link></td>
                       <td>{accountLabel(zone.account_id)}</td>
                       <td>{zone.status}{zone.zone_type ? ` / ${zone.zone_type}` : ""}</td>
                       <td>{[zone.plan_name, zone.plan_legacy_id].filter(Boolean).join(" · ") || "-"}</td>

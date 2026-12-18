@@ -24,6 +24,7 @@ var (
 	errCFInvalidToken    = errors.New("invalid token")
 	errCFInvalidDomain   = errors.New("invalid domain")
 	errCFAccountRequired = errors.New("Lipsește ID-ul contului Cloudflare. Copiază-l din adresa dashboard-ului, după dash.cloudflare.com/")
+	errCFInvalidRecord   = errors.New("înregistrarea DNS nu este validă")
 	cfSchemaWarned       atomic.Bool
 )
 
@@ -45,12 +46,25 @@ type cfStore interface {
 	MarkCFZonesMissing(ctx context.Context, accountID int64, seen []string) error
 	ListCFAudit(ctx context.Context, limit int) ([]storage.AuditLogEntry, error)
 	InsertAuditEvent(ctx context.Context, actorUserID *int64, action, targetType, targetID, ip, userAgent string, metadata map[string]any) error
+	GetCFZone(ctx context.Context, id int64) (storage.CFZone, error)
+	ListCFRecords(ctx context.Context, zoneID int64) ([]storage.CFRecord, error)
+	UpsertCFRecord(ctx context.Context, item storage.CFRecord) error
+	MarkCFRecordsMissing(ctx context.Context, zoneID int64, seen []string) error
+	InsertCFWarning(ctx context.Context, item storage.CFWarning) error
+	ListCFWarnings(ctx context.Context, zoneID int64) ([]storage.CFWarning, error)
+	DismissCFWarning(ctx context.Context, id int64) error
+	ListDNSEntries(ctx context.Context) ([]storage.DNSEntry, error)
+	ListLBNodes(ctx context.Context) ([]storage.LBNode, error)
+	ListIPPoolEntries(ctx context.Context) ([]storage.IPPoolEntry, error)
+	GetRuntimeSecret(ctx context.Context, key string) (string, error)
 }
 
 type cfAPI interface {
 	ListZones(ctx context.Context, token string) ([]cloudflare.Zone, error)
 	CreateZone(ctx context.Context, token string, in cloudflare.CreateZoneInput) (cloudflare.Zone, error)
 	Probe(ctx context.Context, token string) (cloudflare.ProbeResult, error)
+	ListDNSRecords(ctx context.Context, token, zoneID string) ([]cloudflare.DNSRecord, error)
+	CreateDNSRecord(ctx context.Context, token, zoneID string, in cloudflare.DNSRecordInput) (cloudflare.DNSRecord, error)
 }
 
 type cfAccountView struct {
@@ -144,6 +158,14 @@ func (s *Server) handleAdminCloudflare(w http.ResponseWriter, r *http.Request) {
 		s.cfListZones(w, r)
 	case len(parts) == 1 && parts[0] == "zones" && r.Method == http.MethodPost:
 		s.cfCreateZone(w, r, user)
+	case len(parts) == 2 && parts[0] == "zones" && r.Method == http.MethodGet:
+		s.cfGetZone(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "records" && r.Method == http.MethodPost:
+		s.cfCreateRecord(w, r, user, parts[1])
+	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "sync" && r.Method == http.MethodPost:
+		s.cfSyncZoneRecords(w, r, user, parts[1])
+	case len(parts) == 3 && parts[0] == "warnings" && parts[2] == "dismiss" && r.Method == http.MethodPost:
+		s.cfDismissWarning(w, r, user, parts[1])
 	case len(parts) == 1 && parts[0] == "audit" && r.Method == http.MethodGet:
 		s.cfListAudit(w, r)
 	case cfKnownPath(parts):
@@ -752,7 +774,25 @@ func (s *Server) importCFAccountZones(ctx context.Context, acc storage.CFAccount
 		token = ""
 		return len(seen), err
 	}
+	localZones, err := s.cfStore().ListCFZones(ctx, acc.ID)
+	if err != nil {
+		token = ""
+		return len(seen), err
+	}
+	var recordErr string
+	for _, zone := range localZones {
+		if zone.Status == "missing_remote" || strings.TrimSpace(zone.CFZoneID) == "" {
+			continue
+		}
+		if _, err := s.importCFZoneRecords(ctx, token, zone); err != nil {
+			recordErr = zone.Name + ": " + cloudflare.RedactToken(err.Error(), token)
+			break
+		}
+	}
 	token = ""
+	if recordErr != "" {
+		return len(seen), &cloudflare.APIError{Message: clipCF(recordErr)}
+	}
 	return len(seen), nil
 }
 
@@ -900,6 +940,15 @@ func cfKnownPath(parts []string) bool {
 	if len(parts) == 3 && parts[0] == "accounts" && parts[2] == "verify" {
 		return true
 	}
+	if len(parts) == 2 && parts[0] == "zones" {
+		return true
+	}
+	if len(parts) == 3 && parts[0] == "zones" && (parts[2] == "records" || parts[2] == "sync") {
+		return true
+	}
+	if len(parts) == 3 && parts[0] == "warnings" && parts[2] == "dismiss" {
+		return true
+	}
 	return false
 }
 
@@ -996,8 +1045,12 @@ func writeCFCallErr(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, storage.ErrCFAccountNotFound):
 		http.Error(w, "cloudflare account not found", http.StatusNotFound)
-	case errors.Is(err, errCFInvalidToken), errors.Is(err, errCFInvalidDomain), errors.Is(err, errCFAccountRequired):
+	case errors.Is(err, errCFInvalidToken), errors.Is(err, errCFInvalidDomain), errors.Is(err, errCFAccountRequired), errors.Is(err, errCFInvalidRecord):
 		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, storage.ErrCFZoneNotFound):
+		http.Error(w, "cloudflare zone not found", http.StatusNotFound)
+	case errors.Is(err, storage.ErrCFWarningNotFound):
+		http.Error(w, "cloudflare warning not found", http.StatusNotFound)
 	case errors.Is(err, errCFKeyMissing), errors.Is(err, errCFTokenUnreadable):
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	default:
