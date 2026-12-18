@@ -19,6 +19,29 @@ type CFCacheRule = {
   editable: boolean;
 };
 const cacheMatches = ["all", "host", "path", "extension", "custom"];
+type CFFirewallRule = {
+  id: string;
+  description: string;
+  expression: string;
+  action: string;
+  enabled: boolean;
+  editable: boolean;
+  period: number;
+  requests: number;
+  mitigation: number;
+};
+type CFSecurity = {
+  level: string;
+  editable: boolean;
+  rules: CFFirewallRule[];
+  rules_error: string;
+  rates: CFFirewallRule[];
+  rates_error: string;
+};
+const securityLevels = ["off", "essentially_off", "low", "medium", "high", "under_attack"];
+const securityActions = ["block", "managed_challenge", "js_challenge", "challenge"];
+const securityMatches = ["path", "host", "verified_bot", "not_verified_bot", "custom"];
+const ratePeriods = ["10", "15", "20", "30", "40", "45", "60", "90", "120", "180", "240", "300", "480", "600", "900", "1200", "1800", "2400", "3600", "65535", "86400"];
 
 type CFZone = {
   id: number;
@@ -103,6 +126,28 @@ export default function CloudflareZonePage() {
   const [cacheEnabled, setCacheEnabled] = useState(true);
   const [editingCacheID, setEditingCacheID] = useState<string | null>(null);
   const [purgeURLs, setPurgeURLs] = useState("");
+  const [security, setSecurity] = useState<CFSecurity | null>(null);
+  const [securityChoice, setSecurityChoice] = useState("medium");
+  const [securityError, setSecurityError] = useState("");
+  const [wafDescription, setWafDescription] = useState("");
+  const [wafMatch, setWafMatch] = useState("path");
+  const [wafHost, setWafHost] = useState("");
+  const [wafPath, setWafPath] = useState("");
+  const [wafExpression, setWafExpression] = useState("");
+  const [wafAction, setWafAction] = useState("block");
+  const [wafEnabled, setWafEnabled] = useState(true);
+  const [editingWAF, setEditingWAF] = useState<string | null>(null);
+  const [rateDescription, setRateDescription] = useState("");
+  const [rateMatch, setRateMatch] = useState("path");
+  const [rateHost, setRateHost] = useState("");
+  const [ratePath, setRatePath] = useState("");
+  const [rateExpression, setRateExpression] = useState("");
+  const [rateAction, setRateAction] = useState("block");
+  const [rateEnabled, setRateEnabled] = useState(true);
+  const [ratePeriod, setRatePeriod] = useState("10");
+  const [rateRequests, setRateRequests] = useState("");
+  const [rateMitigation, setRateMitigation] = useState("10");
+  const [editingRate, setEditingRate] = useState<string | null>(null);
 
   async function load() {
     const [detail, settings] = await Promise.all([
@@ -131,11 +176,22 @@ export default function CloudflareZonePage() {
         setCacheRules([]);
         setCacheError(err instanceof Error ? err.message : t("cf.errors.cache"));
       }
+      try {
+        const next = await apiGet<CFSecurity>(`/api/admin/cloudflare/zones/${zoneId}/security`);
+        setSecurity({ ...next, rules: next.rules ?? [], rates: next.rates ?? [] });
+        setSecurityChoice(next.level || "medium");
+        setSecurityError("");
+      } catch (err: unknown) {
+        setSecurity(null);
+        setSecurityError(err instanceof Error ? err.message : t("cf.errors.security"));
+      }
     } else {
       setSSL(null);
       setSSLError("");
       setCacheRules([]);
       setCacheError("");
+      setSecurity(null);
+      setSecurityError("");
     }
   }
 
@@ -519,6 +575,165 @@ export default function CloudflareZonePage() {
     return rule.browser_mode || "-";
   }
 
+  function securityMatchReady(match: string, host: string, path: string, expression: string, editing: string | null) {
+    if (editing != null || match === "custom") return expression.trim() !== "";
+    if (match === "host") return host.trim() !== "";
+    if (match === "path") return path.trim().startsWith("/") && path.trim().length > 1;
+    return match === "verified_bot" || match === "not_verified_bot";
+  }
+
+  function clearWAFForm() {
+    setEditingWAF(null);
+    setWafDescription("");
+    setWafMatch("path");
+    setWafHost("");
+    setWafPath("");
+    setWafExpression("");
+    setWafAction("block");
+    setWafEnabled(true);
+  }
+
+  function clearRateForm() {
+    setEditingRate(null);
+    setRateDescription("");
+    setRateMatch("path");
+    setRateHost("");
+    setRatePath("");
+    setRateExpression("");
+    setRateAction("block");
+    setRateEnabled(true);
+    setRatePeriod("10");
+    setRateRequests("");
+    setRateMitigation("10");
+  }
+
+  function beginWAFEdit(rule: CFFirewallRule) {
+    if (!rule.editable) return;
+    setEditingWAF(rule.id);
+    setWafDescription(rule.description || "");
+    setWafMatch("custom");
+    setWafExpression(rule.expression || "");
+    setWafAction(securityActions.includes(rule.action) ? rule.action : "block");
+    setWafEnabled(rule.enabled);
+  }
+
+  function beginRateEdit(rule: CFFirewallRule) {
+    if (!rule.editable) return;
+    setEditingRate(rule.id);
+    setRateDescription(rule.description || "");
+    setRateMatch("custom");
+    setRateExpression(rule.expression || "");
+    setRateAction(securityActions.includes(rule.action) ? rule.action : "block");
+    setRateEnabled(rule.enabled);
+    setRatePeriod(rule.period > 0 ? String(rule.period) : "10");
+    setRateRequests(rule.requests > 0 ? String(rule.requests) : "");
+    setRateMitigation(rule.mitigation > 0 ? String(rule.mitigation) : "10");
+  }
+
+  function rulePayload(kind: "rules" | "rates") {
+    const editing = kind === "rules" ? editingWAF : editingRate;
+    const body: Record<string, unknown> = {
+      description: (kind === "rules" ? wafDescription : rateDescription).trim(),
+      enabled: kind === "rules" ? wafEnabled : rateEnabled,
+      match: editing ? "custom" : (kind === "rules" ? wafMatch : rateMatch),
+      host: (kind === "rules" ? wafHost : rateHost).trim(),
+      path: (kind === "rules" ? wafPath : ratePath).trim(),
+      expression: (kind === "rules" ? wafExpression : rateExpression).trim(),
+      action: kind === "rules" ? wafAction : rateAction,
+    };
+    if (kind === "rates") {
+      body.period = Number(ratePeriod);
+      body.requests = Number(rateRequests);
+      if (rateAction === "block") body.mitigation = Number(rateMitigation);
+    }
+    return body;
+  }
+
+  async function onSaveSecurity() {
+    if (!security || securityChoice === security.level) return;
+    const text = [
+      t("cf.security.confirm", { zone: zone?.name || "", from: t(`cf.security.level.${security.level}`), to: t(`cf.security.level.${securityChoice}`) }),
+      securityChoice === "under_attack" ? t("cf.security.underAttack") : "",
+    ].filter(Boolean).join(" ");
+    if (!(await showConfirmDialog(text, t("cf.security.title")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await apiPatch<{ level: string; editable: boolean }>(`/api/admin/cloudflare/zones/${zoneId}/security`, { level: securityChoice });
+      setSecurity((curr) => curr ? { ...curr, level: next.level, editable: next.editable } : curr);
+      setSecurityChoice(next.level || securityChoice);
+      setNotice(t("cf.security.saved"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.security"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onSaveFirewall(kind: "rules" | "rates") {
+    const action = kind === "rules" ? wafAction : rateAction;
+    const expression = kind === "rules" ? wafExpression : rateExpression;
+    const match = kind === "rules" ? wafMatch : rateMatch;
+    const path = kind === "rules" ? wafPath : ratePath;
+    const editing = kind === "rules" ? editingWAF : editingRate;
+    const shown = editing || match === "custom" ? expression.trim() : match === "path" ? path.trim() : t(`cf.security.match.${match}`);
+    const text = [
+      kind === "rates"
+        ? t("cf.security.confirmRate", { action: t(`cf.security.action.${action}`), requests: rateRequests, period: ratePeriod })
+        : t("cf.security.confirmRule", { action: t(`cf.security.action.${action}`), match: shown }),
+      expression.trim() === "true" ? t("cf.security.blockAll") : "",
+      action === "block" ? "" : t("cf.security.challenge"),
+      t("cf.security.proxyOnly"),
+    ].filter(Boolean).join(" ");
+    if (!(await showConfirmDialog(text, t("cf.security.title")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const pathName = kind === "rules" ? "rules" : "rates";
+      if (editing) {
+        await apiPatch(`/api/admin/cloudflare/zones/${zoneId}/security/${pathName}/${editing}`, rulePayload(kind));
+      } else {
+        await apiPost(`/api/admin/cloudflare/zones/${zoneId}/security/${pathName}`, rulePayload(kind));
+      }
+      if (kind === "rules") clearWAFForm();
+      else clearRateForm();
+      await load();
+      setNotice(t("cf.security.savedRule"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.security"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDeleteFirewall(kind: "rules" | "rates", rule: CFFirewallRule) {
+    const text = t("cf.security.confirmDelete", { name: rule.description || rule.expression });
+    if (!(await showConfirmDialog(text, t("cf.security.title")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiDelete(`/api/admin/cloudflare/zones/${zoneId}/security/${kind}/${rule.id}`);
+      if (kind === "rules" && editingWAF === rule.id) clearWAFForm();
+      if (kind === "rates" && editingRate === rule.id) clearRateForm();
+      await load();
+      setNotice(t("cf.security.deleted"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.security"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function actionLabel(action: string) {
+    return securityActions.includes(action) ? t(`cf.security.action.${action}`) : action;
+  }
+
+  const wafReady = securityMatchReady(wafMatch, wafHost, wafPath, wafExpression, editingWAF);
+  const rateReady = securityMatchReady(rateMatch, rateHost, ratePath, rateExpression, editingRate) && /^\d+$/.test(rateRequests) && Number(rateRequests) > 0;
+
   const proxyable = recordType === "A" || recordType === "AAAA" || recordType === "CNAME";
   const plan = [zone?.plan_name, zone?.plan_legacy_id].filter(Boolean).join(" · ") || "-";
 
@@ -668,6 +883,151 @@ export default function CloudflareZonePage() {
           </>
         ) : (
           <p className="page-note">{t("cf.off")}</p>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>{t("cf.security.title")}</h2>
+        <p className="page-note">{t("cf.security.lead")}</p>
+        {securityError ? <p className="error-text">{securityError}</p> : null}
+        {security && moduleOn ? (
+          <>
+            <div className="inline-actions">
+              <select value={securityChoice} onChange={(e) => setSecurityChoice(e.target.value)} disabled={busy || !security.editable}>
+                {securityLevels.map((item) => <option key={item} value={item}>{t(`cf.security.level.${item}`)}</option>)}
+              </select>
+              <button className="btn btn-primary" onClick={() => void onSaveSecurity()} disabled={busy || !security.editable || securityChoice === security.level}>{t("cf.security.save")}</button>
+            </div>
+            {security.editable ? null : <p className="error-text">{t("cf.security.locked")}</p>}
+            {securityChoice === "under_attack" || security.level === "under_attack" ? <p className="error-text">{t("cf.security.underAttack")}</p> : null}
+
+            <h2>{t("cf.security.rules")}</h2>
+            <p className="page-note">{t("cf.security.rulesLead")}</p>
+            {security.rules_error ? <p className="error-text">{security.rules_error}</p> : null}
+            <div className="inline-actions">
+              <input placeholder={t("cf.cache.description")} value={wafDescription} onChange={(e) => setWafDescription(e.target.value)} disabled={busy} />
+              {editingWAF == null ? (
+                <select value={wafMatch} onChange={(e) => setWafMatch(e.target.value)} disabled={busy}>
+                  {securityMatches.map((item) => <option key={item} value={item}>{t(`cf.security.match.${item}`)}</option>)}
+                </select>
+              ) : null}
+              {editingWAF == null && wafMatch === "host" ? <input placeholder={t("cf.security.host")} value={wafHost} onChange={(e) => setWafHost(e.target.value)} disabled={busy} /> : null}
+              {editingWAF == null && wafMatch === "path" ? <input placeholder={t("cf.security.path")} value={wafPath} onChange={(e) => setWafPath(e.target.value)} disabled={busy} /> : null}
+              {editingWAF != null || wafMatch === "custom" ? <input placeholder={t("cf.security.expression")} value={wafExpression} onChange={(e) => setWafExpression(e.target.value)} disabled={busy} /> : null}
+              <select value={wafAction} onChange={(e) => setWafAction(e.target.value)} disabled={busy}>
+                {securityActions.map((item) => <option key={item} value={item}>{t(`cf.security.action.${item}`)}</option>)}
+              </select>
+              <label>
+                <input type="checkbox" checked={wafEnabled} onChange={(e) => setWafEnabled(e.target.checked)} disabled={busy} /> {t("cf.cache.enabled")}
+              </label>
+              <button className="btn btn-primary" onClick={() => void onSaveFirewall("rules")} disabled={busy || !wafReady}>{editingWAF == null ? t("cf.security.add") : t("cf.security.saveRule")}</button>
+              {editingWAF != null ? <button className="btn btn-secondary" onClick={clearWAFForm} disabled={busy}>{t("cf.cache.cancel")}</button> : null}
+            </div>
+            {wafAction !== "block" ? <p className="error-text">{t("cf.security.challenge")}</p> : null}
+            {wafExpression.trim() === "true" ? <p className="error-text">{t("cf.security.blockAll")}</p> : null}
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t("cf.cache.description")}</th>
+                    <th>{t("cf.security.expression")}</th>
+                    <th>{t("cf.col.actions")}</th>
+                    <th>{t("cf.cache.enabled")}</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {security.rules.length === 0 ? (
+                    <tr><td colSpan={5} className="muted-row">{t("cf.security.empty")}</td></tr>
+                  ) : security.rules.map((rule) => (
+                    <tr key={rule.id}>
+                      <td>{rule.description || "-"}</td>
+                      <td>{rule.expression}</td>
+                      <td>{actionLabel(rule.action)}</td>
+                      <td>{rule.enabled ? t("cf.cache.on") : t("cf.cache.offRule")}</td>
+                      <td>
+                        <div className="inline-actions">
+                          {rule.editable ? <button className="btn btn-secondary" onClick={() => beginWAFEdit(rule)} disabled={busy}>{t("cf.cache.edit")}</button> : <span className="error-text">{t("cf.security.ruleLocked")}</span>}
+                          <button className="btn btn-danger" onClick={() => void onDeleteFirewall("rules", rule)} disabled={busy}>{t("cf.cache.delete")}</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <h2>{t("cf.security.rates")}</h2>
+            <p className="page-note">{t("cf.security.ratesLead")}</p>
+            {security.rates_error ? <p className="error-text">{security.rates_error}</p> : null}
+            <div className="inline-actions">
+              <input placeholder={t("cf.cache.description")} value={rateDescription} onChange={(e) => setRateDescription(e.target.value)} disabled={busy} />
+              {editingRate == null ? (
+                <select value={rateMatch} onChange={(e) => setRateMatch(e.target.value)} disabled={busy}>
+                  {securityMatches.map((item) => <option key={item} value={item}>{t(`cf.security.match.${item}`)}</option>)}
+                </select>
+              ) : null}
+              {editingRate == null && rateMatch === "host" ? <input placeholder={t("cf.security.host")} value={rateHost} onChange={(e) => setRateHost(e.target.value)} disabled={busy} /> : null}
+              {editingRate == null && rateMatch === "path" ? <input placeholder={t("cf.security.path")} value={ratePath} onChange={(e) => setRatePath(e.target.value)} disabled={busy} /> : null}
+              {editingRate != null || rateMatch === "custom" ? <input placeholder={t("cf.security.expression")} value={rateExpression} onChange={(e) => setRateExpression(e.target.value)} disabled={busy} /> : null}
+              <input placeholder={t("cf.security.requests")} value={rateRequests} onChange={(e) => setRateRequests(e.target.value)} disabled={busy} />
+              <label>{t("cf.security.period")}
+                <select value={ratePeriod} onChange={(e) => setRatePeriod(e.target.value)} disabled={busy}>
+                  {ratePeriods.map((item) => <option key={item} value={item}>{item}</option>)}
+                </select>
+              </label>
+              <select value={rateAction} onChange={(e) => setRateAction(e.target.value)} disabled={busy}>
+                {securityActions.map((item) => <option key={item} value={item}>{t(`cf.security.action.${item}`)}</option>)}
+              </select>
+              {rateAction === "block" ? (
+                <label>{t("cf.security.mitigation")}
+                  <select value={rateMitigation} onChange={(e) => setRateMitigation(e.target.value)} disabled={busy}>
+                    {ratePeriods.map((item) => <option key={item} value={item}>{item}</option>)}
+                  </select>
+                </label>
+              ) : null}
+              <label>
+                <input type="checkbox" checked={rateEnabled} onChange={(e) => setRateEnabled(e.target.checked)} disabled={busy} /> {t("cf.cache.enabled")}
+              </label>
+              <button className="btn btn-primary" onClick={() => void onSaveFirewall("rates")} disabled={busy || !rateReady}>{editingRate == null ? t("cf.security.add") : t("cf.security.saveRule")}</button>
+              {editingRate != null ? <button className="btn btn-secondary" onClick={clearRateForm} disabled={busy}>{t("cf.cache.cancel")}</button> : null}
+            </div>
+            {rateAction !== "block" ? <p className="error-text">{t("cf.security.challenge")}</p> : null}
+            {rateExpression.trim() === "true" ? <p className="error-text">{t("cf.security.blockAll")}</p> : null}
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t("cf.cache.description")}</th>
+                    <th>{t("cf.security.expression")}</th>
+                    <th>{t("cf.security.requests")}</th>
+                    <th>{t("cf.col.actions")}</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {security.rates.length === 0 ? (
+                    <tr><td colSpan={5} className="muted-row">{t("cf.security.empty")}</td></tr>
+                  ) : security.rates.map((rule) => (
+                    <tr key={rule.id}>
+                      <td>{rule.description || "-"}</td>
+                      <td>{rule.expression}</td>
+                      <td>{rule.requests > 0 ? `${rule.requests} / ${rule.period}s` : "-"}</td>
+                      <td>{actionLabel(rule.action)}</td>
+                      <td>
+                        <div className="inline-actions">
+                          {rule.editable ? <button className="btn btn-secondary" onClick={() => beginRateEdit(rule)} disabled={busy}>{t("cf.cache.edit")}</button> : <span className="error-text">{t("cf.security.ruleLocked")}</span>}
+                          <button className="btn btn-danger" onClick={() => void onDeleteFirewall("rates", rule)} disabled={busy}>{t("cf.cache.delete")}</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <p className="page-note">{moduleOn ? "" : t("cf.off")}</p>
         )}
       </section>
 

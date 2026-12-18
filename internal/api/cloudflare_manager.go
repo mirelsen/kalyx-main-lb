@@ -35,6 +35,11 @@ var (
 	errCFCacheLocked     = errors.New("regula are setări pe care panoul nu le schimbă")
 	errCFCacheMissing    = errors.New("regula nu mai este în Cloudflare")
 	errCFPurge           = errors.New("golirea cache-ului nu este validă")
+	errCFSecurityLevel   = errors.New("nivelul de securitate nu este valid")
+	errCFSecurityLocked  = errors.New("Cloudflare nu permite modificarea nivelului de securitate")
+	errCFWAFRule         = errors.New("regula WAF nu este validă")
+	errCFWAFLocked       = errors.New("regula are setări pe care panoul nu le schimbă")
+	errCFWAFMissing      = errors.New("regula nu mai este în Cloudflare")
 	cfSchemaWarned       atomic.Bool
 )
 
@@ -89,6 +94,12 @@ type cfAPI interface {
 	UpdateCacheRule(ctx context.Context, token, zoneID, ruleID string, in cloudflare.CacheRuleInput) (cloudflare.CacheRule, error)
 	DeleteCacheRule(ctx context.Context, token, zoneID, ruleID string) error
 	PurgeCache(ctx context.Context, token, zoneID string, in cloudflare.PurgeInput) error
+	GetSecurityLevel(ctx context.Context, token, zoneID string) (cloudflare.SecurityLevel, error)
+	SetSecurityLevel(ctx context.Context, token, zoneID, level string) error
+	ListFirewallRules(ctx context.Context, token, zoneID, phase string) (cloudflare.FirewallList, error)
+	CreateFirewallRule(ctx context.Context, token, zoneID, phase string, in cloudflare.FirewallRuleInput) (cloudflare.FirewallRule, error)
+	UpdateFirewallRule(ctx context.Context, token, zoneID, phase, ruleID string, in cloudflare.FirewallRuleInput) (cloudflare.FirewallRule, error)
+	DeleteFirewallRule(ctx context.Context, token, zoneID, phase, ruleID string) error
 }
 
 type cfAccountView struct {
@@ -206,6 +217,22 @@ func (s *Server) handleAdminCloudflare(w http.ResponseWriter, r *http.Request) {
 		s.cfUpdateCacheRule(w, r, user, parts[1], parts[4])
 	case len(parts) == 5 && parts[0] == "zones" && parts[2] == "cache" && parts[3] == "rules" && r.Method == http.MethodDelete:
 		s.cfDeleteCacheRule(w, r, user, parts[1], parts[4])
+	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "security" && r.Method == http.MethodGet:
+		s.cfGetSecurity(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "security" && r.Method == http.MethodPatch:
+		s.cfPatchSecurity(w, r, user, parts[1])
+	case len(parts) == 4 && parts[0] == "zones" && parts[2] == "security" && parts[3] == "rules" && r.Method == http.MethodPost:
+		s.cfCreateFirewall(w, r, user, parts[1], cloudflare.PhaseFirewallCustom)
+	case len(parts) == 4 && parts[0] == "zones" && parts[2] == "security" && parts[3] == "rates" && r.Method == http.MethodPost:
+		s.cfCreateFirewall(w, r, user, parts[1], cloudflare.PhaseRateLimit)
+	case len(parts) == 5 && parts[0] == "zones" && parts[2] == "security" && parts[3] == "rules" && r.Method == http.MethodPatch:
+		s.cfUpdateFirewall(w, r, user, parts[1], parts[4], cloudflare.PhaseFirewallCustom)
+	case len(parts) == 5 && parts[0] == "zones" && parts[2] == "security" && parts[3] == "rules" && r.Method == http.MethodDelete:
+		s.cfDeleteFirewall(w, r, user, parts[1], parts[4], cloudflare.PhaseFirewallCustom)
+	case len(parts) == 5 && parts[0] == "zones" && parts[2] == "security" && parts[3] == "rates" && r.Method == http.MethodPatch:
+		s.cfUpdateFirewall(w, r, user, parts[1], parts[4], cloudflare.PhaseRateLimit)
+	case len(parts) == 5 && parts[0] == "zones" && parts[2] == "security" && parts[3] == "rates" && r.Method == http.MethodDelete:
+		s.cfDeleteFirewall(w, r, user, parts[1], parts[4], cloudflare.PhaseRateLimit)
 	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "sync" && r.Method == http.MethodPost:
 		s.cfSyncZoneRecords(w, r, user, parts[1])
 	case len(parts) == 3 && parts[0] == "warnings" && parts[2] == "dismiss" && r.Method == http.MethodPost:
@@ -987,7 +1014,7 @@ func cfKnownPath(parts []string) bool {
 	if len(parts) == 2 && parts[0] == "zones" {
 		return true
 	}
-	if len(parts) == 3 && parts[0] == "zones" && (parts[2] == "records" || parts[2] == "sync" || parts[2] == "ssl" || parts[2] == "cache") {
+	if len(parts) == 3 && parts[0] == "zones" && (parts[2] == "records" || parts[2] == "sync" || parts[2] == "ssl" || parts[2] == "cache" || parts[2] == "security") {
 		return true
 	}
 	if len(parts) == 4 && parts[0] == "zones" && parts[2] == "records" {
@@ -997,6 +1024,12 @@ func cfKnownPath(parts []string) bool {
 		return true
 	}
 	if len(parts) == 5 && parts[0] == "zones" && parts[2] == "cache" && parts[3] == "rules" {
+		return true
+	}
+	if len(parts) == 4 && parts[0] == "zones" && parts[2] == "security" && (parts[3] == "rules" || parts[3] == "rates") {
+		return true
+	}
+	if len(parts) == 5 && parts[0] == "zones" && parts[2] == "security" && (parts[3] == "rules" || parts[3] == "rates") {
 		return true
 	}
 	if len(parts) == 3 && parts[0] == "warnings" && parts[2] == "dismiss" {
@@ -1098,13 +1131,13 @@ func writeCFCallErr(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, storage.ErrCFAccountNotFound):
 		http.Error(w, "cloudflare account not found", http.StatusNotFound)
-	case errors.Is(err, errCFInvalidToken), errors.Is(err, errCFInvalidDomain), errors.Is(err, errCFAccountRequired), errors.Is(err, errCFInvalidRecord), errors.Is(err, errCFBulkEmpty), errors.Is(err, errCFBulkAction), errors.Is(err, errCFBulkLimit), errors.Is(err, errCFSSLMode), errors.Is(err, errCFCacheRule), errors.Is(err, errCFPurge):
+	case errors.Is(err, errCFInvalidToken), errors.Is(err, errCFInvalidDomain), errors.Is(err, errCFAccountRequired), errors.Is(err, errCFInvalidRecord), errors.Is(err, errCFBulkEmpty), errors.Is(err, errCFBulkAction), errors.Is(err, errCFBulkLimit), errors.Is(err, errCFSSLMode), errors.Is(err, errCFCacheRule), errors.Is(err, errCFPurge), errors.Is(err, errCFSecurityLevel), errors.Is(err, errCFWAFRule):
 		http.Error(w, err.Error(), http.StatusBadRequest)
-	case errors.Is(err, errCFSSLLocked), errors.Is(err, errCFCacheLocked):
+	case errors.Is(err, errCFSSLLocked), errors.Is(err, errCFCacheLocked), errors.Is(err, errCFSecurityLocked), errors.Is(err, errCFWAFLocked):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, errCFRecordMissing):
 		http.Error(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, errCFCacheMissing):
+	case errors.Is(err, errCFCacheMissing), errors.Is(err, errCFWAFMissing):
 		http.Error(w, err.Error(), http.StatusNotFound)
 	case errors.Is(err, storage.ErrCFZoneNotFound):
 		http.Error(w, "cloudflare zone not found", http.StatusNotFound)

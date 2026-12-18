@@ -344,26 +344,30 @@ func TestCloudflareCreateZoneAcceptsManualAccountID(t *testing.T) {
 }
 
 type stubCFAPI struct {
-	zones        []cloudflare.Zone
-	records      []cloudflare.DNSRecord
-	recordErr    error
-	listErr      error
-	failRecordID string
-	calls        int
-	creates      int
-	updates      int
-	deletes      int
-	created      []cloudflare.CreateZoneInput
-	recordIn     []cloudflare.DNSRecordInput
-	deletedIDs   []string
-	sslMode      string
-	sslAuto      string
-	sslLocked    bool
-	sslWrites    []string
-	cacheRules   []cloudflare.CacheRule
-	cacheIn      []cloudflare.CacheRuleInput
-	purgeIn      []cloudflare.PurgeInput
-	cacheWrites  []string
+	zones          []cloudflare.Zone
+	records        []cloudflare.DNSRecord
+	recordErr      error
+	listErr        error
+	failRecordID   string
+	calls          int
+	creates        int
+	updates        int
+	deletes        int
+	created        []cloudflare.CreateZoneInput
+	recordIn       []cloudflare.DNSRecordInput
+	deletedIDs     []string
+	sslMode        string
+	sslAuto        string
+	sslLocked      bool
+	sslWrites      []string
+	cacheRules     []cloudflare.CacheRule
+	cacheIn        []cloudflare.CacheRuleInput
+	purgeIn        []cloudflare.PurgeInput
+	cacheWrites    []string
+	securityLevel  string
+	securityLocked bool
+	securityWrites []string
+	firewallIn     []cloudflare.FirewallRuleInput
 }
 
 func (s *stubCFAPI) ListZones(ctx context.Context, token string) ([]cloudflare.Zone, error) {
@@ -461,6 +465,47 @@ func (s *stubCFAPI) DeleteCacheRule(ctx context.Context, token, zoneID, ruleID s
 	s.cacheWrites = append(s.cacheWrites, "delete:"+ruleID)
 	if ruleID == "missing" {
 		return cloudflare.ErrCacheRuleNotFound
+	}
+	return nil
+}
+
+func (s *stubCFAPI) GetSecurityLevel(ctx context.Context, token, zoneID string) (cloudflare.SecurityLevel, error) {
+	level := s.securityLevel
+	if level == "" {
+		level = "medium"
+	}
+	return cloudflare.SecurityLevel{Level: level, Editable: !s.securityLocked}, nil
+}
+
+func (s *stubCFAPI) SetSecurityLevel(ctx context.Context, token, zoneID, level string) error {
+	s.securityWrites = append(s.securityWrites, "level:"+level)
+	s.securityLevel = level
+	return nil
+}
+
+func (s *stubCFAPI) ListFirewallRules(ctx context.Context, token, zoneID, phase string) (cloudflare.FirewallList, error) {
+	s.securityWrites = append(s.securityWrites, "list:"+phase)
+	return cloudflare.FirewallList{RulesetID: "rs-sec", Rules: []cloudflare.FirewallRule{}}, nil
+}
+
+func (s *stubCFAPI) CreateFirewallRule(ctx context.Context, token, zoneID, phase string, in cloudflare.FirewallRuleInput) (cloudflare.FirewallRule, error) {
+	s.securityWrites = append(s.securityWrites, "create:"+phase)
+	s.firewallIn = append(s.firewallIn, in)
+	return cloudflare.FirewallRule{ID: "rule-new", Description: in.Description, Expression: in.Expression, Action: in.Action, Enabled: in.Enabled, Editable: true, Period: in.Period, Requests: in.Requests, Mitigation: in.Mitigation}, nil
+}
+
+func (s *stubCFAPI) UpdateFirewallRule(ctx context.Context, token, zoneID, phase, ruleID string, in cloudflare.FirewallRuleInput) (cloudflare.FirewallRule, error) {
+	s.securityWrites = append(s.securityWrites, "update:"+ruleID)
+	if ruleID == "locked" {
+		return cloudflare.FirewallRule{}, cloudflare.ErrFirewallRuleLocked
+	}
+	return cloudflare.FirewallRule{ID: ruleID, Expression: in.Expression, Action: in.Action, Enabled: in.Enabled, Editable: true}, nil
+}
+
+func (s *stubCFAPI) DeleteFirewallRule(ctx context.Context, token, zoneID, phase, ruleID string) error {
+	s.securityWrites = append(s.securityWrites, "delete:"+ruleID)
+	if ruleID == "missing" {
+		return cloudflare.ErrFirewallRuleNotFound
 	}
 	return nil
 }
@@ -1292,6 +1337,83 @@ func TestCloudflareCacheRulesAndPurgeNeedConfirmation(t *testing.T) {
 	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/cache/purge", strings.NewReader(`{"everything":true}`)), RoleAdmin))
 	if resp.Code != http.StatusConflict || len(client.purgeIn) != before {
 		t.Fatal("cache was purged while the module was off")
+	}
+}
+
+func TestCloudflareSecurityNeedsConfirmationAndDoesNotStartUnderAttack(t *testing.T) {
+	store := &fakeCFStore{settings: storage.CFSettings{Enabled: true, SyncIntervalMinutes: 15}}
+	enc := mustEncryptCF(t, cfTestToken)
+	store.accounts = []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111"}}
+	store.zones = []storage.CFZone{{ID: 4, AccountID: 1, CFZoneID: "zone-1", Name: "play.example", Status: "active"}}
+	store.dns = []storage.DNSEntry{{Hostname: "keep.example", State: "ACTIVE"}}
+	client := &stubCFAPI{}
+	server := newCFServer(store, client)
+
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/security", nil), RoleReseller))
+	if resp.Code != http.StatusForbidden || len(client.securityWrites) != 0 {
+		t.Fatal("a non-admin read the security settings")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/zones/4/security", strings.NewReader(`{"level":"attack"}`)), RoleAdmin))
+	if resp.Code != http.StatusBadRequest || len(client.securityWrites) != 0 {
+		t.Fatal("an unknown security level was sent")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/zones/4/security", strings.NewReader(`{"level":"medium"}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || len(client.securityWrites) != 0 {
+		t.Fatal("the current security level was written again")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/sync", nil), RoleAdmin))
+	if strings.Contains(strings.Join(client.securityWrites, ","), "under_attack") || len(store.dns) != 1 {
+		t.Fatal("sync turned on under attack or changed DNS pool")
+	}
+
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/zones/4/security", strings.NewReader(`{"level":"under_attack"}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || strings.Join(client.securityWrites, ",") != "level:under_attack" {
+		t.Fatalf("writes=%v body=%s", client.securityWrites, resp.Body.String())
+	}
+	if strings.Contains(resp.Body.String()+auditText(store), cfTestToken) || store.audits[len(store.audits)-1].Action != "CF_SECURITY_LEVEL" || len(store.dns) != 1 {
+		t.Fatal("under attack exposed the token or changed DNS pool")
+	}
+
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/security/rules", strings.NewReader(`{"match":"path","path":"/login","action":"log"}`)), RoleAdmin))
+	if resp.Code != http.StatusBadRequest {
+		t.Fatal("the log action was accepted")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/security/rules", strings.NewReader(`{"description":"login","match":"path","path":"/login","action":"block","enabled":true}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || len(client.firewallIn) != 1 || client.firewallIn[0].Expression != `(starts_with(http.request.uri.path, "/login"))` || client.firewallIn[0].Action != "block" || client.firewallIn[0].Rate {
+		t.Fatalf("waf status=%d in=%+v", resp.Code, client.firewallIn)
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/security/rates", strings.NewReader(`{"match":"path","path":"/api","action":"block","period":11,"requests":20,"mitigation":10}`)), RoleAdmin))
+	if resp.Code != http.StatusBadRequest || len(client.firewallIn) != 1 {
+		t.Fatal("an unsupported rate period was sent")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/security/rates", strings.NewReader(`{"match":"path","path":"/api","action":"block","period":10,"requests":20,"mitigation":10}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || len(client.firewallIn) != 2 || !client.firewallIn[1].Rate || client.firewallIn[1].Period != 10 || client.firewallIn[1].Requests != 20 {
+		t.Fatalf("rate in=%+v", client.firewallIn)
+	}
+	if store.audits[len(store.audits)-1].Action != "CF_RATE_RULE_CREATE" || len(store.dns) != 1 {
+		t.Fatal("rate create changed DNS pool")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/zones/4/security/rules/locked", strings.NewReader(`{"match":"path","path":"/login","action":"block"}`)), RoleAdmin))
+	if resp.Code != http.StatusConflict || store.audits[len(store.audits)-1].Action == "CF_WAF_RULE_UPDATE" {
+		t.Fatal("a locked waf rule was saved")
+	}
+
+	store.settings.Enabled = false
+	before := len(client.securityWrites)
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/zones/4/security", strings.NewReader(`{"level":"high"}`)), RoleAdmin))
+	if resp.Code != http.StatusConflict || len(client.securityWrites) != before {
+		t.Fatal("security changed while the module was off")
 	}
 }
 
