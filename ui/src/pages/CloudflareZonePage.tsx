@@ -5,6 +5,9 @@ import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 
+type CFSSL = { mode: string; automatic: string; editable: boolean };
+const sslModes = ["off", "flexible", "full", "strict"];
+
 type CFZone = {
   id: number;
   name: string;
@@ -70,6 +73,9 @@ export default function CloudflareZonePage() {
   const [bulkAction, setBulkAction] = useState("proxy_on");
   const [bulkTTL, setBulkTTL] = useState("1");
   const [preview, setPreview] = useState<BulkPreviewRow[] | null>(null);
+  const [ssl, setSSL] = useState<CFSSL | null>(null);
+  const [sslChoice, setSSLChoice] = useState("full");
+  const [sslError, setSSLError] = useState("");
 
   async function load() {
     const [detail, settings] = await Promise.all([
@@ -80,6 +86,20 @@ export default function CloudflareZonePage() {
     setRecords(detail.records ?? []);
     setWarnings(detail.warnings ?? []);
     setModuleOn(Boolean(settings.enabled));
+    if (settings.enabled) {
+      try {
+        const next = await apiGet<CFSSL>(`/api/admin/cloudflare/zones/${zoneId}/ssl`);
+        setSSL(next);
+        setSSLChoice(next.mode || "full");
+        setSSLError("");
+      } catch (err: unknown) {
+        setSSL(null);
+        setSSLError(err instanceof Error ? err.message : t("cf.errors.ssl"));
+      }
+    } else {
+      setSSL(null);
+      setSSLError("");
+    }
   }
 
   useEffect(() => {
@@ -278,6 +298,49 @@ export default function CloudflareZonePage() {
     }
   }
 
+  async function onSaveSSL() {
+    if (!ssl || sslChoice === ssl.mode) return;
+    const text = [
+      t("cf.ssl.confirm", { zone: zone?.name || "", from: t(`cf.ssl.mode.${ssl.mode}`), to: t(`cf.ssl.mode.${sslChoice}`) }),
+      ssl.automatic === "auto" ? t("cf.ssl.confirmAutoOff") : "",
+      sslChoice === "flexible" ? t("cf.ssl.flexible") : "",
+    ].filter(Boolean).join(" ");
+    if (!(await showConfirmDialog(text, t("cf.ssl.title")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await apiPatch<CFSSL>(`/api/admin/cloudflare/zones/${zoneId}/ssl`, { mode: sslChoice });
+      setSSL(next);
+      setSSLChoice(next.mode || sslChoice);
+      setNotice(t("cf.ssl.saved"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.ssl"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onSSLAutomatic() {
+    if (!ssl) return;
+    const nextAuto = ssl.automatic === "auto" ? "custom" : "auto";
+    const text = nextAuto === "custom" ? t("cf.ssl.confirmAutoOff") : t("cf.ssl.confirmAutoOn");
+    if (!(await showConfirmDialog(text, t("cf.ssl.title")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await apiPatch<CFSSL>(`/api/admin/cloudflare/zones/${zoneId}/ssl`, { automatic: nextAuto });
+      setSSL(next);
+      setSSLChoice(next.mode || sslChoice);
+      setNotice(t("cf.ssl.saved"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.ssl"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const proxyable = recordType === "A" || recordType === "AAAA" || recordType === "CNAME";
   const plan = [zone?.plan_name, zone?.plan_legacy_id].filter(Boolean).join(" · ") || "-";
 
@@ -302,6 +365,32 @@ export default function CloudflareZonePage() {
         </p>
         <p className="page-note">{(zone?.nameservers ?? []).join(", ") || "-"}</p>
         {zone?.status === "pending" ? <p className="page-note">{t("cf.zone.pendingShort")}</p> : null}
+      </section>
+
+      <section className="card">
+        <h2>{t("cf.ssl.title")}</h2>
+        <p className="page-note">{t("cf.ssl.lead")}</p>
+        {ssl ? (
+          <>
+            <p>{t("cf.ssl.now", { mode: t(`cf.ssl.mode.${ssl.mode}`) })}</p>
+            <p className="page-note">{ssl.automatic === "auto" ? t("cf.ssl.autoOn") : t("cf.ssl.autoOff")}</p>
+            {ssl.editable ? null : <p className="error-text">{t("cf.ssl.locked")}</p>}
+            <div className="inline-actions">
+              <select value={sslChoice} onChange={(e) => setSSLChoice(e.target.value)} disabled={busy || !moduleOn || !ssl.editable}>
+                {sslModes.map((item) => <option key={item} value={item}>{t(`cf.ssl.mode.${item}`)}</option>)}
+              </select>
+              <button className="btn btn-primary" onClick={() => void onSaveSSL()} disabled={busy || !moduleOn || !ssl.editable || sslChoice === ssl.mode}>{t("cf.ssl.save")}</button>
+              {ssl.automatic === "auto" || ssl.automatic === "custom" ? (
+                <button className="btn btn-secondary" onClick={() => void onSSLAutomatic()} disabled={busy || !moduleOn || !ssl.editable}>
+                  {ssl.automatic === "auto" ? t("cf.ssl.stopAuto") : t("cf.ssl.startAuto")}
+                </button>
+              ) : null}
+            </div>
+            {sslChoice === "flexible" ? <p className="error-text">{t("cf.ssl.flexible")}</p> : null}
+          </>
+        ) : (
+          <p className="page-note">{sslError || (moduleOn ? "" : t("cf.off"))}</p>
+        )}
       </section>
 
       {warnings.length > 0 ? (

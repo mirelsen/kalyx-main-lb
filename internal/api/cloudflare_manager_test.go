@@ -356,6 +356,10 @@ type stubCFAPI struct {
 	created      []cloudflare.CreateZoneInput
 	recordIn     []cloudflare.DNSRecordInput
 	deletedIDs   []string
+	sslMode      string
+	sslAuto      string
+	sslLocked    bool
+	sslWrites    []string
 }
 
 func (s *stubCFAPI) ListZones(ctx context.Context, token string) ([]cloudflare.Zone, error) {
@@ -397,6 +401,30 @@ func (s *stubCFAPI) UpdateDNSRecord(ctx context.Context, token, zoneID, recordID
 	}
 	proxied := in.Proxied
 	return cloudflare.DNSRecord{ID: recordID, Type: in.Type, Name: in.Name, Content: in.Content, TTL: in.TTL, Proxied: proxied, Priority: in.Priority}, nil
+}
+
+func (s *stubCFAPI) GetSSL(ctx context.Context, token, zoneID string) (cloudflare.SSLState, error) {
+	mode := s.sslMode
+	if mode == "" {
+		mode = "full"
+	}
+	auto := s.sslAuto
+	if auto == "" {
+		auto = "custom"
+	}
+	return cloudflare.SSLState{Mode: mode, Automatic: auto, Editable: !s.sslLocked}, nil
+}
+
+func (s *stubCFAPI) SetSSLMode(ctx context.Context, token, zoneID, mode string) error {
+	s.sslWrites = append(s.sslWrites, "ssl:"+mode)
+	s.sslMode = mode
+	return nil
+}
+
+func (s *stubCFAPI) SetSSLAutomatic(ctx context.Context, token, zoneID, mode string) error {
+	s.sslWrites = append(s.sslWrites, "automatic:"+mode)
+	s.sslAuto = mode
+	return nil
 }
 
 func (s *stubCFAPI) DeleteDNSRecord(ctx context.Context, token, zoneID, recordID string) error {
@@ -1110,6 +1138,43 @@ func TestCloudflareBulkRecords(t *testing.T) {
 	}
 	if len(store.dns) != 1 {
 		t.Fatal("bulk delete changed DNS pool")
+	}
+}
+
+func TestCloudflareSSLModeNeedsConfirmationOnTheServer(t *testing.T) {
+	store := &fakeCFStore{settings: storage.CFSettings{Enabled: true, SyncIntervalMinutes: 15}}
+	enc := mustEncryptCF(t, cfTestToken)
+	store.accounts = []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111"}}
+	store.zones = []storage.CFZone{{ID: 4, AccountID: 1, CFZoneID: "zone-1", Name: "play.example", Status: "active"}}
+	store.dns = []storage.DNSEntry{{Hostname: "keep.example", State: "ACTIVE"}}
+	client := &stubCFAPI{sslMode: "full", sslAuto: "auto"}
+	server := newCFServer(store, client)
+
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/ssl", nil), RoleReseller))
+	if resp.Code != http.StatusForbidden || len(client.sslWrites) != 0 {
+		t.Fatal("a non-admin read the ssl mode")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/zones/4/ssl", strings.NewReader(`{"mode":"origin_pull"}`)), RoleAdmin))
+	if resp.Code != http.StatusBadRequest || len(client.sslWrites) != 0 {
+		t.Fatal("an unsupported ssl mode was sent")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/zones/4/ssl", strings.NewReader(`{"mode":"strict"}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || strings.Join(client.sslWrites, ",") != "automatic:custom,ssl:strict" {
+		t.Fatalf("writes=%v body=%s", client.sslWrites, resp.Body.String())
+	}
+	if strings.Contains(resp.Body.String()+auditText(store), cfTestToken) || len(store.dns) != 1 {
+		t.Fatal("ssl update exposed the token or changed DNS pool")
+	}
+
+	store.settings.Enabled = false
+	before := len(client.sslWrites)
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/ssl", nil), RoleAdmin))
+	if resp.Code != http.StatusConflict || len(client.sslWrites) != before {
+		t.Fatal("ssl was read while the module was off")
 	}
 }
 
