@@ -7,6 +7,7 @@ import CatalogPage from "./pages/CatalogPage";
 import BouquetsPage from "./pages/BouquetsPage";
 import ConnectionsPage from "./pages/ConnectionsPage";
 import DashboardPage from "./pages/DashboardPage";
+import CloudflarePage from "./pages/CloudflarePage";
 import DNSPoolPage from "./pages/DNSPoolPage";
 import IPPoolPage from "./pages/IPPoolPage";
 import ProxyPage from "./pages/ProxyPage";
@@ -162,6 +163,14 @@ function ProtectedApp() {
           element={
             <RequireRole allowed={["ADMIN"]}>
               <IPPoolPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/infrastructure/cloudflare"
+          element={
+            <RequireRole allowed={["ADMIN"]}>
+              <CloudflarePage />
             </RequireRole>
           }
         />

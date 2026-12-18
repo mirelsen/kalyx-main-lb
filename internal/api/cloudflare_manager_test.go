@@ -1,0 +1,613 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"kalyx/internal/cloudflare"
+	"kalyx/internal/config"
+	"kalyx/internal/security"
+	"kalyx/internal/storage"
+)
+
+const cfTestToken = "cf-local-token-aaaa1111"
+const cfReplacementToken = "cf-local-token-bbbb2222"
+
+func TestCloudflareRejectsNonAdminBeforeStore(t *testing.T) {
+	store := &fakeCFStore{}
+	server := newCFServer(store, &stubCFAPI{})
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/settings", nil)
+	req = withCFUser(req, RoleReseller)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusForbidden || store.touched != 0 {
+		t.Fatalf("status=%d touched=%d", resp.Code, store.touched)
+	}
+
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/sync", nil))
+	if resp.Code != http.StatusForbidden || store.touched != 0 {
+		t.Fatalf("anonymous status=%d touched=%d", resp.Code, store.touched)
+	}
+}
+
+func TestCloudflareDisabledMakesNoRemoteCall(t *testing.T) {
+	store := &fakeCFStore{}
+	client := &stubCFAPI{}
+	server := newCFServer(store, client)
+	req := withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/sync", nil), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusConflict || client.calls != 0 {
+		t.Fatalf("status=%d calls=%d", resp.Code, client.calls)
+	}
+
+	enc := mustEncryptCF(t, cfTestToken)
+	store.accounts = []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111", Status: "active"}}
+	store.zones = []storage.CFZone{{ID: 4, AccountID: 1, CFZoneID: "zone-1", Name: "keep.example", Status: "active"}}
+	body := `{"token":"` + cfReplacementToken + `"}`
+	req = withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/accounts/1", strings.NewReader(body)), RoleAdmin)
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusOK || client.calls != 0 {
+		t.Fatalf("replace status=%d calls=%d", resp.Code, client.calls)
+	}
+	if len(store.zones) != 1 || store.zones[0].Name != "keep.example" {
+		t.Fatal("replacing a token dropped an imported zone")
+	}
+	if store.accounts[0].TokenHint != "2222" {
+		t.Fatal("token hint was not updated")
+	}
+	plain, err := security.DecryptString(store.accounts[0].TokenEnc, "local-test-key")
+	if err != nil || plain != cfReplacementToken {
+		t.Fatal("replacement token could not be read back")
+	}
+	assertNoCFSecret(t, resp.Body.String(), cfTestToken, cfReplacementToken, enc, store.accounts[0].TokenEnc)
+	assertNoCFSecret(t, auditText(store), cfTestToken, cfReplacementToken, store.accounts[0].TokenEnc)
+}
+
+func TestCloudflareDeleteIsLocalOnly(t *testing.T) {
+	enc := mustEncryptCF(t, cfTestToken)
+	store := &fakeCFStore{
+		accounts: []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111"}},
+		zones:    []storage.CFZone{{ID: 4, AccountID: 1, CFZoneID: "zone-1", Name: "keep.example", Status: "active"}},
+	}
+	client := &stubCFAPI{}
+	server := newCFServer(store, client)
+	req := withCFUser(httptest.NewRequest(http.MethodDelete, "/api/admin/cloudflare/accounts/1", nil), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusOK || client.calls != 0 || store.markCalls != 0 {
+		t.Fatalf("status=%d calls=%d marks=%d", resp.Code, client.calls, store.markCalls)
+	}
+	if len(store.accounts) != 0 || len(store.zones) != 0 {
+		t.Fatal("local account was not removed")
+	}
+	if !strings.Contains(auditText(store), `"cloudflare_delete":false`) {
+		t.Fatal("delete audit did not record that Cloudflare was left untouched")
+	}
+	assertNoCFSecret(t, resp.Body.String()+auditText(store), cfTestToken, enc)
+}
+
+func TestCloudflareSyncKeepsMissingZonesAndHidesToken(t *testing.T) {
+	enc := mustEncryptCF(t, cfTestToken)
+	store := &fakeCFStore{
+		settings: storage.CFSettings{Enabled: true, SyncIntervalMinutes: 15},
+		accounts: []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111"}},
+		zones: []storage.CFZone{
+			{ID: 4, AccountID: 1, CFZoneID: "zone-1", Name: "keep.example", Status: "active"},
+			{ID: 5, AccountID: 1, CFZoneID: "zone-2", Name: "gone.example", Status: "active"},
+		},
+	}
+	client := &stubCFAPI{zones: []cloudflare.Zone{{
+		ID: "zone-1", Name: "keep.example", Status: "active", PlanName: "Free Website", PlanLegacyID: "free",
+		NameServers: []string{"ada.ns.cloudflare.com"}, AccountID: "acct-1",
+	}}}
+	server := newCFServer(store, client)
+	req := withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/sync", nil), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d", resp.Code)
+	}
+	if len(store.zones) != 2 {
+		t.Fatal("sync deleted a zone that disappeared remotely")
+	}
+	var gone string
+	for _, zone := range store.zones {
+		if zone.CFZoneID == "zone-2" {
+			gone = zone.Status
+		}
+	}
+	if gone != "missing_remote" {
+		t.Fatal("missing remote zone was not marked")
+	}
+	assertNoCFSecret(t, resp.Body.String()+auditText(store), cfTestToken, enc)
+}
+
+func TestCloudflareSyncFailureDoesNotMarkZonesMissing(t *testing.T) {
+	enc := mustEncryptCF(t, cfTestToken)
+	store := &fakeCFStore{
+		settings: storage.CFSettings{Enabled: true, SyncIntervalMinutes: 15},
+		accounts: []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111", Status: "active"}},
+		zones:    []storage.CFZone{{ID: 4, AccountID: 1, CFZoneID: "zone-1", Name: "keep.example", Status: "active"}},
+	}
+	client := &stubCFAPI{listErr: fmt.Errorf("boom %s", cfTestToken)}
+	server := newCFServer(store, client)
+	req := withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/sync", nil), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusOK || store.markCalls != 0 || store.zones[0].Status != "active" {
+		t.Fatalf("status=%d marks=%d zone=%s", resp.Code, store.markCalls, store.zones[0].Status)
+	}
+	assertNoCFSecret(t, resp.Body.String()+store.accounts[0].LastError+auditText(store), cfTestToken, enc)
+}
+
+func TestCloudflareCreateZoneUsesMockAndStoresNameservers(t *testing.T) {
+	var methods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods = append(methods, r.Method)
+		if r.Method == http.MethodDelete {
+			t.Fatal("create zone sent a delete")
+		}
+		if r.Header.Get("Authorization") != "Bearer "+cfTestToken {
+			t.Fatal("create zone did not use the stored token")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"result":{"id":"zone-new","name":"new.example","status":"pending","type":"full","name_servers":["ada.ns.cloudflare.com","bob.ns.cloudflare.com"],"plan":{"name":"Free Website","legacy_id":"free"}}}`))
+	}))
+	defer srv.Close()
+	remote := cloudflare.NewClient(srv.Client())
+	remote.BaseURL = srv.URL
+	enc := mustEncryptCF(t, cfTestToken)
+	store := &fakeCFStore{
+		settings: storage.CFSettings{Enabled: true, SyncIntervalMinutes: 15},
+		accounts: []storage.CFAccount{{ID: 3, Name: "main", TokenEnc: enc, TokenHint: "1111", CFAccountID: "acct-1"}},
+	}
+	server := newCFServer(store, remote)
+	req := withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones", strings.NewReader(`{"account_id":3,"name":"new.example","type":"full"}`)), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("status=%d", resp.Code)
+	}
+	if len(store.zones) != 1 || store.zones[0].Status != "pending" || len(store.zones[0].NameServers) != 2 {
+		t.Fatal("created zone was not stored with its nameservers")
+	}
+	if len(methods) != 1 || methods[0] != http.MethodPost {
+		t.Fatal("create zone did not perform exactly one POST")
+	}
+	assertNoCFSecret(t, resp.Body.String()+auditText(store), cfTestToken, enc)
+}
+
+func TestCloudflareCreateZoneWhileOffMakesNoRemoteCall(t *testing.T) {
+	client := &stubCFAPI{}
+	store := &fakeCFStore{accounts: []storage.CFAccount{{ID: 3, Name: "main", TokenEnc: "enc", TokenHint: "1111", CFAccountID: "acct-1"}}}
+	server := newCFServer(store, client)
+	req := withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones", strings.NewReader(`{"account_id":3,"name":"new.example"}`)), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusConflict || client.calls != 0 || len(store.zones) != 0 {
+		t.Fatalf("status=%d calls=%d zones=%d", resp.Code, client.calls, len(store.zones))
+	}
+}
+
+func TestCloudflareAccountListAndAuditHideToken(t *testing.T) {
+	secret := "stored-secret-value-zzzz9999"
+	store := &fakeCFStore{accounts: []storage.CFAccount{{
+		ID: 1, Name: "main", TokenEnc: secret, TokenHint: "9999", Status: "pending",
+	}}}
+	store.audits = []storedCFAudit{{
+		Action: "CF_ACCOUNT_CREATE",
+		Meta:   map[string]any{"token": secret, "token_hint": "9999"},
+	}}
+	server := newCFServer(store, &stubCFAPI{})
+	req := withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/accounts", nil), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatal(resp.Code)
+	}
+	assertNoCFSecret(t, resp.Body.String(), secret)
+	if !strings.Contains(resp.Body.String(), "9999") {
+		t.Fatal("token hint was not returned")
+	}
+
+	req = withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/audit", nil), RoleAdmin)
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	assertNoCFSecret(t, resp.Body.String(), secret)
+}
+
+func TestCloudflareCreateAccountWhileOffStoresCiphertext(t *testing.T) {
+	store := &fakeCFStore{}
+	client := &stubCFAPI{}
+	server := newCFServer(store, client)
+	req := withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/accounts", strings.NewReader(`{"name":"main","token":"`+cfTestToken+`"}`)), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusCreated || client.calls != 0 || len(store.accounts) != 1 {
+		t.Fatalf("status=%d calls=%d accounts=%d", resp.Code, client.calls, len(store.accounts))
+	}
+	if store.accounts[0].TokenEnc == cfTestToken || strings.Contains(store.accounts[0].TokenEnc, cfTestToken) {
+		t.Fatal("token was stored in plaintext")
+	}
+	plain, err := security.DecryptString(store.accounts[0].TokenEnc, "local-test-key")
+	if err != nil || plain != cfTestToken {
+		t.Fatal("stored token did not decrypt")
+	}
+	assertNoCFSecret(t, resp.Body.String()+auditText(store), cfTestToken, store.accounts[0].TokenEnc)
+}
+
+func TestCloudflareRejectsAccountWithoutEncryptionKey(t *testing.T) {
+	store := &fakeCFStore{}
+	server := newCFServer(store, &stubCFAPI{})
+	server.cfg.EncKey = ""
+	req := withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/accounts", strings.NewReader(`{"name":"main","token":"`+cfTestToken+`"}`)), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusInternalServerError || len(store.accounts) != 0 {
+		t.Fatalf("status=%d accounts=%d", resp.Code, len(store.accounts))
+	}
+	assertNoCFSecret(t, resp.Body.String(), cfTestToken)
+}
+
+func TestCloudflareSettingsIntervalAndScheduler(t *testing.T) {
+	store := &fakeCFStore{}
+	client := &stubCFAPI{}
+	server := newCFServer(store, client)
+	req := withCFUser(httptest.NewRequest(http.MethodPut, "/api/admin/cloudflare/settings", strings.NewReader(`{"sync_interval_minutes":0}`)), RoleAdmin)
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusBadRequest || store.saves != 0 || client.calls != 0 {
+		t.Fatalf("status=%d saves=%d calls=%d", resp.Code, store.saves, client.calls)
+	}
+
+	req = withCFUser(httptest.NewRequest(http.MethodPut, "/api/admin/cloudflare/settings", strings.NewReader(`{"enabled":false,"sync_interval_minutes":20}`)), RoleAdmin)
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, req)
+	if resp.Code != http.StatusOK || store.settings.SyncIntervalMinutes != 20 || store.settings.Enabled || client.calls != 0 {
+		t.Fatalf("status=%d interval=%d enabled=%v", resp.Code, store.settings.SyncIntervalMinutes, store.settings.Enabled)
+	}
+
+	server.cloudflareSyncScheduled()
+	if client.calls != 0 {
+		t.Fatal("scheduler called Cloudflare while the module was off")
+	}
+	store.settings.Enabled = true
+	now := time.Now()
+	store.settings.LastSyncAt = &now
+	server.cloudflareSyncScheduled()
+	if client.calls != 0 {
+		t.Fatal("scheduler called Cloudflare before the interval elapsed")
+	}
+	store.settings.LastSyncAt = nil
+	enc := mustEncryptCF(t, cfTestToken)
+	store.accounts = []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111"}}
+	client.zones = []cloudflare.Zone{{ID: "zone-1", Name: "keep.example", Status: "active", PlanLegacyID: "free"}}
+	server.cloudflareSyncScheduled()
+	if client.calls != 1 || store.settings.LastSyncAt == nil {
+		t.Fatalf("calls=%d synced=%v", client.calls, store.settings.LastSyncAt != nil)
+	}
+	server.cloudflareSyncScheduled()
+	if client.calls != 1 {
+		t.Fatal("scheduler synced again inside the interval")
+	}
+}
+
+func TestScrubCFAuditDropsSecrets(t *testing.T) {
+	cleaned := scrubCFAudit(map[string]any{
+		"token":         cfTestToken,
+		"authorization": "Bearer " + cfTestToken,
+		"token_hint":    "1111",
+		"nested":        map[string]any{"api_key": cfTestToken, "name": "main"},
+	})
+	raw, _ := json.Marshal(cleaned)
+	if strings.Contains(string(raw), cfTestToken) || cleaned["token_hint"] != "1111" {
+		t.Fatal("audit scrub kept a secret or dropped the hint")
+	}
+	nested, _ := cleaned["nested"].(map[string]any)
+	if _, ok := nested["api_key"]; ok || nested["name"] != "main" {
+		t.Fatal("nested audit scrub failed")
+	}
+}
+
+type stubCFAPI struct {
+	zones   []cloudflare.Zone
+	listErr error
+	calls   int
+}
+
+func (s *stubCFAPI) ListZones(ctx context.Context, token string) ([]cloudflare.Zone, error) {
+	s.calls++
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.zones, nil
+}
+
+func (s *stubCFAPI) CreateZone(ctx context.Context, token string, in cloudflare.CreateZoneInput) (cloudflare.Zone, error) {
+	s.calls++
+	return cloudflare.Zone{}, fmt.Errorf("unexpected create")
+}
+
+func (s *stubCFAPI) Probe(ctx context.Context, token string) (cloudflare.ProbeResult, error) {
+	s.calls++
+	return cloudflare.ProbeResult{
+		Verified: true,
+		Accounts: []cloudflare.Account{{ID: "acct-1", Name: "Main"}},
+		Checks:   []cloudflare.Check{{Name: "zones.read", OK: true, Status: 200}},
+	}, nil
+}
+
+type storedCFAudit struct {
+	Action string
+	Meta   map[string]any
+}
+
+type fakeCFStore struct {
+	settings  storage.CFSettings
+	accounts  []storage.CFAccount
+	zones     []storage.CFZone
+	audits    []storedCFAudit
+	touched   int
+	saves     int
+	markCalls int
+	nextID    int64
+}
+
+func (f *fakeCFStore) touch() { f.touched++ }
+
+func (f *fakeCFStore) GetCFSettings(ctx context.Context) (storage.CFSettings, error) {
+	f.touch()
+	item := f.settings
+	if item.SyncIntervalMinutes == 0 {
+		item.SyncIntervalMinutes = 15
+	}
+	return item, nil
+}
+
+func (f *fakeCFStore) SaveCFSettings(ctx context.Context, enabled bool, interval int) error {
+	f.touch()
+	f.saves++
+	if interval < 1 || interval > 1440 {
+		return fmt.Errorf("sync interval out of range")
+	}
+	f.settings.Enabled = enabled
+	f.settings.SyncIntervalMinutes = interval
+	return nil
+}
+
+func (f *fakeCFStore) TouchCFSync(ctx context.Context, at time.Time, status, errText string) error {
+	f.touch()
+	copied := at
+	f.settings.LastSyncAt = &copied
+	f.settings.LastSyncStatus = status
+	f.settings.LastSyncError = errText
+	return nil
+}
+
+func (f *fakeCFStore) ListCFAccounts(ctx context.Context) ([]storage.CFAccount, error) {
+	f.touch()
+	out := make([]storage.CFAccount, len(f.accounts))
+	for i, acc := range f.accounts {
+		acc.TokenEnc = ""
+		out[i] = acc
+	}
+	return out, nil
+}
+
+func (f *fakeCFStore) ListCFAccountSecrets(ctx context.Context) ([]storage.CFAccount, error) {
+	f.touch()
+	return append([]storage.CFAccount(nil), f.accounts...), nil
+}
+
+func (f *fakeCFStore) GetCFAccountSecret(ctx context.Context, id int64) (storage.CFAccount, error) {
+	f.touch()
+	idx := f.accountIndex(id)
+	if idx < 0 {
+		return storage.CFAccount{}, storage.ErrCFAccountNotFound
+	}
+	return f.accounts[idx], nil
+}
+
+func (f *fakeCFStore) CreateCFAccount(ctx context.Context, name, tokenEnc, hint string) (int64, error) {
+	f.touch()
+	f.nextID++
+	id := f.nextID
+	f.accounts = append(f.accounts, storage.CFAccount{ID: id, Name: name, TokenEnc: tokenEnc, TokenHint: hint, Status: "pending"})
+	return id, nil
+}
+
+func (f *fakeCFStore) UpdateCFAccountToken(ctx context.Context, id int64, tokenEnc, hint string) error {
+	f.touch()
+	idx := f.accountIndex(id)
+	if idx < 0 {
+		return storage.ErrCFAccountNotFound
+	}
+	f.accounts[idx].TokenEnc = tokenEnc
+	f.accounts[idx].TokenHint = hint
+	f.accounts[idx].Status = "pending"
+	f.accounts[idx].LastError = ""
+	return nil
+}
+
+func (f *fakeCFStore) RenameCFAccount(ctx context.Context, id int64, name string) error {
+	f.touch()
+	idx := f.accountIndex(id)
+	if idx < 0 {
+		return storage.ErrCFAccountNotFound
+	}
+	f.accounts[idx].Name = name
+	return nil
+}
+
+func (f *fakeCFStore) UpdateCFAccountProbe(ctx context.Context, id int64, in storage.CFAccountProbe) error {
+	f.touch()
+	idx := f.accountIndex(id)
+	if idx < 0 {
+		return storage.ErrCFAccountNotFound
+	}
+	if in.CFAccountID != "" {
+		f.accounts[idx].CFAccountID = in.CFAccountID
+	}
+	if in.CFAccountName != "" {
+		f.accounts[idx].CFAccountName = in.CFAccountName
+	}
+	f.accounts[idx].Status = in.Status
+	f.accounts[idx].LastError = in.LastError
+	f.accounts[idx].Permissions = append(json.RawMessage(nil), in.Permissions...)
+	verified := in.VerifiedAt
+	f.accounts[idx].LastVerifiedAt = &verified
+	return nil
+}
+
+func (f *fakeCFStore) UpdateCFAccountStatus(ctx context.Context, id int64, status, lastError string, verifiedAt *time.Time, cfAccountID, cfAccountName string) error {
+	f.touch()
+	idx := f.accountIndex(id)
+	if idx < 0 {
+		return storage.ErrCFAccountNotFound
+	}
+	f.accounts[idx].Status = status
+	f.accounts[idx].LastError = lastError
+	if verifiedAt != nil {
+		f.accounts[idx].LastVerifiedAt = verifiedAt
+	}
+	if f.accounts[idx].CFAccountID == "" && cfAccountID != "" {
+		f.accounts[idx].CFAccountID = cfAccountID
+	}
+	if f.accounts[idx].CFAccountName == "" && cfAccountName != "" {
+		f.accounts[idx].CFAccountName = cfAccountName
+	}
+	return nil
+}
+
+func (f *fakeCFStore) DeleteCFAccount(ctx context.Context, id int64) error {
+	f.touch()
+	idx := f.accountIndex(id)
+	if idx < 0 {
+		return storage.ErrCFAccountNotFound
+	}
+	f.accounts = append(f.accounts[:idx], f.accounts[idx+1:]...)
+	kept := f.zones[:0]
+	for _, zone := range f.zones {
+		if zone.AccountID != id {
+			kept = append(kept, zone)
+		}
+	}
+	f.zones = kept
+	return nil
+}
+
+func (f *fakeCFStore) ListCFZones(ctx context.Context, accountID int64) ([]storage.CFZone, error) {
+	f.touch()
+	out := []storage.CFZone{}
+	for _, zone := range f.zones {
+		if accountID == 0 || zone.AccountID == accountID {
+			out = append(out, zone)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeCFStore) UpsertCFZone(ctx context.Context, z storage.CFZone) error {
+	f.touch()
+	for i, zone := range f.zones {
+		if zone.AccountID == z.AccountID && zone.CFZoneID == z.CFZoneID {
+			z.ID = zone.ID
+			f.zones[i] = z
+			return nil
+		}
+	}
+	f.nextID++
+	z.ID = f.nextID
+	f.zones = append(f.zones, z)
+	return nil
+}
+
+func (f *fakeCFStore) MarkCFZonesMissing(ctx context.Context, accountID int64, seen []string) error {
+	f.touch()
+	f.markCalls++
+	present := map[string]bool{}
+	for _, id := range seen {
+		present[id] = true
+	}
+	for i, zone := range f.zones {
+		if zone.AccountID == accountID && !present[zone.CFZoneID] {
+			f.zones[i].Status = "missing_remote"
+		}
+	}
+	return nil
+}
+
+func (f *fakeCFStore) ListCFAudit(ctx context.Context, limit int) ([]storage.AuditLogEntry, error) {
+	f.touch()
+	out := make([]storage.AuditLogEntry, 0, len(f.audits))
+	for i, item := range f.audits {
+		out = append(out, storage.AuditLogEntry{
+			ID:       int64(i + 1),
+			Action:   item.Action,
+			Metadata: item.Meta,
+		})
+	}
+	return out, nil
+}
+
+func (f *fakeCFStore) InsertAuditEvent(ctx context.Context, actorUserID *int64, action, targetType, targetID, ip, userAgent string, metadata map[string]any) error {
+	f.touch()
+	copied := map[string]any{}
+	raw, _ := json.Marshal(metadata)
+	_ = json.Unmarshal(raw, &copied)
+	f.audits = append(f.audits, storedCFAudit{Action: action, Meta: copied})
+	return nil
+}
+
+func (f *fakeCFStore) accountIndex(id int64) int {
+	for i, acc := range f.accounts {
+		if acc.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func newCFServer(store *fakeCFStore, client cfAPI) *Server {
+	return &Server{
+		cfg:              config.Config{EncKey: "local-test-key"},
+		cfStoreOverride:  store,
+		cfClientOverride: client,
+	}
+}
+
+func withCFUser(req *http.Request, role Role) *http.Request {
+	return req.WithContext(context.WithValue(req.Context(), requestUserKey, RequestUser{ID: 7, Role: role}))
+}
+
+func mustEncryptCF(t *testing.T, token string) string {
+	t.Helper()
+	enc, err := security.EncryptString(token, "local-test-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return enc
+}
+
+func auditText(store *fakeCFStore) string {
+	raw, _ := json.Marshal(store.audits)
+	return string(raw)
+}
+
+func assertNoCFSecret(t *testing.T, body string, secrets ...string) {
+	t.Helper()
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(body, secret) {
+			t.Fatal("a cloudflare token was exposed")
+		}
+	}
+}

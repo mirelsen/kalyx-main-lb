@@ -60,6 +60,9 @@ type Server struct {
 	networkPrevTx       uint64
 	networkPrevAt       time.Time
 	dnsRotateMu         sync.Mutex
+	cfSyncMu            sync.Mutex
+	cfStoreOverride     cfStore
+	cfClientOverride    cfAPI
 	geoIPUpdateMu       sync.Mutex
 	geoIPReadersMu      sync.RWMutex
 	geoIPReaders        map[string]*geoip2.Reader
@@ -227,6 +230,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	go s.runBackupScheduler()
 	go s.runDatacenterASNTimerScheduler()
 	go s.repairDatacenterFirewallIfEnabled()
+	go s.runCloudflareSyncScheduler()
 	s.statusMonitor = monitor.NewEngine(
 		monitor.EngineConfig{
 			PollInterval:   2 * time.Second,
@@ -487,6 +491,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/ip-pool/rotate-token", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolRotateToken)))
 	s.mux.Handle("/api/admin/ip-pool", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPool)))
 	s.mux.Handle("/api/admin/ip-pool/", s.authMiddleware(http.HandlerFunc(s.handleAdminIPPoolByID)))
+	s.mux.Handle("/api/admin/cloudflare", s.authMiddleware(http.HandlerFunc(s.handleAdminCloudflare)))
+	s.mux.Handle("/api/admin/cloudflare/", s.authMiddleware(http.HandlerFunc(s.handleAdminCloudflare)))
 	s.mux.Handle("/api/admin/credits", s.authMiddleware(http.HandlerFunc(s.handleAdminCredits)))
 	s.mux.Handle("/api/admin/credits/transfer", s.authMiddleware(http.HandlerFunc(s.handleAdminCreditsTransfer)))
 	s.mux.Handle("/api/admin/line-pricing", s.authMiddleware(http.HandlerFunc(s.handleAdminLinePricing)))

@@ -21,5 +21,6 @@ export const navItems: NavItem[] = [
   { labelKey: "nav.servers", path: "/infrastructure/servers", roles: ["ADMIN"] },
   { labelKey: "nav.proxy", path: "/infrastructure/proxies", roles: ["ADMIN"] },
   { labelKey: "nav.dnsPool", path: "/infrastructure/dns-pool", roles: ["ADMIN"] },
-  { labelKey: "nav.ipPool", path: "/infrastructure/ip-pool", roles: ["ADMIN"] }
+  { labelKey: "nav.ipPool", path: "/infrastructure/ip-pool", roles: ["ADMIN"] },
+  { labelKey: "nav.cloudflare", path: "/infrastructure/cloudflare", roles: ["ADMIN"] }
 ];
