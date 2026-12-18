@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useI18n } from "../i18n";
-import { apiGet, apiPost } from "../lib/api";
+import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 
 type CFZone = {
   id: number;
@@ -40,6 +41,7 @@ export default function CloudflareZonePage() {
   const { zoneId = "" } = useParams();
   const navigate = useNavigate();
   const { t } = useI18n();
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
   const [zone, setZone] = useState<CFZone | null>(null);
   const [records, setRecords] = useState<CFRecord[]>([]);
   const [warnings, setWarnings] = useState<CFWarning[]>([]);
@@ -53,6 +55,7 @@ export default function CloudflareZonePage() {
   const [ttl, setTtl] = useState("1");
   const [proxied, setProxied] = useState(false);
   const [priority, setPriority] = useState("10");
+  const [editingID, setEditingID] = useState<number | null>(null);
 
   async function load() {
     const [detail, settings] = await Promise.all([
@@ -84,28 +87,92 @@ export default function CloudflareZonePage() {
     }
   }
 
+  function recordPayload() {
+    const payload: Record<string, unknown> = {
+      type: recordType,
+      name,
+      content,
+      ttl: Number(ttl),
+    };
+    if (recordType === "A" || recordType === "AAAA" || recordType === "CNAME") {
+      payload.proxied = proxied;
+    }
+    if (recordType === "MX") {
+      payload.priority = Number(priority);
+    }
+    return payload;
+  }
+
+  function clearForm() {
+    setEditingID(null);
+    setName("");
+    setContent("");
+    setTtl("1");
+    setProxied(false);
+    setPriority("10");
+    setRecordType("A");
+  }
+
+  function beginEdit(item: CFRecord) {
+    setEditingID(item.id);
+    setRecordType(item.type);
+    setName(item.name);
+    setContent(item.content);
+    setTtl(String(item.ttl || 1));
+    setProxied(Boolean(item.proxied));
+    setPriority(String(item.priority ?? 10));
+    setError("");
+    setNotice("");
+  }
+
   async function onCreate() {
+    const proxyText = proxied ? t("cf.record.proxyOn") : t("cf.record.proxyOff");
+    if (editingID != null) {
+      const current = records.find((item) => item.id === editingID);
+      const preview = [
+        t("cf.record.confirmEdit", { type: recordType, name, content, ttl, proxy: proxyText }),
+        current?.links && current.links.length > 0 ? t("cf.record.linkedWarn", { labels: current.links.map((link) => link.label).join(", ") }) : "",
+      ].filter(Boolean).join(" ");
+      if (!(await showConfirmDialog(preview, t("cf.record.edit")))) return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const payload: Record<string, unknown> = {
-        type: recordType,
-        name,
-        content,
-        ttl: Number(ttl),
-      };
-      if (recordType === "A" || recordType === "AAAA" || recordType === "CNAME") {
-        payload.proxied = proxied;
+      if (editingID != null) {
+        await apiPatch(`/api/admin/cloudflare/zones/${zoneId}/records/${editingID}`, recordPayload());
+        clearForm();
+        await load();
+        setNotice(t("cf.record.saved"));
+      } else {
+        await apiPost(`/api/admin/cloudflare/zones/${zoneId}/records`, recordPayload());
+        clearForm();
+        await load();
+        setNotice(t("cf.record.added"));
       }
-      if (recordType === "MX") {
-        payload.priority = Number(priority);
-      }
-      await apiPost(`/api/admin/cloudflare/zones/${zoneId}/records`, payload);
-      setName("");
-      setContent("");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.record"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDelete(item: CFRecord) {
+    const preview = [
+      t("cf.record.confirmDelete", { type: item.type, name: item.name, content: item.content }),
+      item.links && item.links.length > 0
+        ? t("cf.record.linkedWarn", { labels: item.links.map((link) => link.label).join(", ") })
+        : t("cf.record.deleteNote"),
+    ].join(" ");
+    if (!(await showConfirmDialog(preview, t("cf.record.delete")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiDelete(`/api/admin/cloudflare/zones/${zoneId}/records/${item.id}`);
+      if (editingID === item.id) clearForm();
       await load();
-      setNotice(t("cf.record.added"));
+      setNotice(t("cf.record.deleted"));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : t("cf.errors.record"));
     } finally {
@@ -172,7 +239,7 @@ export default function CloudflareZonePage() {
       ) : null}
 
       <section className="card">
-        <h2>{t("cf.record.createTitle")}</h2>
+        <h2>{editingID == null ? t("cf.record.createTitle") : t("cf.record.edit")}</h2>
         <div className="inline-actions">
           <select value={recordType} onChange={(e) => setRecordType(e.target.value)} disabled={busy || !moduleOn}>
             {recordTypes.map((item) => <option key={item} value={item}>{item}</option>)}
@@ -189,8 +256,11 @@ export default function CloudflareZonePage() {
             <input placeholder={t("cf.record.priority")} value={priority} onChange={(e) => setPriority(e.target.value)} disabled={busy || !moduleOn} />
           ) : null}
           <button className="btn btn-primary" onClick={() => void onCreate()} disabled={busy || !moduleOn || !name.trim() || !content.trim()}>
-            {t("cf.record.add")}
+            {editingID == null ? t("cf.record.add") : t("cf.record.save")}
           </button>
+          {editingID != null ? (
+            <button className="btn btn-secondary" onClick={clearForm} disabled={busy}>{t("cf.record.cancel")}</button>
+          ) : null}
         </div>
         <p className="page-note">{t("cf.record.nameHint")} {t("cf.record.ttlHint")}</p>
       </section>
@@ -206,12 +276,13 @@ export default function CloudflareZonePage() {
                 <th>{t("cf.col.ttl")}</th>
                 <th>{t("cf.col.proxy")}</th>
                 <th>{t("cf.col.links")}</th>
+                <th>{t("cf.col.actions")}</th>
               </tr>
             </thead>
             <tbody>
               {records.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="muted-row">{t("cf.record.empty")}</td>
+                  <td colSpan={7} className="muted-row">{t("cf.record.empty")}</td>
                 </tr>
               ) : (
                 records.map((item) => (
@@ -225,6 +296,14 @@ export default function CloudflareZonePage() {
                     <td>{item.ttl}</td>
                     <td>{item.proxied == null ? "-" : item.proxied ? t("cf.record.proxyOn") : t("cf.record.proxyOff")}</td>
                     <td>{(item.links ?? []).map((link) => link.label).join(", ") || "-"}</td>
+                    <td>
+                      {item.status === "present" ? (
+                        <div className="inline-actions">
+                          <button className="btn btn-secondary" onClick={() => beginEdit(item)} disabled={busy || !moduleOn}>{t("cf.record.edit")}</button>
+                          <button className="btn btn-danger" onClick={() => void onDelete(item)} disabled={busy || !moduleOn}>{t("cf.record.delete")}</button>
+                        </div>
+                      ) : "-"}
+                    </td>
                   </tr>
                 ))
               )}
@@ -232,6 +311,7 @@ export default function CloudflareZonePage() {
           </table>
         </div>
       </section>
+      {dialogElement}
     </div>
   );
 }

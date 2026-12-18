@@ -75,18 +75,7 @@ func (c *Client) CreateDNSRecord(ctx context.Context, token, zoneID string, in D
 	if zoneID == "" {
 		return DNSRecord{}, errors.New("missing zone")
 	}
-	body := map[string]any{
-		"type":    in.Type,
-		"name":    in.Name,
-		"content": in.Content,
-		"ttl":     in.TTL,
-	}
-	if in.Proxied != nil {
-		body["proxied"] = *in.Proxied
-	}
-	if in.Priority != nil {
-		body["priority"] = *in.Priority
-	}
+	body := dnsRecordBody(in)
 	path := "/zones/" + url.PathEscape(zoneID) + "/dns_records"
 	_, env, err := c.do(ctx, token, http.MethodPost, path, body)
 	if err != nil {
@@ -100,6 +89,58 @@ func (c *Client) CreateDNSRecord(ctx context.Context, token, zoneID string, in D
 		return DNSRecord{}, errors.New("cloudflare dns record was not json")
 	}
 	return raw.toRecord(), nil
+}
+
+func (c *Client) UpdateDNSRecord(ctx context.Context, token, zoneID, recordID string, in DNSRecordInput) (DNSRecord, error) {
+	zoneID = strings.TrimSpace(zoneID)
+	recordID = strings.TrimSpace(recordID)
+	if zoneID == "" || recordID == "" {
+		return DNSRecord{}, errors.New("missing zone")
+	}
+	path := "/zones/" + url.PathEscape(zoneID) + "/dns_records/" + url.PathEscape(recordID)
+	_, env, err := c.do(ctx, token, http.MethodPatch, path, dnsRecordBody(in))
+	if err != nil {
+		return DNSRecord{}, err
+	}
+	return decodeOneDNSRecord(env.Result)
+}
+
+func (c *Client) DeleteDNSRecord(ctx context.Context, token, zoneID, recordID string) error {
+	zoneID = strings.TrimSpace(zoneID)
+	recordID = strings.TrimSpace(recordID)
+	if zoneID == "" || recordID == "" {
+		return errors.New("missing zone")
+	}
+	path := "/zones/" + url.PathEscape(zoneID) + "/dns_records/" + url.PathEscape(recordID)
+	_, _, err := c.do(ctx, token, http.MethodDelete, path, nil)
+	return err
+}
+
+func dnsRecordBody(in DNSRecordInput) map[string]any {
+	body := map[string]any{
+		"type":    in.Type,
+		"name":    in.Name,
+		"content": in.Content,
+		"ttl":     in.TTL,
+	}
+	if in.Proxied != nil {
+		body["proxied"] = *in.Proxied
+	}
+	if in.Priority != nil {
+		body["priority"] = *in.Priority
+	}
+	return body
+}
+
+func decodeOneDNSRecord(raw json.RawMessage) (DNSRecord, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return DNSRecord{}, errors.New("cloudflare did not return a dns record")
+	}
+	var item rawDNSRecord
+	if err := json.Unmarshal(raw, &item); err != nil {
+		return DNSRecord{}, errors.New("cloudflare dns record was not json")
+	}
+	return item.toRecord(), nil
 }
 
 func decodeDNSRecords(raw json.RawMessage) ([]DNSRecord, error) {

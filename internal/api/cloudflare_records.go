@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -51,6 +52,7 @@ func (s *Server) cfGetZone(w http.ResponseWriter, r *http.Request, rawID string)
 		return
 	}
 	inv := s.cfInventory(r.Context())
+	records = s.cfDropForgottenRecords(r.Context(), records, warnings, inv)
 	views := make([]cfRecordView, 0, len(records))
 	for _, item := range records {
 		views = append(views, cfRecordView{CFRecord: item, Links: cfRecordLinks(item.Name, item.Content, inv)})
@@ -212,18 +214,179 @@ func (s *Server) cfSyncZoneRecords(w http.ResponseWriter, r *http.Request, user 
 	writeJSON(w, http.StatusOK, map[string]any{"records": count})
 }
 
+func (s *Server) cfUpdateRecord(w http.ResponseWriter, r *http.Request, user RequestUser, rawZoneID, rawRecordID string) {
+	zoneID, recordID, ok := parseCFRecordPath(w, rawZoneID, rawRecordID)
+	if !ok {
+		return
+	}
+	var req struct {
+		Type     string `json:"type"`
+		Name     string `json:"name"`
+		Content  string `json:"content"`
+		TTL      int    `json:"ttl"`
+		Proxied  *bool  `json:"proxied"`
+		Priority *int   `json:"priority"`
+	}
+	if !decodeCFJSON(w, r, &req) {
+		return
+	}
+	if !s.cfModuleOn(w, r) {
+		return
+	}
+	var updated storage.CFRecord
+	err := s.withCFLock(func() error {
+		if err := s.cfRequireEnabled(r.Context()); err != nil {
+			return err
+		}
+		current, zone, err := s.cfOwnedRecord(r.Context(), zoneID, recordID)
+		if err != nil {
+			return err
+		}
+		if current.Status == "missing_remote" {
+			return errCFRecordMissing
+		}
+		input, err := normalizeCFRecordInput(req.Type, req.Name, req.Content, req.TTL, req.Proxied, req.Priority, zone.Name)
+		if err != nil {
+			return err
+		}
+		token, err := s.cfZoneToken(r.Context(), zone)
+		if err != nil {
+			return err
+		}
+		remote, err := s.cfClient().UpdateDNSRecord(r.Context(), token, zone.CFZoneID, current.CFRecordID, input)
+		if err != nil {
+			msg := cloudflare.RedactToken(err.Error(), token)
+			token = ""
+			return &cloudflare.APIError{Message: msg}
+		}
+		token = ""
+		updated = cfRecordFromRemote(zone.ID, current.CFRecordID, remote, input)
+		return s.cfStore().UpsertCFRecord(r.Context(), updated)
+	})
+	if err != nil {
+		writeCFCallErr(w, err)
+		return
+	}
+	s.auditCF(r.Context(), &user, r, "CF_RECORD_UPDATE", "cf_record", updated.CFRecordID, map[string]any{
+		"zone_id": zoneID,
+		"type":    updated.Type,
+		"name":    updated.Name,
+		"ttl":     updated.TTL,
+		"proxied": updated.Proxied,
+	})
+	inv := s.cfInventory(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"record": cfRecordView{CFRecord: updated, Links: cfRecordLinks(updated.Name, updated.Content, inv)},
+	})
+}
+
+func (s *Server) cfDeleteRecord(w http.ResponseWriter, r *http.Request, user RequestUser, rawZoneID, rawRecordID string) {
+	zoneID, recordID, ok := parseCFRecordPath(w, rawZoneID, rawRecordID)
+	if !ok {
+		return
+	}
+	if !s.cfModuleOn(w, r) {
+		return
+	}
+	var removed storage.CFRecord
+	err := s.withCFLock(func() error {
+		if err := s.cfRequireEnabled(r.Context()); err != nil {
+			return err
+		}
+		current, zone, err := s.cfOwnedRecord(r.Context(), zoneID, recordID)
+		if err != nil {
+			return err
+		}
+		if current.Status == "missing_remote" {
+			return errCFRecordMissing
+		}
+		token, err := s.cfZoneToken(r.Context(), zone)
+		if err != nil {
+			return err
+		}
+		err = s.cfClient().DeleteDNSRecord(r.Context(), token, zone.CFZoneID, current.CFRecordID)
+		if err != nil {
+			var apiErr *cloudflare.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+				msg := cloudflare.RedactToken(err.Error(), token)
+				token = ""
+				return &cloudflare.APIError{Message: msg}
+			}
+		}
+		token = ""
+		if err := s.cfStore().DeleteCFWarningsForRecord(r.Context(), zone.ID, current.CFRecordID); err != nil {
+			return err
+		}
+		removed = current
+		return s.cfStore().DeleteCFRecord(r.Context(), current.ID)
+	})
+	if err != nil {
+		writeCFCallErr(w, err)
+		return
+	}
+	s.auditCF(r.Context(), &user, r, "CF_RECORD_DELETE", "cf_record", removed.CFRecordID, map[string]any{
+		"zone_id":          zoneID,
+		"name":             removed.Name,
+		"type":             removed.Type,
+		"dns_pool_write":   false,
+		"cloudflare_write": true,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) cfDismissWarning(w http.ResponseWriter, r *http.Request, user RequestUser, rawID string) {
 	id, err := parseCFID(rawID)
 	if err != nil {
 		http.Error(w, "invalid id", http.StatusBadRequest)
 		return
 	}
-	if err := s.cfStore().DismissCFWarning(r.Context(), id); err != nil {
+	warning, err := s.cfStore().GetCFWarning(r.Context(), id)
+	if err != nil {
 		writeCFCallErr(w, err)
 		return
 	}
-	s.auditCF(r.Context(), &user, r, "CF_WARNING_DISMISS", "cf_warning", rawID, map[string]any{"cloudflare_write": false})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if warning.DismissedAt != nil {
+		writeCFCallErr(w, storage.ErrCFWarningNotFound)
+		return
+	}
+	removed := false
+	if warning.Kind == "deleted" {
+		records, err := s.cfStore().ListCFRecords(r.Context(), warning.ZoneID)
+		if err != nil {
+			writeCFStoreErr(w, err)
+			return
+		}
+		inv := s.cfInventory(r.Context())
+		for _, item := range records {
+			if item.CFRecordID != warning.CFRecordID || item.Status != "missing_remote" {
+				continue
+			}
+			if cfRecordKeptAfterDismiss(item, warning, inv) {
+				break
+			}
+			if err := s.cfStore().DeleteCFWarningsForRecord(r.Context(), item.ZoneID, item.CFRecordID); err != nil {
+				writeCFStoreErr(w, err)
+				return
+			}
+			if err := s.cfStore().DeleteCFRecord(r.Context(), item.ID); err != nil {
+				writeCFStoreErr(w, err)
+				return
+			}
+			removed = true
+			break
+		}
+	}
+	if !removed {
+		if err := s.cfStore().DismissCFWarning(r.Context(), id); err != nil {
+			writeCFCallErr(w, err)
+			return
+		}
+	}
+	s.auditCF(r.Context(), &user, r, "CF_WARNING_DISMISS", "cf_warning", rawID, map[string]any{
+		"cloudflare_write": false,
+		"removed_local":    removed,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
 }
 
 func (s *Server) importCFZoneRecords(ctx context.Context, token string, zone storage.CFZone) (int, error) {
@@ -564,4 +727,139 @@ func qualifyCFRecordName(name, zoneName string) string {
 		return ""
 	}
 	return name + "." + zoneName
+}
+
+func parseCFRecordPath(w http.ResponseWriter, rawZoneID, rawRecordID string) (int64, int64, bool) {
+	zoneID, err := parseCFID(rawZoneID)
+	if err != nil {
+		http.Error(w, "invalid id", http.StatusBadRequest)
+		return 0, 0, false
+	}
+	recordID, err := parseCFID(rawRecordID)
+	if err != nil {
+		http.Error(w, "invalid id", http.StatusBadRequest)
+		return 0, 0, false
+	}
+	return zoneID, recordID, true
+}
+
+func (s *Server) cfModuleOn(w http.ResponseWriter, r *http.Request) bool {
+	settings, err := s.cfStore().GetCFSettings(r.Context())
+	if err != nil {
+		writeCFStoreErr(w, err)
+		return false
+	}
+	if !settings.Enabled {
+		writeCFCallErr(w, errCFDisabled)
+		return false
+	}
+	return true
+}
+
+func (s *Server) cfRequireEnabled(ctx context.Context) error {
+	current, err := s.cfStore().GetCFSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if !current.Enabled {
+		return errCFDisabled
+	}
+	return nil
+}
+
+func (s *Server) cfOwnedRecord(ctx context.Context, zoneID, recordID int64) (storage.CFRecord, storage.CFZone, error) {
+	zone, err := s.cfStore().GetCFZone(ctx, zoneID)
+	if err != nil {
+		return storage.CFRecord{}, storage.CFZone{}, err
+	}
+	item, err := s.cfStore().GetCFRecord(ctx, recordID)
+	if err != nil {
+		return storage.CFRecord{}, storage.CFZone{}, err
+	}
+	if item.ZoneID != zone.ID {
+		return storage.CFRecord{}, storage.CFZone{}, storage.ErrCFRecordNotFound
+	}
+	return item, zone, nil
+}
+
+func (s *Server) cfZoneToken(ctx context.Context, zone storage.CFZone) (string, error) {
+	acc, err := s.cfStore().GetCFAccountSecret(ctx, zone.AccountID)
+	if err != nil {
+		return "", err
+	}
+	return s.decryptCFToken(acc.TokenEnc)
+}
+
+func cfRecordFromRemote(zoneID int64, recordID string, remote cloudflare.DNSRecord, input cloudflare.DNSRecordInput) storage.CFRecord {
+	synced := time.Now().UTC()
+	item := storage.CFRecord{
+		ZoneID:       zoneID,
+		CFRecordID:   recordID,
+		Type:         remote.Type,
+		Name:         remote.Name,
+		Content:      remote.Content,
+		TTL:          remote.TTL,
+		Proxied:      remote.Proxied,
+		Priority:     remote.Priority,
+		Status:       "present",
+		LastSyncedAt: &synced,
+	}
+	if strings.TrimSpace(item.CFRecordID) == "" {
+		item.CFRecordID = remote.ID
+	}
+	if item.Type == "" {
+		item.Type = input.Type
+	}
+	if item.Name == "" {
+		item.Name = input.Name
+	}
+	if item.Content == "" {
+		item.Content = input.Content
+	}
+	if item.TTL == 0 {
+		item.TTL = input.TTL
+	}
+	return item
+}
+
+func (s *Server) cfDropForgottenRecords(ctx context.Context, records []storage.CFRecord, warnings []storage.CFWarning, inv cfInventory) []storage.CFRecord {
+	openDeleted := map[string]bool{}
+	for _, item := range warnings {
+		if item.Kind == "deleted" {
+			openDeleted[item.CFRecordID] = true
+		}
+	}
+	out := make([]storage.CFRecord, 0, len(records))
+	for _, item := range records {
+		live := cfRecordLinks(item.Name, item.Content, inv)
+		if item.Status == "missing_remote" && len(live) == 0 && !openDeleted[item.CFRecordID] {
+			_ = s.cfStore().DeleteCFWarningsForRecord(ctx, item.ZoneID, item.CFRecordID)
+			if err := s.cfStore().DeleteCFRecord(ctx, item.ID); err == nil {
+				continue
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func cfRecordKeptAfterDismiss(item storage.CFRecord, warning storage.CFWarning, inv cfInventory) bool {
+	if len(cfRecordLinks(item.Name, item.Content, inv)) > 0 {
+		return true
+	}
+	return cfWarningLinked(warning.Links)
+}
+
+func cfWarningLinked(raw json.RawMessage) bool {
+	var links []cfRecordLink
+	if json.Unmarshal(raw, &links) != nil {
+		return false
+	}
+	for _, item := range links {
+		switch item.Kind {
+		case "main", "lb", "dns_pool":
+			return true
+		}
+	}
+	return false
 }

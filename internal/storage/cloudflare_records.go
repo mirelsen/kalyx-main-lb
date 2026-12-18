@@ -12,6 +12,7 @@ import (
 
 var ErrCFZoneNotFound = errors.New("cloudflare zone not found")
 var ErrCFWarningNotFound = errors.New("cloudflare warning not found")
+var ErrCFRecordNotFound = errors.New("cloudflare record not found")
 
 type CFRecord struct {
 	ID           int64      `json:"id"`
@@ -183,6 +184,55 @@ WHERE dismissed_at IS NULL
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (r *Repository) GetCFRecord(ctx context.Context, id int64) (CFRecord, error) {
+	row := r.db.QueryRowContext(ctx, `
+SELECT id, zone_id, cf_record_id, record_type, name, content, ttl, proxied, priority, status, last_synced_at
+FROM cf_records
+WHERE id = $1
+`, id)
+	item, err := scanCFRecord(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CFRecord{}, ErrCFRecordNotFound
+	}
+	return item, err
+}
+
+func (r *Repository) DeleteCFRecord(ctx context.Context, id int64) error {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM cf_records WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrCFRecordNotFound
+	}
+	return nil
+}
+
+func (r *Repository) GetCFWarning(ctx context.Context, id int64) (CFWarning, error) {
+	row := r.db.QueryRowContext(ctx, `
+SELECT id, zone_id, cf_record_id, name, kind, before_json, after_json, links, created_at, dismissed_at
+FROM cf_record_warnings
+WHERE id = $1
+`, id)
+	item, err := scanCFWarning(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CFWarning{}, ErrCFWarningNotFound
+	}
+	return item, err
+}
+
+func (r *Repository) DeleteCFWarningsForRecord(ctx context.Context, zoneID int64, cfRecordID string) error {
+	_, err := r.db.ExecContext(ctx, `
+DELETE FROM cf_record_warnings
+WHERE zone_id = $1 AND cf_record_id = $2
+`, zoneID, cfRecordID)
+	return err
 }
 
 func (r *Repository) DismissCFWarning(ctx context.Context, id int64) error {

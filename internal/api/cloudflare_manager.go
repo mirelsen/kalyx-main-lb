@@ -25,6 +25,7 @@ var (
 	errCFInvalidDomain   = errors.New("invalid domain")
 	errCFAccountRequired = errors.New("Lipsește ID-ul contului Cloudflare. Copiază-l din adresa dashboard-ului, după dash.cloudflare.com/")
 	errCFInvalidRecord   = errors.New("înregistrarea DNS nu este validă")
+	errCFRecordMissing   = errors.New("înregistrarea nu mai este în Cloudflare")
 	cfSchemaWarned       atomic.Bool
 )
 
@@ -48,10 +49,14 @@ type cfStore interface {
 	InsertAuditEvent(ctx context.Context, actorUserID *int64, action, targetType, targetID, ip, userAgent string, metadata map[string]any) error
 	GetCFZone(ctx context.Context, id int64) (storage.CFZone, error)
 	ListCFRecords(ctx context.Context, zoneID int64) ([]storage.CFRecord, error)
+	GetCFRecord(ctx context.Context, id int64) (storage.CFRecord, error)
 	UpsertCFRecord(ctx context.Context, item storage.CFRecord) error
+	DeleteCFRecord(ctx context.Context, id int64) error
 	MarkCFRecordsMissing(ctx context.Context, zoneID int64, seen []string) error
 	InsertCFWarning(ctx context.Context, item storage.CFWarning) error
+	GetCFWarning(ctx context.Context, id int64) (storage.CFWarning, error)
 	ListCFWarnings(ctx context.Context, zoneID int64) ([]storage.CFWarning, error)
+	DeleteCFWarningsForRecord(ctx context.Context, zoneID int64, cfRecordID string) error
 	DismissCFWarning(ctx context.Context, id int64) error
 	ListDNSEntries(ctx context.Context) ([]storage.DNSEntry, error)
 	ListLBNodes(ctx context.Context) ([]storage.LBNode, error)
@@ -65,6 +70,8 @@ type cfAPI interface {
 	Probe(ctx context.Context, token string) (cloudflare.ProbeResult, error)
 	ListDNSRecords(ctx context.Context, token, zoneID string) ([]cloudflare.DNSRecord, error)
 	CreateDNSRecord(ctx context.Context, token, zoneID string, in cloudflare.DNSRecordInput) (cloudflare.DNSRecord, error)
+	UpdateDNSRecord(ctx context.Context, token, zoneID, recordID string, in cloudflare.DNSRecordInput) (cloudflare.DNSRecord, error)
+	DeleteDNSRecord(ctx context.Context, token, zoneID, recordID string) error
 }
 
 type cfAccountView struct {
@@ -162,6 +169,10 @@ func (s *Server) handleAdminCloudflare(w http.ResponseWriter, r *http.Request) {
 		s.cfGetZone(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "records" && r.Method == http.MethodPost:
 		s.cfCreateRecord(w, r, user, parts[1])
+	case len(parts) == 4 && parts[0] == "zones" && parts[2] == "records" && r.Method == http.MethodPatch:
+		s.cfUpdateRecord(w, r, user, parts[1], parts[3])
+	case len(parts) == 4 && parts[0] == "zones" && parts[2] == "records" && r.Method == http.MethodDelete:
+		s.cfDeleteRecord(w, r, user, parts[1], parts[3])
 	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "sync" && r.Method == http.MethodPost:
 		s.cfSyncZoneRecords(w, r, user, parts[1])
 	case len(parts) == 3 && parts[0] == "warnings" && parts[2] == "dismiss" && r.Method == http.MethodPost:
@@ -946,6 +957,9 @@ func cfKnownPath(parts []string) bool {
 	if len(parts) == 3 && parts[0] == "zones" && (parts[2] == "records" || parts[2] == "sync") {
 		return true
 	}
+	if len(parts) == 4 && parts[0] == "zones" && parts[2] == "records" {
+		return true
+	}
 	if len(parts) == 3 && parts[0] == "warnings" && parts[2] == "dismiss" {
 		return true
 	}
@@ -1047,8 +1061,12 @@ func writeCFCallErr(w http.ResponseWriter, err error) {
 		http.Error(w, "cloudflare account not found", http.StatusNotFound)
 	case errors.Is(err, errCFInvalidToken), errors.Is(err, errCFInvalidDomain), errors.Is(err, errCFAccountRequired), errors.Is(err, errCFInvalidRecord):
 		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, errCFRecordMissing):
+		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, storage.ErrCFZoneNotFound):
 		http.Error(w, "cloudflare zone not found", http.StatusNotFound)
+	case errors.Is(err, storage.ErrCFRecordNotFound):
+		http.Error(w, "cloudflare record not found", http.StatusNotFound)
 	case errors.Is(err, storage.ErrCFWarningNotFound):
 		http.Error(w, "cloudflare warning not found", http.StatusNotFound)
 	case errors.Is(err, errCFKeyMissing), errors.Is(err, errCFTokenUnreadable):

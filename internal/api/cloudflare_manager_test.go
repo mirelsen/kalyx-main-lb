@@ -344,14 +344,17 @@ func TestCloudflareCreateZoneAcceptsManualAccountID(t *testing.T) {
 }
 
 type stubCFAPI struct {
-	zones     []cloudflare.Zone
-	records   []cloudflare.DNSRecord
-	recordErr error
-	listErr   error
-	calls     int
-	creates   int
-	created   []cloudflare.CreateZoneInput
-	recordIn  []cloudflare.DNSRecordInput
+	zones      []cloudflare.Zone
+	records    []cloudflare.DNSRecord
+	recordErr  error
+	listErr    error
+	calls      int
+	creates    int
+	updates    int
+	deletes    int
+	created    []cloudflare.CreateZoneInput
+	recordIn   []cloudflare.DNSRecordInput
+	deletedIDs []string
 }
 
 func (s *stubCFAPI) ListZones(ctx context.Context, token string) ([]cloudflare.Zone, error) {
@@ -382,6 +385,21 @@ func (s *stubCFAPI) CreateDNSRecord(ctx context.Context, token, zoneID string, i
 	s.recordIn = append(s.recordIn, in)
 	proxied := in.Proxied
 	return cloudflare.DNSRecord{ID: "rec-new", Type: in.Type, Name: in.Name, Content: in.Content, TTL: in.TTL, Proxied: proxied, Priority: in.Priority}, nil
+}
+
+func (s *stubCFAPI) UpdateDNSRecord(ctx context.Context, token, zoneID, recordID string, in cloudflare.DNSRecordInput) (cloudflare.DNSRecord, error) {
+	s.calls++
+	s.updates++
+	s.recordIn = append(s.recordIn, in)
+	proxied := in.Proxied
+	return cloudflare.DNSRecord{ID: recordID, Type: in.Type, Name: in.Name, Content: in.Content, TTL: in.TTL, Proxied: proxied, Priority: in.Priority}, nil
+}
+
+func (s *stubCFAPI) DeleteDNSRecord(ctx context.Context, token, zoneID, recordID string) error {
+	s.calls++
+	s.deletes++
+	s.deletedIDs = append(s.deletedIDs, recordID)
+	return nil
 }
 
 func (s *stubCFAPI) Probe(ctx context.Context, token string) (cloudflare.ProbeResult, error) {
@@ -617,6 +635,57 @@ func (f *fakeCFStore) InsertAuditEvent(ctx context.Context, actorUserID *int64, 
 	raw, _ := json.Marshal(metadata)
 	_ = json.Unmarshal(raw, &copied)
 	f.audits = append(f.audits, storedCFAudit{Action: action, Meta: copied})
+	return nil
+}
+
+func (f *fakeCFStore) GetCFRecord(ctx context.Context, id int64) (storage.CFRecord, error) {
+	f.touch()
+	for _, item := range f.records {
+		if item.ID == id {
+			return item, nil
+		}
+	}
+	return storage.CFRecord{}, storage.ErrCFRecordNotFound
+}
+
+func (f *fakeCFStore) DeleteCFRecord(ctx context.Context, id int64) error {
+	f.touch()
+	next := f.records[:0]
+	found := false
+	for _, item := range f.records {
+		if item.ID == id {
+			found = true
+			continue
+		}
+		next = append(next, item)
+	}
+	if !found {
+		return storage.ErrCFRecordNotFound
+	}
+	f.records = next
+	return nil
+}
+
+func (f *fakeCFStore) GetCFWarning(ctx context.Context, id int64) (storage.CFWarning, error) {
+	f.touch()
+	for _, item := range f.warnings {
+		if item.ID == id {
+			return item, nil
+		}
+	}
+	return storage.CFWarning{}, storage.ErrCFWarningNotFound
+}
+
+func (f *fakeCFStore) DeleteCFWarningsForRecord(ctx context.Context, zoneID int64, cfRecordID string) error {
+	f.touch()
+	next := f.warnings[:0]
+	for _, item := range f.warnings {
+		if item.ZoneID == zoneID && item.CFRecordID == cfRecordID {
+			continue
+		}
+		next = append(next, item)
+	}
+	f.warnings = next
 	return nil
 }
 
@@ -865,6 +934,110 @@ func TestCloudflareRecordsMirrorExternalChanges(t *testing.T) {
 		t.Fatal("a failed record list marked records missing")
 	}
 }
+
+func TestCloudflareRecordEditDeleteAndDismiss(t *testing.T) {
+	off := false
+	store := &fakeCFStore{settings: storage.CFSettings{Enabled: true, SyncIntervalMinutes: 15}}
+	enc := mustEncryptCF(t, cfTestToken)
+	store.accounts = []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111", Status: "active"}}
+	store.zones = []storage.CFZone{{ID: 4, AccountID: 1, CFZoneID: "zone-1", Name: "play.example", Status: "active"}}
+	store.dns = []storage.DNSEntry{{Hostname: "keep.example", State: "ACTIVE"}}
+	store.records = []storage.CFRecord{
+		{ID: 9, ZoneID: 4, CFRecordID: "rec-main", Type: "A", Name: "play.example", Content: "10.9.9.9", TTL: 1, Proxied: &off, Status: "present"},
+		{ID: 10, ZoneID: 4, CFRecordID: "rec-txt", Type: "TXT", Name: "cf-test.play.example", Content: "old", TTL: 1, Status: "missing_remote"},
+		{ID: 11, ZoneID: 4, CFRecordID: "rec-lb", Type: "A", Name: "lb.play.example", Content: "10.1.1.8", TTL: 1, Proxied: &off, Status: "missing_remote"},
+		{ID: 12, ZoneID: 4, CFRecordID: "rec-old", Type: "TXT", Name: "gone.play.example", Content: "gone", TTL: 1, Status: "missing_remote"},
+	}
+	store.warnings = []storage.CFWarning{
+		{ID: 3, ZoneID: 4, CFRecordID: "rec-txt", Name: "cf-test.play.example", Kind: "deleted", Before: []byte(`{}`), After: []byte(`{}`), Links: []byte(`[]`)},
+		{ID: 4, ZoneID: 4, CFRecordID: "rec-lb", Name: "lb.play.example", Kind: "deleted", Before: []byte(`{}`), After: []byte(`{}`), Links: []byte(`[{"kind":"lb","label":"LB-3"}]`)},
+	}
+	store.ips = []storage.IPPoolEntry{{IP: "10.1.1.8", LBNodeID: int64Ptr(3)}}
+	store.nodes = []storage.LBNode{{ID: 3, Name: "LB-3", PublicIP: "10.1.1.8"}}
+	client := &stubCFAPI{}
+	server := newCFServer(store, client)
+	server.cfg.PublicDomain = "panel.example"
+
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4", nil), RoleAdmin))
+	if resp.Code != http.StatusOK || recordExists(store, "rec-old") || !recordExists(store, "rec-txt") {
+		t.Fatalf("forgotten rows status=%d old=%v txt=%v", resp.Code, recordExists(store, "rec-old"), recordExists(store, "rec-txt"))
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/warnings/3/dismiss", nil), RoleAdmin))
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), `"removed":true`) || recordExists(store, "rec-txt") {
+		t.Fatal("closing an unlinked deletion warning kept the local row")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/warnings/4/dismiss", nil), RoleAdmin))
+	if resp.Code != http.StatusOK || strings.Contains(resp.Body.String(), `"removed":true`) || !recordExists(store, "rec-lb") {
+		t.Fatal("closing a linked deletion warning removed the local row")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4", nil), RoleAdmin))
+	if recordExists(store, "rec-old") {
+		t.Fatal("an unlinked missing row stayed after its warning was already closed")
+	}
+	if !recordExists(store, "rec-lb") || len(store.dns) != 1 {
+		t.Fatal("cleanup changed a linked record or DNS pool")
+	}
+
+	store.settings.Enabled = false
+	before := client.updates
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/zones/4/records/9", strings.NewReader(`{"type":"A","name":"play.example","content":"10.9.9.10","ttl":120,"proxied":true}`)), RoleAdmin))
+	if resp.Code != http.StatusConflict || client.updates != before {
+		t.Fatalf("update while off status=%d updates=%d", resp.Code, client.updates)
+	}
+	store.settings.Enabled = true
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/zones/4/records/9", strings.NewReader(`{"type":"A","name":"play.example","content":"10.9.9.10","ttl":120,"proxied":true}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || client.updates != 1 || len(client.recordIn) != 1 || client.recordIn[0].Proxied == nil || !*client.recordIn[0].Proxied {
+		t.Fatalf("update status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var mirrored bool
+	for _, item := range store.records {
+		if item.CFRecordID == "rec-main" && item.Content == "10.9.9.10" && item.Proxied != nil && *item.Proxied {
+			mirrored = true
+		}
+	}
+	if !mirrored {
+		t.Fatal("update did not mirror the confirmed value")
+	}
+	for _, item := range store.warnings {
+		if item.Kind == "changed" || item.CFRecordID == "rec-main" {
+			t.Fatal("update created a warning")
+		}
+	}
+	if strings.Contains(resp.Body.String()+auditText(store), cfTestToken) {
+		t.Fatal("update exposed the token")
+	}
+
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodDelete, "/api/admin/cloudflare/zones/4/records/9", nil), RoleReseller))
+	if resp.Code != http.StatusForbidden || client.deletes != 0 {
+		t.Fatal("a non-admin deleted a record")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodDelete, "/api/admin/cloudflare/zones/4/records/9", nil), RoleAdmin))
+	if resp.Code != http.StatusOK || client.deletes != 1 || len(client.deletedIDs) != 1 || client.deletedIDs[0] != "rec-main" || recordExists(store, "rec-main") {
+		t.Fatalf("delete status=%d deletes=%d", resp.Code, client.deletes)
+	}
+	if len(store.dns) != 1 {
+		t.Fatal("deleting a cloudflare record changed DNS pool")
+	}
+}
+
+func recordExists(store *fakeCFStore, cfID string) bool {
+	for _, item := range store.records {
+		if item.CFRecordID == cfID {
+			return true
+		}
+	}
+	return false
+}
+
+func int64Ptr(v int64) *int64 { return &v }
 
 func newCFServer(store *fakeCFStore, client cfAPI) *Server {
 	return &Server{

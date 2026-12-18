@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -143,6 +144,19 @@ func TestCloudflareStoreRoundTrip(t *testing.T) {
 	warnings, err = repo.ListCFWarnings(ctx, zoneID)
 	if err != nil || len(warnings) != 0 {
 		t.Fatal("dismissed warning stayed open")
+	}
+	got, err := repo.GetCFRecord(ctx, records[0].ID)
+	if err != nil || got.CFRecordID != "rec-1" {
+		t.Fatal("stored record could not be loaded")
+	}
+	if err := repo.DeleteCFWarningsForRecord(ctx, zoneID, "rec-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DeleteCFRecord(ctx, records[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetCFRecord(ctx, records[0].ID); !errors.Is(err, ErrCFRecordNotFound) {
+		t.Fatal("deleted record was still stored")
 	}
 	if err := repo.DeleteCFAccount(ctx, id); err != nil {
 		t.Fatal(err)
