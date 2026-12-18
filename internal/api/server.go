@@ -5941,14 +5941,23 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	const certbotChooseAccount = "le_account=; " +
+		"if [ -d \"$le_root/renewal\" ]; then le_account=$(awk -F= '/^[[:space:]]*account[[:space:]]*=/{v=$2; gsub(/[[:space:]]/,\"\",v); if(v!=\"\"){print v; exit}}' \"$le_root\"/renewal/*.conf 2>/dev/null || true); fi; " +
+		"if [ -z \"$le_account\" ] && [ -d \"$le_root/accounts\" ]; then le_account=$(find \"$le_root/accounts\" -mindepth 3 -maxdepth 3 -type d -printf '%T@ %f\\n' 2>/dev/null | sort -n | tail -1 | awk '{print $2}'); fi; " +
+		"case \"$le_account\" in ''|*[!A-Za-z0-9]*) le_account=;; esac; " +
+		"acc_args=; if [ -n \"$le_account\" ]; then acc_args=\"--account $le_account\"; echo CERTBOT_ACCOUNT=$le_account; fi; "
 	const certCommandBodyMain = "set -e; " +
 		"repo_dir=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination \"/app\"}}{{.Source}}{{end}}{{end}}' kalyx-api 2>/dev/null || true); " +
 		"if [ -z \"$repo_dir\" ]; then repo_dir=/root/kalyx; fi; " +
 		"mkdir -p \"$repo_dir/deploy/letsencrypt\" \"$repo_dir/deploy/acme\"; " +
-		"docker run --rm -v \"$repo_dir/deploy/letsencrypt:/etc/letsencrypt\" -v \"$repo_dir/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive"
+		"le_root=\"$repo_dir/deploy/letsencrypt\"; " +
+		certbotChooseAccount +
+		"docker run --rm -v \"$repo_dir/deploy/letsencrypt:/etc/letsencrypt\" -v \"$repo_dir/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} $acc_args --register-unsafely-without-email --agree-tos --non-interactive"
 	const certCommandBodyLB = "set -e; " +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
-		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} --register-unsafely-without-email --agree-tos --non-interactive"
+		"le_root=\"$PWD/deploy/letsencrypt\"; " +
+		certbotChooseAccount +
+		"docker run --rm -v \"$PWD/deploy/letsencrypt:/etc/letsencrypt\" -v \"$PWD/deploy/acme:/var/www/certbot\" certbot/certbot:latest certonly --webroot -w /var/www/certbot --preferred-challenges http -d ${DNS_HOST} $acc_args --register-unsafely-without-email --agree-tos --non-interactive"
 
 	dnsHostQuoted := shellSingleQuote(hostname)
 	output := ""
