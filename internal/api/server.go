@@ -5981,7 +5981,12 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 	}
 
 	mainCmd := "cd /app; DNS_HOST=" + dnsHostQuoted + "; " + certCommandBodyMain
-	out, runErr := s.runMainLocalApply(r.Context(), "bash -lc "+shellSingleQuote(mainCmd), 8*time.Minute)
+	var out string
+	runErr := s.withDatacenterFirewallPaused(r.Context(), func() error {
+		var err error
+		out, err = s.runMainLocalApply(r.Context(), "bash -lc "+shellSingleQuote(mainCmd), 8*time.Minute)
+		return err
+	})
 	if runErr != nil {
 		http.Error(w, "failed to install cert on main: "+runErr.Error(), http.StatusBadGateway)
 		return

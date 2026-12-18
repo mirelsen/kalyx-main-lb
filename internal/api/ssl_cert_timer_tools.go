@@ -575,95 +575,25 @@ func buildMainSSLCertRenewCommand(renewBeforeDays int) string {
 		"elif [ -d /root/kalyx ]; then work_dir=/root/kalyx; " +
 		"elif [ -d \"$HOME/kalyx\" ]; then work_dir=\"$HOME/kalyx\"; " +
 		"else echo ERROR_MAIN_REPO_DIR_NOT_FOUND=1; exit 1; fi; " +
-		"cd \"$work_dir\"; f=.env; " +
-		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-		"envget(){ grep -E \"^[[:space:]]*$1[[:space:]]*=\" \"$f\" 2>/dev/null | head -n1 | sed 's/^[^=]*=//;s/^[[:space:]]*//;s/[[:space:]]*$//'; }; " +
-		"orig_bind=$(envget STREAM_HTTP_BIND); " +
-		"if [ -z \"$orig_bind\" ] || [ \"$orig_bind\" = \"0.0.0.0\" ]; then orig_bind=127.0.0.1; fi; " +
+		"cd \"$work_dir\"; " +
 		"reload_nginx(){ docker exec kalyx-nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
-		"recreate_nginx(){ " +
-		"conf=\"$work_dir/deploy/nginx/main.generated.conf\"; " +
-		"if [ -d \"$conf\" ]; then echo ERROR_NGINX_CONF_IS_DIR=\"$conf\"; return 1; fi; " +
-		"if [ ! -f \"$conf\" ]; then echo ERROR_NGINX_CONF_MISSING=\"$conf work=$work_dir host=$host_dir\"; return 1; fi; " +
-		"bind=$(envget STREAM_HTTP_BIND); if [ -z \"$bind\" ]; then bind=0.0.0.0; fi; " +
-		"http_port=$(envget STREAM_HTTP_PORT); if [ -z \"$http_port\" ]; then http_port=80; fi; " +
-		"https_bind=$(envget STREAM_HTTPS_BIND); if [ -z \"$https_bind\" ]; then https_bind=0.0.0.0; fi; " +
-		"https_port=$(envget STREAM_HTTPS_PORT); if [ -z \"$https_port\" ]; then https_port=443; fi; " +
-		"ui_port=$(envget UI_PORT); if [ -z \"$ui_port\" ]; then ui_port=8443; fi; " +
-		"if ! docker inspect kalyx-nginx >/dev/null 2>&1 && docker inspect kalyx-nginx-old >/dev/null 2>&1; then docker rename kalyx-nginx-old kalyx-nginx >/dev/null 2>&1 || true; docker start kalyx-nginx >/dev/null 2>&1 || true; fi; " +
-		"image=$(docker inspect -f '{{.Image}}' kalyx-nginx 2>/dev/null | head -n1 | tr -d '[:space:]'); " +
-		"net=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{println $k}}{{end}}' kalyx-nginx 2>/dev/null | head -n1 | tr -d '[:space:]'); " +
-		"if [ -z \"$image\" ]; then echo ERROR_NGINX_IMAGE_MISSING=1; return 1; fi; " +
-		"if [ -z \"$net\" ]; then net=kalyx_default; fi; " +
-		"docker rm -f kalyx-nginx-old >/dev/null 2>&1 || true; " +
-		"docker rename kalyx-nginx kalyx-nginx-old >/dev/null 2>&1 || true; " +
-		"docker stop kalyx-nginx-old >/dev/null 2>&1 || true; " +
-		"docker rm -f kalyx-nginx >/dev/null 2>&1 || true; " +
-		"if docker run -d --name kalyx-nginx --restart unless-stopped --network \"$net\" " +
-		"-p \"${bind}:${http_port}:80\" -p \"${https_bind}:${https_port}:443\" -p \"0.0.0.0:${ui_port}:8443\" " +
-		"-v \"$host_dir/deploy/nginx/main.generated.conf:/etc/nginx/http.d/default.conf:ro\" " +
-		"-v \"$host_dir/data/geoip:/etc/nginx/geoip:ro\" " +
-		"-v \"$host_dir/deploy/letsencrypt:/etc/letsencrypt\" " +
-		"-v \"$host_dir/deploy/acme:/var/www/certbot\" " +
-		"\"$image\" >/tmp/kalyx-nginx-recreate.log 2>&1; then " +
-		"sleep 3; " +
-		"running=$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false); " +
-		"if [ \"$running\" = \"true\" ]; then docker rm -f kalyx-nginx-old >/dev/null 2>&1 || true; echo \"NGINX_RECREATED bind=$bind\"; return 0; fi; " +
-		"fi; " +
-		"echo WARN_NGINX_RECREATE_FAILED=1; cat /tmp/kalyx-nginx-recreate.log 2>/dev/null || true; " +
-		"docker rm -f kalyx-nginx >/dev/null 2>&1 || true; " +
-		"docker rename kalyx-nginx-old kalyx-nginx >/dev/null 2>&1 || true; " +
-		"docker start kalyx-nginx >/dev/null 2>&1 || true; " +
-		"running=$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false); " +
-		"if [ \"$running\" != \"true\" ]; then echo ERROR_NGINX_NOT_RUNNING=1; docker logs --tail=40 kalyx-nginx 2>/dev/null || true; return 1; fi; " +
-		"return 1; " +
-		"}; " +
-		"acme_fw_img(){ { docker inspect -f '{{.Image}}' kalyx-nginx 2>/dev/null || docker inspect -f '{{.Image}}' kalyx-lb-nginx 2>/dev/null; } | head -n1 | tr -d '[:space:]'; }; " +
-		"open_acme_fw(){ img=$(acme_fw_img); if [ -z \"$img\" ]; then echo ACME_FW_OPEN_SKIP=no_image; return 0; fi; " +
-		"docker run --rm --privileged --pid=host --network=host --entrypoint /bin/sh \"$img\" -c 'nsenter -t 1 -m -n iptables -C KALYX-DC -p tcp --dport 80 -j RETURN 2>/dev/null || nsenter -t 1 -m -n iptables -I KALYX-DC 1 -p tcp --dport 80 -j RETURN' >/tmp/kalyx-acme-fw.log 2>&1 && echo ACME_FW_OPEN=1 || echo ACME_FW_OPEN_SKIP=1; }; " +
-		"close_acme_fw(){ img=$(acme_fw_img); if [ -z \"$img\" ]; then return 0; fi; " +
-		"docker run --rm --privileged --pid=host --network=host --entrypoint /bin/sh \"$img\" -c 'while nsenter -t 1 -m -n iptables -D KALYX-DC -p tcp --dport 80 -j RETURN 2>/dev/null; do :; done' >/dev/null 2>&1 || true; echo ACME_FW_CLOSED=1; }; " +
-		"restore_bind(){ close_acme_fw; upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx || true; reload_nginx; }; " +
-		"trap restore_bind EXIT; " +
-		"upsert STREAM_HTTP_BIND 0.0.0.0; recreate_nginx; " +
-		"echo \"HTTP80_BIND=$(docker port kalyx-nginx 80 2>/dev/null || true)\"; " +
-		"http80=$(docker port kalyx-nginx 80 2>/dev/null || true); " +
-		"case \"$http80\" in 0.0.0.0:*|[::]:*|:::*) ;; *) echo ERROR_HTTP80_NOT_PUBLIC=\"$http80\"; exit 1 ;; esac; " +
-		"open_acme_fw; " +
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p \"$work_dir/deploy/letsencrypt\" \"$work_dir/deploy/acme\"; " +
 		"rm -f \"$work_dir/deploy/letsencrypt/cli.ini\" \"$host_dir/deploy/letsencrypt/cli.ini\" 2>/dev/null || true; " +
 		certbotRenewLoopShell("$work_dir/deploy/letsencrypt", "$host_dir/deploy/letsencrypt", "$host_dir/deploy/acme", renewBeforeDays, false) +
 		"reload_nginx; " +
-		"trap - EXIT; restore_bind; " +
 		"echo SSL_RENEW_MAIN_OK=1"
 }
 
 func buildLBSSLCertRenewRemoteBody(renewBeforeDays int) string {
 	// LB renew runs over SSH on the LB host, so $PWD is a real host path for docker -v.
-	return "set -e; cd /root/kalyx 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /app 2>/dev/null; f=.env; " +
-		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-		"orig_bind=$(awk -F= '/^[[:space:]]*STREAM_HTTP_BIND[[:space:]]*=/{sub(/^[^=]*=/,\"\"); gsub(/^[[:space:]]+|[[:space:]]+$/,\"\"); print; exit}' \"$f\" 2>/dev/null || true); " +
-		"if [ -z \"$orig_bind\" ]; then orig_bind=127.0.0.1; fi; " +
+	return "set -e; cd /root/kalyx 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /app 2>/dev/null; " +
 		"reload_nginx(){ docker exec kalyx-lb-nginx nginx -s reload >/dev/null 2>&1 || docker compose -f docker-compose.lb.yml exec -T nginx nginx -s reload >/dev/null 2>&1 || docker exec nginx nginx -s reload >/dev/null 2>&1 || true; }; " +
-		"recreate_nginx(){ " +
-		"docker compose -f docker-compose.lb.yml up -d --no-deps --force-recreate nginx || true; " +
-		"sleep 3; " +
-		"docker start kalyx-lb-nginx >/dev/null 2>&1 || docker start nginx >/dev/null 2>&1 || true; " +
-		"}; " +
-		"open_acme_fw(){ iptables -C KALYX-DC -p tcp --dport 80 -j RETURN 2>/dev/null || iptables -I KALYX-DC 1 -p tcp --dport 80 -j RETURN 2>/dev/null || true; echo ACME_FW_OPEN=1; }; " +
-		"close_acme_fw(){ while iptables -D KALYX-DC -p tcp --dport 80 -j RETURN 2>/dev/null; do :; done; echo ACME_FW_CLOSED=1; }; " +
-		"restore_bind(){ close_acme_fw; upsert STREAM_HTTP_BIND \"$orig_bind\"; recreate_nginx; reload_nginx; }; " +
-		"trap restore_bind EXIT; " +
-		"upsert STREAM_HTTP_BIND 0.0.0.0; recreate_nginx; " +
-		"echo \"HTTP80_BIND=$(docker port kalyx-lb-nginx 80 2>/dev/null || docker port nginx 80 2>/dev/null || true)\"; " +
-		"open_acme_fw; " +
 		prepareLetsEncryptWebrootRenewalConfigsShell(renewBeforeDays) +
 		"mkdir -p deploy/letsencrypt deploy/acme; " +
 		"rm -f deploy/letsencrypt/cli.ini; " +
 		certbotRenewLoopShell("$PWD/deploy/letsencrypt", "$PWD/deploy/letsencrypt", "$PWD/deploy/acme", renewBeforeDays, true) +
 		"reload_nginx; " +
-		"trap - EXIT; restore_bind; " +
 		"echo SSL_RENEW_LB_OK=1"
 }
 
@@ -716,7 +646,13 @@ func (s *Server) runSSLCertRenewCycle(ctx context.Context, trigger string) (sslC
 	var runErrors []string
 
 	appendLog("MAIN renew starting")
-	mainOut, mainErr := s.runMainLocalApply(ctx, buildMainSSLCertRenewCommand(state.RenewBeforeDays), 45*time.Minute)
+	var mainOut string
+	var mainErr error
+	mainErr = s.withDatacenterFirewallPaused(ctx, func() error {
+		var err error
+		mainOut, err = s.runMainLocalApply(ctx, buildMainSSLCertRenewCommand(state.RenewBeforeDays), 45*time.Minute)
+		return err
+	})
 	if mainErr != nil {
 		msg := strings.TrimSpace(mainErr.Error())
 		runErrors = append(runErrors, "main: "+msg)

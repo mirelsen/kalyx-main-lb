@@ -455,13 +455,39 @@ resolve_fixed_container_name_conflicts() {
   done
 }
 
+upsert_env_value() {
+  local key="$1"
+  local value="$2"
+  if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "${ENV_FILE}"; then
+    sed -i "s|^[[:space:]]*${key}[[:space:]]*=.*|${key}=${value}|" "${ENV_FILE}"
+  else
+    printf '%s=%s\n' "${key}" "${value}" >> "${ENV_FILE}"
+  fi
+}
+
+# Host port 80 answers Let's Encrypt only. The stream port stays on STREAM_HTTP_PORT.
+ensure_acme_http_publish() {
+  local http_port publish
+  http_port="$(read_env_value STREAM_HTTP_PORT)"
+  http_port="${http_port:-80}"
+  if [[ "${http_port}" == "80" ]]; then
+    publish="127.0.0.1:9080:9080"
+  else
+    publish="0.0.0.0:80:9080"
+  fi
+  upsert_env_value ACME_HTTP_PUBLISH "${publish}"
+  export ACME_HTTP_PUBLISH="${publish}"
+}
+
 prepare_main_compose_up() {
+  ensure_acme_http_publish
   cleanup_stale_recreated_main_containers
   resolve_fixed_container_name_conflicts \
     kalyx-postgres kalyx-redis kalyx-api kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui kalyx-nginx
 }
 
 prepare_lb_compose_up() {
+  ensure_acme_http_publish
   local suffixes=("kalyx-lb-agent" "kalyx-lb-nginx" "kalyx-lb-redis" "kalyx-stream-monitor" "kalyx-lb-placeholder" "kalyx-lb-presence")
   local suffix stale stale_created
   for suffix in "${suffixes[@]}"; do
@@ -1095,6 +1121,16 @@ map \$http_x_forwarded_for \$kalyx_forwarded_for {
 }
 
 server {
+    listen 9080 default_server;
+    server_name _;
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type text/plain;
+    }
+    location / { return 404; }
+}
+
+server {
     listen 80;
     server_name ${stream_domain};
     resolver 127.0.0.11 ipv6=off valid=10s;
@@ -1495,11 +1531,22 @@ map \$http_x_forwarded_for \$kalyx_forwarded_for {
 }
 
 server {
+    listen 9080 default_server;
+    server_name _;
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type text/plain;
+    }
+    location / { return 404; }
+}
+
+server {
     listen 80;
     server_name ${stream_domain};
     resolver 127.0.0.11 ipv6=off valid=10s;
     set \$api_upstream http://kalyx-api:8080;
 
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }
     client_max_body_size 10m;
 ${path_redirect_guard}
 ${country_guard}
@@ -1732,6 +1779,17 @@ main() {
     mapfile -t lb_domains < <(build_lb_domain_list "${lb_domain}" "${LB_DNS_ALIASES}")
     : > "${ROOT_DIR}/deploy/nginx/lb.conf"
     gateway_country_geoip_lines >> "${ROOT_DIR}/deploy/nginx/lb.conf"
+    cat >> "${ROOT_DIR}/deploy/nginx/lb.conf" <<'EOF'
+server {
+    listen 9080 default_server;
+    server_name _;
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type text/plain;
+    }
+    location / { return 404; }
+}
+EOF
     if is_ssl_enabled; then
       local has_ssl_domain=0
       local d

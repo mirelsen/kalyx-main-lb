@@ -776,6 +776,52 @@ func (s *Server) applyDatacenterFirewallToNodes(ctx context.Context, action stri
 	return results
 }
 
+func (s *Server) withDatacenterFirewallPaused(ctx context.Context, fn func() error) error {
+	paused, err := s.pauseDatacenterFirewallIfEnabled(ctx)
+	if err != nil {
+		return err
+	}
+	callErr := fn()
+	if paused {
+		if resumeErr := s.resumeDatacenterFirewall(ctx); resumeErr != nil {
+			log.Printf("datacenter firewall resume: %s", resumeErr.Error())
+			if callErr == nil {
+				return fmt.Errorf("datacenter firewall did not return: %w", resumeErr)
+			}
+		}
+	}
+	return callErr
+}
+
+func (s *Server) pauseDatacenterFirewallIfEnabled(ctx context.Context) (bool, error) {
+	datacenterFirewallMu.Lock()
+	defer datacenterFirewallMu.Unlock()
+	cfg := s.loadDatacenterASNSettings(ctx)
+	if !cfg.FirewallEnabled {
+		return false, nil
+	}
+	_, err := s.applyDatacenterFirewallOnMain(ctx, "remove",
+		filepath.Join(datacenterFirewallDir, datacenterFirewallAllowFile),
+		filepath.Join(datacenterFirewallDir, datacenterFirewallPrefixFile),
+		filepath.Join(datacenterFirewallDir, datacenterFirewallRestoreFile),
+		"22")
+	if err != nil {
+		return false, fmt.Errorf("failed to pause datacenter firewall: %w", err)
+	}
+	return true, nil
+}
+
+func (s *Server) resumeDatacenterFirewall(ctx context.Context) error {
+	current := s.loadDatacenterASNSettings(ctx)
+	if !current.FirewallEnabled {
+		return nil
+	}
+	if err := s.syncDatacenterFirewall(ctx, &current, true); err != nil {
+		return err
+	}
+	return s.saveDatacenterASNSettings(ctx, current)
+}
+
 func (s *Server) syncDatacenterFirewall(ctx context.Context, cfg *datacenterASNSettings, enable bool) error {
 	if ctx == nil {
 		ctx = context.Background()

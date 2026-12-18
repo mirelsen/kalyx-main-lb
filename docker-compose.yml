@@ -90,6 +90,7 @@ services:
     restart: unless-stopped
     ports:
       - "${STREAM_HTTP_BIND:-0.0.0.0}:${STREAM_HTTP_PORT:-80}:80"
+      - "${ACME_HTTP_PUBLISH:-127.0.0.1:9080:9080}"
       - "${STREAM_HTTPS_BIND:-0.0.0.0}:${STREAM_HTTPS_PORT:-443}:443"
       - "${UI_PORT:-8443}:8443"
     volumes:
