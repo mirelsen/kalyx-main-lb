@@ -61,10 +61,17 @@ func (s *Server) cfGetZone(w http.ResponseWriter, r *http.Request, rawID string)
 	if warnings == nil {
 		warnings = []storage.CFWarning{}
 	}
+	nodes := []map[string]any{}
+	if listed, err := s.cfStore().ListLBNodes(r.Context()); err == nil {
+		for _, node := range listed {
+			nodes = append(nodes, map[string]any{"id": node.ID, "name": node.Name})
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"zone":     zone,
 		"records":  views,
 		"warnings": warnings,
+		"nodes":    nodes,
 	})
 }
 

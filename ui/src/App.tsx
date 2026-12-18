@@ -170,7 +170,7 @@ function ProtectedApp() {
         <Route
           path="/infrastructure/cloudflare"
           element={
-            <RequireRole allowed={["ADMIN"]}>
+            <RequireRole allowed={["ADMIN", "RESELLER", "SUBRESELLER"]}>
               <CloudflarePage />
             </RequireRole>
           }
@@ -178,7 +178,7 @@ function ProtectedApp() {
         <Route
           path="/infrastructure/cloudflare/zones/:zoneId"
           element={
-            <RequireRole allowed={["ADMIN"]}>
+            <RequireRole allowed={["ADMIN", "RESELLER", "SUBRESELLER"]}>
               <CloudflareZonePage />
             </RequireRole>
           }

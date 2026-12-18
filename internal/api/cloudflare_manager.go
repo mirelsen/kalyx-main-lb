@@ -40,6 +40,9 @@ var (
 	errCFWAFRule         = errors.New("regula WAF nu este validă")
 	errCFWAFLocked       = errors.New("regula are setări pe care panoul nu le schimbă")
 	errCFWAFMissing      = errors.New("regula nu mai este în Cloudflare")
+	errCFPoolRecord      = errors.New("doar o înregistrare A, AAAA sau CNAME poate intra în DNS Pool")
+	errCFPoolTarget      = errors.New("alege MAIN sau un LB")
+	errCFPoolExists      = errors.New("hostname-ul este deja în DNS Pool pe ținta aleasă")
 	cfSchemaWarned       atomic.Bool
 )
 
@@ -73,6 +76,9 @@ type cfStore interface {
 	DeleteCFWarningsForRecord(ctx context.Context, zoneID int64, cfRecordID string) error
 	DismissCFWarning(ctx context.Context, id int64) error
 	ListDNSEntries(ctx context.Context) ([]storage.DNSEntry, error)
+	CreateDNSEntry(ctx context.Context, in storage.UpsertDNSEntryInput) (storage.DNSEntry, error)
+	GetCFZoneStat(ctx context.Context, zoneID int64) (storage.CFZoneStat, error)
+	SaveCFZoneStat(ctx context.Context, item storage.CFZoneStat) error
 	ListLBNodes(ctx context.Context) ([]storage.LBNode, error)
 	ListIPPoolEntries(ctx context.Context) ([]storage.IPPoolEntry, error)
 	GetRuntimeSecret(ctx context.Context, key string) (string, error)
@@ -100,6 +106,7 @@ type cfAPI interface {
 	CreateFirewallRule(ctx context.Context, token, zoneID, phase string, in cloudflare.FirewallRuleInput) (cloudflare.FirewallRule, error)
 	UpdateFirewallRule(ctx context.Context, token, zoneID, phase, ruleID string, in cloudflare.FirewallRuleInput) (cloudflare.FirewallRule, error)
 	DeleteFirewallRule(ctx context.Context, token, zoneID, phase, ruleID string) error
+	ZoneAnalytics(ctx context.Context, token, zoneID string) (cloudflare.ZoneAnalytics, error)
 }
 
 type cfAccountView struct {
@@ -158,6 +165,7 @@ func (s *Server) cloudflareSyncScheduled() {
 	if !settings.Enabled {
 		return
 	}
+	s.snapshotStaleCFStats(ctx, settings)
 	interval := settings.SyncIntervalMinutes
 	if interval < 1 {
 		interval = 15
@@ -217,6 +225,12 @@ func (s *Server) handleAdminCloudflare(w http.ResponseWriter, r *http.Request) {
 		s.cfUpdateCacheRule(w, r, user, parts[1], parts[4])
 	case len(parts) == 5 && parts[0] == "zones" && parts[2] == "cache" && parts[3] == "rules" && r.Method == http.MethodDelete:
 		s.cfDeleteCacheRule(w, r, user, parts[1], parts[4])
+	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "stats" && r.Method == http.MethodGet:
+		s.cfGetStats(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "stats" && r.Method == http.MethodPost:
+		s.cfRefreshStats(w, r, parts[1])
+	case len(parts) == 5 && parts[0] == "zones" && parts[2] == "records" && parts[4] == "pool" && r.Method == http.MethodPost:
+		s.cfAddRecordToPool(w, r, user, parts[1], parts[3])
 	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "security" && r.Method == http.MethodGet:
 		s.cfGetSecurity(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "security" && r.Method == http.MethodPatch:
@@ -983,7 +997,7 @@ func cfRemoteAccountID(acc storage.CFAccount, requested string) (string, error) 
 
 func cfAdmin(w http.ResponseWriter, r *http.Request) (RequestUser, bool) {
 	user, ok := userFromContext(r.Context())
-	if !ok || !isAdmin(user) {
+	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller && user.Role != RoleSubreseller) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return RequestUser{}, false
 	}
@@ -1014,10 +1028,13 @@ func cfKnownPath(parts []string) bool {
 	if len(parts) == 2 && parts[0] == "zones" {
 		return true
 	}
-	if len(parts) == 3 && parts[0] == "zones" && (parts[2] == "records" || parts[2] == "sync" || parts[2] == "ssl" || parts[2] == "cache" || parts[2] == "security") {
+	if len(parts) == 3 && parts[0] == "zones" && (parts[2] == "records" || parts[2] == "sync" || parts[2] == "ssl" || parts[2] == "cache" || parts[2] == "security" || parts[2] == "stats") {
 		return true
 	}
 	if len(parts) == 4 && parts[0] == "zones" && parts[2] == "records" {
+		return true
+	}
+	if len(parts) == 5 && parts[0] == "zones" && parts[2] == "records" && parts[4] == "pool" {
 		return true
 	}
 	if len(parts) == 4 && parts[0] == "zones" && parts[2] == "cache" && (parts[3] == "rules" || parts[3] == "purge") {
@@ -1131,11 +1148,11 @@ func writeCFCallErr(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, storage.ErrCFAccountNotFound):
 		http.Error(w, "cloudflare account not found", http.StatusNotFound)
-	case errors.Is(err, errCFInvalidToken), errors.Is(err, errCFInvalidDomain), errors.Is(err, errCFAccountRequired), errors.Is(err, errCFInvalidRecord), errors.Is(err, errCFBulkEmpty), errors.Is(err, errCFBulkAction), errors.Is(err, errCFBulkLimit), errors.Is(err, errCFSSLMode), errors.Is(err, errCFCacheRule), errors.Is(err, errCFPurge), errors.Is(err, errCFSecurityLevel), errors.Is(err, errCFWAFRule):
+	case errors.Is(err, errCFInvalidToken), errors.Is(err, errCFInvalidDomain), errors.Is(err, errCFAccountRequired), errors.Is(err, errCFInvalidRecord), errors.Is(err, errCFBulkEmpty), errors.Is(err, errCFBulkAction), errors.Is(err, errCFBulkLimit), errors.Is(err, errCFSSLMode), errors.Is(err, errCFCacheRule), errors.Is(err, errCFPurge), errors.Is(err, errCFSecurityLevel), errors.Is(err, errCFWAFRule), errors.Is(err, errCFPoolRecord), errors.Is(err, errCFPoolTarget):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, errCFSSLLocked), errors.Is(err, errCFCacheLocked), errors.Is(err, errCFSecurityLocked), errors.Is(err, errCFWAFLocked):
 		http.Error(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, errCFRecordMissing):
+	case errors.Is(err, errCFRecordMissing), errors.Is(err, errCFPoolExists):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, errCFCacheMissing), errors.Is(err, errCFWAFMissing):
 		http.Error(w, err.Error(), http.StatusNotFound)

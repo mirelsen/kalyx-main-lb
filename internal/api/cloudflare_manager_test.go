@@ -23,7 +23,7 @@ func TestCloudflareRejectsNonAdminBeforeStore(t *testing.T) {
 	store := &fakeCFStore{}
 	server := newCFServer(store, &stubCFAPI{})
 	req := httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/settings", nil)
-	req = withCFUser(req, RoleReseller)
+	req = withCFUser(req, RoleClient)
 	resp := httptest.NewRecorder()
 	server.handleAdminCloudflare(resp, req)
 	if resp.Code != http.StatusForbidden || store.touched != 0 {
@@ -368,6 +368,8 @@ type stubCFAPI struct {
 	securityLocked bool
 	securityWrites []string
 	firewallIn     []cloudflare.FirewallRuleInput
+	statsCalls     int
+	statsErr       error
 }
 
 func (s *stubCFAPI) ListZones(ctx context.Context, token string) ([]cloudflare.Zone, error) {
@@ -502,6 +504,14 @@ func (s *stubCFAPI) UpdateFirewallRule(ctx context.Context, token, zoneID, phase
 	return cloudflare.FirewallRule{ID: ruleID, Expression: in.Expression, Action: in.Action, Enabled: in.Enabled, Editable: true}, nil
 }
 
+func (s *stubCFAPI) ZoneAnalytics(ctx context.Context, token, zoneID string) (cloudflare.ZoneAnalytics, error) {
+	s.statsCalls++
+	if s.statsErr != nil {
+		return cloudflare.ZoneAnalytics{}, s.statsErr
+	}
+	return cloudflare.ZoneAnalytics{Requests: 12, Bytes: 34, Threats: 1, CachedRequests: 5, Uniques: 3, FirewallEvents: 2, FirewallOK: true, Window: "today"}, nil
+}
+
 func (s *stubCFAPI) DeleteFirewallRule(ctx context.Context, token, zoneID, phase, ruleID string) error {
 	s.securityWrites = append(s.securityWrites, "delete:"+ruleID)
 	if ruleID == "missing" {
@@ -547,6 +557,7 @@ type fakeCFStore struct {
 	records   []storage.CFRecord
 	warnings  []storage.CFWarning
 	dns       []storage.DNSEntry
+	stats     []storage.CFZoneStat
 	nodes     []storage.LBNode
 	ips       []storage.IPPoolEntry
 	audits    []storedCFAudit
@@ -898,6 +909,44 @@ func (f *fakeCFStore) DismissCFWarning(ctx context.Context, id int64) error {
 	return storage.ErrCFWarningNotFound
 }
 
+func (f *fakeCFStore) CreateDNSEntry(ctx context.Context, in storage.UpsertDNSEntryInput) (storage.DNSEntry, error) {
+	f.touch()
+	f.nextID++
+	item := storage.DNSEntry{
+		ID:          f.nextID,
+		Hostname:    in.Hostname,
+		LBNodeID:    in.LBNodeID,
+		OwnerUserID: in.OwnerUserID,
+		Weight:      in.Weight,
+		State:       in.State,
+		Note:        in.Note,
+	}
+	f.dns = append(f.dns, item)
+	return item, nil
+}
+
+func (f *fakeCFStore) GetCFZoneStat(ctx context.Context, zoneID int64) (storage.CFZoneStat, error) {
+	f.touch()
+	for _, item := range f.stats {
+		if item.ZoneID == zoneID {
+			return item, nil
+		}
+	}
+	return storage.CFZoneStat{ZoneID: zoneID}, nil
+}
+
+func (f *fakeCFStore) SaveCFZoneStat(ctx context.Context, item storage.CFZoneStat) error {
+	f.touch()
+	for i, current := range f.stats {
+		if current.ZoneID == item.ZoneID {
+			f.stats[i] = item
+			return nil
+		}
+	}
+	f.stats = append(f.stats, item)
+	return nil
+}
+
 func (f *fakeCFStore) ListDNSEntries(ctx context.Context) ([]storage.DNSEntry, error) {
 	f.touch()
 	return append([]storage.DNSEntry(nil), f.dns...), nil
@@ -1031,7 +1080,7 @@ func TestCloudflareRecordsMirrorExternalChanges(t *testing.T) {
 	}
 
 	resp = httptest.NewRecorder()
-	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records", strings.NewReader(`{"type":"A","name":"www","content":"1.2.3.4","ttl":120}`)), RoleReseller))
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records", strings.NewReader(`{"type":"A","name":"www","content":"1.2.3.4","ttl":120}`)), RoleClient))
 	if resp.Code != http.StatusForbidden || client.creates != before+1 {
 		t.Fatal("a non-admin created a record")
 	}
@@ -1138,7 +1187,7 @@ func TestCloudflareRecordEditDeleteAndDismiss(t *testing.T) {
 	}
 
 	resp = httptest.NewRecorder()
-	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodDelete, "/api/admin/cloudflare/zones/4/records/9", nil), RoleReseller))
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodDelete, "/api/admin/cloudflare/zones/4/records/9", nil), RoleClient))
 	if resp.Code != http.StatusForbidden || client.deletes != 0 {
 		t.Fatal("a non-admin deleted a record")
 	}
@@ -1198,7 +1247,7 @@ func TestCloudflareBulkRecords(t *testing.T) {
 	}
 	store.settings.Enabled = true
 	resp = httptest.NewRecorder()
-	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/bulk", strings.NewReader(`{"ids":[1]}`)), RoleReseller))
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/bulk", strings.NewReader(`{"ids":[1]}`)), RoleClient))
 	if resp.Code != http.StatusForbidden || client.deletes != 0 {
 		t.Fatal("a non-admin ran a bulk change")
 	}
@@ -1243,7 +1292,7 @@ func TestCloudflareSSLModeNeedsConfirmationOnTheServer(t *testing.T) {
 	server := newCFServer(store, client)
 
 	resp := httptest.NewRecorder()
-	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/ssl", nil), RoleReseller))
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/ssl", nil), RoleClient))
 	if resp.Code != http.StatusForbidden || len(client.sslWrites) != 0 {
 		t.Fatal("a non-admin read the ssl mode")
 	}
@@ -1280,7 +1329,7 @@ func TestCloudflareCacheRulesAndPurgeNeedConfirmation(t *testing.T) {
 	server := newCFServer(store, client)
 
 	resp := httptest.NewRecorder()
-	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/cache", nil), RoleReseller))
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/cache", nil), RoleClient))
 	if resp.Code != http.StatusForbidden || len(client.cacheWrites) != 0 {
 		t.Fatal("a non-admin read the cache rules")
 	}
@@ -1350,7 +1399,7 @@ func TestCloudflareSecurityNeedsConfirmationAndDoesNotStartUnderAttack(t *testin
 	server := newCFServer(store, client)
 
 	resp := httptest.NewRecorder()
-	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/security", nil), RoleReseller))
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/security", nil), RoleClient))
 	if resp.Code != http.StatusForbidden || len(client.securityWrites) != 0 {
 		t.Fatal("a non-admin read the security settings")
 	}
@@ -1427,6 +1476,107 @@ func recordExists(store *fakeCFStore, cfID string) bool {
 }
 
 func int64Ptr(v int64) *int64 { return &v }
+
+func TestCloudflareStatsPoolAndStaffAccess(t *testing.T) {
+	enc := mustEncryptCF(t, cfTestToken)
+	store := &fakeCFStore{
+		settings: storage.CFSettings{Enabled: true, SyncIntervalMinutes: 15},
+		accounts: []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111"}},
+		zones:    []storage.CFZone{{ID: 4, AccountID: 1, CFZoneID: "abc123def456", Name: "play.example", Status: "active"}},
+		records: []storage.CFRecord{
+			{ID: 9, ZoneID: 4, Type: "A", Name: "play.example", Content: "1.2.3.4", Status: "present"},
+			{ID: 10, ZoneID: 4, Type: "TXT", Name: "txt.play.example", Content: "v", Status: "present"},
+		},
+		nodes: []storage.LBNode{{ID: 6, Name: "filme"}},
+	}
+	client := &stubCFAPI{}
+	server := newCFServer(store, client)
+
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/settings", nil), RoleReseller))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("reseller settings %d", resp.Code)
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4", nil), RoleSubreseller))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("subreseller zone %d %s", resp.Code, resp.Body.String())
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/settings", nil), RoleClient))
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("client settings %d", resp.Code)
+	}
+
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/stats", nil), RoleReseller))
+	if resp.Code != http.StatusOK || client.statsCalls != 0 {
+		t.Fatalf("stats read status=%d calls=%d", resp.Code, client.statsCalls)
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/stats", nil), RoleSubreseller))
+	if resp.Code != http.StatusOK || client.statsCalls != 1 || !strings.Contains(resp.Body.String(), `"requests":12`) || strings.Contains(resp.Body.String(), cfTestToken) {
+		t.Fatalf("refresh %d calls=%d %s", resp.Code, client.statsCalls, resp.Body.String())
+	}
+
+	store.settings.Enabled = false
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/stats", nil), RoleReseller))
+	if resp.Code != http.StatusOK || client.statsCalls != 1 || !strings.Contains(resp.Body.String(), `"requests":12`) {
+		t.Fatal("module off hid the snapshot")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/stats", nil), RoleReseller))
+	if resp.Code != http.StatusConflict || client.statsCalls != 1 {
+		t.Fatalf("off refresh status=%d calls=%d", resp.Code, client.statsCalls)
+	}
+
+	store.settings.Enabled = true
+	client.statsErr = fmt.Errorf("graphql down %s", cfTestToken)
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/stats", nil), RoleAdmin))
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), `"requests":12`) || !strings.Contains(resp.Body.String(), "graphql down") || strings.Contains(resp.Body.String(), cfTestToken) {
+		t.Fatalf("failed refresh %s", resp.Body.String())
+	}
+
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/9/pool", strings.NewReader(`{"target":"main"}`)), RoleReseller))
+	if resp.Code != http.StatusOK || len(store.dns) != 1 || store.dns[0].Hostname != "play.example" || store.dns[0].LBNodeID != nil || store.dns[0].State != "ACTIVE" || store.dns[0].OwnerUserID == nil || *store.dns[0].OwnerUserID != 7 {
+		t.Fatalf("main pool %d %+v", resp.Code, store.dns)
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/9/pool", strings.NewReader(`{"target":"lb","lb_node_id":6}`)), RoleSubreseller))
+	if resp.Code != http.StatusOK || len(store.dns) != 2 || store.dns[1].LBNodeID == nil || *store.dns[1].LBNodeID != 6 || store.dns[1].OwnerUserID != nil {
+		t.Fatalf("lb pool %d %+v", resp.Code, store.dns)
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/9/pool", strings.NewReader(`{"target":"main"}`)), RoleAdmin))
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("duplicate %d", resp.Code)
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/10/pool", strings.NewReader(`{"target":"main"}`)), RoleAdmin))
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("txt %d", resp.Code)
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/9/pool", strings.NewReader(`{"target":"lb","lb_node_id":6}`)), RoleClient))
+	if resp.Code != http.StatusForbidden || client.statsCalls != 2 {
+		t.Fatalf("client pool %d calls=%d", resp.Code, client.statsCalls)
+	}
+	found := false
+	for _, item := range store.audits {
+		if item.Action == "CF_DNS_POOL_ADD" && item.Meta["dns_pool_write"] == true {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("pool write was not audited")
+	}
+	if strings.Contains(auditText(store), cfTestToken) {
+		t.Fatal("audit exposed the token")
+	}
+}
 
 func newCFServer(store *fakeCFStore, client cfAPI) *Server {
 	return &Server{

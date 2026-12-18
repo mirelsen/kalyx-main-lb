@@ -72,6 +72,18 @@ type CFWarning = {
   links?: CFLink[] | null;
 };
 type CFSettings = { enabled: boolean };
+type CFNode = { id: number; name: string };
+type CFStat = {
+  captured_at?: string;
+  requests: number;
+  bytes: number;
+  threats: number;
+  cached_requests: number;
+  uniques: number;
+  firewall_events: number;
+  window: string;
+  error: string;
+};
 
 const recordTypes = ["A", "AAAA", "CNAME", "MX", "TXT", "NS"];
 
@@ -148,16 +160,28 @@ export default function CloudflareZonePage() {
   const [rateRequests, setRateRequests] = useState("");
   const [rateMitigation, setRateMitigation] = useState("10");
   const [editingRate, setEditingRate] = useState<string | null>(null);
+  const [nodes, setNodes] = useState<CFNode[]>([]);
+  const [poolTarget, setPoolTarget] = useState("main");
+  const [stat, setStat] = useState<CFStat | null>(null);
+  const [statError, setStatError] = useState("");
 
   async function load() {
     const [detail, settings] = await Promise.all([
-      apiGet<{ zone: CFZone; records: CFRecord[]; warnings: CFWarning[] }>(`/api/admin/cloudflare/zones/${zoneId}`),
+      apiGet<{ zone: CFZone; records: CFRecord[]; warnings: CFWarning[]; nodes?: CFNode[] }>(`/api/admin/cloudflare/zones/${zoneId}`),
       apiGet<CFSettings>("/api/admin/cloudflare/settings"),
     ]);
     setZone(detail.zone);
     setRecords(detail.records ?? []);
     setWarnings(detail.warnings ?? []);
+    setNodes(detail.nodes ?? []);
     setModuleOn(Boolean(settings.enabled));
+    try {
+      const next = await apiGet<CFStat>(`/api/admin/cloudflare/zones/${zoneId}/stats`);
+      setStat(next);
+      setStatError("");
+    } catch (err: unknown) {
+      setStatError(err instanceof Error ? err.message : t("cf.errors.load"));
+    }
     if (settings.enabled) {
       try {
         const next = await apiGet<CFSSL>(`/api/admin/cloudflare/zones/${zoneId}/ssl`);
@@ -198,6 +222,44 @@ export default function CloudflareZonePage() {
   useEffect(() => {
     void load().catch((err: unknown) => setError(err instanceof Error ? err.message : t("cf.errors.records")));
   }, [zoneId]);
+
+  async function onRefreshStats() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await apiPost<CFStat>(`/api/admin/cloudflare/zones/${zoneId}/stats`, {});
+      setStat(next);
+      setStatError("");
+    } catch (err: unknown) {
+      setStatError(err instanceof Error ? err.message : t("cf.errors.load"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function canPool(item: CFRecord) {
+    return item.status === "present" && (item.type === "A" || item.type === "AAAA" || item.type === "CNAME");
+  }
+
+  async function onAddPool(item: CFRecord) {
+    const target = poolTarget === "main" ? t("cf.pool.main") : nodes.find((node) => String(node.id) === poolTarget)?.name || poolTarget;
+    const text = t("cf.pool.confirm", { host: item.name, target });
+    if (!(await showConfirmDialog(text, t("cf.pool.title")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const body = poolTarget === "main" ? { target: "main" } : { target: "lb", lb_node_id: Number(poolTarget) };
+      await apiPost(`/api/admin/cloudflare/zones/${zoneId}/records/${item.id}/pool`, body);
+      await load();
+      setNotice(t("cf.pool.added"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.load"));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function onSync() {
     setBusy(true);
@@ -761,6 +823,30 @@ export default function CloudflareZonePage() {
       </section>
 
       <section className="card">
+        <h2>{t("cf.stats.title")}</h2>
+        <p className="page-note">{t("cf.stats.lead")}</p>
+        {stat?.error ? <p className="error-text">{stat.error}</p> : null}
+        {statError ? <p className="error-text">{statError}</p> : null}
+        {stat?.captured_at ? (
+          <>
+            <p className="page-note">{new Date(stat.captured_at).toLocaleString()}{stat.window ? ` · ${stat.window}` : ""}</p>
+            <p>
+              {t("cf.stats.requests")}: {Number(stat.requests || 0).toLocaleString()} · {t("cf.stats.bytes")}: {Number(stat.bytes || 0).toLocaleString()} · {t("cf.stats.cached")}: {Number(stat.cached_requests || 0).toLocaleString()}
+            </p>
+            <p>
+              {t("cf.stats.threats")}: {Number(stat.threats || 0).toLocaleString()} · {t("cf.stats.uniques")}: {Number(stat.uniques || 0).toLocaleString()} · {t("cf.stats.firewall")}: {Number(stat.firewall_events || 0).toLocaleString()}
+            </p>
+          </>
+        ) : (
+          <p className="page-note">{t("cf.stats.empty")}</p>
+        )}
+        <div className="inline-actions">
+          <button className="btn btn-secondary" onClick={() => void onRefreshStats()} disabled={busy || !moduleOn}>{t("cf.stats.refresh")}</button>
+        </div>
+        {moduleOn ? null : <p className="page-note">{t("cf.off")}</p>}
+      </section>
+
+      <section className="card">
         <h2>{t("cf.ssl.title")}</h2>
         <p className="page-note">{t("cf.ssl.lead")}</p>
         {ssl ? (
@@ -1120,6 +1206,14 @@ export default function CloudflareZonePage() {
       </section>
 
       <section className="card">
+        <h2>{t("cf.pool.title")}</h2>
+        <p className="page-note">{t("cf.pool.lead")}</p>
+        <div className="inline-actions">
+          <select value={poolTarget} onChange={(e) => setPoolTarget(e.target.value)} disabled={busy}>
+            <option value="main">{t("cf.pool.main")}</option>
+            {nodes.map((node) => <option key={node.id} value={String(node.id)}>{node.name}</option>)}
+          </select>
+        </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -1160,6 +1254,7 @@ export default function CloudflareZonePage() {
                       {item.status === "present" ? (
                         <div className="inline-actions">
                           <button className="btn btn-secondary" onClick={() => beginEdit(item)} disabled={busy || !moduleOn}>{t("cf.record.edit")}</button>
+                          {canPool(item) ? <button className="btn btn-secondary" onClick={() => void onAddPool(item)} disabled={busy}>{t("cf.pool.add")}</button> : null}
                           <button className="btn btn-danger" onClick={() => void onDelete(item)} disabled={busy || !moduleOn}>{t("cf.record.delete")}</button>
                         </div>
                       ) : "-"}
