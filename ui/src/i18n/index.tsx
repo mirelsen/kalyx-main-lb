@@ -977,6 +977,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     "cf.pool.lead": "A Cloudflare hostname can be added on MAIN or on an LB. MAIN is the main server. An LB is the chosen delivery server. The hostname becomes ACTIVE and can be used for streaming. Existing pool entries stay.",
     "cf.pool.main": "MAIN",
     "cf.pool.add": "Add to DNS Pool",
+    "cf.pool.choose": "Choose MAIN or an LB.",
     "cf.pool.confirm": "Add {host} to the DNS Pool on {target} as ACTIVE. This hostname can be used for streaming. Existing pool entries stay.",
     "cf.pool.added": "The hostname was added to the DNS Pool.",
 
@@ -3608,6 +3609,7 @@ const dictionaries: Record<Locale, Dictionary> = {
     "cf.pool.lead": "Un hostname din Cloudflare poate fi adăugat pe MAIN sau pe un LB. MAIN este serverul principal. Un LB este serverul de livrare ales. Hostname-ul devine ACTIVE și poate fi folosit pentru streaming. Înregistrările deja din pool rămân.",
     "cf.pool.main": "MAIN",
     "cf.pool.add": "Adaugă în DNS Pool",
+    "cf.pool.choose": "Alege MAIN sau un LB.",
     "cf.pool.confirm": "Adaugi {host} în DNS Pool pe {target}, stare ACTIVE. Hostname-ul poate fi folosit pentru streaming. Înregistrările deja din pool rămân.",
     "cf.pool.added": "Hostname-ul a fost adăugat în DNS Pool.",
 

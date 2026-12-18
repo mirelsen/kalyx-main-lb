@@ -161,7 +161,8 @@ export default function CloudflareZonePage() {
   const [rateMitigation, setRateMitigation] = useState("10");
   const [editingRate, setEditingRate] = useState<string | null>(null);
   const [nodes, setNodes] = useState<CFNode[]>([]);
-  const [poolTarget, setPoolTarget] = useState("main");
+  const [poolPick, setPoolPick] = useState<CFRecord | null>(null);
+  const [poolChoice, setPoolChoice] = useState("main");
   const [stat, setStat] = useState<CFStat | null>(null);
   const [statError, setStatError] = useState("");
 
@@ -242,15 +243,26 @@ export default function CloudflareZonePage() {
     return item.status === "present" && (item.type === "A" || item.type === "AAAA" || item.type === "CNAME");
   }
 
-  async function onAddPool(item: CFRecord) {
-    const target = poolTarget === "main" ? t("cf.pool.main") : nodes.find((node) => String(node.id) === poolTarget)?.name || poolTarget;
-    const text = t("cf.pool.confirm", { host: item.name, target });
-    if (!(await showConfirmDialog(text, t("cf.pool.title")))) return;
+  function openPoolPicker(item: CFRecord) {
+    setPoolChoice("main");
+    setPoolPick(item);
+  }
+
+  function poolChoiceLabel(choice: string) {
+    if (choice === "main") return t("cf.pool.main");
+    return nodes.find((node) => String(node.id) === choice)?.name || choice;
+  }
+
+  async function submitPoolPick() {
+    const item = poolPick;
+    const choice = poolChoice;
+    if (!item) return;
+    setPoolPick(null);
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const body = poolTarget === "main" ? { target: "main" } : { target: "lb", lb_node_id: Number(poolTarget) };
+      const body = choice === "main" ? { target: "main" } : { target: "lb", lb_node_id: Number(choice) };
       await apiPost(`/api/admin/cloudflare/zones/${zoneId}/records/${item.id}/pool`, body);
       await load();
       setNotice(t("cf.pool.added"));
@@ -1208,12 +1220,6 @@ export default function CloudflareZonePage() {
       <section className="card">
         <h2>{t("cf.pool.title")}</h2>
         <p className="page-note">{t("cf.pool.lead")}</p>
-        <div className="inline-actions">
-          <select value={poolTarget} onChange={(e) => setPoolTarget(e.target.value)} disabled={busy}>
-            <option value="main">{t("cf.pool.main")}</option>
-            {nodes.map((node) => <option key={node.id} value={String(node.id)}>{node.name}</option>)}
-          </select>
-        </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -1254,7 +1260,7 @@ export default function CloudflareZonePage() {
                       {item.status === "present" ? (
                         <div className="inline-actions">
                           <button className="btn btn-secondary" onClick={() => beginEdit(item)} disabled={busy || !moduleOn}>{t("cf.record.edit")}</button>
-                          {canPool(item) ? <button className="btn btn-secondary" onClick={() => void onAddPool(item)} disabled={busy}>{t("cf.pool.add")}</button> : null}
+                          {canPool(item) ? <button className="btn btn-secondary" onClick={() => openPoolPicker(item)} disabled={busy}>{t("cf.pool.add")}</button> : null}
                           <button className="btn btn-danger" onClick={() => void onDelete(item)} disabled={busy || !moduleOn}>{t("cf.record.delete")}</button>
                         </div>
                       ) : "-"}
@@ -1266,6 +1272,27 @@ export default function CloudflareZonePage() {
           </table>
         </div>
       </section>
+      {poolPick ? (
+        <div className="modal-overlay" onClick={() => setPoolPick(null)}>
+          <section className="modal-card modal-card-small" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{t("cf.pool.title")}</h3>
+            </div>
+            <div className="modal-body">
+              <p className="page-note">{t("cf.pool.choose")}</p>
+              <select size={Math.min(nodes.length + 1, 8)} value={poolChoice} onChange={(e) => setPoolChoice(e.target.value)} style={{ width: "100%" }}>
+                <option value="main">{t("cf.pool.main")}</option>
+                {nodes.map((node) => <option key={node.id} value={String(node.id)}>{node.name || `LB ${node.id}`}</option>)}
+              </select>
+              <p className="page-note">{t("cf.pool.confirm", { host: poolPick.name, target: poolChoiceLabel(poolChoice) })}</p>
+            </div>
+            <div className="actions">
+              <button className="btn btn-secondary" type="button" onClick={() => setPoolPick(null)}>{t("common.cancel")}</button>
+              <button className="btn btn-primary" type="button" onClick={() => void submitPoolPick()} disabled={busy}>{t("cf.pool.add")}</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
       {dialogElement}
     </div>
   );
