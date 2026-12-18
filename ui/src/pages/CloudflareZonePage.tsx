@@ -7,6 +7,18 @@ import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 
 type CFSSL = { mode: string; automatic: string; editable: boolean };
 const sslModes = ["off", "flexible", "full", "strict"];
+type CFCacheRule = {
+  id: string;
+  description: string;
+  expression: string;
+  enabled: boolean;
+  cache: boolean | null;
+  edge_ttl: number;
+  browser_mode: string;
+  browser_ttl: number;
+  editable: boolean;
+};
+const cacheMatches = ["all", "host", "path", "extension", "custom"];
 
 type CFZone = {
   id: number;
@@ -76,6 +88,21 @@ export default function CloudflareZonePage() {
   const [ssl, setSSL] = useState<CFSSL | null>(null);
   const [sslChoice, setSSLChoice] = useState("full");
   const [sslError, setSSLError] = useState("");
+  const [cacheRules, setCacheRules] = useState<CFCacheRule[]>([]);
+  const [cacheError, setCacheError] = useState("");
+  const [cacheDescription, setCacheDescription] = useState("");
+  const [cacheMatch, setCacheMatch] = useState("all");
+  const [cacheHost, setCacheHost] = useState("");
+  const [cachePath, setCachePath] = useState("/");
+  const [cacheExtensions, setCacheExtensions] = useState("");
+  const [cacheExpression, setCacheExpression] = useState("");
+  const [cacheEligible, setCacheEligible] = useState(true);
+  const [cacheEdge, setCacheEdge] = useState("");
+  const [cacheBrowserMode, setCacheBrowserMode] = useState("respect_origin");
+  const [cacheBrowserTTL, setCacheBrowserTTL] = useState("");
+  const [cacheEnabled, setCacheEnabled] = useState(true);
+  const [editingCacheID, setEditingCacheID] = useState<string | null>(null);
+  const [purgeURLs, setPurgeURLs] = useState("");
 
   async function load() {
     const [detail, settings] = await Promise.all([
@@ -96,9 +123,19 @@ export default function CloudflareZonePage() {
         setSSL(null);
         setSSLError(err instanceof Error ? err.message : t("cf.errors.ssl"));
       }
+      try {
+        const cache = await apiGet<{ rules: CFCacheRule[] }>(`/api/admin/cloudflare/zones/${zoneId}/cache`);
+        setCacheRules(cache.rules ?? []);
+        setCacheError("");
+      } catch (err: unknown) {
+        setCacheRules([]);
+        setCacheError(err instanceof Error ? err.message : t("cf.errors.cache"));
+      }
     } else {
       setSSL(null);
       setSSLError("");
+      setCacheRules([]);
+      setCacheError("");
     }
   }
 
@@ -341,6 +378,147 @@ export default function CloudflareZonePage() {
     }
   }
 
+  function clearCacheForm() {
+    setEditingCacheID(null);
+    setCacheDescription("");
+    setCacheMatch("all");
+    setCacheHost("");
+    setCachePath("/");
+    setCacheExtensions("");
+    setCacheExpression("");
+    setCacheEligible(true);
+    setCacheEdge("");
+    setCacheBrowserMode("respect_origin");
+    setCacheBrowserTTL("");
+    setCacheEnabled(true);
+  }
+
+  function beginCacheEdit(rule: CFCacheRule) {
+    if (!rule.editable) return;
+    setEditingCacheID(rule.id);
+    setCacheDescription(rule.description || "");
+    setCacheMatch("custom");
+    setCacheExpression(rule.expression || "");
+    setCacheEligible(rule.cache !== false);
+    setCacheEdge(rule.edge_ttl > 0 ? String(rule.edge_ttl) : "");
+    setCacheBrowserMode(rule.browser_mode || "respect_origin");
+    setCacheBrowserTTL(rule.browser_mode === "override" ? String(rule.browser_ttl) : "");
+    setCacheEnabled(rule.enabled);
+  }
+
+  function cachePayload() {
+    const body: Record<string, unknown> = {
+      description: cacheDescription.trim(),
+      enabled: cacheEnabled,
+      match: editingCacheID ? "custom" : cacheMatch,
+      host: cacheHost.trim(),
+      path: cachePath.trim(),
+      extensions: cacheExtensions.trim(),
+      expression: cacheExpression.trim(),
+      cache: cacheEligible,
+      browser_mode: cacheBrowserMode,
+    };
+    if (/^\d+$/.test(cacheEdge) && Number(cacheEdge) > 0) body.edge_ttl = Number(cacheEdge);
+    if (cacheBrowserMode === "override" && /^\d+$/.test(cacheBrowserTTL)) body.browser_ttl = Number(cacheBrowserTTL);
+    return body;
+  }
+
+  const cacheMatchReady = editingCacheID != null || cacheMatch === "custom"
+    ? cacheExpression.trim() !== ""
+    : cacheMatch === "host"
+      ? cacheHost.trim() !== ""
+      : cacheMatch === "path"
+        ? cachePath.trim().startsWith("/")
+        : cacheMatch === "extension"
+          ? cacheExtensions.trim() !== ""
+          : true;
+  const cacheReady = cacheMatchReady
+    && (cacheEdge.trim() === "" || /^\d+$/.test(cacheEdge))
+    && (!cacheEligible || cacheBrowserMode !== "override" || /^\d+$/.test(cacheBrowserTTL));
+
+  async function onSaveCache() {
+    if (!cacheReady) return;
+    const summary = cacheEligible ? t("cf.cache.eligible") : t("cf.cache.bypass");
+    const text = [t("cf.cache.confirm", { zone: zone?.name || "", summary }), t("cf.cache.proxyOnly")].join(" ");
+    if (!(await showConfirmDialog(text, t("cf.cache.title")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      if (editingCacheID) {
+        await apiPatch(`/api/admin/cloudflare/zones/${zoneId}/cache/rules/${editingCacheID}`, cachePayload());
+      } else {
+        await apiPost(`/api/admin/cloudflare/zones/${zoneId}/cache/rules`, cachePayload());
+      }
+      clearCacheForm();
+      await load();
+      setNotice(t("cf.cache.saved"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.cache"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDeleteCache(rule: CFCacheRule) {
+    const text = t("cf.cache.confirmDelete", { name: rule.description || rule.expression });
+    if (!(await showConfirmDialog(text, t("cf.cache.title")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiDelete(`/api/admin/cloudflare/zones/${zoneId}/cache/rules/${rule.id}`);
+      if (editingCacheID === rule.id) clearCacheForm();
+      await load();
+      setNotice(t("cf.cache.deleted"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.cache"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onPurgeFiles() {
+    const files = purgeURLs.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+    if (files.length === 0) return;
+    const text = t("cf.cache.confirmFiles", { count: String(files.length) });
+    if (!(await showConfirmDialog(text, t("cf.cache.title")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiPost(`/api/admin/cloudflare/zones/${zoneId}/cache/purge`, { files });
+      setPurgeURLs("");
+      setNotice(t("cf.cache.purged"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.cache"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onPurgeEverything() {
+    const text = t("cf.cache.confirmEverything", { zone: zone?.name || "" });
+    if (!(await showConfirmDialog(text, t("cf.cache.title")))) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiPost(`/api/admin/cloudflare/zones/${zoneId}/cache/purge`, { everything: true });
+      setNotice(t("cf.cache.purged"));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t("cf.errors.cache"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function cacheBrowserLabel(rule: CFCacheRule) {
+    if (rule.browser_mode === "override") return String(rule.browser_ttl);
+    if (rule.browser_mode === "bypass" || rule.browser_mode === "respect_origin") return t(`cf.cache.browser.${rule.browser_mode}`);
+    return rule.browser_mode || "-";
+  }
+
   const proxyable = recordType === "A" || recordType === "AAAA" || recordType === "CNAME";
   const plan = [zone?.plan_name, zone?.plan_legacy_id].filter(Boolean).join(" · ") || "-";
 
@@ -390,6 +568,106 @@ export default function CloudflareZonePage() {
           </>
         ) : (
           <p className="page-note">{sslError || (moduleOn ? "" : t("cf.off"))}</p>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>{t("cf.cache.title")}</h2>
+        <p className="page-note">{t("cf.cache.lead")}</p>
+        {cacheError ? <p className="error-text">{cacheError}</p> : null}
+        {moduleOn ? (
+          <>
+            <div className="inline-actions">
+              <input placeholder={t("cf.cache.description")} value={cacheDescription} onChange={(e) => setCacheDescription(e.target.value)} disabled={busy} />
+              {editingCacheID == null ? (
+                <select value={cacheMatch} onChange={(e) => setCacheMatch(e.target.value)} disabled={busy}>
+                  {cacheMatches.map((item) => <option key={item} value={item}>{t(`cf.cache.match.${item}`)}</option>)}
+                </select>
+              ) : null}
+              {editingCacheID == null && cacheMatch === "host" ? (
+                <input placeholder={t("cf.cache.host")} value={cacheHost} onChange={(e) => setCacheHost(e.target.value)} disabled={busy} />
+              ) : null}
+              {editingCacheID == null && cacheMatch === "path" ? (
+                <input placeholder={t("cf.cache.path")} value={cachePath} onChange={(e) => setCachePath(e.target.value)} disabled={busy} />
+              ) : null}
+              {editingCacheID == null && cacheMatch === "extension" ? (
+                <input placeholder={t("cf.cache.extensionsHint")} value={cacheExtensions} onChange={(e) => setCacheExtensions(e.target.value)} disabled={busy} />
+              ) : null}
+              {editingCacheID != null || cacheMatch === "custom" ? (
+                <input placeholder={t("cf.cache.expression")} value={cacheExpression} onChange={(e) => setCacheExpression(e.target.value)} disabled={busy} />
+              ) : null}
+              <label>
+                <input type="checkbox" checked={cacheEligible} onChange={(e) => setCacheEligible(e.target.checked)} disabled={busy} /> {t("cf.cache.eligible")}
+              </label>
+              <label>
+                <input type="checkbox" checked={cacheEnabled} onChange={(e) => setCacheEnabled(e.target.checked)} disabled={busy} /> {t("cf.cache.enabled")}
+              </label>
+              {cacheEligible ? (
+                <input placeholder={t("cf.cache.edge")} value={cacheEdge} onChange={(e) => setCacheEdge(e.target.value)} disabled={busy} />
+              ) : null}
+              {cacheEligible ? (
+                <select value={cacheBrowserMode} onChange={(e) => setCacheBrowserMode(e.target.value)} disabled={busy}>
+                  <option value="respect_origin">{t("cf.cache.browser.respect_origin")}</option>
+                  <option value="bypass">{t("cf.cache.browser.bypass")}</option>
+                  <option value="override">{t("cf.cache.browser.override")}</option>
+                </select>
+              ) : null}
+              {cacheEligible && cacheBrowserMode === "override" ? (
+                <input placeholder={t("cf.cache.browserTTL")} value={cacheBrowserTTL} onChange={(e) => setCacheBrowserTTL(e.target.value)} disabled={busy} />
+              ) : null}
+              <button className="btn btn-primary" onClick={() => void onSaveCache()} disabled={busy || !cacheReady}>{editingCacheID == null ? t("cf.cache.add") : t("cf.cache.save")}</button>
+              {editingCacheID != null ? (
+                <button className="btn btn-secondary" onClick={clearCacheForm} disabled={busy}>{t("cf.cache.cancel")}</button>
+              ) : null}
+            </div>
+            <p className="page-note">{t("cf.cache.edgeHint")}</p>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t("cf.cache.description")}</th>
+                    <th>{t("cf.cache.expression")}</th>
+                    <th>{t("cf.cache.eligible")}</th>
+                    <th>{t("cf.cache.edge")}</th>
+                    <th>{t("cf.cache.browser")}</th>
+                    <th>{t("cf.cache.enabled")}</th>
+                    <th>{t("cf.col.actions")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cacheRules.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="muted-row">{t("cf.cache.empty")}</td>
+                    </tr>
+                  ) : cacheRules.map((rule) => (
+                    <tr key={rule.id}>
+                      <td>{rule.description || "-"}</td>
+                      <td>{rule.expression}</td>
+                      <td>{rule.cache == null ? "-" : rule.cache ? t("cf.cache.eligible") : t("cf.cache.bypass")}</td>
+                      <td>{rule.edge_ttl > 0 ? rule.edge_ttl : t("cf.cache.respect")}</td>
+                      <td>{cacheBrowserLabel(rule)}</td>
+                      <td>{rule.enabled ? t("cf.cache.on") : t("cf.cache.offRule")}</td>
+                      <td>
+                        <div className="inline-actions">
+                          {rule.editable ? (
+                            <button className="btn btn-secondary" onClick={() => beginCacheEdit(rule)} disabled={busy}>{t("cf.cache.edit")}</button>
+                          ) : <span className="error-text">{t("cf.cache.locked")}</span>}
+                          <button className="btn btn-danger" onClick={() => void onDeleteCache(rule)} disabled={busy}>{t("cf.cache.delete")}</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="inline-actions">
+              <textarea placeholder={t("cf.cache.purgeHint")} value={purgeURLs} onChange={(e) => setPurgeURLs(e.target.value)} disabled={busy} rows={3} />
+              <button className="btn btn-secondary" onClick={() => void onPurgeFiles()} disabled={busy || purgeURLs.trim() === ""}>{t("cf.cache.purgeFiles")}</button>
+              <button className="btn btn-danger" onClick={() => void onPurgeEverything()} disabled={busy}>{t("cf.cache.purgeEverything")}</button>
+            </div>
+          </>
+        ) : (
+          <p className="page-note">{t("cf.off")}</p>
         )}
       </section>
 

@@ -360,6 +360,10 @@ type stubCFAPI struct {
 	sslAuto      string
 	sslLocked    bool
 	sslWrites    []string
+	cacheRules   []cloudflare.CacheRule
+	cacheIn      []cloudflare.CacheRuleInput
+	purgeIn      []cloudflare.PurgeInput
+	cacheWrites  []string
 }
 
 func (s *stubCFAPI) ListZones(ctx context.Context, token string) ([]cloudflare.Zone, error) {
@@ -424,6 +428,49 @@ func (s *stubCFAPI) SetSSLMode(ctx context.Context, token, zoneID, mode string) 
 func (s *stubCFAPI) SetSSLAutomatic(ctx context.Context, token, zoneID, mode string) error {
 	s.sslWrites = append(s.sslWrites, "automatic:"+mode)
 	s.sslAuto = mode
+	return nil
+}
+
+func (s *stubCFAPI) ListCacheRules(ctx context.Context, token, zoneID string) (cloudflare.CacheList, error) {
+	s.cacheWrites = append(s.cacheWrites, "list")
+	rules := s.cacheRules
+	if rules == nil {
+		rules = []cloudflare.CacheRule{}
+	}
+	return cloudflare.CacheList{RulesetID: "rs-1", Rules: rules}, nil
+}
+
+func (s *stubCFAPI) CreateCacheRule(ctx context.Context, token, zoneID string, in cloudflare.CacheRuleInput) (cloudflare.CacheRule, error) {
+	s.cacheWrites = append(s.cacheWrites, "create")
+	s.cacheIn = append(s.cacheIn, in)
+	cache := in.Cache
+	return cloudflare.CacheRule{ID: "rule-new", Description: in.Description, Expression: in.Expression, Enabled: in.Enabled, Cache: &cache, EdgeTTL: in.EdgeTTL, BrowserMode: in.BrowserMode, BrowserTTL: in.BrowserTTL, Editable: true}, nil
+}
+
+func (s *stubCFAPI) UpdateCacheRule(ctx context.Context, token, zoneID, ruleID string, in cloudflare.CacheRuleInput) (cloudflare.CacheRule, error) {
+	s.cacheWrites = append(s.cacheWrites, "update:"+ruleID)
+	s.cacheIn = append(s.cacheIn, in)
+	if ruleID == "locked" {
+		return cloudflare.CacheRule{}, cloudflare.ErrCacheRuleLocked
+	}
+	cache := in.Cache
+	return cloudflare.CacheRule{ID: ruleID, Description: in.Description, Expression: in.Expression, Enabled: in.Enabled, Cache: &cache, EdgeTTL: in.EdgeTTL, BrowserMode: in.BrowserMode, Editable: true}, nil
+}
+
+func (s *stubCFAPI) DeleteCacheRule(ctx context.Context, token, zoneID, ruleID string) error {
+	s.cacheWrites = append(s.cacheWrites, "delete:"+ruleID)
+	if ruleID == "missing" {
+		return cloudflare.ErrCacheRuleNotFound
+	}
+	return nil
+}
+
+func (s *stubCFAPI) PurgeCache(ctx context.Context, token, zoneID string, in cloudflare.PurgeInput) error {
+	s.cacheWrites = append(s.cacheWrites, "purge")
+	s.purgeIn = append(s.purgeIn, in)
+	if strings.Contains(strings.Join(in.Files, " "), token) {
+		return fmt.Errorf("purge failed %s", token)
+	}
 	return nil
 }
 
@@ -1175,6 +1222,76 @@ func TestCloudflareSSLModeNeedsConfirmationOnTheServer(t *testing.T) {
 	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/ssl", nil), RoleAdmin))
 	if resp.Code != http.StatusConflict || len(client.sslWrites) != before {
 		t.Fatal("ssl was read while the module was off")
+	}
+}
+
+func TestCloudflareCacheRulesAndPurgeNeedConfirmation(t *testing.T) {
+	store := &fakeCFStore{settings: storage.CFSettings{Enabled: true, SyncIntervalMinutes: 15}}
+	enc := mustEncryptCF(t, cfTestToken)
+	store.accounts = []storage.CFAccount{{ID: 1, Name: "main", TokenEnc: enc, TokenHint: "1111"}}
+	store.zones = []storage.CFZone{{ID: 4, AccountID: 1, CFZoneID: "zone-1", Name: "play.example", Status: "active"}}
+	store.dns = []storage.DNSEntry{{Hostname: "keep.example", State: "ACTIVE"}}
+	client := &stubCFAPI{}
+	server := newCFServer(store, client)
+
+	resp := httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/cache", nil), RoleReseller))
+	if resp.Code != http.StatusForbidden || len(client.cacheWrites) != 0 {
+		t.Fatal("a non-admin read the cache rules")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/cache/rules", strings.NewReader(`{"match":"host","host":"not a host","cache":true}`)), RoleAdmin))
+	if resp.Code != http.StatusBadRequest || len(client.cacheWrites) != 0 {
+		t.Fatal("an invalid cache rule was sent")
+	}
+	files := make([]string, 101)
+	for i := range files {
+		files[i] = fmt.Sprintf("https://play.example/%d", i)
+	}
+	rawFiles, _ := json.Marshal(map[string]any{"files": files})
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/cache/purge", strings.NewReader(string(rawFiles))), RoleAdmin))
+	if resp.Code != http.StatusBadRequest || len(client.purgeIn) != 0 {
+		t.Fatal("a purge above the request cap was sent")
+	}
+
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/cache/rules", strings.NewReader(`{"description":"poze","match":"host","host":"play.example","cache":true,"edge_ttl":120,"browser_mode":"bypass","enabled":true}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || len(client.cacheIn) != 1 || client.cacheIn[0].Expression != `(http.host eq "play.example")` || !client.cacheIn[0].Cache || client.cacheIn[0].EdgeTTL != 120 || client.cacheIn[0].BrowserMode != "bypass" {
+		t.Fatalf("create status=%d body=%s in=%+v", resp.Code, resp.Body.String(), client.cacheIn)
+	}
+	if strings.Contains(resp.Body.String()+auditText(store), cfTestToken) || len(store.dns) != 1 || store.audits[len(store.audits)-1].Action != "CF_CACHE_RULE_CREATE" {
+		t.Fatal("cache create exposed the token or changed DNS pool")
+	}
+
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPatch, "/api/admin/cloudflare/zones/4/cache/rules/locked", strings.NewReader(`{"match":"all","cache":false}`)), RoleAdmin))
+	if resp.Code != http.StatusConflict || store.audits[len(store.audits)-1].Action == "CF_CACHE_RULE_UPDATE" {
+		t.Fatal("a locked cache rule was saved")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodDelete, "/api/admin/cloudflare/zones/4/cache/rules/missing", nil), RoleAdmin))
+	if resp.Code != http.StatusNotFound {
+		t.Fatal("a missing cache rule was deleted")
+	}
+
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/cache/purge", strings.NewReader(`{"everything":true,"files":["https://play.example/a"]}`)), RoleAdmin))
+	if resp.Code != http.StatusBadRequest || len(client.purgeIn) != 0 {
+		t.Fatal("a mixed purge was sent")
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/cache/purge", strings.NewReader(`{"everything":true}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || len(client.purgeIn) != 1 || !client.purgeIn[0].Everything || store.audits[len(store.audits)-1].Action != "CF_CACHE_PURGE" || len(store.dns) != 1 {
+		t.Fatalf("purge status=%d writes=%v", resp.Code, client.purgeIn)
+	}
+
+	store.settings.Enabled = false
+	before := len(client.purgeIn)
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/cache/purge", strings.NewReader(`{"everything":true}`)), RoleAdmin))
+	if resp.Code != http.StatusConflict || len(client.purgeIn) != before {
+		t.Fatal("cache was purged while the module was off")
 	}
 }
 
