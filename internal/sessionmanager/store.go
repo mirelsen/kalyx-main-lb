@@ -322,6 +322,13 @@ if candidateSessionID ~= "" and redis.call("EXISTS", candidateKey) == 1 then
 	return {1, active, candidateSessionID, 1}
 end
 
+-- LB refreshes only the session already opened by MAIN. A missing session
+-- must stop playback instead of creating another slot.
+if lbID ~= "" then
+	local activeMissing = redis.call("ZCARD", lineKey)
+	return {0, activeMissing, "", 0, "session_missing"}
+end
+
 local reusable = ""
 local absoluteExpired = false
 local sameFpNewest = ""
@@ -438,16 +445,8 @@ if reusable == "" and lbID == "" then
 	end
 end
 
--- MAIN admission path rotates the concrete session_id for a reused slot and
--- replaces old lease atomically (old token/lease becomes stale).
+-- Reuse keeps the same session id so the player and LB refresh one slot.
 if reusable ~= "" then
-	if lbID == "" then
-		local replacementSessionID = allocateSessionID()
-		redis.call("DEL", slotKey(reusable))
-		redis.call("ZREM", lineKey, reusable)
-		table.insert(droppedSIDs, reusable)
-		reusable = replacementSessionID
-	end
 	writeSlot(reusable)
 	local active = redis.call("ZCARD", lineKey)
 	if #droppedSIDs > 0 then

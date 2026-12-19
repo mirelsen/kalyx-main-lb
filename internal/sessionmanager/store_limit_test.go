@@ -112,8 +112,8 @@ func TestOpenOrRefreshReusesPendingSameStream(t *testing.T) {
 	if again.ActiveCount != 1 {
 		t.Fatalf("pending reopen used %d slots", again.ActiveCount)
 	}
-	if again.SessionID == first.SessionID {
-		t.Fatalf("main reopen kept the previous session id")
+	if again.SessionID != first.SessionID {
+		t.Fatalf("main reopen changed the session id: first=%s again=%s", first.SessionID, again.SessionID)
 	}
 }
 
@@ -199,6 +199,38 @@ func TestOverflowTrimReturnsLineToMaxConnections(t *testing.T) {
 	}
 	if reborn.Allowed || reborn.Reason != "overflow_trim" {
 		t.Fatalf("trimmed session came back: %+v", reborn)
+	}
+}
+
+func TestLBRefreshDoesNotCreateMissingSession(t *testing.T) {
+	store := newLimitTestStore(t)
+	ctx := context.Background()
+
+	first := openMain(t, store, "735", 1)
+	refreshLB(t, store, first.SessionID, "735", 1)
+
+	missing, err := store.OpenOrRefresh(ctx, OpenOrRefreshInput{
+		LineID:         515,
+		StreamID:       "735",
+		SessionID:      "515:missing:1",
+		ClientIP:       "5.146.89.166",
+		UserAgent:      "VLC/3.0.20 LibVLC/3.0.20",
+		LBID:           "12",
+		MaxConnections: 1,
+		TTL:            30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing.Allowed || missing.Reason != "session_missing" {
+		t.Fatalf("lb created a session for a missing id: %+v", missing)
+	}
+	slots, err := store.Slots(ctx, []int64{515})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slots[515]) != 1 || slots[515][0].SessionID != first.SessionID {
+		t.Fatalf("missing lb refresh changed the live session: %+v", slots[515])
 	}
 }
 
