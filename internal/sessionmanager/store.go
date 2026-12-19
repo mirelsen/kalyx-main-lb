@@ -362,10 +362,9 @@ local function allocateSessionID()
 	return lineID .. ":" .. tostring(nowMs) .. ":" .. tostring(seq)
 end
 
--- Rapid zap on one player: reuse the young same IP+UA slot.
-if sameFpInWindow ~= "" then
-	reusable = sameFpInWindow
-elseif #otherFamilyIDs == 1 then
+-- Same player on the other IP family may reuse the slot.
+-- Same IP and same user agent still count as a new connection.
+if #otherFamilyIDs == 1 then
 	-- Unique IPv4/IPv6 pair with the same UA (Happy Eyeballs). Ambiguous
 	-- when several TVs share the UA, so only merge if exactly one match.
 	reusable = otherFamilyIDs[1]
@@ -387,34 +386,6 @@ end
 
 local activeBefore = redis.call("ZCARD", lineKey)
 if activeBefore >= maxConn then
-	-- When full, allow non-ambiguous same-fingerprint replacement to avoid
-	-- false rejects for the same device/player outside zap window.
-	if sameFpCount == 1 and sameFpNewest ~= "" then
-		if lbID == "" then
-			local replacementSessionID = allocateSessionID()
-			redis.call("DEL", slotKey(sameFpNewest))
-			redis.call("ZREM", lineKey, sameFpNewest)
-			writeSlot(replacementSessionID)
-			local active = redis.call("ZCARD", lineKey)
-			return {1, active, replacementSessionID, 1}
-		end
-		writeSlot(sameFpNewest)
-		local active = redis.call("ZCARD", lineKey)
-		return {1, active, sameFpNewest, 1}
-	end
-	-- One extra slot is allowed briefly so rapid zap / dual HLS is not
-	-- rejected. After overflowGraceMs the oldest started session is dropped
-	-- and overflow stays closed until a real slot disconnects. Otherwise the
-	-- kicked viewer re-enters as a new overflow forever.
-	if overflowGraceMs ~= nil and overflowGraceMs > 0 and activeBefore < (maxConn + 1) and redis.call("EXISTS", overflowClosedKey) == 0 then
-		if redis.call("EXISTS", overflowKey) == 0 then
-			redis.call("SET", overflowKey, tostring(nowMs), "PX", overflowGraceMs + 60000)
-		end
-		local overflowSessionID = allocateSessionID()
-		writeSlot(overflowSessionID)
-		local active = redis.call("ZCARD", lineKey)
-		return {1, active, overflowSessionID, 0, "overflow_grace"}
-	end
 	return {0, activeBefore, "", 0, "max_connections"}
 end
 
