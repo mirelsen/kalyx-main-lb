@@ -23,6 +23,43 @@ func TestPlaybackConnRegistryKillByJWTLeavesSameLiveKey(t *testing.T) {
 	reg.Unregister(newID)
 }
 
+func TestPlaybackConnReleaseClosesOnlyLastLongLivedJWT(t *testing.T) {
+	reg := newPlaybackConnRegistry()
+	shortID := reg.Register("jwt-a", "live:1:ip:a", 1, "1.1.1.1", func() {})
+	short := reg.Release(shortID)
+	if short.CloseSession {
+		t.Fatal("short HLS request closed the session")
+	}
+
+	first := reg.Register("jwt-a", "live:1:ip:a", 1, "1.1.1.1", func() {})
+	second := reg.Register("jwt-a", "live:1:ip:a", 1, "1.1.1.1", func() {})
+	other := reg.Register("jwt-b", "live:1:ip:a", 1, "1.1.1.1", func() {})
+	reg.MarkLongLived(first)
+	reg.MarkLongLived(second)
+	reg.MarkLongLived(other)
+
+	held := reg.Release(first)
+	if held.CloseSession {
+		t.Fatal("session closed while the same token was still playing")
+	}
+	if held.LiveKeyIdle {
+		t.Fatal("shared device key was treated as idle")
+	}
+
+	closed := reg.Release(second)
+	if !closed.CloseSession || closed.JWTSessionID != "jwt-a" || closed.LineID != 1 {
+		t.Fatalf("last long-lived token was not closed: %+v", closed)
+	}
+	if closed.LiveKeyIdle {
+		t.Fatal("other player on the same device lost its live key")
+	}
+
+	last := reg.Release(other)
+	if !last.CloseSession || !last.LiveKeyIdle {
+		t.Fatalf("last device connection was not released: %+v", last)
+	}
+}
+
 func TestPlaybackConnRegistryKillByLiveKeyDropsDevice(t *testing.T) {
 	reg := newPlaybackConnRegistry()
 	aStopped := false

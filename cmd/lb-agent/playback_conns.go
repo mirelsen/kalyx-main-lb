@@ -19,7 +19,16 @@ type playbackConn struct {
 	liveKey      string
 	lineID       int64
 	clientIP     string
+	longLived    bool
 	stop         func()
+}
+
+type playbackRelease struct {
+	LineID       int64
+	JWTSessionID string
+	LiveKey      string
+	CloseSession bool
+	LiveKeyIdle  bool
 }
 
 func newPlaybackConnRegistry() *playbackConnRegistry {
@@ -58,13 +67,53 @@ func (r *playbackConnRegistry) Register(jwtSessionID, liveKey string, lineID int
 	return id
 }
 
-func (r *playbackConnRegistry) Unregister(id uint64) {
+func (r *playbackConnRegistry) MarkLongLived(id uint64) {
 	if r == nil || id == 0 {
 		return
 	}
 	r.mu.Lock()
-	delete(r.items, id)
+	if item := r.items[id]; item != nil {
+		item.longLived = true
+	}
 	r.mu.Unlock()
+}
+
+func (r *playbackConnRegistry) Unregister(id uint64) {
+	_ = r.Release(id)
+}
+
+func (r *playbackConnRegistry) Release(id uint64) playbackRelease {
+	if r == nil || id == 0 {
+		return playbackRelease{}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	item := r.items[id]
+	delete(r.items, id)
+	if item == nil {
+		return playbackRelease{}
+	}
+	out := playbackRelease{
+		LineID:       item.lineID,
+		JWTSessionID: item.jwtSessionID,
+		LiveKey:      item.liveKey,
+	}
+	jwtStillHeld := false
+	liveStillHeld := false
+	for _, other := range r.items {
+		if other == nil {
+			continue
+		}
+		if item.jwtSessionID != "" && other.jwtSessionID == item.jwtSessionID && other.longLived {
+			jwtStillHeld = true
+		}
+		if item.liveKey != "" && other.liveKey == item.liveKey {
+			liveStillHeld = true
+		}
+	}
+	out.CloseSession = item.longLived && item.lineID > 0 && item.jwtSessionID != "" && !jwtStillHeld
+	out.LiveKeyIdle = item.liveKey != "" && !liveStillHeld
+	return out
 }
 
 // Kill closes handlers whose JWT session id or live presence key matches.

@@ -560,7 +560,7 @@ func main() {
 		return active, err
 	}
 
-	bindPlaybackConn := func(w http.ResponseWriter, r *http.Request, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (*http.Request, func()) {
+	bindPlaybackConn := func(w http.ResponseWriter, r *http.Request, claims jwt.MapClaims, tokenString, clientIP, userAgent string) (*http.Request, uint64, func()) {
 		ctx, cancel := context.WithCancel(r.Context())
 		jwtSID := buildSessionID(claims, tokenString, clientIP, userAgent)
 		liveKey := buildLiveSessionKey(claims, clientIP, userAgent)
@@ -569,9 +569,25 @@ func main() {
 			cancel()
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
 		})
-		return r.WithContext(ctx), func() {
-			playbackConns.Unregister(id)
+		return r.WithContext(ctx), id, func() {
+			released := playbackConns.Release(id)
 			cancel()
+			if released.LiveKeyIdle {
+				liveSessions.Remove(released.LiveKey)
+			}
+			if !released.CloseSession || sessionClient == nil || !sessionClient.Enabled() {
+				return
+			}
+			go func(lineID int64, sessionID string) {
+				cctx, closeCancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
+				_, _ = sessionClient.CloseSession(cctx, lineID, sessionID)
+				closeCancel()
+				if authz != nil {
+					dropCtx, dropCancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+					_ = authz.DropSessionLease(dropCtx, lineID, sessionID)
+					dropCancel()
+				}
+			}(released.LineID, released.JWTSessionID)
 		}
 	}
 
@@ -767,8 +783,13 @@ func main() {
 		clientIP := requestClientIP(r)
 		lineID, _ := lineIDFromClaims(claims)
 		claimStreamID := streamIDFromClaims(claims)
-		r, unbindPlayback := bindPlaybackConn(w, r, claims, token, clientIP, r.UserAgent())
+		r, playbackID, unbindPlayback := bindPlaybackConn(w, r, claims, token, clientIP, r.UserAgent())
 		defer unbindPlayback()
+		markLongLivedPlayback := func() {
+			if r.Method != http.MethodHead {
+				playbackConns.MarkLongLived(playbackID)
+			}
+		}
 		enforceLease := func() error {
 			_, enforceErr := enforceLocalLease(r.Context(), claims, token, clientIP, r.UserAgent())
 			if enforceErr == nil && lineActivity != nil && lineID > 0 {
@@ -814,6 +835,7 @@ func main() {
 				return
 			}
 			if isDirectMediaAsset(asset) {
+				markLongLivedPlayback()
 				if serveDirectPlaybackSource(w, r, directSource, enforceLease) {
 					return
 				}
@@ -822,6 +844,9 @@ func main() {
 			}
 		}
 		if upstream, relayOK := streams.RelayUpstream(streamIDClaim); relayOK {
+			if strings.EqualFold(asset, streamIDClaim+".ts") || isDirectMediaAsset(asset) {
+				markLongLivedPlayback()
+			}
 			if err := streams.ServeRelay(w, r, streamIDClaim, asset, upstream, enforceLease); err != nil && !errors.Is(err, context.Canceled) {
 				log.Printf("cascade relay failed stream_id=%s asset=%s err=%v", streamIDClaim, asset, err)
 			}
@@ -851,6 +876,7 @@ func main() {
 			}
 		} else if strings.HasSuffix(asset, ".ts") {
 			if strings.EqualFold(asset, streamIDClaim+".ts") {
+				markLongLivedPlayback()
 				if err := serveContinuousTSFromHLS(w, r, streamDir, enforceLease); err != nil && !errors.Is(err, context.Canceled) {
 					log.Printf("lb ts continuous serve failed stream_id=%s err=%v", streamIDClaim, err)
 					if r.Method != http.MethodHead {
@@ -1440,15 +1466,24 @@ func closeTrackedPlaybackSession(
 	reason string,
 ) {
 	sessionID := strings.TrimSpace(session.SessionID)
+	closeID := strings.TrimSpace(session.JWTSessionID)
+	if closeID == "" {
+		closeID = sessionID
+	}
 	liveSessions.Remove(sessionID)
 	if sessionClient != nil && sessionClient.Enabled() {
 		cctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
-		_, _ = sessionClient.CloseSession(cctx, session.LineID, sessionID)
+		_, _ = sessionClient.CloseSession(cctx, session.LineID, closeID)
 		cancel()
+		if closeID != sessionID && sessionID != "" {
+			cctx, cancel = context.WithTimeout(context.Background(), 900*time.Millisecond)
+			_, _ = sessionClient.CloseSession(cctx, session.LineID, sessionID)
+			cancel()
+		}
 	}
 	if authz != nil {
 		cctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
-		_ = authz.DropSessionLease(cctx, session.LineID, sessionID)
+		_ = authz.DropSessionLease(cctx, session.LineID, closeID)
 		cancel()
 	}
 	_ = reason

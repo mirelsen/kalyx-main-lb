@@ -160,6 +160,21 @@ func TestOpenOrRefreshRejectsChannelChangeWhilePreviousStreamIsLive(t *testing.T
 	}
 }
 
+func TestCloseSessionFreesSlotForImmediateChannelChange(t *testing.T) {
+	store := newLimitTestStore(t)
+
+	first := openMain(t, store, "735", 1)
+	refreshLB(t, store, first.SessionID, "735", 1)
+	if _, err := store.CloseSession(context.Background(), 515, first.SessionID); err != nil {
+		t.Fatal(err)
+	}
+
+	next := openMain(t, store, "741", 1)
+	if !next.Allowed || next.ActiveCount != 1 {
+		t.Fatalf("channel change after the stream closed was rejected: %+v", next)
+	}
+}
+
 func TestOpenOrRefreshReusesSlotAfterChannelChange(t *testing.T) {
 	store := newLimitTestStore(t)
 

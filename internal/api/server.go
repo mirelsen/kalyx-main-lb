@@ -19462,9 +19462,7 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 	}
 	sessionID := s.buildMainSessionID(lineID, clientIP, userAgent, claims)
 	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
-		cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
-		defer cancel()
-		res, err := s.sessionClient.OpenOrRefresh(cctx, sessionmanager.OpenOrRefreshInput{
+		input := sessionmanager.OpenOrRefreshInput{
 			LineID:          lineID,
 			StreamID:        strings.TrimSpace(streamID),
 			SessionID:       sessionID,
@@ -19475,14 +19473,35 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 			TTL:             leaseTTL,
 			AbsoluteTimeout: time.Duration(timeoutSettings.AbsoluteTimeoutMin) * time.Minute,
 			KickoutBlock:    time.Duration(timeoutSettings.KickoutBlockSec) * time.Second,
-		})
-		if err != nil {
-			return "", fmt.Errorf("lease admission unavailable")
+		}
+		var res sessionmanager.OpenOrRefreshResult
+		for attempt := 0; attempt < 8; attempt++ {
+			cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.SessionManagerTimeoutMS)*time.Millisecond)
+			var err error
+			res, err = s.sessionClient.OpenOrRefresh(cctx, input)
+			cancel()
+			if err != nil {
+				return "", fmt.Errorf("lease admission unavailable")
+			}
+			if res.Allowed {
+				break
+			}
+			reason := strings.TrimSpace(res.Reason)
+			if reason != "max_connections" || attempt == 7 {
+				if reason != "" {
+					return "", errors.New(reason)
+				}
+				return "", fmt.Errorf("max connections reached")
+			}
+			timer := time.NewTimer(40 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return "", ctx.Err()
+			case <-timer.C:
+			}
 		}
 		if !res.Allowed {
-			if strings.TrimSpace(res.Reason) != "" {
-				return "", errors.New(strings.TrimSpace(res.Reason))
-			}
 			return "", fmt.Errorf("max connections reached")
 		}
 		if strings.TrimSpace(res.SessionID) != "" {
