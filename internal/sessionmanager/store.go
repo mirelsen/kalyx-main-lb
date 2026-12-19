@@ -219,9 +219,42 @@ local function droppedCSV()
 	return table.concat(droppedSIDs, ",")
 end
 
+local function dropLeastRecent()
+	local ids = redis.call("ZRANGE", lineKey, 0, -1)
+	local bestSID = ""
+	local bestSeen = 0
+	local staleSID = ""
+	local staleSeen = 0
+	for _, sid in ipairs(ids) do
+		local seen = tonumber(redis.call("HGET", slotKey(sid), "last_seen_unix_ms") or "0")
+		if seen <= 0 then
+			seen = tonumber(redis.call("HGET", slotKey(sid), "started_unix_ms") or "0")
+		end
+		if bestSID == "" or (seen > 0 and (bestSeen == 0 or seen < bestSeen)) then
+			bestSID = sid
+			bestSeen = seen
+		end
+		if seen > 0 and (nowMs - seen) > 5000 then
+			if staleSID == "" or seen < staleSeen then
+				staleSID = sid
+				staleSeen = seen
+			end
+		end
+	end
+	if staleSID ~= "" then
+		bestSID = staleSID
+	end
+	if bestSID ~= "" then
+		redis.call("DEL", slotKey(bestSID))
+		redis.call("ZREM", lineKey, bestSID)
+		redis.call("SET", "sm:line:" .. tostring(lineID) .. ":dropped:" .. bestSID, "1", "PX", 30000)
+		table.insert(droppedSIDs, bestSID)
+	end
+end
+
 local function trimToMax()
 	while tonumber(redis.call("ZCARD", lineKey)) > maxConn do
-		dropOldestStarted()
+		dropLeastRecent()
 	end
 end
 
@@ -240,12 +273,8 @@ local function enforceOverflowGrace()
 		redis.call("DEL", overflowKey)
 		return
 	end
-	-- active > maxConn
-	if redis.call("EXISTS", overflowClosedKey) == 1 then
-		trimToMax()
-		redis.call("DEL", overflowKey)
-		return
-	end
+	-- active > maxConn. Keep the extra zap sessions for the grace window,
+	-- then drop the ones that stopped refreshing and return to maxConn.
 	local since = tonumber(redis.call("GET", overflowKey) or "0")
 	if since <= 0 then
 		redis.call("SET", overflowKey, tostring(nowMs), "PX", overflowGraceMs + 60000)
@@ -256,7 +285,6 @@ local function enforceOverflowGrace()
 	end
 	trimToMax()
 	redis.call("DEL", overflowKey)
-	redis.call("SET", overflowClosedKey, "1", "PX", 86400000)
 end
 
 cleanupExpired()
@@ -278,6 +306,11 @@ if blockedUntilMs > nowMs then
 end
 if blockedUntilMs > 0 then
 	redis.call("DEL", lineBlockKey)
+end
+
+if candidateSessionID ~= "" and redis.call("EXISTS", "sm:line:" .. tostring(lineID) .. ":dropped:" .. candidateSessionID) == 1 then
+	local activeDropped = redis.call("ZCARD", lineKey)
+	return {0, activeDropped, "", 0, "overflow_trim", 0, candidateSessionID}
 end
 
 if candidateSessionID ~= "" and redis.call("EXISTS", candidateKey) == 1 then
@@ -423,14 +456,14 @@ if reusable ~= "" then
 	return {1, active, reusable, 1}
 end
 
-local activeBefore = redis.call("ZCARD", lineKey)
-if activeBefore >= maxConn then
-	return {0, activeBefore, "", 0, "max_connections"}
-end
-
+-- Zap may open the next channel before the previous stream disappears.
+-- Allow the extra sessions now and trim back to maxConn after the grace window.
 local newSessionID = allocateSessionID()
 writeSlot(newSessionID)
 local activeAfter = redis.call("ZCARD", lineKey)
+if activeAfter > maxConn and redis.call("EXISTS", overflowKey) == 0 then
+	redis.call("SET", overflowKey, tostring(nowMs), "PX", overflowGraceMs + 60000)
+end
 return {1, activeAfter, newSessionID, 0}
 `
 
@@ -479,9 +512,9 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 	}
 	fingerprint := buildFingerprint(record.ClientIP, record.UserAgent)
 	const zapWindow = 8 * time.Second
-	// Allow max_connections+1 for this long so rapid zap is not rejected,
-	// then drop the oldest started session.
-	const overflowGrace = 15 * time.Second
+	// Rapid zap may leave extra sessions open. After this window the line
+	// is trimmed back to max_connections.
+	const overflowGrace = 12 * time.Second
 	// Longer than the LB refresh interval, shorter than the live lease TTL.
 	const staleAfter = 12 * time.Second
 	absoluteMs := in.AbsoluteTimeout.Milliseconds()

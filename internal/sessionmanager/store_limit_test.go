@@ -42,8 +42,8 @@ func TestOpenOrRefreshRejectsSecondConnectionOnSameIPAndUA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Allowed || second.Reason != "max_connections" {
-		t.Fatalf("second connection on the same IP and UA was allowed: %+v", second)
+	if !second.Allowed || second.ActiveCount != 2 {
+		t.Fatalf("zap overflow was rejected: %+v", second)
 	}
 
 	refresh, err := store.OpenOrRefresh(ctx, OpenOrRefreshInput{
@@ -96,8 +96,8 @@ func TestOpenOrRefreshAllowsTwoLiveConnectionsAndRejectsTheThird(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if third.Allowed || third.Reason != "max_connections" {
-		t.Fatalf("third live connection was allowed: %+v", third)
+	if !third.Allowed || third.ActiveCount != 3 {
+		t.Fatalf("third connection during zap was rejected: %+v", third)
 	}
 }
 
@@ -127,8 +127,8 @@ func TestOpenOrRefreshRejectsSecondLivePlayerOnSameStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Allowed || second.Reason != "max_connections" {
-		t.Fatalf("second live player on the same stream was allowed: %+v", second)
+	if !second.Allowed || second.ActiveCount != 2 {
+		t.Fatalf("second live player during the zap window was rejected: %+v", second)
 	}
 }
 
@@ -155,8 +155,50 @@ func TestOpenOrRefreshRejectsChannelChangeWhilePreviousStreamIsLive(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Allowed || next.Reason != "max_connections" {
-		t.Fatalf("channel change replaced a live connection: %+v", next)
+	if !next.Allowed || next.ActiveCount != 2 {
+		t.Fatalf("channel change while the previous stream was still open was rejected: %+v", next)
+	}
+}
+
+func TestOverflowTrimReturnsLineToMaxConnections(t *testing.T) {
+	store := newLimitTestStore(t)
+	ctx := context.Background()
+
+	first := openMain(t, store, "735", 1)
+	refreshLB(t, store, first.SessionID, "735", 1)
+	second := openMain(t, store, "741", 1)
+	refreshLB(t, store, second.SessionID, "741", 1)
+	markSlotStale(t, store, first.SessionID)
+
+	old := time.Now().UTC().Add(-13 * time.Second).UnixMilli()
+	if err := store.rdb.Set(ctx, "sm:line:515:overflow_since_ms", old, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	refreshLB(t, store, second.SessionID, "741", 1)
+	slots, err := store.Slots(ctx, []int64{515})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slots[515]) != 1 || slots[515][0].SessionID != second.SessionID {
+		t.Fatalf("line was not trimmed back to one connection: %+v", slots[515])
+	}
+
+	reborn, err := store.OpenOrRefresh(ctx, OpenOrRefreshInput{
+		LineID:         515,
+		StreamID:       "735",
+		SessionID:      first.SessionID,
+		ClientIP:       "5.146.89.166",
+		UserAgent:      "VLC/3.0.20 LibVLC/3.0.20",
+		LBID:           "12",
+		MaxConnections: 1,
+		TTL:            30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reborn.Allowed || reborn.Reason != "overflow_trim" {
+		t.Fatalf("trimmed session came back: %+v", reborn)
 	}
 }
 
