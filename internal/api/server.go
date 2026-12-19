@@ -2274,15 +2274,25 @@ func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	tokenForTarget := token
-	// Keep VOD/SERIES token TTL from the original playback JWT.
-	// Lease tokens are intentionally short-lived for live handoff and can expire
-	// before movie/series playback starts.
-	if pathPrefix != "movie" && pathPrefix != "series" {
-		if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, clientIP(r), r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
-			tokenForTarget = leasedToken
-		} else if leaseErr != nil {
+	// Movie/series keep the long VOD TTL. The LB token must carry the MAIN
+	// session_id so refresh finds the slot already opened here.
+	if pathPrefix == "movie" || pathPrefix == "series" {
+		vodToken, vodErr := s.issueVODPlaybackToken(r.Context(), claims, lineID, streamID, target, clientIP(r), r.UserAgent())
+		if vodErr != nil {
+			reason := strings.TrimSpace(vodErr.Error())
+			if reason == "max connections reached" || reason == "max_connections" {
+				http.Error(w, "max connections reached", http.StatusTooManyRequests)
+				return true
+			}
 			return false
 		}
+		if strings.TrimSpace(vodToken) != "" {
+			tokenForTarget = vodToken
+		}
+	} else if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, clientIP(r), r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
+		tokenForTarget = leasedToken
+	} else if leaseErr != nil {
+		return false
 	}
 	redirectURL := strings.TrimRight(target, "/") + "/" + pathPrefix + "/" + tokenForTarget + "/" + streamID
 	w.Header().Set("Cache-Control", "no-store")
@@ -19445,6 +19455,81 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 	if timeoutSettings.IdleTimeoutSec > 0 {
 		leaseTTL = time.Duration(timeoutSettings.IdleTimeoutSec) * time.Second
 	}
+	sessionID, admitErr := s.admitMainPlaybackSession(ctx, claims, lineID, streamID, clientIP, userAgent, maxConn, leaseTTL, timeoutSettings)
+	if admitErr != nil {
+		return "", admitErr
+	}
+	uaHash, _ := claims["ua_hash"].(string)
+	return security.SignPlaybackJWTWithExtraClaims(
+		s.cfg.JWTSignKey,
+		lineID,
+		strings.TrimSpace(streamID),
+		maxConn,
+		"",
+		targetBaseURL,
+		strings.TrimSpace(uaHash),
+		leaseTTL,
+		map[string]any{
+			"lease":      1,
+			"session_id": sessionID,
+		},
+	)
+}
+
+func (s *Server) issueVODPlaybackToken(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, targetBaseURL string, clientIP string, userAgent string) (string, error) {
+	targetBaseURL = strings.TrimSpace(targetBaseURL)
+	if lineID <= 0 || strings.TrimSpace(streamID) == "" || targetBaseURL == "" {
+		return "", fmt.Errorf("invalid vod token input")
+	}
+	maxConn := 1
+	if line, err := s.repo.GetLineByID(ctx, lineID); err == nil && line.MaxConnections > 0 {
+		maxConn = line.MaxConnections
+	} else if claimMax, ok := int64Claim(claims, "max_connections"); ok && claimMax > 0 {
+		maxConn = int(claimMax)
+	}
+	if maxConn <= 0 {
+		maxConn = 1
+	}
+	timeoutSettings := s.currentUserTimeoutSettingsState(ctx)
+	sessionTTL := time.Duration(timeoutSettings.IdleTimeoutSec) * time.Second
+	if sessionTTL <= 0 {
+		sessionTTL = 15 * time.Second
+	}
+	if timeoutSettings.VodPresenceGraceSec > 0 {
+		vodTTL := time.Duration(timeoutSettings.VodPresenceGraceSec) * time.Second
+		if vodTTL > sessionTTL {
+			sessionTTL = vodTTL
+		}
+	}
+	sessionID, admitErr := s.admitMainPlaybackSession(ctx, claims, lineID, streamID, clientIP, userAgent, maxConn, sessionTTL, timeoutSettings)
+	if admitErr != nil {
+		return "", admitErr
+	}
+	ttl := s.vodPlaybackJWTTTL()
+	if exp, ok := int64Claim(claims, "exp"); ok && exp > 0 {
+		remaining := time.Until(time.Unix(exp, 0))
+		if remaining > 0 && remaining < ttl {
+			ttl = remaining
+		}
+	}
+	uaHash, _ := claims["ua_hash"].(string)
+	lbID, _ := claims["lb_id"].(string)
+	return security.SignPlaybackJWTWithExtraClaims(
+		s.cfg.JWTSignKey,
+		lineID,
+		strings.TrimSpace(streamID),
+		maxConn,
+		strings.TrimSpace(lbID),
+		targetBaseURL,
+		strings.TrimSpace(uaHash),
+		ttl,
+		map[string]any{
+			"session_id": sessionID,
+		},
+	)
+}
+
+func (s *Server) admitMainPlaybackSession(ctx context.Context, claims jwt.MapClaims, lineID int64, streamID string, clientIP string, userAgent string, maxConn int, ttl time.Duration, timeoutSettings userTimeoutSettingsState) (string, error) {
 	sessionID := s.buildMainSessionID(lineID, clientIP, userAgent, claims)
 	if s.cfg.SessionManagerEnabled && s.sessionClient != nil && s.sessionClient.Enabled() {
 		input := sessionmanager.OpenOrRefreshInput{
@@ -19455,7 +19540,7 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 			UserAgent:       strings.TrimSpace(userAgent),
 			LBID:            "",
 			MaxConnections:  maxConn,
-			TTL:             leaseTTL,
+			TTL:             ttl,
 			AbsoluteTimeout: time.Duration(timeoutSettings.AbsoluteTimeoutMin) * time.Minute,
 			KickoutBlock:    time.Duration(timeoutSettings.KickoutBlockSec) * time.Second,
 		}
@@ -19493,21 +19578,7 @@ func (s *Server) issueLeasePlaybackToken(ctx context.Context, claims jwt.MapClai
 			sessionID = strings.TrimSpace(res.SessionID)
 		}
 	}
-	uaHash, _ := claims["ua_hash"].(string)
-	return security.SignPlaybackJWTWithExtraClaims(
-		s.cfg.JWTSignKey,
-		lineID,
-		strings.TrimSpace(streamID),
-		maxConn,
-		"",
-		targetBaseURL,
-		strings.TrimSpace(uaHash),
-		leaseTTL,
-		map[string]any{
-			"lease":      1,
-			"session_id": sessionID,
-		},
-	)
+	return sessionID, nil
 }
 
 func (s *Server) buildMainSessionID(lineID int64, clientIP string, userAgent string, claims jwt.MapClaims) string {
