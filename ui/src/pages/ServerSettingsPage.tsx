@@ -41,6 +41,9 @@ type LBItem = {
   public_domain: string;
   enable_ssl: boolean;
   lb_country_routes?: string;
+  streams_on_demand?: boolean;
+  mirror_live?: boolean;
+  mirror_bouquet_ids?: number[];
   last_heartbeat_at?: string;
   status: string;
   cleanup_interval_hours?: number;
@@ -95,6 +98,10 @@ export default function ServerSettingsPage() {
   const [cleanupIntervalHours, setCleanupIntervalHours] = useState(0);
   const [cleanupLastRunAt, setCleanupLastRunAt] = useState("");
   const [lbCountryRoutes, setLBCountryRoutes] = useState("");
+  const [streamsOnDemand, setStreamsOnDemand] = useState(false);
+  const [mirrorLive, setMirrorLive] = useState(false);
+  const [mirrorBouquetIDs, setMirrorBouquetIDs] = useState<number[]>([]);
+  const [liveBouquets, setLiveBouquets] = useState<Array<{ id: number; name: string }>>([]);
   const [sshUseDDNS, setSSHUseDDNS] = useState(false);
   const [sshDDNSHost, setSSHDDNSHost] = useState("");
   const [geoContinents, setGeoContinents] = useState<GeoContinent[]>([]);
@@ -145,6 +152,9 @@ export default function ServerSettingsPage() {
           setCleanupIntervalHours(Math.max(0, Number(resp.cleanup_interval_hours || 0)));
           setCleanupLastRunAt(resp.cleanup_last_run_at ?? "");
           setLBCountryRoutes("");
+          setStreamsOnDemand(false);
+          setMirrorLive(false);
+          setMirrorBouquetIDs([]);
           setSSHUseDDNS(false);
           setSSHDDNSHost("");
           setLBInfo(null);
@@ -154,8 +164,14 @@ export default function ServerSettingsPage() {
 
         const lbs = await apiGet<{ items: LBItem[] }>("/api/admin/settings/lb");
         const geoItems = await countryCatalogPromise;
+        const bouquetResp = await apiGet<{ items: Array<{ id: number; name: string; content_type: string }> }>("/api/bouquets").catch(() => ({ items: [] }));
         if (!mounted) return;
         setGeoContinents(geoItems);
+        setLiveBouquets(
+          (bouquetResp.items ?? [])
+            .filter((item) => String(item.content_type || "").toLowerCase() === "live" || String(item.content_type || "").toLowerCase() === "radio")
+            .map((item) => ({ id: Number(item.id), name: String(item.name || item.id) }))
+        );
         const found = (lbs.items ?? []).find((x) => x.id === serverID) ?? null;
         setLBInfo(found);
         setLBNodeName(found?.name ?? "");
@@ -170,6 +186,9 @@ export default function ServerSettingsPage() {
         setSlotsTotal(found?.slots_total && found.slots_total > 0 ? found.slots_total : 500);
         setBandwidthMbps(found?.bandwidth_mbps && found.bandwidth_mbps > 0 ? found.bandwidth_mbps : 1000);
         setLBCountryRoutes(found?.lb_country_routes ?? "");
+        setStreamsOnDemand(Boolean(found?.streams_on_demand));
+        setMirrorLive(Boolean(found?.mirror_live));
+        setMirrorBouquetIDs(Array.isArray(found?.mirror_bouquet_ids) ? found!.mirror_bouquet_ids!.map((id) => Number(id)).filter((id) => id > 0) : []);
         setSSHUseDDNS(Boolean(found?.ssh_use_ddns));
         setSSHDDNSHost(String(found?.ssh_ddns_host ?? "").trim());
         setCleanupIntervalHours(Math.max(0, Number(found?.cleanup_interval_hours || 0)));
@@ -252,6 +271,9 @@ export default function ServerSettingsPage() {
         stream_https_enabled: streamHTTPSEnabled,
         ffmpeg_debug_logs: isMain ? undefined : ffmpegDebugLogs,
         lb_country_routes: isMain ? "" : lbCountryRoutes,
+        streams_on_demand: isMain ? undefined : streamsOnDemand,
+        mirror_live: isMain ? undefined : mirrorLive,
+        mirror_bouquet_ids: isMain ? undefined : mirrorBouquetIDs,
         slots_total: slotsTotal,
         bandwidth_mbps: bandwidthMbps,
         ui_port: isMain ? uiPort : "",
@@ -288,6 +310,9 @@ export default function ServerSettingsPage() {
           stream_https_enabled: streamHTTPSEnabled,
           ffmpeg_debug_logs: isMain ? undefined : ffmpegDebugLogs,
           lb_country_routes: isMain ? "" : lbCountryRoutes,
+          streams_on_demand: isMain ? undefined : streamsOnDemand,
+          mirror_live: isMain ? undefined : mirrorLive,
+          mirror_bouquet_ids: isMain ? undefined : mirrorBouquetIDs,
           slots_total: slotsTotal,
           bandwidth_mbps: bandwidthMbps,
           ui_port: isMain ? uiPort : "",
@@ -633,6 +658,42 @@ export default function ServerSettingsPage() {
                 ) : null}
                 <small className="muted-row">{t("serverSettings.lbCountryRoutesHint")}</small>
               </label>
+              <label className="field" style={{ marginTop: 12 }}>
+                <span>
+                  <input type="checkbox" checked={streamsOnDemand} onChange={(e) => setStreamsOnDemand(e.target.checked)} />{" "}
+                  {t("serverSettings.streamsOnDemand")}
+                </span>
+                <small className="muted-row">{t("serverSettings.streamsOnDemandHint")}</small>
+              </label>
+              <label className="field" style={{ marginTop: 12 }}>
+                <span>
+                  <input type="checkbox" checked={mirrorLive} onChange={(e) => setMirrorLive(e.target.checked)} />{" "}
+                  {t("serverSettings.mirrorLive")}
+                </span>
+                <small className="muted-row">{t("serverSettings.mirrorLiveHint")}</small>
+              </label>
+              {mirrorLive ? (
+                <div className="server-settings-country-picker" style={{ marginTop: 8 }}>
+                  {liveBouquets.map((bouquet) => {
+                    const checked = mirrorBouquetIDs.includes(bouquet.id);
+                    return (
+                      <label key={`mirror-bouquet-${bouquet.id}`} className="server-settings-country-option">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            setMirrorBouquetIDs((prev) =>
+                              e.target.checked ? Array.from(new Set([...prev, bouquet.id])) : prev.filter((id) => id !== bouquet.id)
+                            );
+                          }}
+                        />
+                        <span>{bouquet.name}</span>
+                      </label>
+                    );
+                  })}
+                  <small className="muted-row">{t("serverSettings.mirrorLiveBouquetsHint")}</small>
+                </div>
+              ) : null}
             </div>
           ) : null}
 

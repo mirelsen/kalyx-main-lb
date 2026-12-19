@@ -220,6 +220,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	}
 	s.routes()
 	go s.runDNSRotateScheduler()
+	go s.runLBLiveMirrorScheduler()
 	go s.runGeoIPUpdateScheduler()
 	go s.runAuditLogsRetentionScheduler()
 	go s.runEPGImportScheduler()
@@ -3514,6 +3515,9 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 	if desiredErr != nil {
 		log.Printf("warning: failed to list autostart streams for lb=%s err=%v", strings.TrimSpace(currentLBNodeName), desiredErr)
 	}
+	if currentLBNodeID > 0 && s.lbStreamsOnDemand(ctx, currentLBNodeID) {
+		desiredIDs = nil
+	}
 	desired := make([]string, 0, len(desiredIDs))
 	for _, id := range desiredIDs {
 		idStr := strconv.FormatInt(id, 10)
@@ -3786,7 +3790,7 @@ func (s *Server) handleInternalDNSPoolRotate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	next, previous, rotateErr := s.rotateNextDNSEntryForScope(r.Context(), lbNodeID)
+	next, previous, rotateErr := s.rotateDNSScope(r.Context(), scope, lbNodeID)
 	if rotateErr != nil {
 		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
 		return
@@ -5134,6 +5138,8 @@ func (s *Server) handleAdminProvisionProxy(w http.ResponseWriter, r *http.Reques
 		ProxyName         string `json:"proxy_name"`
 		ProxyPublicIP     string `json:"proxy_public_ip"`
 		MainDNSUpstream   string `json:"main_dns_upstream"`
+		UpstreamKind      string `json:"upstream_kind"`
+		UpstreamLBID      int64  `json:"upstream_lb_id"`
 		UpstreamHTTPSPort int    `json:"upstream_https_port"`
 		DisableHTTP       bool   `json:"disable_http_listener"`
 		HTTPSPort         int    `json:"https_port"`
@@ -5175,8 +5181,16 @@ func (s *Server) handleAdminProvisionProxy(w http.ResponseWriter, r *http.Reques
 	}
 	upstreamHTTPSPort := normalizePortOrDefault(req.UpstreamHTTPSPort, 443)
 	httpsPort := normalizePortOrDefault(req.HTTPSPort, 443)
+	upstreamKind := strings.ToLower(strings.TrimSpace(req.UpstreamKind))
+	if upstreamKind != "lb" {
+		upstreamKind = "main"
+	}
+	if upstreamKind == "lb" && req.UpstreamLBID <= 0 {
+		http.Error(w, "upstream_lb_id is required", http.StatusBadRequest)
+		return
+	}
 	job := s.newProvisionJob()
-	go s.runProvisionProxy(job.ID, req.Host, req.SSHPort, req.NewSSHPort, req.RootPass, req.ProxyName, req.ProxyPublicIP, upstreamHost, upstreamHTTPSPort, req.DisableHTTP, httpsPort)
+	go s.runProvisionProxy(job.ID, req.Host, req.SSHPort, req.NewSSHPort, req.RootPass, req.ProxyName, req.ProxyPublicIP, upstreamHost, upstreamHTTPSPort, req.DisableHTTP, httpsPort, upstreamKind, req.UpstreamLBID)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"job_id":              job.ID,
 		"status":              job.Status,
@@ -5311,6 +5325,9 @@ func (s *Server) handleAdminProxyApplySettings(w http.ResponseWriter, r *http.Re
 		ProxyID              int64  `json:"proxy_id"`
 		MainDNSUpstream      string `json:"main_dns_upstream"`
 		UseMainStreamDNS     bool   `json:"use_main_stream_dns"`
+		UpstreamKind         string `json:"upstream_kind"`
+		UpstreamLBID         int64  `json:"upstream_lb_id"`
+		SetUpstreamTarget    bool   `json:"set_upstream_target"`
 		UpstreamHTTPSPort    int    `json:"upstream_https_port"`
 		SetUpstreamHTTPSPort bool   `json:"set_upstream_https_port"`
 		DisableHTTPListener  bool   `json:"disable_http_listener"`
@@ -5363,6 +5380,28 @@ func (s *Server) handleAdminProxyApplySettings(w http.ResponseWriter, r *http.Re
 		httpsPort = normalizePortOrDefault(req.HTTPSPort, 443)
 	}
 	metadata["https_port"] = httpsPort
+	if req.SetUpstreamTarget {
+		kind := strings.ToLower(strings.TrimSpace(req.UpstreamKind))
+		if kind != "lb" {
+			kind = "main"
+		}
+		metadata["upstream_kind"] = kind
+		if kind == "lb" {
+			if req.UpstreamLBID <= 0 {
+				http.Error(w, "upstream_lb_id is required", http.StatusBadRequest)
+				return
+			}
+			if _, lbErr := s.repo.GetLBNodeByID(r.Context(), req.UpstreamLBID); lbErr != nil {
+				http.Error(w, "upstream lb not found", http.StatusBadRequest)
+				return
+			}
+			metadata["upstream_lb_id"] = req.UpstreamLBID
+			metadata["provision_mode"] = "proxy-to-lb-stream"
+		} else {
+			delete(metadata, "upstream_lb_id")
+			metadata["provision_mode"] = "proxy-to-main-stream"
+		}
+	}
 	tlsHost := strings.TrimSpace(fmt.Sprintf("%v", metadata["tls_dns_host"]))
 	if tlsHost == "<nil>" {
 		tlsHost = ""
@@ -5744,7 +5783,7 @@ func (s *Server) handleAdminDNSPoolRotate(w http.ResponseWriter, r *http.Request
 		http.Error(w, "invalid node", http.StatusBadRequest)
 		return
 	}
-	next, previous, rotateErr := s.rotateNextDNSEntryForScope(r.Context(), lbNodeID)
+	next, previous, rotateErr := s.rotateDNSScope(r.Context(), scope, lbNodeID)
 	if rotateErr != nil {
 		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
 		return
@@ -5760,6 +5799,28 @@ func (s *Server) handleAdminDNSPoolRotate(w http.ResponseWriter, r *http.Request
 		"previous": previous,
 		"active":   next,
 	})
+}
+
+func (s *Server) rotateDNSScope(ctx context.Context, scope string, lbNodeID *int64) (storage.DNSEntry, *storage.DNSEntry, error) {
+	scope = strings.ToLower(strings.TrimSpace(scope))
+	if strings.HasPrefix(scope, "proxy:") {
+		proxyID, err := strconv.ParseInt(strings.TrimPrefix(scope, "proxy:"), 10, 64)
+		if err != nil || proxyID <= 0 {
+			return storage.DNSEntry{}, nil, fmt.Errorf("invalid proxy scope")
+		}
+		next, previous, rotErr := s.repo.RotateNextProxyDNSEntry(ctx, proxyID)
+		if rotErr != nil {
+			return next, previous, rotErr
+		}
+		if node, nodeErr := s.repo.GetProxyNodeByID(ctx, proxyID); nodeErr == nil {
+			metadata := parseProxyMetadata(node.Metadata)
+			upstream := strings.TrimSpace(fmt.Sprintf("%v", metadata["main_dns_upstream"]))
+			tlsHost := strings.TrimSpace(next.Hostname)
+			_, _ = s.applyProxyNginxConfig(ctx, node, upstream, metadataInt(metadata, "upstream_https_port", 443), tlsHost, metadataBool(metadata, "disable_http_listener", false), metadataInt(metadata, "https_port", 443), false)
+		}
+		return next, previous, nil
+	}
+	return s.rotateNextDNSEntryForScope(ctx, lbNodeID)
 }
 
 func (s *Server) rotateNextDNSEntryForScope(ctx context.Context, lbNodeID *int64) (storage.DNSEntry, *storage.DNSEntry, error) {
@@ -5786,6 +5847,9 @@ func (s *Server) rotateNextDNSEntryForScope(ctx context.Context, lbNodeID *int64
 	for i := range entries {
 		item := entries[i]
 		if item.LBNodeID != nil {
+			continue
+		}
+		if item.ProxyNodeID != nil {
 			continue
 		}
 		if item.OwnerUserID != nil {
@@ -12032,30 +12096,33 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 	}
 	// We store ssh_port in lb_nodes.metadata (implemented in provisioning step).
 	type Item struct {
-		ID                 string `json:"id"`
-		Name               string `json:"name"`
-		PublicIP           string `json:"public_ip"`
-		SSHPort            int    `json:"ssh_port"`
-		SSHUseDDNS         bool   `json:"ssh_use_ddns"`
-		SSHDDNSHost        string `json:"ssh_ddns_host"`
-		StreamHTTPPort     string `json:"stream_http_port"`
-		StreamHTTPSPort    string `json:"stream_https_port"`
-		StreamHTTPEnabled  bool   `json:"stream_http_enabled"`
-		StreamHTTPSEnabled bool   `json:"stream_https_enabled"`
-		FFmpegDebugLogs    bool   `json:"ffmpeg_debug_logs"`
-		SlotsTotal         int    `json:"slots_total"`
-		BandwidthMbps      int    `json:"bandwidth_mbps"`
-		LBCountryRoutes    string `json:"lb_country_routes"`
-		HeartbeatOnline    bool   `json:"heartbeat_online"`
-		OfflineReason      string `json:"offline_reason,omitempty"`
-		LastError          string `json:"last_error,omitempty"`
-		PublicDomain       string `json:"public_domain"`
-		EnableSSL          bool   `json:"enable_ssl"`
-		CleanupIntervalHrs int    `json:"cleanup_interval_hours"`
-		CleanupLastRunAt   string `json:"cleanup_last_run_at,omitempty"`
-		LastSeen           string `json:"last_heartbeat_at,omitempty"`
-		Status             string `json:"status"`
-		Metadata           any    `json:"metadata,omitempty"`
+		ID                 string  `json:"id"`
+		Name               string  `json:"name"`
+		PublicIP           string  `json:"public_ip"`
+		SSHPort            int     `json:"ssh_port"`
+		SSHUseDDNS         bool    `json:"ssh_use_ddns"`
+		SSHDDNSHost        string  `json:"ssh_ddns_host"`
+		StreamHTTPPort     string  `json:"stream_http_port"`
+		StreamHTTPSPort    string  `json:"stream_https_port"`
+		StreamHTTPEnabled  bool    `json:"stream_http_enabled"`
+		StreamHTTPSEnabled bool    `json:"stream_https_enabled"`
+		FFmpegDebugLogs    bool    `json:"ffmpeg_debug_logs"`
+		SlotsTotal         int     `json:"slots_total"`
+		BandwidthMbps      int     `json:"bandwidth_mbps"`
+		LBCountryRoutes    string  `json:"lb_country_routes"`
+		StreamsOnDemand    bool    `json:"streams_on_demand"`
+		MirrorLive         bool    `json:"mirror_live"`
+		MirrorBouquetIDs   []int64 `json:"mirror_bouquet_ids"`
+		HeartbeatOnline    bool    `json:"heartbeat_online"`
+		OfflineReason      string  `json:"offline_reason,omitempty"`
+		LastError          string  `json:"last_error,omitempty"`
+		PublicDomain       string  `json:"public_domain"`
+		EnableSSL          bool    `json:"enable_ssl"`
+		CleanupIntervalHrs int     `json:"cleanup_interval_hours"`
+		CleanupLastRunAt   string  `json:"cleanup_last_run_at,omitempty"`
+		LastSeen           string  `json:"last_heartbeat_at,omitempty"`
+		Status             string  `json:"status"`
+		Metadata           any     `json:"metadata,omitempty"`
 	}
 	var out []Item
 	timeoutSec := effectiveLBHeartbeatTimeoutSec(s.cfg)
@@ -12083,6 +12150,9 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 			SlotsTotal:         firstPositive(md.SlotsTotal, n.CapacityScore),
 			BandwidthMbps:      firstPositive(md.BandwidthMbps, s.cfg.LBBandwidthMbps),
 			LBCountryRoutes:    strings.Join(md.RouteCountries, "\n"),
+			StreamsOnDemand:    md.StreamsOnDemand,
+			MirrorLive:         md.MirrorLive,
+			MirrorBouquetIDs:   md.MirrorBouquetIDs,
 			HeartbeatOnline:    heartbeatOnline,
 			OfflineReason:      offlineReason,
 			LastError:          md.LastError,
@@ -12152,23 +12222,26 @@ func (s *Server) handleAdminSettingsCommand(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		ServerID           string `json:"server_id"` // main | lb:<id>
-		LBNodeName         string `json:"lb_node_name"`
-		SSHUseDDNS         *bool  `json:"ssh_use_ddns"`
-		SSHDDNSHost        string `json:"ssh_ddns_host"`
-		PublicDomain       string `json:"public_domain"`
-		EnableSSL          *bool  `json:"enable_ssl"`
-		StreamHTTPPort     string `json:"stream_http_port"`
-		StreamHTTPSPort    string `json:"stream_https_port"`
-		StreamHTTPEnabled  *bool  `json:"stream_http_enabled"`
-		StreamHTTPSEnabled *bool  `json:"stream_https_enabled"`
-		FFmpegDebugLogs    *bool  `json:"ffmpeg_debug_logs"`
-		LBCountryRoutes    string `json:"lb_country_routes"`
-		SlotsTotal         int    `json:"slots_total"`
-		BandwidthMbps      int    `json:"bandwidth_mbps"`
-		UIPort             string `json:"ui_port"`
-		UIWhitelist        string `json:"ui_whitelist"`
-		CleanupIntervalHrs int    `json:"cleanup_interval_hours"`
+		ServerID           string  `json:"server_id"` // main | lb:<id>
+		LBNodeName         string  `json:"lb_node_name"`
+		SSHUseDDNS         *bool   `json:"ssh_use_ddns"`
+		SSHDDNSHost        string  `json:"ssh_ddns_host"`
+		PublicDomain       string  `json:"public_domain"`
+		EnableSSL          *bool   `json:"enable_ssl"`
+		StreamHTTPPort     string  `json:"stream_http_port"`
+		StreamHTTPSPort    string  `json:"stream_https_port"`
+		StreamHTTPEnabled  *bool   `json:"stream_http_enabled"`
+		StreamHTTPSEnabled *bool   `json:"stream_https_enabled"`
+		FFmpegDebugLogs    *bool   `json:"ffmpeg_debug_logs"`
+		LBCountryRoutes    string  `json:"lb_country_routes"`
+		StreamsOnDemand    *bool   `json:"streams_on_demand"`
+		MirrorLive         *bool   `json:"mirror_live"`
+		MirrorBouquetIDs   []int64 `json:"mirror_bouquet_ids"`
+		SlotsTotal         int     `json:"slots_total"`
+		BandwidthMbps      int     `json:"bandwidth_mbps"`
+		UIPort             string  `json:"ui_port"`
+		UIWhitelist        string  `json:"ui_whitelist"`
+		CleanupIntervalHrs int     `json:"cleanup_interval_hours"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -12213,23 +12286,26 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		ServerID           string `json:"server_id"` // main | lb:<id>
-		LBNodeName         string `json:"lb_node_name"`
-		SSHUseDDNS         *bool  `json:"ssh_use_ddns"`
-		SSHDDNSHost        string `json:"ssh_ddns_host"`
-		PublicDomain       string `json:"public_domain"`
-		EnableSSL          *bool  `json:"enable_ssl"`
-		StreamHTTPPort     string `json:"stream_http_port"`
-		StreamHTTPSPort    string `json:"stream_https_port"`
-		StreamHTTPEnabled  *bool  `json:"stream_http_enabled"`
-		StreamHTTPSEnabled *bool  `json:"stream_https_enabled"`
-		FFmpegDebugLogs    *bool  `json:"ffmpeg_debug_logs"`
-		LBCountryRoutes    string `json:"lb_country_routes"`
-		SlotsTotal         int    `json:"slots_total"`
-		BandwidthMbps      int    `json:"bandwidth_mbps"`
-		UIPort             string `json:"ui_port"`
-		UIWhitelist        string `json:"ui_whitelist"`
-		CleanupIntervalHrs int    `json:"cleanup_interval_hours"`
+		ServerID           string  `json:"server_id"` // main | lb:<id>
+		LBNodeName         string  `json:"lb_node_name"`
+		SSHUseDDNS         *bool   `json:"ssh_use_ddns"`
+		SSHDDNSHost        string  `json:"ssh_ddns_host"`
+		PublicDomain       string  `json:"public_domain"`
+		EnableSSL          *bool   `json:"enable_ssl"`
+		StreamHTTPPort     string  `json:"stream_http_port"`
+		StreamHTTPSPort    string  `json:"stream_https_port"`
+		StreamHTTPEnabled  *bool   `json:"stream_http_enabled"`
+		StreamHTTPSEnabled *bool   `json:"stream_https_enabled"`
+		FFmpegDebugLogs    *bool   `json:"ffmpeg_debug_logs"`
+		LBCountryRoutes    string  `json:"lb_country_routes"`
+		StreamsOnDemand    *bool   `json:"streams_on_demand"`
+		MirrorLive         *bool   `json:"mirror_live"`
+		MirrorBouquetIDs   []int64 `json:"mirror_bouquet_ids"`
+		SlotsTotal         int     `json:"slots_total"`
+		BandwidthMbps      int     `json:"bandwidth_mbps"`
+		UIPort             string  `json:"ui_port"`
+		UIWhitelist        string  `json:"ui_whitelist"`
+		CleanupIntervalHrs int     `json:"cleanup_interval_hours"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -12320,6 +12396,15 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	} else if strings.TrimSpace(req.LBCountryRoutes) == "" {
 		metadataPatch["route_countries"] = ""
 	}
+	if req.StreamsOnDemand != nil {
+		metadataPatch["streams_on_demand"] = *req.StreamsOnDemand
+	}
+	if req.MirrorLive != nil {
+		metadataPatch["mirror_live"] = *req.MirrorLive
+	}
+	if req.MirrorBouquetIDs != nil {
+		metadataPatch["mirror_bouquet_ids"] = req.MirrorBouquetIDs
+	}
 	if strings.TrimSpace(req.PublicDomain) != "" {
 		metadataPatch["public_domain"] = strings.TrimSpace(req.PublicDomain)
 	}
@@ -12333,6 +12418,11 @@ func (s *Server) handleAdminSettingsApply(w http.ResponseWriter, r *http.Request
 	if nextName := strings.TrimSpace(req.LBNodeName); nextName != "" {
 		if err := s.repo.SetLBNodeNameByID(r.Context(), lbID, nextName); err != nil {
 			log.Printf("warning: failed to persist lb name after apply lb_id=%d name=%q err=%v", lbID, nextName, err)
+		}
+	}
+	if req.MirrorLive != nil && *req.MirrorLive {
+		if _, mirrorErr := s.mirrorLiveStreamsOntoLB(r.Context(), lbID, req.MirrorBouquetIDs); mirrorErr != nil {
+			log.Printf("warning: lb live mirror after apply failed lb_id=%d err=%v", lbID, mirrorErr)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -13403,129 +13493,6 @@ func (s *Server) runProxySSH(ctx context.Context, node storage.ProxyNode, remote
 		return "", fmt.Errorf("%s", msg)
 	}
 	return msg, nil
-}
-
-func (s *Server) applyProxyNginxConfig(ctx context.Context, node storage.ProxyNode, upstreamHost string, upstreamHTTPSPort int, tlsHost string, disableHTTP bool, httpsPort int, forceHTTP bool) (string, error) {
-	upstreamHost = strings.TrimSpace(upstreamHost)
-	if upstreamHost == "" {
-		upstreamHost = s.resolveDefaultProxyMainUpstream(ctx)
-	}
-	upstreamHost, err := normalizeProxyUpstreamHost(upstreamHost)
-	if err != nil {
-		return "", fmt.Errorf("invalid upstream host: %w", err)
-	}
-	upstreamHTTPSPort = normalizePortOrDefault(upstreamHTTPSPort, 443)
-	httpsPort = normalizePortOrDefault(httpsPort, 443)
-	tlsHost = strings.TrimSpace(tlsHost)
-	effectiveDisableHTTP := disableHTTP && tlsHost != "" && !forceHTTP
-	upstreamURL := fmt.Sprintf("https://%s:%d", upstreamHost, upstreamHTTPSPort)
-	script := strings.TrimSpace(fmt.Sprintf(`
-set -e
-UPSTREAM_URL=%s
-TLS_HOST=%s
-DISABLE_HTTP=%s
-HTTPS_PORT=%s
-mkdir -p /var/www/certbot
-if [ "$DISABLE_HTTP" != "1" ]; then
-cat >/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'
-server {
-    listen 80 default_server;
-    listen [::]:80 default_server;
-    server_name _;
-    client_max_body_size 10m;
-    client_body_buffer_size 128k;
-    client_body_timeout 12s;
-    keepalive_timeout 15s;
-    send_timeout 10s;
-
-    location /.well-known/acme-challenge/ {
-        root /var/www/certbot;
-        try_files $uri =404;
-    }
-
-    location / {
-        proxy_pass __UPSTREAM_URL__;
-        proxy_redirect off;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Original-Scheme $scheme;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-Host $host;
-        proxy_set_header X-Forwarded-Port $server_port;
-        proxy_ssl_server_name on;
-        proxy_ssl_name __UPSTREAM_SNI__;
-        proxy_pass_request_headers on;
-        proxy_max_temp_file_size 0;
-        proxy_connect_timeout 90s;
-        proxy_send_timeout 90s;
-        proxy_read_timeout 90s;
-        proxy_buffer_size 4k;
-        proxy_buffers 4 32k;
-        proxy_busy_buffers_size 64k;
-        proxy_temp_file_write_size 64k;
-    }
-}
-EOF
-else
-cat >/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'
-# HTTP listener disabled by proxy settings.
-EOF
-fi
-if [ -n "$TLS_HOST" ] && [ -f "/etc/letsencrypt/live/${TLS_HOST}/fullchain.pem" ] && [ -f "/etc/letsencrypt/live/${TLS_HOST}/privkey.pem" ]; then
-cat >>/etc/nginx/sites-available/kalyx-proxy.conf <<'EOF'
-server {
-    listen __HTTPS_PORT__ ssl http2;
-    listen [::]:__HTTPS_PORT__ ssl http2;
-    server_name __TLS_HOST__;
-    ssl_certificate /etc/letsencrypt/live/__TLS_HOST__/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/__TLS_HOST__/privkey.pem;
-    ssl_session_timeout 1d;
-    ssl_session_cache shared:SSL:10m;
-    ssl_protocols TLSv1.2 TLSv1.3;
-
-    location / {
-        proxy_pass __UPSTREAM_URL__;
-        proxy_redirect off;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Original-Scheme $scheme;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-Host $host;
-        proxy_set_header X-Forwarded-Port $server_port;
-        proxy_ssl_server_name on;
-        proxy_ssl_name __UPSTREAM_SNI__;
-        proxy_pass_request_headers on;
-        proxy_max_temp_file_size 0;
-        proxy_connect_timeout 90s;
-        proxy_send_timeout 90s;
-        proxy_read_timeout 90s;
-        proxy_buffer_size 4k;
-        proxy_buffers 4 32k;
-        proxy_busy_buffers_size 64k;
-        proxy_temp_file_write_size 64k;
-    }
-}
-EOF
-fi
-sed -i "s|__UPSTREAM_URL__|${UPSTREAM_URL}|g" /etc/nginx/sites-available/kalyx-proxy.conf
-sed -i "s|__UPSTREAM_SNI__|%s|g" /etc/nginx/sites-available/kalyx-proxy.conf
-sed -i "s|__HTTPS_PORT__|${HTTPS_PORT}|g" /etc/nginx/sites-available/kalyx-proxy.conf
-if [ -n "$TLS_HOST" ]; then
-  sed -i "s|__TLS_HOST__|${TLS_HOST}|g" /etc/nginx/sites-available/kalyx-proxy.conf
-fi
-ln -sf /etc/nginx/sites-available/kalyx-proxy.conf /etc/nginx/sites-enabled/kalyx-proxy.conf
-rm -f /etc/nginx/sites-enabled/default
-nginx -t
-systemctl restart nginx
-echo PROXY_NGINX_OK
-`, shellSingleQuote(upstreamURL), shellSingleQuote(tlsHost), shellSingleQuote(boolToShellFlag(effectiveDisableHTTP)), shellSingleQuote(strconv.Itoa(httpsPort)), upstreamHost))
-	return s.runProxySSH(ctx, node, "bash -lc "+shellSingleQuote(script), 90*time.Second)
 }
 
 func parseProxyMetadata(raw string) map[string]any {
@@ -18005,11 +17972,11 @@ func (s *Server) runDNSRotateSchedulerPass(ctx context.Context) {
 		if setting.LastRotatedAt != nil && now.Sub(setting.LastRotatedAt.UTC()) < interval {
 			continue
 		}
-		_, lbNodeID, parseErr := s.resolveDNSNodeScope(ctx, setting.NodeScope)
+		scope, lbNodeID, parseErr := s.resolveDNSNodeScope(ctx, setting.NodeScope)
 		if parseErr != nil {
 			continue
 		}
-		if _, _, rotErr := s.rotateNextDNSEntryForScope(ctx, lbNodeID); rotErr != nil {
+		if _, _, rotErr := s.rotateDNSScope(ctx, scope, lbNodeID); rotErr != nil {
 			continue
 		}
 		var scopeActive *storage.DNSEntry
@@ -18020,7 +17987,15 @@ func (s *Server) runDNSRotateSchedulerPass(ctx context.Context) {
 				if !strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
 					continue
 				}
-				if lbNodeID == nil && item.LBNodeID == nil {
+				if strings.HasPrefix(scope, "proxy:") {
+					proxyID, _ := strconv.ParseInt(strings.TrimPrefix(scope, "proxy:"), 10, 64)
+					if item.ProxyNodeID != nil && *item.ProxyNodeID == proxyID {
+						scopeActive = &item
+						break
+					}
+					continue
+				}
+				if lbNodeID == nil && item.LBNodeID == nil && item.ProxyNodeID == nil {
 					if item.OwnerUserID != nil {
 						continue
 					}
@@ -18093,6 +18068,16 @@ func (s *Server) resolveDNSNodeScope(ctx context.Context, nodeScope string) (str
 			return "", nil, err
 		}
 		return scope, &lbID, nil
+	}
+	if strings.HasPrefix(scope, "proxy:") {
+		proxyID, err := strconv.ParseInt(strings.TrimPrefix(scope, "proxy:"), 10, 64)
+		if err != nil || proxyID <= 0 {
+			return "", nil, fmt.Errorf("invalid proxy scope")
+		}
+		if _, proxyErr := s.repo.GetProxyNodeByID(ctx, proxyID); proxyErr != nil {
+			return "", nil, proxyErr
+		}
+		return fmt.Sprintf("proxy:%d", proxyID), nil, nil
 	}
 	lbID, err := s.resolveLBNodeIDByName(ctx, scope)
 	if err != nil {
@@ -19798,6 +19783,7 @@ func (s *Server) resolveLiveRedirectTarget(ctx context.Context, streamIDRaw stri
 				port = defaultPort
 			}
 		}
+		host, scheme, port, defaultPort = s.applyProxyFrontToRedirect(ctx, node.ID, host, scheme, port, defaultPort)
 		addr := host
 		if port != "" && port != defaultPort {
 			addr = net.JoinHostPort(host, port)
@@ -20068,6 +20054,9 @@ type serverMetadata struct {
 	PublicDomain             string
 	EnableSSL                bool
 	RouteCountries           []string
+	StreamsOnDemand          bool
+	MirrorLive               bool
+	MirrorBouquetIDs         []int64
 	DiskCleanupIntervalHours int
 	DiskCleanupLastRunAt     string
 	StreamMonitorApplyNonce  int64
@@ -20175,6 +20164,15 @@ func parseServerMetadata(raw string) serverMetadata {
 	}
 	if b, ok := boolFromAny(v["enable_ssl"]); ok {
 		out.EnableSSL = b
+	}
+	if b, ok := boolFromAny(v["streams_on_demand"]); ok {
+		out.StreamsOnDemand = b
+	}
+	if b, ok := boolFromAny(v["mirror_live"]); ok {
+		out.MirrorLive = b
+	}
+	if rawMirror, ok := v["mirror_bouquet_ids"]; ok {
+		out.MirrorBouquetIDs = parseMirrorBouquetIDs(rawMirror)
 	}
 	if rawRoutes, ok := v["route_countries"]; ok {
 		switch t := rawRoutes.(type) {
@@ -21340,7 +21338,7 @@ ENABLE_SSL=false
 	s.finalizeProvisionJob(jobID, nil)
 }
 
-func (s *Server) runProvisionProxy(jobID string, host string, sshPort int, newSSHPort int, rootPassword, proxyName, proxyPublicIP, mainDNSUpstream string, upstreamHTTPSPort int, disableHTTP bool, httpsPort int) {
+func (s *Server) runProvisionProxy(jobID string, host string, sshPort int, newSSHPort int, rootPassword, proxyName, proxyPublicIP, mainDNSUpstream string, upstreamHTTPSPort int, disableHTTP bool, httpsPort int, upstreamKind string, upstreamLBID int64) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.finalizeProvisionJob(jobID, fmt.Errorf("panic: %v", r))
@@ -21364,12 +21362,20 @@ func (s *Server) runProvisionProxy(jobID string, host string, sshPort int, newSS
 		return nil
 	}
 
+	if upstreamKind != "lb" {
+		upstreamKind = "main"
+	}
 	metadata := map[string]any{
 		"main_dns_upstream":     strings.TrimSpace(mainDNSUpstream),
+		"upstream_kind":         upstreamKind,
 		"upstream_https_port":   normalizePortOrDefault(upstreamHTTPSPort, 443),
 		"disable_http_listener": disableHTTP,
 		"https_port":            normalizePortOrDefault(httpsPort, 443),
 		"provision_mode":        "proxy-to-main-stream",
+	}
+	if upstreamKind == "lb" && upstreamLBID > 0 {
+		metadata["upstream_lb_id"] = upstreamLBID
+		metadata["provision_mode"] = "proxy-to-lb-stream"
 	}
 	metadataJSON, _ := json.Marshal(metadata)
 	proxyNode, err := s.repo.UpsertProxyNode(context.Background(), storage.UpsertProxyNodeInput{
@@ -21508,11 +21514,16 @@ nginx -t
 
 	finalMetadata := map[string]any{
 		"main_dns_upstream":     strings.TrimSpace(mainDNSUpstream),
+		"upstream_kind":         upstreamKind,
 		"upstream_https_port":   normalizePortOrDefault(upstreamHTTPSPort, 443),
 		"disable_http_listener": disableHTTP,
 		"https_port":            normalizePortOrDefault(httpsPort, 443),
 		"provision_mode":        "proxy-to-main-stream",
 		"provisioned_at":        time.Now().UTC().Format(time.RFC3339),
+	}
+	if upstreamKind == "lb" && upstreamLBID > 0 {
+		finalMetadata["upstream_lb_id"] = upstreamLBID
+		finalMetadata["provision_mode"] = "proxy-to-lb-stream"
 	}
 	finalJSON, _ := json.Marshal(finalMetadata)
 	_ = s.repo.UpdateProxyNode(context.Background(), proxyNode.ID, storage.UpsertProxyNodeInput{

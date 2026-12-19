@@ -38,6 +38,11 @@ type DNSEntryCertStatus = {
   installed: boolean;
 };
 
+type LBOption = {
+  id: number;
+  name: string;
+};
+
 function parseMetadata(raw?: string): Record<string, unknown> {
   if (!raw) return {};
   try {
@@ -103,6 +108,11 @@ export default function ProxyPage() {
   const [settingsUpstreamHTTPSPort, setSettingsUpstreamHTTPSPort] = useState(443);
   const [settingsDisableHTTP, setSettingsDisableHTTP] = useState(false);
   const [settingsHTTPSPort, setSettingsHTTPSPort] = useState(443);
+  const [settingsUpstreamKind, setSettingsUpstreamKind] = useState<"main" | "lb">("main");
+  const [settingsUpstreamLBID, setSettingsUpstreamLBID] = useState(0);
+  const [provisionUpstreamKind, setProvisionUpstreamKind] = useState<"main" | "lb">("main");
+  const [provisionUpstreamLBID, setProvisionUpstreamLBID] = useState(0);
+  const [lbOptions, setLBOptions] = useState<LBOption[]>([]);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsApplyBusy, setSettingsApplyBusy] = useState(false);
   const [settingsCertBusy, setSettingsCertBusy] = useState(false);
@@ -144,12 +154,18 @@ export default function ProxyPage() {
   async function loadProxies(options?: { silent?: boolean }) {
     try {
       if (!options?.silent) setError("");
-      const [resp, dnsResp, uiDNSResp] = await Promise.all([
+      const [resp, dnsResp, uiDNSResp, lbResp] = await Promise.all([
         apiGet<{ items: ProxyNode[] }>("/api/admin/proxies"),
         apiGet<{ items: DNSEntry[] }>("/api/admin/dns-pool"),
-        apiGet<{ ui_dns?: string }>("/api/admin/dns-pool/ui-dns")
+        apiGet<{ ui_dns?: string }>("/api/admin/dns-pool/ui-dns"),
+        apiGet<{ items: Array<{ id: string; name: string }> }>("/api/admin/settings/lb").catch(() => ({ items: [] }))
       ]);
       setItems(resp.items ?? []);
+      setLBOptions(
+        (lbResp.items ?? [])
+          .map((item) => ({ id: Number(String(item.id || "").replace("lb:", "")), name: item.name }))
+          .filter((item) => item.id > 0)
+      );
       const allDNSItems = dnsResp.items ?? [];
       setDNSItems(allDNSItems);
       setUIDNS(String(uiDNSResp.ui_dns ?? "").trim());
@@ -239,6 +255,9 @@ export default function ProxyPage() {
     setSettingsUpstreamHTTPSPort(metadataInt(selectedProxy.metadata, "upstream_https_port", 443));
     setSettingsDisableHTTP(metadataBool(selectedProxy.metadata, "disable_http_listener"));
     setSettingsHTTPSPort(metadataInt(selectedProxy.metadata, "https_port", 443));
+    const kind = String(parseMetadata(selectedProxy.metadata).upstream_kind || "main").toLowerCase() === "lb" ? "lb" : "main";
+    setSettingsUpstreamKind(kind);
+    setSettingsUpstreamLBID(Number(parseMetadata(selectedProxy.metadata).upstream_lb_id || 0));
     setSettingsCertDNSEntryID(0);
     hydratedProxyIDRef.current = selectedProxyID;
   }, [selectedProxyID, selectedProxy]);
@@ -261,6 +280,8 @@ export default function ProxyPage() {
         proxy_name: provisionProxyName.trim(),
         proxy_public_ip: provisionPublicIP.trim(),
         main_dns_upstream: provisionMainDNS.trim(),
+        upstream_kind: provisionUpstreamKind,
+        upstream_lb_id: provisionUpstreamKind === "lb" ? Number(provisionUpstreamLBID || 0) : 0,
         upstream_https_port: Number(provisionUpstreamHTTPSPort || 443),
         disable_http_listener: provisionDisableHTTP,
         https_port: Number(provisionHTTPSPort || 443)
@@ -292,7 +313,9 @@ export default function ProxyPage() {
         metadata: {
           upstream_https_port: Number(settingsUpstreamHTTPSPort || 443),
           disable_http_listener: settingsDisableHTTP,
-          https_port: Number(settingsHTTPSPort || 443)
+          https_port: Number(settingsHTTPSPort || 443),
+          upstream_kind: settingsUpstreamKind,
+          upstream_lb_id: settingsUpstreamKind === "lb" ? Number(settingsUpstreamLBID || 0) : 0
         }
       };
       await apiPatch<ProxyNode>(`/api/admin/proxies/${selectedProxy.id}`, payload);
@@ -319,7 +342,10 @@ export default function ProxyPage() {
         set_disable_http_listener: true,
         disable_http_listener: settingsDisableHTTP,
         set_https_port: true,
-        https_port: Number(settingsHTTPSPort || 443)
+        https_port: Number(settingsHTTPSPort || 443),
+        set_upstream_target: true,
+        upstream_kind: settingsUpstreamKind,
+        upstream_lb_id: settingsUpstreamKind === "lb" ? Number(settingsUpstreamLBID || 0) : 0
       });
       if (resp.main_dns_upstream) {
         setSettingsMainDNS(String(resp.main_dns_upstream));
@@ -528,6 +554,26 @@ export default function ProxyPage() {
               <input placeholder="203.0.113.10" value={provisionPublicIP} onChange={(e) => setProvisionPublicIP(e.target.value)} />
             </label>
             <label className="field">
+              <span>{t("proxy.fields.upstreamTarget")}</span>
+              <select value={provisionUpstreamKind} onChange={(e) => setProvisionUpstreamKind(e.target.value === "lb" ? "lb" : "main")}>
+                <option value="main">{t("proxy.options.upstreamMain")}</option>
+                <option value="lb">{t("proxy.options.upstreamLb")}</option>
+              </select>
+            </label>
+            {provisionUpstreamKind === "lb" ? (
+              <label className="field">
+                <span>{t("proxy.fields.upstreamLb")}</span>
+                <select value={provisionUpstreamLBID} onChange={(e) => setProvisionUpstreamLBID(Number(e.target.value) || 0)}>
+                  <option value={0}>{t("proxy.placeholders.selectLb")}</option>
+                  {lbOptions.map((lb) => (
+                    <option key={`provision-lb-${lb.id}`} value={lb.id}>
+                      {lb.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            <label className="field">
               <span>{t("proxy.provision.fields.mainDnsUpstream")}</span>
               <select value={provisionMainDNS} onChange={(e) => setProvisionMainDNS(e.target.value)}>
                 <option value="">{t("proxy.provision.placeholders.selectCertifiedMainDns")}</option>
@@ -612,6 +658,26 @@ export default function ProxyPage() {
                 <option value="ERROR">ERROR</option>
               </select>
             </label>
+            <label className="field">
+              <span>{t("proxy.fields.upstreamTarget")}</span>
+              <select value={settingsUpstreamKind} onChange={(e) => setSettingsUpstreamKind(e.target.value === "lb" ? "lb" : "main")}>
+                <option value="main">{t("proxy.options.upstreamMain")}</option>
+                <option value="lb">{t("proxy.options.upstreamLb")}</option>
+              </select>
+            </label>
+            {settingsUpstreamKind === "lb" ? (
+              <label className="field">
+                <span>{t("proxy.fields.upstreamLb")}</span>
+                <select value={settingsUpstreamLBID} onChange={(e) => setSettingsUpstreamLBID(Number(e.target.value) || 0)}>
+                  <option value={0}>{t("proxy.placeholders.selectLb")}</option>
+                  {lbOptions.map((lb) => (
+                    <option key={`settings-lb-${lb.id}`} value={lb.id}>
+                      {lb.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <label className="field">
               <span>{t("proxy.fields.mainDnsUpstream")}</span>
               <select value={settingsMainDNS} onChange={(e) => setSettingsMainDNS(e.target.value)}>

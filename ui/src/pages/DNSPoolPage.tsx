@@ -994,6 +994,43 @@ export default function DNSPoolPage() {
                       <span>{t("dnsPool.activeDns", { value: activeProxyGroup.entries.find((item) => item.state === "ACTIVE")?.hostname ?? "-" })}</span>
                       <span>{t("dnsPool.nodeProxy", { name: activeProxyGroup.proxy.name })}</span>
                     </div>
+                    <div className="inline-actions">
+                      <button className="btn btn-primary" onClick={() => void onRotateNow(`proxy:${activeProxyGroup.proxy.id}`)} disabled={busy}>
+                        {t("dnsPool.actions.rotateNow")}
+                      </button>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={settingFor(`proxy:${activeProxyGroup.proxy.id}`).enabled}
+                          onChange={(e) => updateTimerDraft(`proxy:${activeProxyGroup.proxy.id}`, { enabled: e.target.checked })}
+                        />
+                        {t("dnsPool.timerOn")}
+                      </label>
+                      <span className="timer-field">
+                        <input
+                          className="timer-input"
+                          type="number"
+                          min={0}
+                          value={settingFor(`proxy:${activeProxyGroup.proxy.id}`).hours}
+                          onChange={(e) => updateTimerDraft(`proxy:${activeProxyGroup.proxy.id}`, { hours: Number(e.target.value || 0) })}
+                        />
+                        <span>h</span>
+                      </span>
+                      <span className="timer-field">
+                        <input
+                          className="timer-input"
+                          type="number"
+                          min={0}
+                          max={59}
+                          value={settingFor(`proxy:${activeProxyGroup.proxy.id}`).minutes}
+                          onChange={(e) => updateTimerDraft(`proxy:${activeProxyGroup.proxy.id}`, { minutes: Number(e.target.value || 0) })}
+                        />
+                        <span>min</span>
+                      </span>
+                      <button className="btn btn-secondary" onClick={() => void onSaveTimer(`proxy:${activeProxyGroup.proxy.id}`)} disabled={busy}>
+                        {t("dnsPool.actions.saveTimer")}
+                      </button>
+                    </div>
                   </th>
                 </tr>
                 <tr>

@@ -319,6 +319,115 @@ WHERE id = $1
 	return tx.Commit()
 }
 
+func (r *Repository) RotateNextProxyDNSEntry(ctx context.Context, proxyNodeID int64) (DNSEntry, *DNSEntry, error) {
+	if proxyNodeID <= 0 {
+		return DNSEntry{}, nil, fmt.Errorf("invalid proxy node id")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return DNSEntry{}, nil, err
+	}
+	defer tx.Rollback()
+
+	var current *DNSEntry
+	{
+		row := tx.QueryRowContext(ctx, `
+SELECT id, hostname, proxy_node_id, weight, state, cooldown_until, last_ok_at, fail_count
+FROM dns_entries
+WHERE proxy_node_id = $1
+  AND state = 'ACTIVE'
+ORDER BY id ASC
+LIMIT 1
+`, proxyNodeID)
+		item := DNSEntry{}
+		var proxyID sql.NullInt64
+		var cooldown sql.NullTime
+		var lastOK sql.NullTime
+		switch err := row.Scan(&item.ID, &item.Hostname, &proxyID, &item.Weight, &item.State, &cooldown, &lastOK, &item.FailCount); err {
+		case nil:
+			if proxyID.Valid {
+				v := proxyID.Int64
+				item.ProxyNodeID = &v
+			}
+			if cooldown.Valid {
+				t := cooldown.Time
+				item.CooldownUntil = &t
+			}
+			if lastOK.Valid {
+				t := lastOK.Time
+				item.LastOKAt = &t
+			}
+			current = &item
+		case sql.ErrNoRows:
+		default:
+			return DNSEntry{}, nil, err
+		}
+	}
+
+	afterID := int64(0)
+	if current != nil {
+		afterID = current.ID
+	}
+	scan := func(row *sql.Row) (DNSEntry, error) {
+		item := DNSEntry{}
+		var proxyID sql.NullInt64
+		var cooldown sql.NullTime
+		var lastOK sql.NullTime
+		if err := row.Scan(&item.ID, &item.Hostname, &proxyID, &item.Weight, &item.State, &cooldown, &lastOK, &item.FailCount); err != nil {
+			return DNSEntry{}, err
+		}
+		if proxyID.Valid {
+			v := proxyID.Int64
+			item.ProxyNodeID = &v
+		}
+		if cooldown.Valid {
+			t := cooldown.Time
+			item.CooldownUntil = &t
+		}
+		if lastOK.Valid {
+			t := lastOK.Time
+			item.LastOKAt = &t
+		}
+		return item, nil
+	}
+	next, err := scan(tx.QueryRowContext(ctx, `
+SELECT id, hostname, proxy_node_id, weight, state, cooldown_until, last_ok_at, fail_count
+FROM dns_entries
+WHERE proxy_node_id = $1
+  AND id > $2
+ORDER BY id ASC
+LIMIT 1
+`, proxyNodeID, afterID))
+	if err == sql.ErrNoRows {
+		next, err = scan(tx.QueryRowContext(ctx, `
+SELECT id, hostname, proxy_node_id, weight, state, cooldown_until, last_ok_at, fail_count
+FROM dns_entries
+WHERE proxy_node_id = $1
+ORDER BY id ASC
+LIMIT 1
+`, proxyNodeID))
+	}
+	if err != nil {
+		return DNSEntry{}, nil, fmt.Errorf("no dns entries available for selected proxy")
+	}
+	if current != nil && current.ID != next.ID {
+		if _, err := tx.ExecContext(ctx, `UPDATE dns_entries SET state = 'DISABLED' WHERE id = $1`, current.ID); err != nil {
+			return DNSEntry{}, nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE dns_entries SET state = 'ACTIVE' WHERE id = $1`, next.ID); err != nil {
+		return DNSEntry{}, nil, err
+	}
+	next.State = "ACTIVE"
+	if current != nil && current.ID != next.ID {
+		current.State = "DISABLED"
+	}
+	if err := tx.Commit(); err != nil {
+		return DNSEntry{}, nil, err
+	}
+	return next, current, nil
+}
+
 func (r *Repository) RotateNextDNSEntry(ctx context.Context, lbNodeID *int64, ownerUserID *int64) (DNSEntry, *DNSEntry, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
