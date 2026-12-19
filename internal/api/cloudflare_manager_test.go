@@ -1541,7 +1541,7 @@ func TestCloudflareStatsPoolAndStaffAccess(t *testing.T) {
 
 	resp = httptest.NewRecorder()
 	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/9/pool", strings.NewReader(`{"target":"main"}`)), RoleReseller))
-	if resp.Code != http.StatusOK || len(store.dns) != 1 || store.dns[0].Hostname != "play.example" || store.dns[0].LBNodeID != nil || store.dns[0].State != "ACTIVE" || store.dns[0].OwnerUserID == nil || *store.dns[0].OwnerUserID != 7 {
+	if resp.Code != http.StatusOK || len(store.dns) != 1 || store.dns[0].Hostname != "play.example" || store.dns[0].LBNodeID != nil || store.dns[0].State != "DISABLED" || store.dns[0].OwnerUserID == nil || *store.dns[0].OwnerUserID != 7 {
 		t.Fatalf("main pool %d %+v", resp.Code, store.dns)
 	}
 	resp = httptest.NewRecorder()

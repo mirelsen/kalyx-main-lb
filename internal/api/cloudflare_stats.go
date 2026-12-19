@@ -235,7 +235,7 @@ func (s *Server) cfAddRecordToPool(w http.ResponseWriter, r *http.Request, user 
 		OwnerUserID:    owner,
 		OwnerUserIDSet: owner != nil,
 		Weight:         1,
-		State:          "ACTIVE",
+		State:          "DISABLED",
 		Note:           "Cloudflare",
 	})
 	if err != nil {
