@@ -127,6 +127,7 @@ local overflowGraceMs = tonumber(ARGV[14])
 local absoluteTimeoutMs = tonumber(ARGV[15])
 local kickoutBlockMs = tonumber(ARGV[16])
 local lineBlockKey = ARGV[17]
+local staleAfterMs = tonumber(ARGV[18])
 local overflowKey = "sm:line:" .. tostring(lineID) .. ":overflow_since_ms"
 local overflowClosedKey = "sm:line:" .. tostring(lineID) .. ":overflow_closed"
 local droppedSIDs = {}
@@ -297,6 +298,10 @@ local sameFpInWindow = ""
 local sameFpInWindowStarted = 0
 local sameFpIDs = {}
 local otherFamilyIDs = {}
+local sameStreamReusable = ""
+local sameStreamReusableStarted = 0
+local staleFpReusable = ""
+local staleFpReusableStarted = 0
 local oldestSID = ""
 local oldestSeen = 0
 local ids = redis.call("ZRANGE", lineKey, 0, -1)
@@ -341,6 +346,26 @@ for _, sid in ipairs(ids) do
 				sameFpInWindowStarted = started
 			end
 		end
+		-- MAIN has no player session id. A live slot stays a separate
+		-- connection. Reuse only a slot that is still waiting for the LB,
+		-- or one the player has already left.
+		if lbID == "" then
+			local slotStream = tostring(redis.call("HGET", key, "stream_id") or "")
+			local slotLB = tostring(redis.call("HGET", key, "lb_id") or "")
+			local pending = slotLB == ""
+			local stale = lastSeen <= 0 or (staleAfterMs ~= nil and staleAfterMs > 0 and (nowMs - lastSeen) > staleAfterMs)
+			if slotStream == streamID and (pending or stale) then
+				if sameStreamReusable == "" or started > sameStreamReusableStarted then
+					sameStreamReusable = sid
+					sameStreamReusableStarted = started
+				end
+			elseif stale then
+				if staleFpReusable == "" or started > staleFpReusableStarted then
+					staleFpReusable = sid
+					staleFpReusableStarted = started
+				end
+			end
+		end
 	elseif incomingUA ~= "" and slotUA == incomingUA and isIPv6(slotIP) ~= isIPv6(clientIP) then
 		table.insert(otherFamilyIDs, sid)
 	end
@@ -370,6 +395,16 @@ if #otherFamilyIDs == 1 then
 	reusable = otherFamilyIDs[1]
 end
 
+-- Reconnect of the same channel, or a channel change after the previous
+-- stream stopped refreshing, keeps the same connection count.
+if reusable == "" and lbID == "" then
+	if sameStreamReusable ~= "" then
+		reusable = sameStreamReusable
+	elseif staleFpReusable ~= "" then
+		reusable = staleFpReusable
+	end
+end
+
 -- MAIN admission path rotates the concrete session_id for a reused slot and
 -- replaces old lease atomically (old token/lease becomes stale).
 if reusable ~= "" then
@@ -377,10 +412,14 @@ if reusable ~= "" then
 		local replacementSessionID = allocateSessionID()
 		redis.call("DEL", slotKey(reusable))
 		redis.call("ZREM", lineKey, reusable)
+		table.insert(droppedSIDs, reusable)
 		reusable = replacementSessionID
 	end
 	writeSlot(reusable)
 	local active = redis.call("ZCARD", lineKey)
+	if #droppedSIDs > 0 then
+		return {1, active, reusable, 1, "", 0, droppedCSV()}
+	end
 	return {1, active, reusable, 1}
 end
 
@@ -443,6 +482,8 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 	// Allow max_connections+1 for this long so rapid zap is not rejected,
 	// then drop the oldest started session.
 	const overflowGrace = 15 * time.Second
+	// Longer than the LB refresh interval, shorter than the live lease TTL.
+	const staleAfter = 12 * time.Second
 	absoluteMs := in.AbsoluteTimeout.Milliseconds()
 	if absoluteMs < 0 {
 		absoluteMs = 0
@@ -469,6 +510,7 @@ func (s *Store) OpenOrRefresh(ctx context.Context, in OpenOrRefreshInput) (OpenO
 		absoluteMs,
 		kickoutMs,
 		lineBlockKey(in.LineID),
+		staleAfter.Milliseconds(),
 	}
 	cmd := s.rdb.Eval(ctx, openOrRefreshScript, []string{
 		lineZSetKey(in.LineID),

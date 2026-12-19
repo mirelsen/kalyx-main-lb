@@ -82,3 +82,153 @@ func TestOpenOrRefreshRejectsSecondConnectionOnSameIPAndUA(t *testing.T) {
 		t.Fatalf("connection after the first slot closed was rejected: %+v", afterClose)
 	}
 }
+
+func TestOpenOrRefreshAllowsTwoLiveConnectionsAndRejectsTheThird(t *testing.T) {
+	store := newLimitTestStore(t)
+	ctx := context.Background()
+
+	first := openMain(t, store, "735", 2)
+	refreshLB(t, store, first.SessionID, "735", 2)
+	second := openMain(t, store, "741", 2)
+	refreshLB(t, store, second.SessionID, "741", 2)
+
+	third, err := store.OpenOrRefresh(ctx, mainInput("758", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Allowed || third.Reason != "max_connections" {
+		t.Fatalf("third live connection was allowed: %+v", third)
+	}
+}
+
+func TestOpenOrRefreshReusesPendingSameStream(t *testing.T) {
+	store := newLimitTestStore(t)
+
+	first := openMain(t, store, "735", 1)
+	again := openMain(t, store, "735", 1)
+	if !again.Allowed || !again.Reused {
+		t.Fatalf("pending reopen of the same stream was rejected: %+v", again)
+	}
+	if again.ActiveCount != 1 {
+		t.Fatalf("pending reopen used %d slots", again.ActiveCount)
+	}
+	if again.SessionID == first.SessionID {
+		t.Fatalf("main reopen kept the previous session id")
+	}
+}
+
+func TestOpenOrRefreshRejectsSecondLivePlayerOnSameStream(t *testing.T) {
+	store := newLimitTestStore(t)
+
+	first := openMain(t, store, "735", 1)
+	refreshLB(t, store, first.SessionID, "735", 1)
+
+	second, err := store.OpenOrRefresh(context.Background(), mainInput("735", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Allowed || second.Reason != "max_connections" {
+		t.Fatalf("second live player on the same stream was allowed: %+v", second)
+	}
+}
+
+func TestOpenOrRefreshReusesStreamAfterPlayerLeaves(t *testing.T) {
+	store := newLimitTestStore(t)
+
+	first := openMain(t, store, "735", 1)
+	refreshLB(t, store, first.SessionID, "735", 1)
+	markSlotStale(t, store, first.SessionID)
+
+	again := openMain(t, store, "735", 1)
+	if !again.Allowed || !again.Reused || again.ActiveCount != 1 {
+		t.Fatalf("reconnect after the player left was rejected: %+v", again)
+	}
+}
+
+func TestOpenOrRefreshRejectsChannelChangeWhilePreviousStreamIsLive(t *testing.T) {
+	store := newLimitTestStore(t)
+
+	first := openMain(t, store, "735", 1)
+	refreshLB(t, store, first.SessionID, "735", 1)
+
+	next, err := store.OpenOrRefresh(context.Background(), mainInput("741", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Allowed || next.Reason != "max_connections" {
+		t.Fatalf("channel change replaced a live connection: %+v", next)
+	}
+}
+
+func TestOpenOrRefreshReusesSlotAfterChannelChange(t *testing.T) {
+	store := newLimitTestStore(t)
+
+	first := openMain(t, store, "735", 1)
+	refreshLB(t, store, first.SessionID, "735", 1)
+	markSlotStale(t, store, first.SessionID)
+
+	next := openMain(t, store, "741", 1)
+	if !next.Allowed || !next.Reused || next.ActiveCount != 1 {
+		t.Fatalf("channel change after the previous stream stopped was rejected: %+v", next)
+	}
+}
+
+func newLimitTestStore(t *testing.T) *Store {
+	t.Helper()
+	redisServer := miniredis.RunT(t)
+	store := NewStore(redisServer.Addr())
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func mainInput(streamID string, maxConn int) OpenOrRefreshInput {
+	return OpenOrRefreshInput{
+		LineID:         515,
+		StreamID:       streamID,
+		SessionID:      "line:515:ip:5.146.89.166:ua:vlc",
+		ClientIP:       "5.146.89.166",
+		UserAgent:      "VLC/3.0.20 LibVLC/3.0.20",
+		MaxConnections: maxConn,
+		TTL:            30 * time.Second,
+	}
+}
+
+func openMain(t *testing.T, store *Store, streamID string, maxConn int) OpenOrRefreshResult {
+	t.Helper()
+	out, err := store.OpenOrRefresh(context.Background(), mainInput(streamID, maxConn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Allowed || out.SessionID == "" {
+		t.Fatalf("main open rejected: %+v", out)
+	}
+	return out
+}
+
+func refreshLB(t *testing.T, store *Store, sessionID, streamID string, maxConn int) {
+	t.Helper()
+	out, err := store.OpenOrRefresh(context.Background(), OpenOrRefreshInput{
+		LineID:         515,
+		StreamID:       streamID,
+		SessionID:      sessionID,
+		ClientIP:       "5.146.89.166",
+		UserAgent:      "VLC/3.0.20 LibVLC/3.0.20",
+		LBID:           "12",
+		MaxConnections: maxConn,
+		TTL:            30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Allowed || out.SessionID != sessionID {
+		t.Fatalf("lb refresh failed: %+v", out)
+	}
+}
+
+func markSlotStale(t *testing.T, store *Store, sessionID string) {
+	t.Helper()
+	staleAt := time.Now().UTC().Add(-20 * time.Second).UnixMilli()
+	if err := store.rdb.HSet(context.Background(), sessionKey(515, sessionID), "last_seen_unix_ms", staleAt).Err(); err != nil {
+		t.Fatal(err)
+	}
+}
