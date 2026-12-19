@@ -22,6 +22,19 @@ func TestLiveSessionTrackerPreservesMaxConnAndJWT(t *testing.T) {
 	if item.StreamID != "11" {
 		t.Fatalf("stream=%q", item.StreamID)
 	}
+	if item.LastRequest.IsZero() {
+		t.Fatal("admission should record the playback request")
+	}
+	requestAt := item.LastRequest
+	time.Sleep(2 * time.Millisecond)
+	tr.Touch("live:1:ip:a", 1, "11", "1.1.1.1", "ua-a")
+	kept, ok := tr.Lookup("live:1:ip:a")
+	if !ok {
+		t.Fatal("missing session after keepalive touch")
+	}
+	if !kept.LastRequest.Equal(requestAt) {
+		t.Fatal("keepalive touch must not look like a new playback request")
+	}
 }
 
 func TestLiveSessionTrackerLookupByJWT(t *testing.T) {

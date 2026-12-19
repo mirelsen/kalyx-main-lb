@@ -116,6 +116,34 @@ func (r *playbackConnRegistry) Release(id uint64) playbackRelease {
 	return out
 }
 
+// HasLongLived reports whether this token or device still has an open live
+// playback handler. Keepalive uses this instead of container sockets, which
+// cannot see the client connections terminated by nginx.
+func (r *playbackConnRegistry) HasLongLived(jwtSessionID, liveKey string) bool {
+	if r == nil {
+		return false
+	}
+	jwtSessionID = strings.TrimSpace(jwtSessionID)
+	liveKey = strings.TrimSpace(liveKey)
+	if jwtSessionID == "" && liveKey == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, item := range r.items {
+		if item == nil || !item.longLived {
+			continue
+		}
+		if jwtSessionID != "" && item.jwtSessionID == jwtSessionID {
+			return true
+		}
+		if liveKey != "" && item.liveKey == liveKey {
+			return true
+		}
+	}
+	return false
+}
+
 // Kill closes handlers whose JWT session id or live presence key matches.
 // Killing by JWT id leaves other connections that share the same live key
 // (same device, newer token) running. Killing by live key drops that device.

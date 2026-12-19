@@ -77,6 +77,22 @@ func TestPlaybackConnRegistryKillByLiveKeyDropsDevice(t *testing.T) {
 	}
 }
 
+func TestPlaybackConnRegistryHasLongLived(t *testing.T) {
+	reg := newPlaybackConnRegistry()
+	shortID := reg.Register("jwt-a", "live:1:ip:a", 1, "1.1.1.1", func() {})
+	if reg.HasLongLived("jwt-a", "live:1:ip:a") {
+		t.Fatal("short HLS request counted as live playback")
+	}
+	reg.MarkLongLived(shortID)
+	if !reg.HasLongLived("jwt-a", "") || !reg.HasLongLived("", "live:1:ip:a") {
+		t.Fatal("long-lived playback was not visible to keepalive")
+	}
+	reg.Release(shortID)
+	if reg.HasLongLived("jwt-a", "live:1:ip:a") {
+		t.Fatal("released playback still looked active")
+	}
+}
+
 func TestPlaybackConnRegistryKillRespectsMultipleConnections(t *testing.T) {
 	reg := newPlaybackConnRegistry()
 	stopped := [3]bool{}
