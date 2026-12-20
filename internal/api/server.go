@@ -9379,6 +9379,8 @@ type gatewayInspectorQuery struct {
 }
 
 func (s *Server) collectGatewayInspectorRows(ctx context.Context, q gatewayInspectorQuery) (items []gatewayTrafficRow, warnings []string) {
+	gatewayInspectorCollectMu.Lock()
+	defer gatewayInspectorCollectMu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -9424,8 +9426,8 @@ func (s *Server) collectGatewayInspectorRows(ctx context.Context, q gatewayInspe
 	}
 
 	if includeMain {
-		mainBody := fmt.Sprintf("set +e; cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx; n=%d; for c in kalyx-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
-		out, runErr := s.runMainLocalApply(ctx, "bash -lc "+shellSingleQuote(mainBody), sshTimeout)
+		mainBody := gatewayInspectorAccessLogScript([]string{"kalyx-nginx", "nginx"}, tailN)
+		out, runErr := s.runMainLocalApply(ctx, gatewayInspectorTimedRemoteCommand(mainBody, gatewayInspectorRemoteTimeout(sshTimeout)), sshTimeout)
 		if runErr != nil {
 			warnings = append(warnings, "main: "+runErr.Error())
 		} else {
@@ -9452,8 +9454,8 @@ func (s *Server) collectGatewayInspectorRows(ctx context.Context, q gatewayInspe
 				go func(node storage.LBNode) {
 					defer wg.Done()
 					name := strings.TrimSpace(node.Name)
-					remoteBody := fmt.Sprintf("set +e; cd /root/kalyx; n=%d; for c in kalyx-lb-nginx nginx; do if docker ps -a --format '{{.Names}}' | grep -Fx \"$c\" >/dev/null 2>&1; then docker logs --tail \"$n\" \"$c\" 2>&1 || true; docker exec \"$c\" sh -lc \"tail -n $n /var/log/nginx/access.log 2>/dev/null || true\" 2>/dev/null || true; fi; done", tailN)
-					out, runErr := s.runLBSSH(ctx, node.ID, "bash -lc "+shellSingleQuote(remoteBody), sshTimeout)
+					remoteBody := gatewayInspectorAccessLogScript([]string{"kalyx-lb-nginx", "nginx"}, tailN)
+					out, runErr := s.runLBSSH(ctx, node.ID, gatewayInspectorTimedRemoteCommand(remoteBody, gatewayInspectorRemoteTimeout(sshTimeout)), sshTimeout)
 					if runErr != nil {
 						outCh <- lbLogResult{name: name, err: runErr}
 						return
