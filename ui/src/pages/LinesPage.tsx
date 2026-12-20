@@ -211,6 +211,12 @@ function RotatingText(props: { values: string[] }) {
   );
 }
 
+function truncateFilterLabel(value: string, maxLen = 42): string {
+  const text = String(value || "").trim();
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
 function lineConnectionDetails(line: Line): Array<{ key: string; channel: string; ip: string; userAgent: string }> {
   const slots = Array.isArray(line.connection_slots) ? line.connection_slots : [];
   if (slots.length > 0) {
@@ -1374,28 +1380,33 @@ export default function LinesPage() {
             </section>
           ) : null}
 
-          <FilterBar className={isMobileUI ? "mobile-lines-filters" : undefined}>
+          <FilterBar className={isMobileUI ? "mobile-lines-filters" : "lines-filters"}>
             <input placeholder={t("lines.filters.searchUsername")} value={search} onChange={(e) => setSearch(e.target.value)} />
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <select className="lines-filter-status" value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="">{t("lines.filters.allStatuses")}</option><option value="ACTIVE">ACTIVE</option><option value="DEMO">DEMO</option><option value="SUSPENDED">SUSPENDED</option><option value="EXPIRED">EXPIRED</option><option value="BANNED">BANNED</option>
             </select>
-            <select value={sessionState} onChange={(e) => setSessionState(e.target.value as "" | "ONLINE" | "OFFLINE")}>
+            <select className="lines-filter-session" value={sessionState} onChange={(e) => setSessionState(e.target.value as "" | "ONLINE" | "OFFLINE")}>
               <option value="">{t("lines.filters.allSessions")}</option>
               <option value="ONLINE">ONLINE</option>
               <option value="OFFLINE">OFFLINE</option>
             </select>
             {!isMobileUI && canViewUserAgentFilter ? (
-              <select value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)}>
+              <select
+                className="lines-filter-ua"
+                value={agentFilter}
+                title={agentFilter || t("lines.filters.allUserAgents")}
+                onChange={(e) => setAgentFilter(e.target.value)}
+              >
                 <option value="">{t("lines.filters.allUserAgents")}</option>
                 {userAgentFilterOptions.map((ua) => (
-                  <option key={`ua-filter-${ua}`} value={ua}>
-                    {ua}
+                  <option key={`ua-filter-${ua}`} value={ua} title={ua}>
+                    {truncateFilterLabel(ua)}
                   </option>
                 ))}
               </select>
             ) : null}
             {!isMobileUI && canViewServedBy ? (
-              <select value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)}>
+              <select className="lines-filter-served" value={servedByFilter} onChange={(e) => setServedByFilter(e.target.value)}>
                 <option value="">{t("lines.filters.allServedBy")}</option>
                 {servedByFilterOptions.map((servedBy) => (
                   <option key={`served-by-filter-${servedBy}`} value={servedBy}>
@@ -1405,7 +1416,7 @@ export default function LinesPage() {
               </select>
             ) : null}
             {!isMobileUI && canViewOwnerFilter ? (
-              <select value={ownerFilterUserID} onChange={(e) => setOwnerFilterUserID(Number(e.target.value) || 0)}>
+              <select className="lines-filter-owner" value={ownerFilterUserID} onChange={(e) => setOwnerFilterUserID(Number(e.target.value) || 0)}>
                 <option value={0}>{t("lines.filters.allOwners")}</option>
                 {ownerFilterOptions.map((opt) => (
                   <option key={`owner-filter-${opt.id}`} value={opt.id}>
@@ -1414,7 +1425,7 @@ export default function LinesPage() {
                 ))}
               </select>
             ) : null}
-            <label className="field" style={{ marginLeft: isMobileUI ? 0 : "auto" }}>
+            <label className="field">
               <span>{t("lines.filters.show")}</span>
               <select value={rowsPerPage} onChange={(e) => setRowsPerPage(e.target.value as "50" | "100" | "250" | "all")}>
                 <option value="50">50</option>

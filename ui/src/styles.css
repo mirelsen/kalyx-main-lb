@@ -407,6 +407,63 @@ a {
   flex-wrap: wrap;
 }
 
+.lines-filters {
+  flex-wrap: nowrap;
+  align-items: center;
+  overflow-x: auto;
+}
+
+.lines-filters > input,
+.lines-filters > select {
+  min-width: 0;
+  flex: 0 0 auto;
+}
+
+.lines-filters > input {
+  width: 168px;
+}
+
+.lines-filters > select {
+  width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lines-filters > select.lines-filter-status {
+  width: 150px;
+}
+
+.lines-filters > select.lines-filter-session {
+  width: 118px;
+}
+
+.lines-filters > select.lines-filter-ua {
+  width: 280px;
+  max-width: 280px;
+}
+
+.lines-filters > select.lines-filter-served {
+  width: 196px;
+}
+
+.lines-filters > select.lines-filter-owner {
+  width: 150px;
+}
+
+.lines-filters > .field {
+  margin: 0 0 0 auto;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lines-filters > .field select {
+  min-width: 72px;
+  width: 72px;
+}
+
 input,
 select,
 textarea {
