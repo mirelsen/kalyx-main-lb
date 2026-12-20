@@ -306,11 +306,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/metrics", s.handleMetrics)
 
 	// Xtream-like compatibility endpoints (MVP placeholders).
-	s.mux.HandleFunc("/player_api.php", s.handleXtreamPlayerAPI)
-	s.mux.HandleFunc("/panel_api.php", s.handleXtreamPlayerAPI)
-	s.mux.HandleFunc("/get.php", s.handleGetM3U)
-	s.mux.HandleFunc("/get_xtream.php", s.handleGetM3U)
-	s.mux.HandleFunc("/xmltv.php", s.handleXMLTV)
+	s.mux.HandleFunc("/player_api.php", withXtreamCORS(s.handleXtreamPlayerAPI))
+	s.mux.HandleFunc("/panel_api.php", withXtreamCORS(s.handleXtreamPlayerAPI))
+	s.mux.HandleFunc("/get.php", withXtreamCORS(s.handleGetM3U))
+	s.mux.HandleFunc("/get_xtream.php", withXtreamCORS(s.handleGetM3U))
+	s.mux.HandleFunc("/xmltv.php", withXtreamCORS(s.handleXMLTV))
 
 	// Opaque playlist endpoint.
 	s.mux.HandleFunc("/p/", s.handleOpaquePlaylist)
@@ -8655,14 +8655,20 @@ func (s *Server) shouldBypassGatewayForRestreamPath(ctx context.Context, rawPath
 }
 
 func (s *Server) handleInternalSecurityAuthz(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	ip := strings.TrimSpace(clientIP(r))
 	path := strings.TrimSpace(r.Header.Get("X-Original-URI"))
 	if path == "" {
 		path = strings.TrimSpace(r.URL.Query().Get("path"))
+	}
+	origMethod := xtreamCORSOriginalMethod(r)
+	xtreamPreflight := strings.EqualFold(origMethod, http.MethodOptions) && isXtreamCORSPath(path)
+	if r.Method != http.MethodGet && r.Method != http.MethodPost && !(r.Method == http.MethodOptions && xtreamPreflight) {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if xtreamPreflight {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
+		return
 	}
 	if isGatewayControlPlanePath(path) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "allow"})
