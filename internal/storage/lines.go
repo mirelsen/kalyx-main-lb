@@ -1176,6 +1176,29 @@ WHERE id = $1
 	return nil
 }
 
+func (r *Repository) ResetLineISP(ctx context.Context, lineID int64) error {
+	if lineID <= 0 {
+		return fmt.Errorf("invalid line id")
+	}
+	res, err := r.db.ExecContext(ctx, `
+UPDATE lines
+SET first_isp = '',
+    updated_at = NOW()
+WHERE id = $1
+`, lineID)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (r *Repository) SetLineServedBy(ctx context.Context, lineID int64, servedBy string) error {
 	servedBy = strings.TrimSpace(servedBy)
 	if lineID <= 0 {

@@ -1786,6 +1786,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		s.recordLineServedByPlaybackTarget(line.ID, target)
 		s.prewarmLBLiveStream(target, xtreamStreamID)
 		leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), jwt.MapClaims{}, line.ID, xtreamStreamID, target, ip, r.UserAgent())
 		if leaseErr != nil || strings.TrimSpace(leasedToken) == "" {
@@ -1926,6 +1927,7 @@ func (s *Server) handleLiveRedirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stream route unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	s.recordLineServedByPlaybackTarget(lineID, target)
 	s.prewarmLBLiveStream(target, streamID)
 	tokenForTarget := token
 	if leasedToken, leaseErr := s.issueLeasePlaybackToken(r.Context(), claims, lineID, streamID, target, ip, r.UserAgent()); leaseErr == nil && strings.TrimSpace(leasedToken) != "" {
@@ -2273,6 +2275,7 @@ func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Reques
 	if target == "" {
 		return false
 	}
+	s.recordLineServedByPlaybackTarget(lineID, target)
 	tokenForTarget := token
 	// Movie/series keep the long VOD TTL. The LB token must carry the MAIN
 	// session_id so refresh finds the slot already opened here.
@@ -15553,6 +15556,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 				lines[i].ActiveSlotCount = 0
 			}
 		}
+		lbNodesForDisplay, _ := s.repo.ListLBNodes(r.Context())
 		if includeConnectionSlots && len(lineIDs) > 0 {
 			for i := range lines {
 				slotRows := slotsByLine[lines[i].ID]
@@ -15566,11 +15570,34 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 						StreamID:       strings.TrimSpace(slot.StreamID),
 						ClientIP:       normalizeDisplayIP(slot.ClientIP),
 						UserAgent:      strings.TrimSpace(slot.UserAgent),
-						ServedByLB:     strings.TrimSpace(slot.LBID),
+						ServedByLB:     s.displayNameForServedByLB(lbNodesForDisplay, slot.LBID),
 						State:          strings.TrimSpace(slot.State),
 						LastSeenUnixMs: slot.LastSeenUnixMs,
 					})
 				}
+			}
+		}
+		for i := range lines {
+			slotRows := slotsByLine[lines[i].ID]
+			if len(slotRows) == 0 {
+				continue
+			}
+			var latest sessionmanager.ConnectionSlot
+			hasLatest := false
+			for _, slot := range slotRows {
+				if strings.TrimSpace(slot.LBID) == "" {
+					continue
+				}
+				if !hasLatest || slot.LastSeenUnixMs > latest.LastSeenUnixMs {
+					latest = slot
+					hasLatest = true
+				}
+			}
+			if !hasLatest {
+				continue
+			}
+			if name := s.displayNameForServedByLB(lbNodesForDisplay, latest.LBID); name != "" {
+				lines[i].LastServedBy = name
 			}
 		}
 		streamNameCache := map[int64]string{}
@@ -16408,6 +16435,31 @@ func (s *Server) handleLineByID(w http.ResponseWriter, r *http.Request) {
 			"killed_main":     deleted,
 			"killed_lb":       lbDeleted,
 			"message":         "sessions cleared",
+		})
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/reset-isp") && r.Method == http.MethodPost {
+		if !canManageLines(user) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if err := s.repo.ResetLineISP(r.Context(), lineID); err != nil {
+			http.Error(w, "failed to reset isp", http.StatusInternalServerError)
+			return
+		}
+		s.clearXtreamAuthCacheForLine(lineID)
+		_ = s.repo.InsertAudit(
+			r.Context(),
+			user.ID,
+			"RESET_LINE_ISP",
+			"line",
+			lineID,
+			clientIP(r),
+			r.UserAgent(),
+		)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"line_id": lineID,
+			"message": "isp reset",
 		})
 		return
 	}
@@ -18280,6 +18332,7 @@ func extractLineID(path string) (int64, error) {
 	trimmed = strings.TrimSuffix(trimmed, "/password")
 	trimmed = strings.TrimSuffix(trimmed, "/extend")
 	trimmed = strings.TrimSuffix(trimmed, "/kill")
+	trimmed = strings.TrimSuffix(trimmed, "/reset-isp")
 	trimmed = strings.TrimSuffix(trimmed, "/bouquets")
 	trimmed = strings.TrimSuffix(trimmed, "/playlist/m3u")
 	trimmed = strings.TrimSuffix(trimmed, "/playlist-key/regenerate")
@@ -18773,17 +18826,6 @@ func (s *Server) buildPlaybackURLWithTargetMode(ctx context.Context, line storag
 
 func (s *Server) buildPlaybackURLWithTargetPathAndTTL(ctx context.Context, line storage.Line, streamID string, targets []storage.DeliveryTarget, directTarget bool, userAgent string, pathPrefix string, jwtTTL time.Duration) (string, error) {
 	target := selectStickyWeightedTarget(line.ID, streamID, targets)
-	servedBy := strings.TrimSpace(target.LBID)
-	if servedBy == "" {
-		servedBy = "main"
-	}
-	if !directTarget {
-		go func(lineID int64, lb string) {
-			setCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = s.repo.SetLineServedBy(setCtx, lineID, lb)
-		}(line.ID, servedBy)
-	}
 	lbBaseURL := s.lbBaseURLFromDeliveryTarget(target)
 	uaHash := ""
 	if line.UALockEnabled {
@@ -18893,6 +18935,168 @@ func (s *Server) buildXtreamFastPlaybackURL(ctx context.Context, line storage.Li
 		return "", err
 	}
 	return lbBaseURL + "/live/" + jwtToken + "/" + streamID + ".m3u8", nil
+}
+
+func playbackTargetHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	parsed, err := neturl.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	return strings.TrimSuffix(host, ".")
+}
+
+func (s *Server) clearXtreamAuthCacheForLine(lineID int64) {
+	if lineID <= 0 {
+		return
+	}
+	s.xtreamAuthMu.Lock()
+	for cacheKey, cached := range s.xtreamAuthCache {
+		if cached.Line.ID == lineID {
+			delete(s.xtreamAuthCache, cacheKey)
+		}
+	}
+	s.xtreamAuthMu.Unlock()
+}
+
+func (s *Server) lbNameByID(nodes []storage.LBNode, lbID int64) string {
+	if lbID <= 0 {
+		return ""
+	}
+	for _, node := range nodes {
+		if node.ID == lbID {
+			return strings.TrimSpace(node.Name)
+		}
+	}
+	return ""
+}
+
+func (s *Server) displayNameForServedByLB(nodes []storage.LBNode, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+		if name := s.lbNameByID(nodes, parsed); name != "" {
+			return name
+		}
+	}
+	for _, node := range nodes {
+		if strings.EqualFold(strings.TrimSpace(node.Name), raw) {
+			return strings.TrimSpace(node.Name)
+		}
+	}
+	return raw
+}
+
+func (s *Server) servedByNameForPlaybackTarget(ctx context.Context, target string) string {
+	host := playbackTargetHost(target)
+	if host == "" {
+		return ""
+	}
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return "main"
+	}
+	mainHost := strings.ToLower(strings.TrimSpace(s.readMainSettingsSnapshot().PublicDomain))
+	if mainHost == "" {
+		mainHost = strings.ToLower(strings.TrimSpace(s.cfg.PublicDomain))
+	}
+	if mainHost != "" && host == strings.TrimSuffix(mainHost, ".") {
+		return "main"
+	}
+	nodes, _ := s.repo.ListLBNodes(ctx)
+	if entries, err := s.repo.ListDNSEntries(ctx); err == nil {
+		for _, entry := range entries {
+			if !strings.EqualFold(strings.TrimSpace(entry.Hostname), host) {
+				continue
+			}
+			if name := strings.TrimSpace(entry.LBNodeName); name != "" {
+				return name
+			}
+			if entry.LBNodeID != nil {
+				if name := s.lbNameByID(nodes, *entry.LBNodeID); name != "" {
+					return name
+				}
+			}
+			if entry.ProxyNodeID != nil && *entry.ProxyNodeID > 0 {
+				if name := s.lbNameForProxyNode(ctx, nodes, *entry.ProxyNodeID); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	for _, node := range nodes {
+		md := parseServerMetadata(node.Metadata)
+		if strings.EqualFold(strings.TrimSpace(md.PublicDomain), host) || strings.EqualFold(strings.TrimSpace(node.PublicIP), host) {
+			if name := strings.TrimSpace(node.Name); name != "" {
+				return name
+			}
+		}
+	}
+	if proxies, err := s.repo.ListProxyNodes(ctx); err == nil {
+		for _, proxy := range proxies {
+			if strings.EqualFold(strings.TrimSpace(proxy.Host), host) || strings.EqualFold(strings.TrimSpace(proxy.PublicIP), host) {
+				if name := s.lbNameForProxyNode(ctx, nodes, proxy.ID); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	if targets, err := s.getActiveDeliveryTargetsCached(ctx); err == nil {
+		for _, item := range targets {
+			if playbackTargetHost(item.Address) != host && playbackTargetHost(s.lbBaseURLFromDeliveryTarget(item)) != host {
+				continue
+			}
+			if name := strings.TrimSpace(item.LBID); name != "" {
+				return name
+			}
+			return "main"
+		}
+	}
+	return ""
+}
+
+func (s *Server) lbNameForProxyNode(ctx context.Context, nodes []storage.LBNode, proxyID int64) string {
+	if proxyID <= 0 {
+		return ""
+	}
+	proxies, err := s.repo.ListProxyNodes(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, proxy := range proxies {
+		if proxy.ID != proxyID {
+			continue
+		}
+		metadata := parseProxyMetadata(proxy.Metadata)
+		if strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", metadata["upstream_kind"]))) != "lb" {
+			return ""
+		}
+		return s.lbNameByID(nodes, metadataInt64(metadata, "upstream_lb_id"))
+	}
+	return ""
+}
+
+func (s *Server) recordLineServedByPlaybackTarget(lineID int64, target string) {
+	if s == nil || s.repo == nil || lineID <= 0 || strings.TrimSpace(target) == "" {
+		return
+	}
+	go func(lineID int64, target string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		name := s.servedByNameForPlaybackTarget(ctx, target)
+		if name == "" {
+			return
+		}
+		_ = s.repo.SetLineServedBy(ctx, lineID, name)
+	}(lineID, target)
 }
 
 func (s *Server) lbBaseURLFromDeliveryTarget(target storage.DeliveryTarget) string {

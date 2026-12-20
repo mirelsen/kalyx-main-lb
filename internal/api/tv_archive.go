@@ -60,6 +60,7 @@ func (s *Server) handleTimeshiftRedirect(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "archive route unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	s.recordLineServedByPlaybackTarget(line.ID, target)
 	token, err := s.issueLeasePlaybackToken(r.Context(), jwt.MapClaims{"archive": 1}, line.ID, streamPart, target, ip, r.UserAgent())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusTooManyRequests)

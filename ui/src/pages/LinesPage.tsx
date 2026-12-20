@@ -45,6 +45,7 @@ type Line = {
     client_ip?: string;
     user_agent?: string;
     served_by_lb?: string;
+    last_seen_unix_ms?: number;
   }>;
   notes?: string;
   active_sessions?: number;
@@ -215,6 +216,23 @@ function truncateFilterLabel(value: string, maxLen = 42): string {
   const text = String(value || "").trim();
   if (text.length <= maxLen) return text;
   return `${text.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+function lineServedByLabel(line: Line): string {
+  const slots = Array.isArray(line.connection_slots) ? line.connection_slots : [];
+  let latest = "";
+  let latestSeen = -1;
+  for (const slot of slots) {
+    const servedBy = String(slot.served_by_lb || "").trim();
+    if (!servedBy) continue;
+    const seen = Number(slot.last_seen_unix_ms || 0);
+    if (latest === "" || seen >= latestSeen) {
+      latest = servedBy;
+      latestSeen = seen;
+    }
+  }
+  if (latest) return latest;
+  return String(line.last_served_by || "").trim() || "-";
 }
 
 function lineConnectionDetails(line: Line): Array<{ key: string; channel: string; ip: string; userAgent: string }> {
@@ -550,8 +568,8 @@ export default function LinesPage() {
         const lineUA = String(line.last_user_agent ?? "").trim().toLowerCase();
         const matchesAgent = !canViewUserAgentFilter || !ua || lineUA === ua;
         const served = servedByFilter.trim().toLowerCase();
-        const lineServedBy = String(line.last_served_by ?? "").trim().toLowerCase();
-        const matchesServedBy = !canViewServedBy || !served || lineServedBy === served;
+        const lineServedBy = lineServedByLabel(line).toLowerCase();
+        const matchesServedBy = !canViewServedBy || !served || (lineServedBy !== "-" && lineServedBy === served);
         const matchesOwner = ownerFilterUserID <= 0 || Number(line.owner_reseller_id || 0) === ownerFilterUserID;
         return matchesStatus && matchesSearch && matchesSession && matchesAgent && matchesServedBy && matchesOwner;
       }),
@@ -578,8 +596,8 @@ export default function LinesPage() {
   const servedByFilterOptions = useMemo(() => {
     const set = new Set<string>();
     for (const line of items) {
-      const servedBy = String(line.last_served_by ?? "").trim();
-      if (!servedBy) continue;
+      const servedBy = lineServedByLabel(line);
+      if (!servedBy || servedBy === "-") continue;
       set.add(servedBy);
     }
     return [...set].sort((a, b) => a.localeCompare(b));
@@ -1065,6 +1083,19 @@ export default function LinesPage() {
       setBusy(false);
     }
   };
+  const onResetISP = async (line: Line) => {
+    const ok = await showConfirmDialog(t("lines.confirm.resetIsp", { username: line.username }));
+    if (!ok) return;
+    try {
+      setBusy(true);
+      await apiPost(`/api/lines/${line.id}/reset-isp`, {});
+      await loadLines();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("lines.errors.resetIsp"));
+    } finally {
+      setBusy(false);
+    }
+  };
   const onRegeneratePlaylistKey = async (lineId: number) => {
     const ok = await showConfirmDialog(t("lines.confirm.regeneratePlaylist"));
     if (!ok) return;
@@ -1176,6 +1207,7 @@ export default function LinesPage() {
         <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onAddConnection(line); }}>{t("lines.menu.addConnections")}</button>
       ) : null}
       <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onKillConnection(line.id); }} disabled={busy}>{t("lines.menu.killConnection")}</button>
+      <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onResetISP(line); }} disabled={busy}>{t("lines.menu.resetIsp")}</button>
       <button className="action-menu-item" onClick={() => { setOpenActionId(null); setListDownloadDialog({ lineId: line.id, username: line.username }); }} disabled={busy}>{t("lines.menu.downloadList")}</button>
       <button className="action-menu-item" onClick={() => { setOpenActionId(null); void onRegeneratePlaylistKey(line.id); }} disabled={busy}>{t("lines.menu.regeneratePlaylist")}</button>
       <button className="action-menu-item" onClick={() => { setOpenActionId(null); openNotesEditor(line); }} disabled={busy}>{t("lines.menu.notes")}</button>
@@ -1632,7 +1664,7 @@ export default function LinesPage() {
                           </div>
                         </div>
                       </td>
-                      {canViewServedBy ? <td>{line.last_served_by || "-"}</td> : null}
+                      {canViewServedBy ? <td>{lineServedByLabel(line)}</td> : null}
                       <td>
                         {isMultiConnectionLine(line) ? (
                           <button
