@@ -3350,12 +3350,18 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
+	relayHosts := s.lbRelayHosts(ctx)
 	buildDesiredStreamPayloads := func(ids []int64) []map[string]any {
 		out := make([]map[string]any, 0, len(ids))
 		records, recErr := s.repo.ListDesiredStreamBuildData(ctx, ids, currentLBNodeID)
 		if recErr != nil {
 			log.Printf("warning: failed to batch-load desired stream payloads lb_node_id=%d count=%d err=%v", currentLBNodeID, len(ids), recErr)
 			records = map[int64]storage.DesiredStreamBuildData{}
+		}
+		nodesByStream, nodesErr := s.repo.ListStreamNodesByStreamIDs(ctx, ids)
+		if nodesErr != nil {
+			log.Printf("warning: failed to batch-load stream nodes lb_node_id=%d count=%d err=%v", currentLBNodeID, len(ids), nodesErr)
+			nodesByStream = map[int64][]storage.StreamNode{}
 		}
 		for _, id := range ids {
 			idStr := strconv.FormatInt(id, 10)
@@ -3392,10 +3398,14 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 			}
 
 			if overrideURL := strings.TrimSpace(rec.OverrideURL); overrideURL != "" {
-				overrideURL = s.resolveDynamicRelaySourceURL(ctx, overrideURL, id)
+				markerLBID := sourceLBIDFromRelayURL(overrideURL)
+				overrideURL = s.resolveDynamicRelaySourceURLWithHosts(ctx, overrideURL, id, relayHosts)
 				if strings.Contains(strings.ToLower(overrideURL), "/cluster-live/") && !strings.Contains(overrideURL, "{lb_host}") {
-					sourceLBNodeID := s.resolveSourceLBNodeForStream(ctx, id, currentLBNodeID)
-					if sourceLBHost := s.resolveLBRelayHostByID(ctx, sourceLBNodeID); sourceLBHost != "" {
+					sourceLBNodeID := markerLBID
+					if sourceLBNodeID <= 0 || sourceLBNodeID == currentLBNodeID {
+						sourceLBNodeID = pickSourceLBNodeID(nodesByStream[id], currentLBNodeID)
+					}
+					if sourceLBHost := relayHosts[sourceLBNodeID]; sourceLBHost != "" {
 						overrideURL = rewriteURLHost(overrideURL, sourceLBHost)
 					}
 				}
@@ -3416,7 +3426,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 					if !src.IsActive || strings.TrimSpace(src.SourceURL) == "" {
 						continue
 					}
-					srcURL := s.resolveDynamicRelaySourceURL(ctx, strings.TrimSpace(src.SourceURL), id)
+					srcURL := s.resolveDynamicRelaySourceURLWithHosts(ctx, strings.TrimSpace(src.SourceURL), id, relayHosts)
 					activeSources = append(activeSources, map[string]any{
 						"id":         src.ID,
 						"source_url": srcURL,
@@ -3590,26 +3600,24 @@ func addSourceLBIDMarker(raw string, sourceLBID int64) string {
 }
 
 func (s *Server) resolveDynamicRelaySourceURL(ctx context.Context, raw string, streamID int64) string {
+	return s.resolveDynamicRelaySourceURLWithHosts(ctx, raw, streamID, nil)
+}
+
+func (s *Server) resolveDynamicRelaySourceURLWithHosts(ctx context.Context, raw string, streamID int64, relayHosts map[int64]string) string {
 	resolved := strings.TrimSpace(raw)
 	if resolved == "" {
 		return ""
 	}
-	sourceLBID := int64(0)
-	if u, err := neturl.Parse(resolved); err == nil {
-		q := u.Query()
-		if v := strings.TrimSpace(q.Get(sourceLBIDMarkerParam)); v != "" {
-			if parsedID, parseErr := strconv.ParseInt(v, 10, 64); parseErr == nil && parsedID > 0 {
-				sourceLBID = parsedID
-			}
-		}
-		if q.Has(sourceLBIDMarkerParam) {
-			q.Del(sourceLBIDMarkerParam)
-			u.RawQuery = q.Encode()
-			resolved = u.String()
-		}
-	}
+	sourceLBID := sourceLBIDFromRelayURL(resolved)
+	resolved = stripSourceLBIDMarker(resolved)
 	if sourceLBID > 0 && strings.Contains(resolved, "{lb_host}") {
-		if sourceHost := s.resolveLBRelayHostByID(ctx, sourceLBID); sourceHost != "" {
+		sourceHost := ""
+		if relayHosts != nil {
+			sourceHost = relayHosts[sourceLBID]
+		} else {
+			sourceHost = s.resolveLBRelayHostByID(ctx, sourceLBID)
+		}
+		if sourceHost != "" {
 			resolved = strings.ReplaceAll(resolved, "{lb_host}", sourceHost)
 		}
 	}
@@ -3623,14 +3631,24 @@ func (s *Server) resolveDynamicRelaySourceURL(ctx context.Context, raw string, s
 	return strings.TrimSpace(resolved)
 }
 
-func (s *Server) resolveLBRelayHostByID(ctx context.Context, lbNodeID int64) string {
-	if lbNodeID <= 0 {
-		return ""
+func (s *Server) lbRelayHosts(ctx context.Context) map[int64]string {
+	out := map[int64]string{}
+	if s == nil || s.repo == nil {
+		return out
 	}
-	node, err := s.repo.GetLBNodeByID(ctx, lbNodeID)
+	nodes, err := s.repo.ListLBNodes(ctx)
 	if err != nil {
-		return ""
+		return out
 	}
+	for _, node := range nodes {
+		if host := lbRelayHost(node); host != "" {
+			out[node.ID] = host
+		}
+	}
+	return out
+}
+
+func lbRelayHost(node storage.LBNode) string {
 	meta := parseServerMetadata(node.Metadata)
 	host := strings.TrimSpace(strings.ToLower(meta.PublicDomain))
 	if host == "" {
@@ -3639,14 +3657,58 @@ func (s *Server) resolveLBRelayHostByID(ctx context.Context, lbNodeID int64) str
 	return host
 }
 
-func (s *Server) resolveSourceLBNodeForStream(ctx context.Context, streamID, targetLBID int64) int64 {
-	if streamID <= 0 {
-		return 0
+func relayURLQuery(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if i := strings.Index(trimmed, "?"); i >= 0 && i+1 < len(trimmed) {
+		return trimmed[i+1:]
 	}
-	nodes, err := s.repo.ListStreamNodes(ctx, streamID)
+	return ""
+}
+
+func sourceLBIDFromRelayURL(raw string) int64 {
+	values, err := neturl.ParseQuery(relayURLQuery(raw))
 	if err != nil {
 		return 0
 	}
+	parsedID, parseErr := strconv.ParseInt(strings.TrimSpace(values.Get(sourceLBIDMarkerParam)), 10, 64)
+	if parseErr != nil || parsedID <= 0 {
+		return 0
+	}
+	return parsedID
+}
+
+func stripSourceLBIDMarker(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	queryIndex := strings.Index(trimmed, "?")
+	if queryIndex < 0 {
+		return trimmed
+	}
+	parts := strings.Split(trimmed[queryIndex+1:], "&")
+	kept := make([]string, 0, len(parts))
+	removed := false
+	for _, part := range parts {
+		key := part
+		if eq := strings.Index(part, "="); eq >= 0 {
+			key = part[:eq]
+		}
+		if key == sourceLBIDMarkerParam {
+			removed = true
+			continue
+		}
+		if part != "" {
+			kept = append(kept, part)
+		}
+	}
+	if !removed {
+		return trimmed
+	}
+	if len(kept) == 0 {
+		return trimmed[:queryIndex]
+	}
+	return trimmed[:queryIndex] + "?" + strings.Join(kept, "&")
+}
+
+func pickSourceLBNodeID(nodes []storage.StreamNode, targetLBID int64) int64 {
 	for _, n := range nodes {
 		if n.IsEnabled && n.NodeID != targetLBID && strings.EqualFold(strings.TrimSpace(n.Role), "primary") {
 			return n.NodeID
@@ -3658,6 +3720,28 @@ func (s *Server) resolveSourceLBNodeForStream(ctx context.Context, streamID, tar
 		}
 	}
 	return 0
+}
+
+func (s *Server) resolveLBRelayHostByID(ctx context.Context, lbNodeID int64) string {
+	if lbNodeID <= 0 {
+		return ""
+	}
+	node, err := s.repo.GetLBNodeByID(ctx, lbNodeID)
+	if err != nil {
+		return ""
+	}
+	return lbRelayHost(node)
+}
+
+func (s *Server) resolveSourceLBNodeForStream(ctx context.Context, streamID, targetLBID int64) int64 {
+	if streamID <= 0 {
+		return 0
+	}
+	nodes, err := s.repo.ListStreamNodes(ctx, streamID)
+	if err != nil {
+		return 0
+	}
+	return pickSourceLBNodeID(nodes, targetLBID)
 }
 
 func rewriteURLHost(raw, host string) string {

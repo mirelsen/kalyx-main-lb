@@ -1119,24 +1119,38 @@ WHERE stream_id = $1
 }
 
 func (r *Repository) ListStreamNodes(ctx context.Context, streamID int64) ([]StreamNode, error) {
+	byStream, err := r.ListStreamNodesByStreamIDs(ctx, []int64{streamID})
+	if err != nil {
+		return nil, err
+	}
+	if nodes := byStream[streamID]; nodes != nil {
+		return nodes, nil
+	}
+	return []StreamNode{}, nil
+}
+
+func (r *Repository) ListStreamNodesByStreamIDs(ctx context.Context, streamIDs []int64) (map[int64][]StreamNode, error) {
+	out := map[int64][]StreamNode{}
+	if len(streamIDs) == 0 {
+		return out, nil
+	}
 	rows, err := r.db.QueryContext(ctx, `
 SELECT sn.id, sn.stream_id, sn.node_id, COALESCE(n.name, ''), sn.role, sn.is_enabled, sn.created_at
 FROM stream_nodes sn
 JOIN lb_nodes n ON n.id = sn.node_id
-WHERE sn.stream_id = $1
-ORDER BY CASE WHEN sn.role = 'primary' THEN 0 ELSE 1 END, sn.id ASC
-`, streamID)
+WHERE sn.stream_id = ANY($1::bigint[])
+ORDER BY sn.stream_id ASC, CASE WHEN sn.role = 'primary' THEN 0 ELSE 1 END, sn.id ASC
+`, pqInt64Array(streamIDs))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []StreamNode{}
 	for rows.Next() {
 		var item StreamNode
 		if err := rows.Scan(&item.ID, &item.StreamID, &item.NodeID, &item.NodeName, &item.Role, &item.IsEnabled, &item.CreatedAt); err != nil {
 			return nil, err
 		}
-		out = append(out, item)
+		out[item.StreamID] = append(out[item.StreamID], item)
 	}
 	return out, rows.Err()
 }
