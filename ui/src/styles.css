@@ -2,6 +2,7 @@
   font-family: Inter, Segoe UI, Arial, sans-serif;
   color: #d7def3;
   background: #0f1420;
+  color-scheme: dark;
 }
 
 * {
@@ -425,7 +426,6 @@ a {
 
 .lines-filters > select {
   width: 148px;
-  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -473,6 +473,16 @@ textarea {
   border-radius: 8px;
   padding: 9px 10px;
   min-width: 180px;
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath fill='%23d7def3' d='M1.2 1.2 6 6l4.8-4.8'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 8px;
+  padding-right: 28px;
 }
 
 /* Global: hide number input spinner arrows */
