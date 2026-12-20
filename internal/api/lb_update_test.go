@@ -142,8 +142,31 @@ func TestLBReconcileBuildsWithDockerBuild(t *testing.T) {
 	if !strings.Contains(src, "docker build --progress plain") {
 		t.Fatal("LB images must be built with docker build, not compose build")
 	}
+	if !strings.Contains(src, "docker build has no --progress; using the installed builder") {
+		t.Fatal("LB image build must fall back when docker build has no --progress")
+	}
+	if !strings.Contains(src, `docker build -f "${ROOT_DIR}/${dockerfile}"`) {
+		t.Fatal("legacy docker build fallback must omit --progress")
+	}
+	if !strings.Contains(src, "docker buildx missing; installing") || !strings.Contains(src, "docker-buildx-plugin") {
+		t.Fatal("LB reconcile must install buildx before image build")
+	}
 	if strings.Contains(src, "docker-compose.lb.yml up -d --build") {
 		t.Fatal("LB compose up must not build; compose build exits 255 on Docker 29")
+	}
+}
+
+func TestLBProvisionInstallsDockerBuildx(t *testing.T) {
+	body, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(body)
+	if !strings.Contains(src, "install docker if missing") {
+		t.Fatal("LB provision must install docker")
+	}
+	if !strings.Contains(src, "docker-buildx") || !strings.Contains(src, "docker-buildx-plugin") {
+		t.Fatal("LB provision must install docker buildx; docker.io alone has no --progress")
 	}
 }
 

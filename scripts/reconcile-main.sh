@@ -348,16 +348,46 @@ wait_for_upstreams() {
   exit 1
 }
 
+ensure_lb_docker_buildx() {
+  if docker buildx version >/dev/null 2>&1; then
+    export BUILDX_NO_DEFAULT_ATTESTATIONS=1
+    return 0
+  fi
+  echo "docker buildx missing; installing"
+  if command -v apt-get >/dev/null 2>&1 && [[ "$(id -u)" -eq 0 ]]; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update >/dev/null 2>&1 || true
+    apt-get install -y docker-buildx >/dev/null 2>&1 || apt-get install -y docker-buildx-plugin >/dev/null 2>&1 || true
+  fi
+  if docker buildx version >/dev/null 2>&1; then
+    docker buildx version || true
+    export BUILDX_NO_DEFAULT_ATTESTATIONS=1
+  else
+    echo "WARNING: docker buildx is still missing; building with the installed docker builder"
+  fi
+}
+
+docker_build_supports_progress() {
+  docker build --help 2>/dev/null | grep -Eq -- '(^|[[:space:]])--progress([[:space:]]|$)'
+}
+
 build_lb_image() {
   local dockerfile="$1"
   local tag="$2"
   echo "Building ${tag}"
-  docker build --progress plain -f "${ROOT_DIR}/${dockerfile}" -t "${tag}" "${ROOT_DIR}"
+  if docker_build_supports_progress; then
+    docker build --progress plain -f "${ROOT_DIR}/${dockerfile}" -t "${tag}" "${ROOT_DIR}"
+  else
+    echo "docker build has no --progress; using the installed builder"
+    docker build -f "${ROOT_DIR}/${dockerfile}" -t "${tag}" "${ROOT_DIR}"
+  fi
 }
 
 build_lb_images() {
   # docker compose build on Docker 29 cancels with rc=255 and no error.
   # docker build completes the same Dockerfiles.
+  # First LB install uses docker.io without buildx; --progress is unknown there.
+  ensure_lb_docker_buildx
   build_lb_image services/lb-agent/Dockerfile kalyx-lb-agent:latest
   build_lb_image services/stream-monitor/Dockerfile "${COMPOSE_PROJECT_NAME}-kalyx-stream-monitor:latest"
   build_lb_image services/nginx/Dockerfile "${COMPOSE_PROJECT_NAME}-nginx:latest"

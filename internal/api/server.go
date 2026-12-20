@@ -21378,7 +21378,7 @@ ENABLE_SSL=false
 	bundlePath := strings.TrimSuffix(tmpPath, ".env") + ".tar.gz"
 	defer os.Remove(bundlePath)
 
-	if err := remoteSSH("install docker if missing", "bash -lc 'if ! command -v docker >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io git && systemctl enable --now docker || true; fi; if ! docker compose version >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; docker compose version >/dev/null 2>&1 || { echo DOCKER_COMPOSE_V2_REQUIRED; exit 1; }'"); err != nil {
+	if err := remoteSSH("install docker if missing", "bash -lc 'if ! command -v docker >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io git && systemctl enable --now docker || true; fi; if ! docker compose version >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 >/dev/null 2>&1 || true; fi; if ! docker buildx version >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y docker-buildx >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y docker-buildx-plugin >/dev/null 2>&1 || true; fi; docker compose version >/dev/null 2>&1 || { echo DOCKER_COMPOSE_V2_REQUIRED; exit 1; }'"); err != nil {
 		s.finalizeProvisionJob(jobID, err)
 		return
 	}
