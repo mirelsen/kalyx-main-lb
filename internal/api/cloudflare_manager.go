@@ -997,7 +997,7 @@ func cfRemoteAccountID(acc storage.CFAccount, requested string) (string, error) 
 
 func cfAdmin(w http.ResponseWriter, r *http.Request) (RequestUser, bool) {
 	user, ok := userFromContext(r.Context())
-	if !ok || (user.Role != RoleAdmin && user.Role != RoleReseller && user.Role != RoleSubreseller) {
+	if !ok || user.Role != RoleAdmin {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return RequestUser{}, false
 	}

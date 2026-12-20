@@ -1494,12 +1494,12 @@ func TestCloudflareStatsPoolAndStaffAccess(t *testing.T) {
 
 	resp := httptest.NewRecorder()
 	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/settings", nil), RoleReseller))
-	if resp.Code != http.StatusOK {
+	if resp.Code != http.StatusForbidden {
 		t.Fatalf("reseller settings %d", resp.Code)
 	}
 	resp = httptest.NewRecorder()
 	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4", nil), RoleSubreseller))
-	if resp.Code != http.StatusOK {
+	if resp.Code != http.StatusForbidden {
 		t.Fatalf("subreseller zone %d %s", resp.Code, resp.Body.String())
 	}
 	resp = httptest.NewRecorder()
@@ -1509,24 +1509,24 @@ func TestCloudflareStatsPoolAndStaffAccess(t *testing.T) {
 	}
 
 	resp = httptest.NewRecorder()
-	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/stats", nil), RoleReseller))
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/stats", nil), RoleAdmin))
 	if resp.Code != http.StatusOK || client.statsCalls != 0 {
 		t.Fatalf("stats read status=%d calls=%d", resp.Code, client.statsCalls)
 	}
 	resp = httptest.NewRecorder()
-	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/stats", nil), RoleSubreseller))
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/stats", nil), RoleAdmin))
 	if resp.Code != http.StatusOK || client.statsCalls != 1 || !strings.Contains(resp.Body.String(), `"requests":12`) || strings.Contains(resp.Body.String(), cfTestToken) {
 		t.Fatalf("refresh %d calls=%d %s", resp.Code, client.statsCalls, resp.Body.String())
 	}
 
 	store.settings.Enabled = false
 	resp = httptest.NewRecorder()
-	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/stats", nil), RoleReseller))
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodGet, "/api/admin/cloudflare/zones/4/stats", nil), RoleAdmin))
 	if resp.Code != http.StatusOK || client.statsCalls != 1 || !strings.Contains(resp.Body.String(), `"requests":12`) {
 		t.Fatal("module off hid the snapshot")
 	}
 	resp = httptest.NewRecorder()
-	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/stats", nil), RoleReseller))
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/stats", nil), RoleAdmin))
 	if resp.Code != http.StatusConflict || client.statsCalls != 1 {
 		t.Fatalf("off refresh status=%d calls=%d", resp.Code, client.statsCalls)
 	}
@@ -1541,11 +1541,21 @@ func TestCloudflareStatsPoolAndStaffAccess(t *testing.T) {
 
 	resp = httptest.NewRecorder()
 	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/9/pool", strings.NewReader(`{"target":"main"}`)), RoleReseller))
-	if resp.Code != http.StatusOK || len(store.dns) != 1 || store.dns[0].Hostname != "play.example" || store.dns[0].LBNodeID != nil || store.dns[0].State != "DISABLED" || store.dns[0].OwnerUserID == nil || *store.dns[0].OwnerUserID != 7 {
+	if resp.Code != http.StatusForbidden || len(store.dns) != 0 {
+		t.Fatalf("reseller pool %d %+v", resp.Code, store.dns)
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/9/pool", strings.NewReader(`{"target":"main"}`)), RoleAdmin))
+	if resp.Code != http.StatusOK || len(store.dns) != 1 || store.dns[0].Hostname != "play.example" || store.dns[0].LBNodeID != nil || store.dns[0].State != "DISABLED" || store.dns[0].OwnerUserID != nil {
 		t.Fatalf("main pool %d %+v", resp.Code, store.dns)
 	}
 	resp = httptest.NewRecorder()
 	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/9/pool", strings.NewReader(`{"target":"lb","lb_node_id":6}`)), RoleSubreseller))
+	if resp.Code != http.StatusForbidden || len(store.dns) != 1 {
+		t.Fatalf("subreseller pool %d %+v", resp.Code, store.dns)
+	}
+	resp = httptest.NewRecorder()
+	server.handleAdminCloudflare(resp, withCFUser(httptest.NewRequest(http.MethodPost, "/api/admin/cloudflare/zones/4/records/9/pool", strings.NewReader(`{"target":"lb","lb_node_id":6}`)), RoleAdmin))
 	if resp.Code != http.StatusOK || len(store.dns) != 2 || store.dns[1].LBNodeID == nil || *store.dns[1].LBNodeID != 6 || store.dns[1].OwnerUserID != nil {
 		t.Fatalf("lb pool %d %+v", resp.Code, store.dns)
 	}
