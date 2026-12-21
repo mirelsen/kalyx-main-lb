@@ -4414,6 +4414,26 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	mainPingMS := probePingMs("127.0.0.1")
 	mainVersion := buildinfo.CodeVersion()
 	mainDeliveryNodeID := s.mainDeliveryNodeID(r.Context())
+	mainMonitorNonce := int64(0)
+	mainWatchdogNonce := int64(0)
+	mainHeartbeatAt := "local"
+	if mainDeliveryNodeID > 0 {
+		for _, n := range nodes {
+			if n.ID != mainDeliveryNodeID {
+				continue
+			}
+			md := parseServerMetadata(n.Metadata)
+			mainMonitorNonce = md.StreamMonitorApplyNonce
+			mainWatchdogNonce = md.WatchdogApplyNonce
+			if mainMonitorNonce <= 0 {
+				mainMonitorNonce = mainWatchdogNonce
+			}
+			if strings.TrimSpace(n.LastHeartbeatAt) != "" {
+				mainHeartbeatAt = strings.TrimSpace(n.LastHeartbeatAt)
+			}
+			break
+		}
+	}
 	mainStreamsTotal, mainStreamsOnline, mainStreamsOffline, mainStreamsOnDemand := 0, 0, 0, 0
 	if mainDeliveryNodeID > 0 {
 		if counts, countsErr := s.repo.GetLBStreamRuntimeCounts(r.Context(), mainDeliveryNodeID); countsErr == nil {
@@ -4464,9 +4484,9 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			StreamsOffline:          mainStreamsOffline,
 			StreamsOnDemand:         mainStreamsOnDemand,
 			PingMs:                  mainPingMS,
-			StreamMonitorApplyNonce: 0,
-			WatchdogApplyNonce:      0,
-			LastHeartbeatAt:         "local",
+			StreamMonitorApplyNonce: mainMonitorNonce,
+			WatchdogApplyNonce:      mainWatchdogNonce,
+			LastHeartbeatAt:         mainHeartbeatAt,
 			CodeVersion:             mainVersion,
 			UpdateNeeded:            false,
 			DeliveryNodeID:          mainDeliveryNodeID,

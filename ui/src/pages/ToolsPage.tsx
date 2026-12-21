@@ -2283,12 +2283,18 @@ export default function ToolsPage() {
             last_heartbeat_at?: string;
             stream_monitor_apply_nonce?: number;
             watchdog_apply_nonce?: number;
+            delivery_node_id?: number;
           }>;
         }>("/api/admin/servers");
-        let lbs = Array.isArray(resp.items) ? resp.items.filter((row) => String(row.role || "").toUpperCase() === "LB") : [];
-        if (normalizedTargetLBID) {
-          lbs = lbs.filter((row) => String(row.id || "").trim() === normalizedTargetLBID);
-        }
+        const matchesMonitorTarget = (row: { id?: string; role?: string; delivery_node_id?: number }) => {
+          const role = String(row.role || "").toUpperCase();
+          const deliveryNodeID = Number(row.delivery_node_id || 0);
+          if (role !== "LB" && !(role === "MAIN" && deliveryNodeID > 0)) return false;
+          if (!normalizedTargetLBID) return true;
+          if (String(row.id || "").trim() === normalizedTargetLBID) return true;
+          return deliveryNodeID > 0 && normalizedTargetLBID === `lb:${deliveryNodeID}`;
+        };
+        const lbs = Array.isArray(resp.items) ? resp.items.filter((row) => matchesMonitorTarget(row)) : [];
         if (lbs.length <= 0) {
           appendWatchdogApplyLog(normalizedTargetLBID ? `LB target not found: ${normalizedTargetLBID}` : t("tools.watchdog.logs.noLbNodes"));
           return;
