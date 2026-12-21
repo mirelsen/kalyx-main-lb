@@ -5723,8 +5723,13 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, scopeErr.Error(), http.StatusBadRequest)
 			return
 		}
+		hostname := storage.NormalizeDNSHostname(req.Hostname)
+		if hostname == "" {
+			http.Error(w, "hostname is required", http.StatusBadRequest)
+			return
+		}
 		item, err := s.repo.CreateDNSEntry(r.Context(), storage.UpsertDNSEntryInput{
-			Hostname:       strings.TrimSpace(req.Hostname),
+			Hostname:       hostname,
 			LBNodeID:       req.LBNodeID,
 			ProxyNodeID:    req.ProxyNodeID,
 			OwnerUserID:    ownerUserID,
@@ -5837,6 +5842,13 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	normalizedState := strings.ToUpper(strings.TrimSpace(req.State))
+	if strings.TrimSpace(req.Hostname) != "" {
+		req.Hostname = storage.NormalizeDNSHostname(req.Hostname)
+		if req.Hostname == "" {
+			http.Error(w, "invalid hostname", http.StatusBadRequest)
+			return
+		}
+	}
 	if req.Note != nil && strings.TrimSpace(req.Hostname) == "" && req.LBNodeID == nil && req.ProxyNodeID == nil && req.OwnerUserID == nil && !req.SetOwnerUserID && req.CooldownUntil == nil && normalizedState == "" {
 		if err := s.repo.SetDNSEntryNote(r.Context(), id, *req.Note); err != nil {
 			http.Error(w, "failed to update dns note", http.StatusInternalServerError)
@@ -5881,7 +5893,7 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	err = s.repo.UpdateDNSEntry(r.Context(), id, storage.UpsertDNSEntryInput{
-		Hostname:       strings.TrimSpace(req.Hostname),
+		Hostname:       req.Hostname,
 		LBNodeID:       req.LBNodeID,
 		ProxyNodeID:    req.ProxyNodeID,
 		OwnerUserID:    ownerUserID,
@@ -6146,7 +6158,7 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 		http.Error(w, "dns entry not found", http.StatusNotFound)
 		return
 	}
-	hostname := strings.TrimSpace(strings.ToLower(entry.Hostname))
+	hostname := storage.NormalizeDNSHostname(entry.Hostname)
 	if hostname == "" || strings.Contains(hostname, " ") {
 		http.Error(w, "invalid hostname", http.StatusBadRequest)
 		return
@@ -6656,7 +6668,7 @@ func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		value := strings.TrimSpace(req.UIDNS)
+		value := storage.NormalizeDNSHostname(req.UIDNS)
 		if value != "" && strings.Contains(value, " ") {
 			http.Error(w, "invalid ui_dns", http.StatusBadRequest)
 			return
@@ -17742,7 +17754,7 @@ func normalizeHostFromRequest(raw string) string {
 }
 
 func hasLocalCertForHost(host string) bool {
-	h := strings.TrimSpace(host)
+	h := storage.NormalizeDNSHostname(host)
 	if h == "" {
 		return false
 	}
@@ -17782,13 +17794,14 @@ type playlistDNSChoice struct {
 }
 
 func filterPlaylistDNSChoices(entries []storage.DNSEntry, ownerCandidates []int64, uiHost string, mainPool bool) []playlistDNSChoice {
-	uiHost = strings.TrimSpace(uiHost)
+	uiHost = storage.NormalizeDNSHostname(uiHost)
 	eligible := func(entry storage.DNSEntry) (string, bool) {
 		if entry.LBNodeID != nil || entry.ProxyNodeID != nil {
 			return "", false
 		}
-		host := strings.TrimSpace(entry.Hostname)
-		if host == "" || (uiHost != "" && strings.EqualFold(host, uiHost)) {
+		host := storage.NormalizeDNSHostname(entry.Hostname)
+		uiHostNorm := storage.NormalizeDNSHostname(uiHost)
+		if host == "" || (uiHostNorm != "" && strings.EqualFold(host, uiHostNorm)) {
 			return "", false
 		}
 		return host, true
@@ -17921,11 +17934,11 @@ func pickOwnerAssignedDNSHost(entries []storage.DNSEntry, ownerIDs []int64, uiHo
 			if entry.OwnerUserID == nil || *entry.OwnerUserID != ownerID {
 				continue
 			}
-			host := strings.TrimSpace(entry.Hostname)
+			host := storage.NormalizeDNSHostname(entry.Hostname)
 			if host == "" {
 				continue
 			}
-			if uiHost != "" && strings.EqualFold(host, uiHost) {
+			if uiHost != "" && strings.EqualFold(host, storage.NormalizeDNSHostname(uiHost)) {
 				continue
 			}
 			if firstOwned == "" {
@@ -17959,17 +17972,17 @@ func (s *Server) resolveOwnerAssignedStreamHost(ctx context.Context, ownerUserID
 
 func (s *Server) mainUIDNS(ctx context.Context) string {
 	mainCfg := s.readMainSettingsSnapshot()
-	uiHost := strings.TrimSpace(mainCfg.MainUIDNS)
+	uiHost := storage.NormalizeDNSHostname(mainCfg.MainUIDNS)
 	if uiHost == "" && ctx != nil {
 		if secret, err := s.repo.GetRuntimeSecret(ctx, "main_ui_dns"); err == nil {
-			uiHost = strings.TrimSpace(secret)
+			uiHost = storage.NormalizeDNSHostname(secret)
 		}
 	}
 	return uiHost
 }
 
 func allPlaylistDNSChoices(entries []storage.DNSEntry, uiHost string, preferredOwnerIDs []int64) []playlistDNSChoice {
-	uiHost = strings.TrimSpace(uiHost)
+	uiHost = storage.NormalizeDNSHostname(uiHost)
 	type rankedChoice struct {
 		choice  playlistDNSChoice
 		ownerID int64
@@ -17980,7 +17993,7 @@ func allPlaylistDNSChoices(entries []storage.DNSEntry, uiHost string, preferredO
 		if entry.LBNodeID != nil || entry.ProxyNodeID != nil {
 			continue
 		}
-		host := strings.TrimSpace(entry.Hostname)
+		host := storage.NormalizeDNSHostname(entry.Hostname)
 		if host == "" || (uiHost != "" && strings.EqualFold(host, uiHost)) {
 			continue
 		}
@@ -18069,7 +18082,7 @@ func (s *Server) playlistBaseOverride(r *http.Request, lineOwnerID int64, scheme
 	if r == nil || r.URL == nil {
 		return fallback
 	}
-	host := strings.TrimSpace(r.URL.Query().Get("dns_host"))
+	host := storage.NormalizeDNSHostname(r.URL.Query().Get("dns_host"))
 	if host == "" {
 		return fallback
 	}
@@ -18086,7 +18099,11 @@ func (s *Server) playlistBaseOverride(r *http.Request, lineOwnerID int64, scheme
 }
 
 func (s *Server) playlistBaseForHost(host, scheme string) string {
-	host = strings.TrimSpace(host)
+	if normalized := storage.NormalizeDNSHostname(host); normalized != "" {
+		host = normalized
+	} else {
+		host = strings.TrimSpace(host)
+	}
 	scheme = normalizePlaybackScheme(scheme)
 	if scheme == "" {
 		scheme = "https"
@@ -18112,11 +18129,11 @@ func (s *Server) playlistBaseForHost(host, scheme string) string {
 
 func (s *Server) resolveStreamHostFromRequestWithOwner(r *http.Request, ownerUserID int64) string {
 	mainCfg := s.readMainSettingsSnapshot()
-	streamHost := strings.TrimSpace(mainCfg.PublicDomain)
+	streamHost := storage.NormalizeDNSHostname(mainCfg.PublicDomain)
 	if streamHost == "" {
-		streamHost = strings.TrimSpace(s.cfg.PublicDomain)
+		streamHost = storage.NormalizeDNSHostname(s.cfg.PublicDomain)
 	}
-	uiHost := s.mainUIDNS(r.Context())
+	uiHost := storage.NormalizeDNSHostname(s.mainUIDNS(r.Context()))
 	requestHost := normalizeHostFromRequest(r.Header.Get("X-Forwarded-Host"))
 	if requestHost == "" {
 		requestHost = normalizeHostFromRequest(r.Host)
@@ -18295,7 +18312,7 @@ func (s *Server) syncPublicDomainToDNSEntry(ctx context.Context, entry storage.D
 		// Ownership-only DNS entries must not mutate MAIN/LB PUBLIC_DOMAIN env.
 		return nil
 	}
-	hostname := strings.TrimSpace(strings.ToLower(entry.Hostname))
+	hostname := storage.NormalizeDNSHostname(entry.Hostname)
 	if hostname == "" {
 		return fmt.Errorf("empty hostname")
 	}
@@ -20787,8 +20804,8 @@ type settingsSnapshot struct {
 
 func (s *Server) readMainSettingsSnapshot() settingsSnapshot {
 	out := settingsSnapshot{
-		PublicDomain:    strings.TrimSpace(s.cfg.PublicDomain),
-		MainUIDNS:       strings.TrimSpace(s.cfg.PublicDomain),
+		PublicDomain:    storage.NormalizeDNSHostname(s.cfg.PublicDomain),
+		MainUIDNS:       storage.NormalizeDNSHostname(s.cfg.PublicDomain),
 		EnableSSL:       s.cfg.EnableSSL,
 		StreamHTTPPort:  firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPPort), "80"),
 		StreamHTTPSPort: firstNonEmpty(strings.TrimSpace(s.cfg.StreamHTTPSPort), "443"),
@@ -20805,10 +20822,10 @@ func (s *Server) readMainSettingsSnapshot() settingsSnapshot {
 	if err != nil {
 		return out
 	}
-	if v := strings.TrimSpace(envMap["PUBLIC_DOMAIN"]); v != "" {
+	if v := storage.NormalizeDNSHostname(envMap["PUBLIC_DOMAIN"]); v != "" {
 		out.PublicDomain = v
 	}
-	if v := strings.TrimSpace(envMap["MAIN_UI_DNS"]); v != "" {
+	if v := storage.NormalizeDNSHostname(envMap["MAIN_UI_DNS"]); v != "" {
 		out.MainUIDNS = v
 	}
 	if v := strings.TrimSpace(envMap["STREAM_HTTP_PORT"]); v != "" {

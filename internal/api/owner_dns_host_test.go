@@ -46,6 +46,17 @@ func TestFilterPlaylistDNSChoicesKeepsMainPoolSeparate(t *testing.T) {
 	}
 }
 
+func TestFilterPlaylistDNSChoicesIgnoresTrailingSlashOnMainHost(t *testing.T) {
+	entries := []storage.DNSEntry{
+		{ID: 1, Hostname: "kalyx-panel.com/", State: "ACTIVE"},
+		{ID: 2, Hostname: "k2026.eu/", State: "ACTIVE"},
+	}
+	got := filterPlaylistDNSChoices(entries, nil, "kalyx-panel.com", true)
+	if len(got) != 1 || got[0].Hostname != "k2026.eu" {
+		t.Fatalf("slash hosts = %+v", got)
+	}
+}
+
 func TestFilterPlaylistDNSChoicesUsesOwnerBeforeParent(t *testing.T) {
 	parent := int64(10)
 	child := int64(11)

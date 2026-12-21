@@ -3407,8 +3407,8 @@ func (m *streamManager) WatchdogApplyNonce() int64 {
 }
 
 const (
-	onDemandProbeSizeCeiling = 1000000
-	onDemandAnalyzeCeiling   = 1000000
+	onDemandProbeSizeCeiling = 5000000
+	onDemandAnalyzeCeiling   = 5000000
 )
 
 func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string, ffmpegProfileID string, dnsFallback bool, onDemand bool) (*streamProc, error) {

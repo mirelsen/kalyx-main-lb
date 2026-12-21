@@ -27,6 +27,17 @@ to_lower() {
   echo "${1:-}" | tr '[:upper:]' '[:lower:]'
 }
 
+normalize_dns_host() {
+  local d
+  d="$(to_lower "$(echo "${1:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')")"
+  d="${d#http://}"
+  d="${d#https://}"
+  d="${d%%/*}"
+  d="${d%%\?*}"
+  d="${d%%#*}"
+  echo "${d}"
+}
+
 is_quick_reconcile() {
   local v
   v="$(to_lower "${KALYX_RECONCILE_QUICK:-}")"
@@ -64,8 +75,8 @@ read_env_value() {
 
 load_env_values() {
   DEPLOY_MODE="$(to_lower "$(read_env_value "DEPLOY_MODE")")"
-  PUBLIC_DOMAIN="$(read_env_value "PUBLIC_DOMAIN")"
-  MAIN_UI_DNS="$(read_env_value "MAIN_UI_DNS")"
+  PUBLIC_DOMAIN="$(normalize_dns_host "$(read_env_value "PUBLIC_DOMAIN")")"
+  MAIN_UI_DNS="$(normalize_dns_host "$(read_env_value "MAIN_UI_DNS")")"
   MAIN_DNS_ALIASES="$(read_env_value "MAIN_DNS_ALIASES")"
   LB_DNS_ALIASES="$(read_env_value "LB_DNS_ALIASES")"
   ENABLE_SSL="$(read_env_value "ENABLE_SSL")"
@@ -1092,7 +1103,7 @@ build_lb_domain_list() {
   local out=()
   add_domain_item() {
     local d
-    d="$(to_lower "$(echo "${1:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')")"
+    d="$(normalize_dns_host "${1:-}")"
     if [[ -z "${d}" || "${d}" == "_" ]]; then
       return
     fi

@@ -5,6 +5,13 @@ import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useI18n } from "../i18n";
 
+function normalizeDNSHostname(raw: string): string {
+  let host = String(raw || "").trim().toLowerCase();
+  host = host.replace(/^https?:\/\//, "");
+  host = host.split("/")[0]?.split("?")[0]?.split("#")[0] ?? "";
+  return host.replace(/\.+$/, "").trim();
+}
+
 function DNSNoteCell({ note, disabled, onCommit }: { note: string; disabled: boolean; onCommit: (value: string) => void }) {
   const [value, setValue] = useState(note);
   useEffect(() => {
@@ -355,7 +362,7 @@ export default function DNSPoolPage() {
   };
 
   const onCreate = async (desiredState: "ACTIVE" | "DISABLED", customHostname?: string, ownerUserID?: number) => {
-    const host = String(customHostname ?? hostname).trim();
+    const host = normalizeDNSHostname(String(customHostname ?? hostname));
     if (!host) return;
     let lbNodeID: number | undefined;
     let proxyNodeID: number | undefined;

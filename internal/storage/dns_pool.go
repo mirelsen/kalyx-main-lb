@@ -108,6 +108,7 @@ ORDER BY d.id DESC
 			t := lastOK.Time
 			item.LastOKAt = &t
 		}
+		normalizeDNSEntryHostname(&item)
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -170,11 +171,13 @@ WHERE d.id = $1
 		t := lastOK.Time
 		item.LastOKAt = &t
 	}
+	normalizeDNSEntryHostname(&item)
 	return item, nil
 }
 
 func (r *Repository) CreateDNSEntry(ctx context.Context, in UpsertDNSEntryInput) (DNSEntry, error) {
-	if strings.TrimSpace(in.Hostname) == "" {
+	in.Hostname = NormalizeDNSHostname(in.Hostname)
+	if in.Hostname == "" {
 		return DNSEntry{}, fmt.Errorf("hostname is required")
 	}
 	if in.Weight <= 0 {
@@ -201,6 +204,12 @@ RETURNING id
 }
 
 func (r *Repository) UpdateDNSEntry(ctx context.Context, id int64, in UpsertDNSEntryInput) error {
+	if strings.TrimSpace(in.Hostname) != "" {
+		in.Hostname = NormalizeDNSHostname(in.Hostname)
+		if in.Hostname == "" {
+			return fmt.Errorf("hostname is required")
+		}
+	}
 	if in.Weight <= 0 {
 		in.Weight = 1
 	}
@@ -369,6 +378,7 @@ LIMIT 1
 				t := lastOK.Time
 				item.LastOKAt = &t
 			}
+			normalizeDNSEntryHostname(&item)
 			current = &item
 		case sql.ErrNoRows:
 		default:
@@ -400,6 +410,7 @@ LIMIT 1
 			t := lastOK.Time
 			item.LastOKAt = &t
 		}
+		normalizeDNSEntryHostname(&item)
 		return item, nil
 	}
 	next, err := scan(tx.QueryRowContext(ctx, `
@@ -495,6 +506,7 @@ LIMIT 1
 				t := lastOK.Time
 				item.LastOKAt = &t
 			}
+			normalizeDNSEntryHostname(&item)
 			current = &item
 		case sql.ErrNoRows:
 		default:
@@ -536,6 +548,7 @@ LIMIT 1
 			t := lastOK.Time
 			item.LastOKAt = &t
 		}
+		normalizeDNSEntryHostname(&item)
 		return item, nil
 	}
 

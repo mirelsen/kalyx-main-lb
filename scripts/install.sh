@@ -130,6 +130,16 @@ to_lower() {
   echo "$1" | tr '[:upper:]' '[:lower:]'
 }
 
+normalize_dns_host() {
+  local d
+  d="$(to_lower "$(echo "${1:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')")"
+  d="${d#http://}"
+  d="${d#https://}"
+  d="${d%%/*}"
+  d="${d%%\?*}"
+  echo "${d}"
+}
+
 prompt_default() {
   local label="$1"
   local default="$2"
@@ -931,7 +941,7 @@ main() {
     lb_id=""
     heartbeat_url="http://kalyx-api:8080/api/internal/nodes/heartbeat"
     main_lb_revoke_url="$(prompt_default "MAIN_LB_REVOKE_URL" "http://kalyx-lb-agent:8080/internal/revoke")"
-    public_domain="$(prompt_required "$(t "PUBLIC_DOMAIN (DNS valid pentru acest server)" "PUBLIC_DOMAIN (valid DNS for this server)")")"
+    public_domain="$(normalize_dns_host "$(prompt_required "$(t "PUBLIC_DOMAIN (DNS valid pentru acest server)" "PUBLIC_DOMAIN (valid DNS for this server)")")")"
     stream_http_port="$(prompt_default "$(t "STREAM_HTTP_PORT (port stream HTTP)" "STREAM_HTTP_PORT (HTTP stream port)")" "80")"
     stream_https_port="$(prompt_default "$(t "STREAM_HTTPS_PORT (port stream HTTPS)" "STREAM_HTTPS_PORT (HTTPS stream port)")" "443")"
     ui_port="$(prompt_default "$(t "UI_PORT (port panel UI/admin HTTPS)" "UI_PORT (UI/admin HTTPS port)")" "8443")"
@@ -990,7 +1000,7 @@ main() {
     lb_public_ip="$(prompt_required "LB_PUBLIC_IP ($(t "IP public al acestui LB" "public IP of this LB"))")"
     lb_id="$(prompt_default "LB_ID" "${lb_node_name}")"
     heartbeat_url="$(prompt_required "MAIN_HEARTBEAT_URL ($(t "ex:" "e.g.") http://MAIN_IP:8080/api/internal/nodes/heartbeat)")"
-    public_domain="$(prompt_required "$(t "PUBLIC_DOMAIN (DNS valid pentru acest LB)" "PUBLIC_DOMAIN (valid DNS for this LB)")")"
+    public_domain="$(normalize_dns_host "$(prompt_required "$(t "PUBLIC_DOMAIN (DNS valid pentru acest LB)" "PUBLIC_DOMAIN (valid DNS for this LB)")")")"
     stream_http_port="$(prompt_default "$(t "STREAM_HTTP_PORT (port stream HTTP)" "STREAM_HTTP_PORT (HTTP stream port)")" "80")"
     stream_https_port="$(prompt_default "$(t "STREAM_HTTPS_PORT (port stream HTTPS)" "STREAM_HTTPS_PORT (HTTPS stream port)")" "443")"
     read -r -p "$(t "Activez SSL Let's Encrypt?" "Enable Let's Encrypt SSL?") [Y/n]: " ssl_enabled

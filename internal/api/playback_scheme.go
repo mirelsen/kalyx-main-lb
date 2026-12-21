@@ -8,6 +8,8 @@ import (
 	"net/http"
 	neturl "net/url"
 	"strings"
+
+	"kalyx/internal/storage"
 )
 
 func normalizePlaybackScheme(scheme string) string {
@@ -56,7 +58,10 @@ func (s *Server) buildPublicBaseURLWithOwnerScheme(r *http.Request, ownerUserID 
 		scheme = requestPlaybackScheme(r)
 	}
 	mainCfg := s.readMainSettingsSnapshot()
-	host := s.resolveStreamHostFromRequestWithOwner(r, ownerUserID)
+	host := strings.TrimSpace(s.resolveStreamHostFromRequestWithOwner(r, ownerUserID))
+	if normalized := storage.NormalizeDNSHostname(host); normalized != "" {
+		host = normalized
+	}
 	if scheme == "https" && !hasLocalCertForHost(host) {
 		scheme = "http"
 	}

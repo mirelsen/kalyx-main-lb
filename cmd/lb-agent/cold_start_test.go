@@ -14,8 +14,8 @@ func TestClampOnDemandProbeArgsKeepsSmallerProfile(t *testing.T) {
 }
 
 func TestClampOnDemandProbeArgsCapsLargeProfile(t *testing.T) {
-	got := clampOnDemandProbeArgs([]string{"-probesize", "5000000", "-analyzeduration", "5000000"})
-	if got[1] != "1000000" || got[3] != "1000000" {
+	got := clampOnDemandProbeArgs([]string{"-probesize", "9000000", "-analyzeduration", "9000000"})
+	if got[1] != "5000000" || got[3] != "5000000" {
 		t.Fatalf("large profile was not capped: %#v", got)
 	}
 }
@@ -23,7 +23,7 @@ func TestClampOnDemandProbeArgsCapsLargeProfile(t *testing.T) {
 func TestClampOnDemandProbeArgsAddsMissingFlags(t *testing.T) {
 	got := clampOnDemandProbeArgs([]string{"-user_agent", "Kalyx"})
 	joined := strings.Join(got, " ")
-	if !strings.Contains(joined, "-probesize 1000000") || !strings.Contains(joined, "-analyzeduration 1000000") {
+	if !strings.Contains(joined, "-probesize 5000000") || !strings.Contains(joined, "-analyzeduration 5000000") {
 		t.Fatalf("missing probe flags: %#v", got)
 	}
 }

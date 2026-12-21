@@ -52,7 +52,7 @@ type Props = {
 };
 
 function replaceURLHost(base: string, host: string): string {
-  const nextHost = host.trim();
+  const nextHost = host.trim().replace(/^https?:\/\//i, "").split("/")[0]?.trim() ?? "";
   if (!nextHost) return base;
   try {
     const url = new URL(base);

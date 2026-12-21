@@ -180,7 +180,7 @@ func parseCertificateExpiryFromPEM(fullchainPath string) (time.Time, error) {
 }
 
 func normalizeDNSHostForCert(raw string) string {
-	host := strings.ToLower(strings.TrimSpace(raw))
+	host := storage.NormalizeDNSHostname(raw)
 	host = strings.Trim(host, "[]")
 	if host == "" {
 		return ""
