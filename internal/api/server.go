@@ -3901,6 +3901,7 @@ func (s *Server) handleInternalDNSPoolRotate(w http.ResponseWriter, r *http.Requ
 		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
 		return
 	}
+	next = s.adoptMainDeliveryDNSEntry(r.Context(), next)
 	if syncErr := s.syncPublicDomainToDNSEntry(r.Context(), next); syncErr != nil {
 		log.Printf("warning: dns rotate sync failed scope=%s hostname=%s err=%v", scope, strings.TrimSpace(next.Hostname), syncErr)
 	}
@@ -4181,9 +4182,16 @@ func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
 		return
 	}
+	filtered := make([]storage.LBNode, 0, len(items))
+	for _, item := range items {
+		if isMainDeliveryNode(item) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items": items,
-		"count": len(items),
+		"items": filtered,
+		"count": len(filtered),
 	})
 }
 
@@ -5710,6 +5718,7 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, ownerErr.Error(), http.StatusBadRequest)
 			return
 		}
+		req.LBNodeID = s.normalizeDNSLBNodeID(r.Context(), req.LBNodeID)
 		if scopeErr := s.validateDNSOwnershipScope(r.Context(), 0, ownerUserID, req.LBNodeID, req.ProxyNodeID); scopeErr != nil {
 			http.Error(w, scopeErr.Error(), http.StatusBadRequest)
 			return
@@ -5730,8 +5739,10 @@ func (s *Server) handleAdminDNSPool(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if strings.EqualFold(strings.TrimSpace(item.State), "ACTIVE") {
+			item = s.adoptMainDeliveryDNSEntry(r.Context(), item)
 			_ = s.repo.ActivateDNSEntryUnique(r.Context(), item.ID)
 			if active, getErr := s.repo.GetDNSEntryByID(r.Context(), item.ID); getErr == nil {
+				active = s.adoptMainDeliveryDNSEntry(r.Context(), active)
 				if syncErr := s.syncPublicDomainToDNSEntry(r.Context(), active); syncErr != nil {
 					log.Printf("warning: dns create sync failed id=%d hostname=%s err=%v", item.ID, strings.TrimSpace(active.Hostname), syncErr)
 				}
@@ -5820,6 +5831,7 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, ownerErr.Error(), http.StatusBadRequest)
 		return
 	}
+	req.LBNodeID = s.normalizeDNSLBNodeID(r.Context(), req.LBNodeID)
 	if scopeErr := s.validateDNSOwnershipScope(r.Context(), id, ownerUserID, req.LBNodeID, req.ProxyNodeID); scopeErr != nil {
 		http.Error(w, scopeErr.Error(), http.StatusBadRequest)
 		return
@@ -5842,11 +5854,15 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		normalizedState != ""
 	if isStateOnlyPatch {
 		if normalizedState == "ACTIVE" {
+			if current, getErr := s.repo.GetDNSEntryByID(r.Context(), id); getErr == nil {
+				_ = s.adoptMainDeliveryDNSEntry(r.Context(), current)
+			}
 			if err := s.repo.ActivateDNSEntryUnique(r.Context(), id); err != nil {
 				http.Error(w, "failed to activate dns pool entry", http.StatusInternalServerError)
 				return
 			}
 			if active, getErr := s.repo.GetDNSEntryByID(r.Context(), id); getErr == nil {
+				active = s.adoptMainDeliveryDNSEntry(r.Context(), active)
 				if syncErr := s.syncPublicDomainToDNSEntry(r.Context(), active); syncErr != nil {
 					http.Error(w, "dns activated but failed to sync target host: "+syncErr.Error(), http.StatusBadGateway)
 					return
@@ -5879,8 +5895,12 @@ func (s *Server) handleAdminDNSPoolByID(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if normalizedState == "ACTIVE" {
+		if current, getErr := s.repo.GetDNSEntryByID(r.Context(), id); getErr == nil {
+			_ = s.adoptMainDeliveryDNSEntry(r.Context(), current)
+		}
 		_ = s.repo.ActivateDNSEntryUnique(r.Context(), id)
 		if active, getErr := s.repo.GetDNSEntryByID(r.Context(), id); getErr == nil {
+			active = s.adoptMainDeliveryDNSEntry(r.Context(), active)
 			if syncErr := s.syncPublicDomainToDNSEntry(r.Context(), active); syncErr != nil {
 				http.Error(w, "dns activated but failed to sync target host: "+syncErr.Error(), http.StatusBadGateway)
 				return
@@ -5917,6 +5937,7 @@ func (s *Server) handleAdminDNSPoolRotate(w http.ResponseWriter, r *http.Request
 		http.Error(w, rotateErr.Error(), http.StatusBadRequest)
 		return
 	}
+	next = s.adoptMainDeliveryDNSEntry(r.Context(), next)
 	if syncErr := s.syncPublicDomainToDNSEntry(r.Context(), next); syncErr != nil {
 		http.Error(w, "dns rotated but failed to sync target host: "+syncErr.Error(), http.StatusBadGateway)
 		return
@@ -5975,10 +5996,7 @@ func (s *Server) rotateNextDNSEntryForScope(ctx context.Context, lbNodeID *int64
 	var current *storage.DNSEntry
 	for i := range entries {
 		item := entries[i]
-		if item.LBNodeID != nil {
-			continue
-		}
-		if item.ProxyNodeID != nil {
+		if !s.dnsEntryIsMainScope(ctx, item) {
 			continue
 		}
 		if item.OwnerUserID != nil {
@@ -6078,7 +6096,7 @@ func (s *Server) buildMainDNSAliasesCSV(ctx context.Context, preferredHost strin
 	}
 	add(preferredHost)
 	for _, item := range items {
-		if item.LBNodeID != nil {
+		if !s.dnsEntryIsMainScope(ctx, item) {
 			continue
 		}
 		add(item.Hostname)
@@ -6154,7 +6172,7 @@ func (s *Server) handleAdminDNSPoolInstallCert(w http.ResponseWriter, r *http.Re
 
 	dnsHostQuoted := shellSingleQuote(hostname)
 	output := ""
-	if entry.LBNodeID != nil && *entry.LBNodeID > 0 {
+	if entry.LBNodeID != nil && *entry.LBNodeID > 0 && !s.isMainDeliveryNodeID(r.Context(), *entry.LBNodeID) {
 		lbID := *entry.LBNodeID
 		node, nodeErr := s.repo.GetLBNodeByID(r.Context(), lbID)
 		if nodeErr != nil {
@@ -6262,7 +6280,7 @@ func (s *Server) handleAdminDNSPoolCertStatus(w http.ResponseWriter, r *http.Req
 		if item.ProxyNodeID != nil && *item.ProxyNodeID > 0 {
 			scope = fmt.Sprintf("proxy:%d", *item.ProxyNodeID)
 			proxyGroups[*item.ProxyNodeID] = append(proxyGroups[*item.ProxyNodeID], item)
-		} else if item.LBNodeID != nil && *item.LBNodeID > 0 {
+		} else if item.LBNodeID != nil && *item.LBNodeID > 0 && !s.isMainDeliveryNodeID(r.Context(), *item.LBNodeID) {
 			scope = fmt.Sprintf("lb:%d", *item.LBNodeID)
 			lbGroups[*item.LBNodeID] = append(lbGroups[*item.LBNodeID], item)
 		}
@@ -6654,7 +6672,7 @@ func (s *Server) handleAdminDNSPoolUIDNS(w http.ResponseWriter, r *http.Request)
 		}
 		allowed := false
 		for _, entry := range entries {
-			if entry.LBNodeID != nil {
+			if !s.dnsEntryIsMainScope(r.Context(), entry) {
 				continue
 			}
 			if !strings.EqualFold(strings.TrimSpace(entry.Hostname), value) {
@@ -18282,7 +18300,7 @@ func (s *Server) syncPublicDomainToDNSEntry(ctx context.Context, entry storage.D
 		return fmt.Errorf("empty hostname")
 	}
 	quotedHost := shellSingleQuote(hostname)
-	if entry.LBNodeID != nil && *entry.LBNodeID > 0 {
+	if entry.LBNodeID != nil && *entry.LBNodeID > 0 && !s.isMainDeliveryNodeID(ctx, *entry.LBNodeID) {
 		lbID := *entry.LBNodeID
 		aliasesCSV := s.buildLBDNSAliasesCSV(ctx, lbID, hostname)
 		quotedAliases := shellSingleQuote(aliasesCSV)
@@ -18298,8 +18316,9 @@ func (s *Server) syncPublicDomainToDNSEntry(ctx context.Context, entry storage.D
 	quotedMainAliases := shellSingleQuote(mainAliasesCSV)
 	mainBody := "set -e; cd /app; f=.env; " +
 		"upsert(){ k=\"$1\"; v=\"$2\"; if [ -f \"$f\" ] && grep -qE \"^${k}=\" \"$f\"; then sed -i \"s|^${k}=.*|${k}=${v}|\" \"$f\"; else echo \"${k}=${v}\" >> \"$f\"; fi; }; " +
-		"upsert PUBLIC_DOMAIN ${DNS_HOST}; upsert MAIN_DNS_ALIASES \"${DNS_ALIASES}\"; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
+		"upsert PUBLIC_DOMAIN ${DNS_HOST}; upsert MAIN_UI_DNS ${DNS_HOST}; upsert MAIN_DNS_ALIASES \"${DNS_ALIASES}\"; chmod +x scripts/*.sh; KALYX_RECONCILE_QUICK=1 bash scripts/reconcile.sh"
 	mainCmd := "bash -lc " + shellSingleQuote("DNS_HOST="+quotedHost+"; DNS_ALIASES="+quotedMainAliases+"; "+mainBody)
+	_ = s.repo.UpsertRuntimeSecret(ctx, "main_ui_dns", hostname)
 	go func(selectedHost, cmd string) {
 		if _, err := s.runMainLocalApply(context.Background(), cmd, 6*time.Minute); err != nil {
 			log.Printf("warning: failed to apply rotated public domain=%q: %v", selectedHost, err)

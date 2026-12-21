@@ -40,3 +40,14 @@ func TestDefaultStreamNodesForMainKeepsExplicitNodes(t *testing.T) {
 		t.Fatalf("explicit nodes changed: %+v", got)
 	}
 }
+
+func TestDNSEntryIsMainScopeWithoutLB(t *testing.T) {
+	s := &Server{}
+	if !s.dnsEntryIsMainScope(nil, storage.DNSEntry{ID: 1, Hostname: "panel.example"}) {
+		t.Fatal("dns without lb node should stay on MAIN")
+	}
+	lbID := int64(4)
+	if s.dnsEntryIsMainScope(nil, storage.DNSEntry{ID: 2, Hostname: "lb.example", LBNodeID: &lbID}) {
+		t.Fatal("dns bound to a real LB should not be treated as MAIN")
+	}
+}

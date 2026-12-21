@@ -246,6 +246,18 @@ func (r *Repository) DeleteDNSEntry(ctx context.Context, id int64) error {
 	return err
 }
 
+func (r *Repository) ClearDNSEntryLBNode(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return fmt.Errorf("invalid dns entry id")
+	}
+	_, err := r.db.ExecContext(ctx, `
+UPDATE dns_entries
+SET lb_node_id = NULL
+WHERE id = $1
+`, id)
+	return err
+}
+
 func (r *Repository) SetDNSEntryState(ctx context.Context, id int64, state string) error {
 	_, err := r.db.ExecContext(ctx, `
 UPDATE dns_entries

@@ -78,6 +78,12 @@ type ManagedUserLite = {
   status: string;
 };
 
+function isMainPoolDNS(entry: DNSEntry, nodes: Node[]): boolean {
+  const lbID = Number(entry.lb_node_id ?? 0);
+  if (!Number.isFinite(lbID) || lbID <= 0) return true;
+  return !nodes.some((node) => Number(node.id) === lbID);
+}
+
 export default function DNSPoolPage() {
   const { t } = useI18n();
   const [items, setItems] = useState<DNSEntry[]>([]);
@@ -125,7 +131,7 @@ export default function DNSPoolPage() {
         apiGet<MainSettingsLite>("/api/admin/settings/main")
       ]);
       setItems(dnsResp.items ?? []);
-      setNodes(nodeResp.items ?? []);
+      setNodes((nodeResp.items ?? []).filter((node) => String(node.name || "").toUpperCase() !== "MAIN"));
       setProxies((proxyResp.items ?? []).map((item) => ({ id: Number(item.id), name: String(item.name || `proxy-${item.id}`) })));
       setSettings(settingResp.items ?? []);
       setRotateToken(String(tokenResp.token ?? ""));
@@ -243,24 +249,24 @@ export default function DNSPoolPage() {
   const mainPool = useMemo(
     () =>
       filtered
-        .filter((entry) => !entry.lb_node_id && !entry.proxy_node_id && (!entry.owner_user_id || entry.owner_user_id <= 0))
+        .filter((entry) => isMainPoolDNS(entry, nodes) && !entry.proxy_node_id && (!entry.owner_user_id || entry.owner_user_id <= 0))
         .slice()
         .sort((a, b) => a.hostname.localeCompare(b.hostname)),
-    [filtered]
+    [filtered, nodes]
   );
 
   const ownershipAssignableDNS = useMemo(
     () =>
       items
-        .filter((entry) => !entry.lb_node_id)
+        .filter((entry) => isMainPoolDNS(entry, nodes))
         .filter((entry) => !entry.owner_user_id || entry.owner_user_id <= 0)
         .sort((a, b) => a.hostname.localeCompare(b.hostname)),
-    [items]
+    [items, nodes]
   );
 
   const ownershipRows = useMemo(
-    () => items.filter((entry) => !entry.lb_node_id).slice().sort((a, b) => a.hostname.localeCompare(b.hostname)),
-    [items]
+    () => items.filter((entry) => isMainPoolDNS(entry, nodes)).slice().sort((a, b) => a.hostname.localeCompare(b.hostname)),
+    [items, nodes]
   );
 
   const uiDNSOptions = useMemo(
@@ -278,6 +284,7 @@ export default function DNSPoolPage() {
     for (const entry of filtered) {
       const id = Number(entry.lb_node_id ?? 0);
       if (!Number.isFinite(id) || id <= 0) continue;
+      if (isMainPoolDNS(entry, nodes)) continue;
       if (!out.has(id)) out.set(id, []);
       out.get(id)!.push(entry);
     }

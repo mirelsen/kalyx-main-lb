@@ -75,6 +75,41 @@ func (s *Server) isMainDeliveryNodeID(ctx context.Context, id int64) bool {
 	return err == nil && isMainDeliveryNode(node)
 }
 
+func (s *Server) normalizeDNSLBNodeID(ctx context.Context, lbNodeID *int64) *int64 {
+	if lbNodeID == nil || *lbNodeID <= 0 {
+		return lbNodeID
+	}
+	if s.isMainDeliveryNodeID(ctx, *lbNodeID) {
+		return nil
+	}
+	return lbNodeID
+}
+
+func (s *Server) dnsEntryIsMainScope(ctx context.Context, entry storage.DNSEntry) bool {
+	if entry.ProxyNodeID != nil && *entry.ProxyNodeID > 0 {
+		return false
+	}
+	if entry.LBNodeID == nil || *entry.LBNodeID <= 0 {
+		return true
+	}
+	return s.isMainDeliveryNodeID(ctx, *entry.LBNodeID)
+}
+
+func (s *Server) adoptMainDeliveryDNSEntry(ctx context.Context, entry storage.DNSEntry) storage.DNSEntry {
+	if entry.ID <= 0 || entry.LBNodeID == nil || *entry.LBNodeID <= 0 {
+		return entry
+	}
+	if !s.isMainDeliveryNodeID(ctx, *entry.LBNodeID) {
+		return entry
+	}
+	if s.repo != nil {
+		_ = s.repo.ClearDNSEntryLBNode(ctx, entry.ID)
+	}
+	entry.LBNodeID = nil
+	entry.LBNodeName = ""
+	return entry
+}
+
 func (s *Server) mainDeliveryNodeID(ctx context.Context) int64 {
 	if s == nil || s.repo == nil {
 		return 0

@@ -1,0 +1,13 @@
+---
+description: After local code changes, always commit and push
+alwaysApply: true
+---
+
+# Commit and push after local changes
+
+When you change files in this repository, always create a git commit and push it to `origin`.
+
+- Do this after the change is complete, without waiting for a separate request.
+- Follow the existing git safety protocol: no force push, no skipped hooks, no git config changes.
+- Do not commit secrets such as `.env`.
+- After push, confirm the branch is in sync with the remote.
