@@ -323,7 +323,7 @@ prompt_secret_or_generate() {
 select_mode() {
   echo
   green "$(t "=== Pas 1/4: Alege modul de instalare ===" "=== Step 1/4: Choose installation mode ===")"
-  echo "$(t "Optiunea 1 = MAIN: instaleaza API + DB + Redis + Nginx (server central/control plane)." "Option 1 = MAIN: installs API + DB + Redis + Nginx (central/control plane server).")"
+  echo "$(t "Optiunea 1 = MAIN: instaleaza API + DB + Redis + Nginx + delivery local (poate rula streamuri)." "Option 1 = MAIN: installs API + DB + Redis + Nginx + local delivery (can run streams).")"
   echo "$(t "Optiunea 2 = LB: instaleaza doar nodul de delivery (LB agent + Nginx + Redis local)." "Option 2 = LB: installs only the delivery node (LB agent + Nginx + local Redis).")"
   echo "  1) MAIN"
   echo "  2) LB"
@@ -775,11 +775,12 @@ INTERNAL_API_TOKEN=${internal_api_token}
 ADMIN_USERNAME=${admin_username}
 ADMIN_PASSWORD=${admin_password}
 
-LB_NODE_NAME=${lb_node_name}
+LB_NODE_NAME=MAIN
 LB_PUBLIC_IP=${lb_public_ip}
-LB_ID=${lb_id}
-MAIN_HEARTBEAT_URL=${heartbeat_url}
-MAIN_HEARTBEAT_URLS=${heartbeat_url}
+LB_ID=
+MAIN_HEARTBEAT_URL=http://kalyx-api:8080/api/internal/nodes/heartbeat
+MAIN_HEARTBEAT_URLS=http://kalyx-api:8080/api/internal/nodes/heartbeat
+SESSION_MANAGER_URL=http://kalyx-session-manager:8091/internal/sessions
 LB_DNS_ALIASES=${public_domain}
 MAIN_LB_REVOKE_URL=${main_lb_revoke_url}
 LB_IDLE_TIMEOUT_SEC=${idle_timeout}
@@ -925,10 +926,10 @@ main() {
     internal_api_token="$(prompt_secret_or_generate "INTERNAL_API_TOKEN" "${auto_gen}")"
     admin_username="$(prompt_default "ADMIN_USERNAME" "admin")"
     admin_password="$(prompt_secret_or_generate "ADMIN_PASSWORD" "${auto_gen}")"
-    lb_node_name="$(prompt_default "LB_NODE_NAME" "lb-1")"
+    lb_node_name="MAIN"
     lb_public_ip="$(prompt_default "LB_PUBLIC_IP" "127.0.0.1")"
-    lb_id="$(prompt_default "LB_ID" "lb-1")"
-    heartbeat_url="$(prompt_default "MAIN_HEARTBEAT_URL" "http://kalyx-api:8080/api/internal/nodes/heartbeat")"
+    lb_id=""
+    heartbeat_url="http://kalyx-api:8080/api/internal/nodes/heartbeat"
     main_lb_revoke_url="$(prompt_default "MAIN_LB_REVOKE_URL" "http://kalyx-lb-agent:8080/internal/revoke")"
     public_domain="$(prompt_required "$(t "PUBLIC_DOMAIN (DNS valid pentru acest server)" "PUBLIC_DOMAIN (valid DNS for this server)")")"
     stream_http_port="$(prompt_default "$(t "STREAM_HTTP_PORT (port stream HTTP)" "STREAM_HTTP_PORT (HTTP stream port)")" "80")"
@@ -975,6 +976,7 @@ main() {
         render_main_nginx_conf "${public_domain}" "n"
       fi
       compose_up_main
+      bash "${ROOT_DIR}/scripts/reconcile-main.sh" || yellow "$(t "Reconcile MAIN a esuat; ruleaza manual scripts/reconcile-main.sh." "MAIN reconcile failed; run scripts/reconcile-main.sh manually.")"
       green "$(t "MAIN pornit." "MAIN started.")"
     fi
   else

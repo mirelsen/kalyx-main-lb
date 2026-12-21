@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
+import { deliveryNodeNumericId, deliveryServerOptionId, isDeliveryServer } from "../lib/deliveryNodes";
 import { getRole } from "../lib/auth";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useI18n } from "../i18n";
@@ -64,6 +65,7 @@ type ServerNode = {
   id: string;
   name: string;
   role: "MAIN" | "LB";
+  delivery_node_id?: number;
 };
 
 type FFmpegProfileRef = {
@@ -529,7 +531,7 @@ export default function SeriesPage() {
 
   const selectedRow = useMemo(() => rows.find((item) => item.id === selectedID) ?? null, [rows, selectedID]);
   const seriesBouquets = useMemo(() => bouquets.filter((item) => item.content_type === "series"), [bouquets]);
-  const fileBrowserScopeOptions = useMemo(() => [{ id: "main", name: "MAIN" }, ...lbNodes.map((item) => ({ id: item.id, name: item.name }))], [lbNodes]);
+  const fileBrowserScopeOptions = useMemo(() => [{ id: "main", name: "MAIN" }, ...lbNodes.filter((item) => String(item.role).toUpperCase() !== "MAIN").map((item) => ({ id: item.id, name: item.name }))], [lbNodes]);
   const scopeLabelByID = useMemo(() => Object.fromEntries(fileBrowserScopeOptions.map((opt) => [opt.id, opt.name])), [fileBrowserScopeOptions]);
   const visibleFileBrowserEntries = useMemo(() => {
     const q = String(fileBrowserSearch || "").trim().toLowerCase();
@@ -759,7 +761,11 @@ export default function SeriesPage() {
           apiGet<{ items: ServerNode[] }>("/api/admin/servers"),
           apiGet<{ profiles: FFmpegProfileRef[] }>("/api/admin/tools/ffmpeg/profiles")
         ]);
-        setLBNodes((Array.isArray(serversResp.items) ? serversResp.items : []).filter((item) => String(item.id).startsWith("lb:")));
+        setLBNodes(
+          (Array.isArray(serversResp.items) ? serversResp.items : [])
+            .filter((item) => isDeliveryServer(item))
+            .map((item) => ({ ...item, id: deliveryServerOptionId(item) }))
+        );
         setFFmpegProfiles(Array.isArray(ffResp.profiles) ? ffResp.profiles : []);
       } catch {
         setLBNodes([]);
@@ -1457,11 +1463,16 @@ export default function SeriesPage() {
     let uniqueNodes = Array.from(new Set(parsedNodes));
     if (isLocalFilesystemPath(editor.series_path_url)) {
       const sourceScope = String(editor.source_scope || "").trim();
-      if (!sourceScope.startsWith("lb:")) {
+      let sourceNodeID = 0;
+      if (sourceScope.startsWith("lb:")) {
+        sourceNodeID = Number(sourceScope.replace("lb:", "").trim());
+      } else if (!sourceScope || sourceScope === "main") {
+        const mainNode = lbNodes.find((item) => String(item.role).toUpperCase() === "MAIN" || Number(item.delivery_node_id || 0) > 0);
+        sourceNodeID = mainNode ? deliveryNodeNumericId(mainNode) : 0;
+      } else {
         setError(t("seriesPage.errors.localFileRequiresLb"));
         return;
       }
-      const sourceNodeID = Number(sourceScope.replace("lb:", "").trim());
       if (!Number.isFinite(sourceNodeID) || sourceNodeID <= 0) {
         setError(t("seriesPage.errors.invalidPathServer"));
         return;

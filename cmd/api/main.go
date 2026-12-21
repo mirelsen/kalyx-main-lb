@@ -38,6 +38,9 @@ func main() {
 		log.Fatalf("failed to ensure admin user: %v", err)
 	}
 	srv := api.NewServer(cfg, repo)
+	if err := srv.EnsureMainDeliveryNode(context.Background()); err != nil {
+		log.Printf("warning: failed to ensure main delivery node: %v", err)
+	}
 
 	addr := ":" + cfg.Port
 	log.Printf("kalyx-api starting on %s", addr)

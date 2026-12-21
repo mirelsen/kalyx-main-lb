@@ -10,10 +10,10 @@ Scris pentru cineva care pornește de la zero, cu pași clari și comenzi copy/p
 
 ## 1) Ce este MAIN și ce este LB
 
-- **MAIN**: UI, API, DB, Redis, orchestrare, administrare.
-- **LB**: nod de delivery care rulează `lb-agent`, `nginx`, `stream-monitor`, `ffmpeg`.
+- **MAIN**: UI, API, DB, Redis, orchestrare, administrare și delivery local (`lb-agent`, `ffmpeg`, `stream-monitor`).
+- **LB**: nod de delivery separat, dacă vrei să scoți streamurile de pe MAIN.
 
-Pe scurt: MAIN controlează, LB livrează streamurile.
+Pe scurt: MAIN controlează și poate livra streamuri. LB-urile rămân opționale.
 
 ---
 

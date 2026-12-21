@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -441,6 +442,32 @@ WHERE state = 'ACTIVE'
 				out = append(out, DeliveryTarget{
 					Address: fmt.Sprintf("%s:%d", ip, port),
 					Weight:  weight,
+				})
+			}
+		}
+	}
+
+	if mainNode, mainErr := r.GetMainDeliveryNode(ctx); mainErr == nil && mainNode.ID > 0 && strings.EqualFold(strings.TrimSpace(mainNode.Status), "ONLINE") {
+		host := strings.TrimSpace(mainNode.PublicIP)
+		var meta map[string]any
+		if json.Unmarshal([]byte(mainNode.Metadata), &meta) == nil {
+			if domain, ok := meta["public_domain"].(string); ok && strings.TrimSpace(domain) != "" {
+				host = strings.TrimSpace(domain)
+			}
+		}
+		if host != "" {
+			already := false
+			for _, t := range out {
+				if strings.EqualFold(strings.TrimSpace(t.Address), host) || strings.EqualFold(strings.TrimSpace(t.LBID), mainNode.Name) {
+					already = true
+					break
+				}
+			}
+			if !already {
+				out = append(out, DeliveryTarget{
+					Address: host,
+					Weight:  1,
+					LBID:    mainNode.Name,
 				})
 			}
 		}

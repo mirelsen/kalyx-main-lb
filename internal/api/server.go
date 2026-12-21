@@ -3250,6 +3250,15 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	if currentLBNodeID > 0 {
+		if node, nodeErr := s.repo.GetLBNodeByID(ctx, currentLBNodeID); nodeErr == nil && isMainDeliveryNode(node) {
+			_ = s.repo.MergeLBNodeMetadataByID(ctx, currentLBNodeID, map[string]any{
+				"is_main_delivery":  true,
+				"streams_on_demand": true,
+				"public_domain":     strings.TrimSpace(s.cfg.PublicDomain),
+			})
+		}
+	}
+	if currentLBNodeID > 0 {
 		if syncErr := s.syncLBPublicIPFromActivePoolByLBNodeID(ctx, currentLBNodeID); syncErr != nil {
 			log.Printf("warning: failed to sync lb public ip from active pool lb_node_id=%d err=%v", currentLBNodeID, syncErr)
 		}
@@ -4224,6 +4233,7 @@ type AdminServerItem struct {
 	LastHeartbeatAt         string `json:"last_heartbeat_at,omitempty"`
 	CodeVersion             string `json:"code_version,omitempty"`
 	UpdateNeeded            bool   `json:"update_needed,omitempty"`
+	DeliveryNodeID          int64  `json:"delivery_node_id,omitempty"`
 }
 
 func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
@@ -4394,6 +4404,16 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 	}
 	mainPingMS := probePingMs("127.0.0.1")
 	mainVersion := buildinfo.CodeVersion()
+	mainDeliveryNodeID := s.mainDeliveryNodeID(r.Context())
+	mainStreamsTotal, mainStreamsOnline, mainStreamsOffline, mainStreamsOnDemand := 0, 0, 0, 0
+	if mainDeliveryNodeID > 0 {
+		if counts, countsErr := s.repo.GetLBStreamRuntimeCounts(r.Context(), mainDeliveryNodeID); countsErr == nil {
+			mainStreamsTotal = counts.Total
+			mainStreamsOnline = counts.Online
+			mainStreamsOffline = counts.Offline
+			mainStreamsOnDemand = counts.OnDemand
+		}
+	}
 
 	items := []AdminServerItem{
 		{
@@ -4430,16 +4450,24 @@ func (s *Server) handleAdminServers(w http.ResponseWriter, r *http.Request) {
 			UsersOnline:             mainUsersOnline,
 			UsersOffline:            mainUsersOffline,
 			UsersAllTotal:           mainUsersTotal,
+			StreamsTotal:            mainStreamsTotal,
+			StreamsOnline:           mainStreamsOnline,
+			StreamsOffline:          mainStreamsOffline,
+			StreamsOnDemand:         mainStreamsOnDemand,
 			PingMs:                  mainPingMS,
 			StreamMonitorApplyNonce: 0,
 			WatchdogApplyNonce:      0,
 			LastHeartbeatAt:         "local",
 			CodeVersion:             mainVersion,
 			UpdateNeeded:            false,
+			DeliveryNodeID:          mainDeliveryNodeID,
 		},
 	}
 
 	for _, n := range nodes {
+		if isMainDeliveryNode(n) {
+			continue
+		}
 		md := parseServerMetadata(n.Metadata)
 		dns := ""
 		if entries := dnsByNode[n.ID]; len(entries) > 0 {
@@ -4917,6 +4945,10 @@ func (s *Server) handleAdminServerByID(w http.ResponseWriter, r *http.Request) {
 	node, err := s.repo.GetLBNodeByID(r.Context(), lbID)
 	if err != nil {
 		http.Error(w, "failed to find lb node", http.StatusInternalServerError)
+		return
+	}
+	if isMainDeliveryNode(node) {
+		http.Error(w, "main server cannot be deleted", http.StatusBadRequest)
 		return
 	}
 	host := strings.TrimSpace(node.PublicIP)
@@ -6400,6 +6432,49 @@ func (s *Server) handleAdminDNSPoolCertStatus(w http.ResponseWriter, r *http.Req
 	})
 }
 
+type vodBrowseEntry struct {
+	Name  string
+	Path  string
+	IsDir bool
+}
+
+func (s *Server) listMainDeliveryAgentPath(ctx context.Context, targetPath string) ([]vodBrowseEntry, error) {
+	pathQuoted := shellSingleQuote(targetPath)
+	innerListBody := "set -e; p=" + pathQuoted + "; " +
+		"[ -d \"$p\" ] || { echo \"__ERR__not_dir\"; exit 6; }; " +
+		"cd \"$p\"; " +
+		"for n in .* *; do " +
+		"[ \"$n\" = \".\" ] && continue; [ \"$n\" = \"..\" ] && continue; [ -e \"$n\" ] || continue; " +
+		"if [ -d \"$n\" ]; then printf \"d\\t%s\\n\" \"$n\"; else printf \"f\\t%s\\n\" \"$n\"; fi; " +
+		"done"
+	cmd := "docker exec kalyx-lb-agent sh -lc " + shellSingleQuote(innerListBody)
+	out, err := s.runMainLocalApply(ctx, cmd, 20*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	listed := make([]vodBrowseEntry, 0)
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "__ERR__") {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		name := strings.TrimSpace(parts[1])
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		listed = append(listed, vodBrowseEntry{
+			Name:  name,
+			Path:  filepath.Join(targetPath, name),
+			IsDir: strings.TrimSpace(parts[0]) == "d",
+		})
+	}
+	return listed, nil
+}
+
 func (s *Server) handleAdminVODFileBrowser(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
 	if !ok || user.Role == RoleClient {
@@ -6448,15 +6523,22 @@ func (s *Server) handleAdminVODFileBrowser(w http.ResponseWriter, r *http.Reques
 	if lbNodeID == nil {
 		dirEntries, err := os.ReadDir(targetPath)
 		if err != nil {
-			http.Error(w, "failed to list path on main: "+err.Error(), http.StatusBadGateway)
-			return
-		}
-		for _, item := range dirEntries {
-			name := strings.TrimSpace(item.Name())
-			if name == "" || name == "." || name == ".." {
-				continue
+			listed, listErr := s.listMainDeliveryAgentPath(r.Context(), targetPath)
+			if listErr != nil {
+				http.Error(w, "failed to list path on main: "+err.Error(), http.StatusBadGateway)
+				return
 			}
-			addEntry(name, filepath.Join(targetPath, name), item.IsDir())
+			for _, item := range listed {
+				addEntry(item.Name, item.Path, item.IsDir)
+			}
+		} else {
+			for _, item := range dirEntries {
+				name := strings.TrimSpace(item.Name())
+				if name == "" || name == "." || name == ".." {
+					continue
+				}
+				addEntry(name, filepath.Join(targetPath, name), item.IsDir())
+			}
 		}
 	} else {
 		pathQuoted := shellSingleQuote(targetPath)
@@ -11825,6 +11907,14 @@ func (s *Server) handleAdminIPPoolSystemDiscovery(w http.ResponseWriter, r *http
 		http.Error(w, "failed to list lb nodes", http.StatusInternalServerError)
 		return
 	}
+	filteredNodes := make([]storage.LBNode, 0, len(nodes))
+	for _, node := range nodes {
+		if isMainDeliveryNode(node) {
+			continue
+		}
+		filteredNodes = append(filteredNodes, node)
+	}
+	nodes = filteredNodes
 	lbItems := make([]SystemIPDiscoveryItem, len(nodes))
 	var wg sync.WaitGroup
 	for idx, node := range nodes {
@@ -12238,6 +12328,9 @@ func (s *Server) handleAdminSettingsLB(w http.ResponseWriter, r *http.Request) {
 		globalDebugLogs = ffmpegState.DebugLogs
 	}
 	for _, n := range nodes {
+		if isMainDeliveryNode(n) {
+			continue
+		}
 		md := parseServerMetadata(n.Metadata)
 		heartbeatOnline, offlineReason := computeHeartbeatState(now, n.LastHeartbeatAt, n.Status, timeoutSec, md.LastError)
 		out = append(out, Item{
@@ -12997,6 +13090,9 @@ func (s *Server) buildSystemIPDiscovery(ctx context.Context, target string) ([]S
 			return nil, fmt.Errorf("failed to list lb nodes")
 		}
 		for _, n := range nodes {
+			if isMainDeliveryNode(n) {
+				continue
+			}
 			ips, ipSources, ipErr := s.discoverIPsFromLB(ctx, n.ID)
 			item := SystemIPDiscoveryItem{
 				ServerID:  fmt.Sprintf("lb:%d", n.ID),
@@ -13727,7 +13823,7 @@ func (s *Server) cleanupSystemLogs(ctx context.Context) (int64, error) {
 	nodes, listErr := s.repo.ListLBNodes(ctx)
 	if listErr == nil {
 		for _, node := range nodes {
-			if node.ID <= 0 {
+			if node.ID <= 0 || isMainDeliveryNode(node) {
 				continue
 			}
 			n, lbErr := s.cleanupLBDockerLogs(ctx, node.ID)
@@ -13749,7 +13845,7 @@ func (s *Server) cleanupSystemLogs(ctx context.Context) (int64, error) {
 func (s *Server) cleanupMainDockerLogs(ctx context.Context) (int64, error) {
 	cmd := "cd /app && " +
 		"count=0; " +
-		"for svc in kalyx-api nginx postgres kalyx-ui redis; do " +
+		"for svc in kalyx-api nginx postgres kalyx-ui redis kalyx-lb-agent kalyx-stream-monitor; do " +
 		"for cid in $(docker compose ps -q \"$svc\" 2>/dev/null); do " +
 		"lp=$(docker inspect --format='{{.LogPath}}' \"$cid\" 2>/dev/null || true); " +
 		"[ -n \"$lp\" ] || continue; " +
@@ -13979,7 +14075,7 @@ func (s *Server) killLineSessionsOnLBs(ctx context.Context, lineID int64) (int, 
 		blockTTLSeconds = 43200
 	}
 	for _, node := range nodes {
-		if node.ID <= 0 {
+		if node.ID <= 0 || isMainDeliveryNode(node) {
 			continue
 		}
 		remoteCmd := fmt.Sprintf("bash -lc 'cd /root/kalyx && svc=$(docker compose -f docker-compose.lb.yml ps --services | awk \"/kalyx-redis|redis/{print; exit}\"); [ -n \"$svc\" ] || { echo 0; exit 0; }; docker compose -f docker-compose.lb.yml exec -T \"$svc\" sh -lc \"keys=$(redis-cli --raw --scan --pattern \\\"lease:%d:*\\\"); if [ -n \\\"$keys\\\" ]; then count=$(printf %%s\\\\n \\\"$keys\\\" | sed \\\"/^$/d\\\" | wc -l); printf %%s\\\\n \\\"$keys\\\" | xargs -r redis-cli DEL >/dev/null; else count=0; fi; redis-cli SETEX \\\"linekill:%d\\\" %d \\\"$(date +%%s)\\\" >/dev/null; echo $count\"'", lineID, lineID, blockTTLSeconds)
@@ -14211,6 +14307,7 @@ func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		nodes = s.defaultStreamNodesForMain(r.Context(), nodes)
 		if err := validateStreamNodeIDs(r.Context(), s.repo, nodes); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

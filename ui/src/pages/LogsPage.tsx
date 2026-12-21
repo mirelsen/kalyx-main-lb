@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiGet, apiPost } from "../lib/api";
+import { deliveryNodeNumericId, isDeliveryServer } from "../lib/deliveryNodes";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useI18n } from "../i18n";
 
@@ -39,6 +40,7 @@ type ServerNodeItem = {
   id: string;
   name: string;
   role: string;
+  delivery_node_id?: number;
 };
 
 export default function LogsPage() {
@@ -182,7 +184,7 @@ export default function LogsPage() {
       try {
         const resp = await apiGet<{ items: ServerNodeItem[] }>("/api/admin/servers");
         const items = Array.isArray(resp.items)
-          ? resp.items.filter((x) => String(x.id).startsWith("lb:")).map((x) => ({ id: String(x.id).replace("lb:", ""), name: String(x.name || x.id) }))
+          ? resp.items.filter((x) => isDeliveryServer(x)).map((x) => ({ id: String(deliveryNodeNumericId(x)), name: String(x.name || x.id) }))
           : [];
         setLBNodes(items);
         if (!systemLBID && items.length > 0) {

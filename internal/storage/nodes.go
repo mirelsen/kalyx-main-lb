@@ -246,6 +246,70 @@ func (r *Repository) DeleteLBNodeByID(ctx context.Context, id int64) error {
 	return nil
 }
 
+const MainDeliveryNodeName = "MAIN"
+
+func (r *Repository) GetMainDeliveryNode(ctx context.Context) (LBNode, error) {
+	var item LBNode
+	var lastHeartbeat sql.NullTime
+	err := r.db.QueryRowContext(ctx, `
+SELECT id, name, host(public_ip), status, last_heartbeat_at, capacity_score, ssh_port, metadata::text
+FROM lb_nodes
+WHERE name = $1
+   OR COALESCE(metadata->>'is_main_delivery', '') IN ('true', '1', 't')
+ORDER BY CASE WHEN name = $1 THEN 0 ELSE 1 END, id ASC
+LIMIT 1
+`, MainDeliveryNodeName).Scan(
+		&item.ID,
+		&item.Name,
+		&item.PublicIP,
+		&item.Status,
+		&lastHeartbeat,
+		&item.CapacityScore,
+		&item.SSHPort,
+		&item.Metadata,
+	)
+	if err != nil {
+		return LBNode{}, err
+	}
+	if lastHeartbeat.Valid {
+		item.LastHeartbeatAt = lastHeartbeat.Time.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	return item, nil
+}
+
+func (r *Repository) EnsureMainDeliveryNode(ctx context.Context, publicIP, metadataJSON string) (LBNode, error) {
+	publicIP = strings.TrimSpace(publicIP)
+	if publicIP == "" {
+		publicIP = "127.0.0.1"
+	}
+	if strings.TrimSpace(metadataJSON) == "" {
+		metadataJSON = `{"is_main_delivery":true,"streams_on_demand":true}`
+	}
+	existing, err := r.GetMainDeliveryNode(ctx)
+	if err == nil && existing.ID > 0 {
+		if _, updErr := r.db.ExecContext(ctx, `
+UPDATE lb_nodes
+SET name = $2,
+    public_ip = COALESCE(NULLIF($3, '')::inet, public_ip),
+    metadata = COALESCE(metadata, '{}'::jsonb) || $4::jsonb
+WHERE id = $1
+`, existing.ID, MainDeliveryNodeName, publicIP, metadataJSON); updErr != nil {
+			return LBNode{}, fmt.Errorf("update main delivery node: %w", updErr)
+		}
+		return r.GetLBNodeByID(ctx, existing.ID)
+	}
+	if _, insErr := r.db.ExecContext(ctx, `
+INSERT INTO lb_nodes (name, public_ip, status, last_heartbeat_at, capacity_score, metadata)
+VALUES ($1, $2::inet, 'OFFLINE', NOW(), 0, $3::jsonb)
+ON CONFLICT (name) DO UPDATE
+SET public_ip = EXCLUDED.public_ip,
+    metadata = COALESCE(lb_nodes.metadata, '{}'::jsonb) || EXCLUDED.metadata
+`, MainDeliveryNodeName, publicIP, metadataJSON); insErr != nil {
+		return LBNode{}, fmt.Errorf("insert main delivery node: %w", insErr)
+	}
+	return r.GetLBNodeByName(ctx, MainDeliveryNodeName)
+}
+
 func (r *Repository) MergeLBNodeMetadataByID(ctx context.Context, id int64, patch map[string]any) error {
 	if id <= 0 {
 		return fmt.Errorf("invalid lb node id")

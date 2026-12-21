@@ -90,6 +90,9 @@ func lbNodeAcceptsHostCompose(node storage.LBNode) bool {
 	if node.ID <= 0 {
 		return false
 	}
+	if isMainDeliveryNode(node) {
+		return false
+	}
 	if !strings.EqualFold(strings.TrimSpace(node.Status), "ONLINE") {
 		return false
 	}
@@ -131,6 +134,13 @@ func (s *Server) runLBSSHOpts(ctx context.Context, lbID int64, remoteCmd string,
 	node, err := s.repo.GetLBNodeByID(ctx, lbID)
 	if err != nil {
 		return "", fmt.Errorf("failed to find lb node")
+	}
+	if isMainDeliveryNode(node) {
+		if timeout <= 0 {
+			timeout = 30 * time.Second
+		}
+		localCmd := "cd /app 2>/dev/null || cd \"$HOME/kalyx\" 2>/dev/null || cd /root/kalyx 2>/dev/null || true; " + remoteCmd
+		return s.runMainLocalApply(ctx, localCmd, timeout)
 	}
 	host, sshPort, err := s.lbSSHTarget(node)
 	if err != nil {
@@ -180,7 +190,7 @@ func (s *Server) listLBJumpCandidates(ctx context.Context, excludeID int64) []st
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
 	var out []storage.LBNode
 	for _, n := range nodes {
-		if n.ID <= 0 || n.ID == excludeID {
+		if n.ID <= 0 || n.ID == excludeID || isMainDeliveryNode(n) {
 			continue
 		}
 		if lbHeartbeatStale(n, 3*time.Minute) {

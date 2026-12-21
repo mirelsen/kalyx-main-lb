@@ -75,6 +75,54 @@ services:
       - postgres
       - redis
 
+  kalyx-lb-agent:
+    build:
+      context: .
+      dockerfile: services/lb-agent/Dockerfile
+    image: kalyx-lb-agent
+    container_name: kalyx-lb-agent
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      - redis
+      - kalyx-api
+      - kalyx-session-manager
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    dns_opt:
+      - timeout:2
+      - attempts:5
+      - ndots:1
+    volumes:
+      - ./deploy/letsencrypt:/etc/letsencrypt:ro
+      - kalyx_main_archive:/var/lib/kalyx/archive
+      - /home:/home:ro
+      - /home2:/home2:ro
+      - /media:/media:ro
+      - /mnt:/mnt:ro
+      - /srv:/srv:ro
+
+  kalyx-stream-monitor:
+    build:
+      context: .
+      dockerfile: services/stream-monitor/Dockerfile
+    container_name: kalyx-stream-monitor
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      - redis
+      - kalyx-lb-agent
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    dns_opt:
+      - timeout:2
+      - attempts:5
+      - ndots:1
+
   kalyx-ui:
     build:
       context: .
@@ -98,10 +146,17 @@ services:
       - ./data/geoip:/etc/nginx/geoip:ro
       - ./deploy/letsencrypt:/etc/letsencrypt
       - ./deploy/acme:/var/www/certbot
+      - /home:/home:ro
+      - /home2:/home2:ro
+      - /media:/media:ro
+      - /mnt:/mnt:ro
+      - /srv:/srv:ro
     depends_on:
       - kalyx-api
       - kalyx-ui
+      - kalyx-lb-agent
 
 volumes:
   postgres_data:
   redis_data:
+  kalyx_main_archive:

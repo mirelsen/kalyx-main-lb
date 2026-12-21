@@ -301,6 +301,130 @@ is_ssl_enabled() {
   [[ "${v}" == "1" || "${v}" == "true" || "${v}" == "yes" || "${v}" == "y" ]]
 }
 
+main_local_delivery_nginx_lines() {
+  cat <<'EOF'
+    location = /_lb_auth {
+        internal;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_pass http://kalyx-lb-agent:8080/auth;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Client-Port $remote_port;
+    }
+    location ~ ^/live/[^/]+\.[^/]+\.[^/]+/ {
+        auth_request /_lb_auth;
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $kalyx_real_ip;
+        proxy_set_header X-Forwarded-For $kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Client-Port $remote_port;
+    }
+    location ~ ^/movie/[^/]+\.[^/]+\.[^/]+/ {
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $kalyx_real_ip;
+        proxy_set_header X-Forwarded-For $kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Client-Port $remote_port;
+    }
+    location ~ ^/series/[^/]+\.[^/]+\.[^/]+/ {
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $kalyx_real_ip;
+        proxy_set_header X-Forwarded-For $kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Client-Port $remote_port;
+    }
+    location /cluster-live/ {
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $kalyx_real_ip;
+        proxy_set_header X-Forwarded-For $kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Client-Port $remote_port;
+    }
+    location /archive/ {
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 24h;
+        send_timeout 24h;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $kalyx_real_ip;
+        proxy_set_header X-Forwarded-For $kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    location /archive-file/ {
+        proxy_pass http://kalyx-lb-agent:8080;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $kalyx_real_ip;
+        proxy_set_header X-Forwarded-For $kalyx_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    location ^~ /__direct_media__/ {
+        internal;
+        alias /;
+        sendfile on;
+        aio threads;
+        tcp_nopush on;
+        open_file_cache max=1000 inactive=20s;
+        open_file_cache_valid 30s;
+        open_file_cache_min_uses 2;
+        open_file_cache_errors on;
+    }
+EOF
+}
+
+inject_main_local_delivery_locations() {
+  local block_file tmp line
+  block_file="$(mktemp)"
+  tmp="$(mktemp)"
+  main_local_delivery_nginx_lines > "${block_file}"
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if [[ "${line}" == *"MAIN_LOCAL_DELIVERY_PLACEHOLDER"* ]]; then
+      cat "${block_file}"
+    else
+      printf '%s\n' "${line}"
+    fi
+  done < "${CONF_FILE}" > "${tmp}"
+  mv "${tmp}" "${CONF_FILE}"
+  rm -f "${block_file}"
+}
+
 ensure_dirs() {
   mkdir -p "${CERTS_DIR}" "${ACME_DIR}" "${ROOT_DIR}/deploy/nginx" "${ROOT_DIR}/deploy/ssh"
 }
@@ -336,7 +460,7 @@ wait_for_upstreams() {
   local try=1
 
   while (( try <= max_tries )); do
-    if compose_run exec -T nginx sh -lc 'wget -q -O- http://kalyx-api:8080/healthz >/dev/null && wget -q -O- http://kalyx-ui:80 >/dev/null'; then
+    if compose_run exec -T nginx sh -lc 'wget -q -O- http://kalyx-api:8080/healthz >/dev/null && wget -q -O- http://kalyx-ui:80 >/dev/null && wget -q -O- http://kalyx-lb-agent:8080/metrics >/dev/null'; then
       return 0
     fi
     sleep 2
@@ -513,7 +637,7 @@ prepare_main_compose_up() {
   ensure_acme_http_publish
   cleanup_stale_recreated_main_containers
   resolve_fixed_container_name_conflicts \
-    kalyx-postgres kalyx-redis kalyx-api kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-ui kalyx-nginx
+    kalyx-postgres kalyx-redis kalyx-api kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-lb-agent kalyx-stream-monitor kalyx-ui kalyx-nginx
 }
 
 prepare_lb_compose_up() {
@@ -1059,6 +1183,7 @@ ${country_guard}
     location = /xmltv.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /info-channel-logo/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /p/ { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    MAIN_LOCAL_DELIVERY_PLACEHOLDER
     location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /live/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ { rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
@@ -1114,6 +1239,7 @@ ${country_guard}
     location = /xmltv.php { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /info-channel-logo/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /p/ { auth_request /_gateway_auth; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
+    MAIN_LOCAL_DELIVERY_PLACEHOLDER
     location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location /live/ { proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
     location ~ ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ { rewrite ^/(?!live/|movie/|series/)([^/]+)/([^/]+)/([0-9]+)(\.[A-Za-z0-9]+)?$ /live/\$1/\$2/\$3\$4 break; proxy_pass \$api_upstream; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$kalyx_real_ip; proxy_set_header X-Forwarded-For \$kalyx_forwarded_for; proxy_set_header X-Forwarded-Proto \$scheme; }
@@ -1258,6 +1384,7 @@ ${country_guard}
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header X-Client-Port \$remote_port;
     }
+    MAIN_LOCAL_DELIVERY_PLACEHOLDER
     location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
@@ -1396,6 +1523,7 @@ ${country_guard}
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
+    MAIN_LOCAL_DELIVERY_PLACEHOLDER
     location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
@@ -1660,6 +1788,7 @@ ${country_guard}
         proxy_set_header X-Forwarded-For \$kalyx_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
+    MAIN_LOCAL_DELIVERY_PLACEHOLDER
     location ~ ^/[^/]+\.[^/]+\.[^/]+/[0-9]+\.(m3u8|ts)$ {
         proxy_pass \$api_upstream;
         proxy_http_version 1.1;
@@ -1887,6 +2016,12 @@ EOF
     return 0
   fi
 
+  upsert_env_value LB_NODE_NAME "MAIN"
+  upsert_env_value MAIN_HEARTBEAT_URL "http://kalyx-api:8080/api/internal/nodes/heartbeat"
+  upsert_env_value MAIN_HEARTBEAT_URLS "http://kalyx-api:8080/api/internal/nodes/heartbeat"
+  upsert_env_value SESSION_MANAGER_URL "http://kalyx-session-manager:8091/internal/sessions"
+  upsert_env_value MAIN_LB_REVOKE_URL "http://kalyx-lb-agent:8080/internal/revoke"
+
   local stream_domain="${PUBLIC_DOMAIN}"
   if [[ -z "${stream_domain}" ]]; then
     stream_domain="_"
@@ -1957,6 +2092,8 @@ EOF
     done
   fi
 
+  inject_main_local_delivery_locations
+
   if is_render_only_reconcile; then
     echo "MAIN reconcile render-only complete"
     return 0
@@ -1964,6 +2101,7 @@ EOF
 
   if is_quick_reconcile; then
     prepare_main_compose_up
+    compose_run up -d --remove-orphans kalyx-lb-agent kalyx-stream-monitor
     if docker ps -a --format '{{.Names}}' | grep -qx 'kalyx-nginx'; then
       if [[ "$(docker inspect -f '{{.State.Running}}' kalyx-nginx 2>/dev/null || echo false)" == "true" ]]; then
         docker exec kalyx-nginx sh -lc 'nginx -t && nginx -s reload' >/dev/null 2>&1 || \
@@ -1976,11 +2114,16 @@ EOF
     fi
   else
     prepare_main_compose_up
-    compose_run up -d --build --remove-orphans postgres redis kalyx-api kalyx-ui
+    compose_run up -d --build --remove-orphans postgres redis kalyx-api kalyx-session-manager kalyx-worker kalyx-main-agent kalyx-lb-agent kalyx-stream-monitor kalyx-ui
     safe_recreate_named_service kalyx-nginx up -d --build --remove-orphans --force-recreate nginx
   fi
   wait_for_postgres_healthy
   wait_for_upstreams
+  compose_run exec -T -u root kalyx-lb-agent sh -lc '
+    if [ -f /opt/kalyx/bin/ffmpeg ]; then
+      chmod 755 /opt/kalyx/bin/ffmpeg || true
+    fi
+  ' >/dev/null 2>&1 || true
   cleanup_stale_recreated_main_containers
   echo "MAIN reconcile complete"
 }

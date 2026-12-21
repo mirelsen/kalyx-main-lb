@@ -362,6 +362,11 @@ func (s *Server) handleAdminLogsSystem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) fetchSystemLogs(ctx context.Context, kind string, lbID int64, tail int) (string, error) {
+	if strings.HasPrefix(kind, "lb_") && lbID > 0 {
+		if node, nodeErr := s.repo.GetLBNodeByID(ctx, lbID); nodeErr == nil && isMainDeliveryNode(node) {
+			return s.fetchMainDeliverySystemLogs(ctx, kind, tail)
+		}
+	}
 	switch kind {
 	case "lb_ffmpeg":
 		remoteBody := fmt.Sprintf(`
@@ -499,6 +504,29 @@ docker exec kalyx-lb-nginx sh -lc "echo '=== /var/log/nginx/error.log ==='; tail
 	default:
 		return "", fmt.Errorf("unsupported kind")
 	}
+}
+
+func (s *Server) fetchMainDeliverySystemLogs(ctx context.Context, kind string, tail int) (string, error) {
+	service := "kalyx-lb-agent"
+	container := "kalyx-lb-agent"
+	switch kind {
+	case "lb_ffmpeg", "lb_agent":
+		service = "kalyx-lb-agent"
+		container = "kalyx-lb-agent"
+	case "lb_stream_monitor":
+		service = "kalyx-stream-monitor"
+		container = "kalyx-stream-monitor"
+	case "lb_nginx":
+		service = "nginx"
+		container = "kalyx-nginx"
+	default:
+		return "", fmt.Errorf("unsupported kind")
+	}
+	cmd := fmt.Sprintf(`cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx; n=%d; docker compose -f docker-compose.yml logs --tail "$n" %s 2>&1 || docker logs --tail "$n" %s 2>&1 || true`, tail, service, container)
+	if kind == "lb_nginx" {
+		cmd += fmt.Sprintf(`; docker exec kalyx-nginx sh -lc "echo '=== /var/log/nginx/error.log ==='; tail -n %d /var/log/nginx/error.log 2>/dev/null || true; echo; echo '=== /var/log/nginx/access.log ==='; tail -n %d /var/log/nginx/access.log 2>/dev/null || true" 2>/dev/null || true`, tail, tail)
+	}
+	return s.runMainLocalApply(ctx, cmd, 20*time.Second)
 }
 
 func formatSecurityLogsForSystemOutput(items []storage.SecurityLog) string {

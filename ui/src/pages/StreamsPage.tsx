@@ -6,6 +6,7 @@ import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { useI18n } from "../i18n";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../lib/api";
 import { getRole } from "../lib/auth";
+import { deliveryNodeNumericId, deliveryServerOptionId, isDeliveryServer } from "../lib/deliveryNodes";
 
 type StreamType = "live" | "radio" | "direct_source" | "ts_source";
 type EntityStatus = "active" | "disabled";
@@ -95,6 +96,7 @@ type LBNode = {
   id: string;
   name: string;
   role: "MAIN" | "LB";
+  delivery_node_id?: number;
 };
 
 type StreamViewerItem = {
@@ -431,7 +433,12 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
           apiGet<{ profiles: FFmpegProfileRef[]; active_profile_id?: string }>("/api/admin/tools/ffmpeg/profiles")
         ]);
         setNodes(
-          (Array.isArray(serverResp.items) ? serverResp.items : []).filter((item) => String(item.id).startsWith("lb:"))
+          (Array.isArray(serverResp.items) ? serverResp.items : [])
+            .filter((item) => isDeliveryServer(item))
+            .map((item) => ({
+              ...item,
+              id: deliveryServerOptionId(item)
+            }))
         );
         setFFmpegProfiles(
           Array.isArray(ffmpegResp.profiles)
@@ -544,6 +551,10 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
 
   const openCreateEditor = () => {
     resetEditor();
+    const mainNode = nodes.find((item) => String(item.role).toUpperCase() === "MAIN") || nodes[0];
+    if (mainNode) {
+      setStreamNodes([{ node_id: deliveryNodeNumericId(mainNode), role: "primary", is_enabled: true }]);
+    }
     setShowCreateEditor(true);
   };
 
@@ -791,7 +802,10 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
   const updateNode = (idx: number, patch: Partial<StreamNode>) =>
     setStreamNodes((prev) => prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
   const addNode = () =>
-    setStreamNodes((prev) => [...prev, { node_id: 0, role: prev.some((n) => n.role === "primary") ? "backup" : "primary", is_enabled: true }]);
+    setStreamNodes((prev) => {
+      const fallback = nodes.find((item) => String(item.role).toUpperCase() === "MAIN") || nodes[0];
+      return [...prev, { node_id: prev.length || !fallback ? 0 : deliveryNodeNumericId(fallback), role: prev.some((n) => n.role === "primary") ? "backup" : "primary", is_enabled: true }];
+    });
   const removeNode = (idx: number) => setStreamNodes((prev) => prev.filter((_, i) => i !== idx));
 
   const setHeaderPair = (key: string, value: string) => {
@@ -953,7 +967,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
             >
               <option value="">{t("streams.delivery.tvArchiveLBNone")}</option>
               {nodes.map((n) => (
-                <option key={`${archiveKey}-${n.id}`} value={Number(String(n.id).replace("lb:", ""))}>
+                <option key={`${archiveKey}-${n.id}`} value={deliveryNodeNumericId(n)}>
                   {n.name}
                 </option>
               ))}
@@ -1238,7 +1252,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                       <select value={node.node_id || ""} onChange={(e) => updateNode(idx, { node_id: Number(e.target.value) || 0 })}>
                         <option value="">{t("streams.nodes.selectNode")}</option>
                         {nodes.map((n) => (
-                          <option key={n.id} value={Number(String(n.id).replace("lb:", ""))}>
+                          <option key={n.id} value={deliveryNodeNumericId(n)}>
                             {n.name}
                           </option>
                         ))}
@@ -1352,7 +1366,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
               <select value={listLBFilter} onChange={(e) => setListLBFilter(e.target.value === "all" ? "all" : Number(e.target.value))}>
                 <option value="all">{t("streams.filters.allLbs")}</option>
                 {nodes.map((n) => (
-                  <option key={`list-lb-${n.id}`} value={Number(String(n.id).replace("lb:", ""))}>
+                  <option key={`list-lb-${n.id}`} value={deliveryNodeNumericId(n)}>
                     {n.name}
                   </option>
                 ))}
@@ -1628,7 +1642,7 @@ export default function StreamsPage({ pageTitle, lockedStreamType = null }: Stre
                                           <select value={node.node_id || ""} onChange={(e) => updateNode(idx, { node_id: Number(e.target.value) || 0 })}>
                                             <option value="">{t("streams.nodes.selectNode")}</option>
                                             {nodes.map((n) => (
-                                              <option key={n.id} value={Number(String(n.id).replace("lb:", ""))}>
+                                              <option key={n.id} value={deliveryNodeNumericId(n)}>
                                                 {n.name}
                                               </option>
                                             ))}

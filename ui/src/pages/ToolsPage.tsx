@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPost, apiPostForm, apiPut } from "../lib/api";
+import { deliveryServerOptionId, isDeliveryServer } from "../lib/deliveryNodes";
 import { getSession } from "../lib/auth";
 import { formatLogTime } from "../lib/datetime";
 import { usePanelDialogs } from "../hooks/usePanelDialogs";
@@ -753,9 +754,9 @@ export default function ToolsPage() {
   };
 
   const loadLBNodes = async () => {
-    const resp = await apiGet<{ items: Array<{ id: string; name: string; role: string }> }>("/api/admin/servers");
+    const resp = await apiGet<{ items: Array<{ id: string; name: string; role: string; delivery_node_id?: number }> }>("/api/admin/servers");
     const items = Array.isArray(resp.items)
-      ? resp.items.filter((x) => String(x.id).startsWith("lb:")).map((x) => ({ id: String(x.id), name: String(x.name || x.id) }))
+      ? resp.items.filter((x) => isDeliveryServer(x)).map((x) => ({ id: deliveryServerOptionId(x), name: String(x.name || x.id) }))
       : [];
     setLBNodes(items);
     if (!ffmpegLBID && items.length > 0) {
