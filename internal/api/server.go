@@ -449,6 +449,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/logs/settings", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsSettings)))
 	s.mux.Handle("/api/admin/logs/cleanup", s.authMiddleware(http.HandlerFunc(s.handleAdminLogsCleanup)))
 	s.mux.Handle("/api/admin/security/gateway/rules", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayRules)))
+	s.mux.Handle("/api/admin/security/gateway/whitelist", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayWhitelist)))
 	s.mux.Handle("/api/admin/security/gateway/deploy-countries", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployCountries)))
 	s.mux.Handle("/api/admin/security/gateway/path-redirect", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayPathRedirect)))
 	s.mux.Handle("/api/admin/security/gateway/deploy-path-redirect", s.authMiddleware(http.HandlerFunc(s.handleAdminSecurityGatewayDeployPathRedirect)))
@@ -7968,6 +7969,7 @@ type gatewayPolicy struct {
 	UAAllow           []storage.SecurityRule
 	UADeny            []storage.SecurityRule
 	RateRules         []storage.SecurityRule
+	WhitelistIPs      map[string]struct{}
 }
 
 func (s *Server) invalidateGatewayPolicyCache() {
@@ -7997,6 +7999,7 @@ func (s *Server) loadGatewayPolicyCached(ctx context.Context, force bool) (gatew
 		UAAllow:      []storage.SecurityRule{},
 		UADeny:       []storage.SecurityRule{},
 		RateRules:    []storage.SecurityRule{},
+		WhitelistIPs: map[string]struct{}{},
 	}
 	for _, rule := range rows {
 		if !rule.Enabled {
@@ -8051,6 +8054,13 @@ func (s *Server) loadGatewayPolicyCached(ctx context.Context, force bool) (gatew
 				next.UAAllow = append(next.UAAllow, rule)
 			} else if action == "deny" {
 				next.UADeny = append(next.UADeny, rule)
+			}
+		case "ip_whitelist":
+			if action != "allow" {
+				continue
+			}
+			if ip := ipv4Only(value); ip != "" {
+				next.WhitelistIPs[ip] = struct{}{}
 			}
 		case "rate_limit":
 			if rule.Threshold <= 0 || rule.WindowSeconds <= 0 {
@@ -8299,6 +8309,14 @@ func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, us
 		return gatewayDecision{Allowed: true}, nil
 	}
 
+	policy, err := s.loadGatewayPolicyCached(ctx, false)
+	if err != nil {
+		return gatewayDecision{}, err
+	}
+	if gatewayWhitelistAllows(policy, ip) {
+		return gatewayDecision{Allowed: true}, nil
+	}
+
 	if s.gatewayRedis != nil {
 		banRaw, banErr := s.gatewayRedis.Get(ctx, gatewayBanRedisKey(ip)).Result()
 		if banErr == nil && strings.TrimSpace(banRaw) != "" {
@@ -8326,10 +8344,6 @@ func (s *Server) evaluateGatewayAccess(ctx context.Context, ip, path, method, us
 		}
 	}
 
-	policy, err := s.loadGatewayPolicyCached(ctx, false)
-	if err != nil {
-		return gatewayDecision{}, err
-	}
 	geo := s.lookupGeoIPInfo(ip)
 	country := strings.ToUpper(strings.TrimSpace(geo.Country))
 	asn := ""
@@ -8709,6 +8723,9 @@ func (s *Server) denyDatacenterASNOnly(ctx context.Context, ip, path, method, us
 	}
 	ip = ipv4Only(ip)
 	if ip == "" {
+		return false
+	}
+	if _, ok := policy.WhitelistIPs[ip]; ok {
 		return false
 	}
 	if _, ok := policy.InfraAllowIPs[ip]; ok {

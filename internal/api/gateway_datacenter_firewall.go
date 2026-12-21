@@ -292,17 +292,16 @@ func (s *Server) collectDatacenterFirewallProtect(ctx context.Context, live bool
 	}
 	if rows, err := s.repo.ListSecurityRules(ctx); err == nil {
 		for _, rule := range rows {
-			if !rule.Enabled {
+			if !rule.Enabled || !strings.EqualFold(strings.TrimSpace(rule.Action), "allow") {
 				continue
 			}
-			if !strings.EqualFold(strings.TrimSpace(rule.RuleType), "asn") {
-				continue
-			}
-			if !strings.EqualFold(strings.TrimSpace(rule.Action), "allow") {
-				continue
-			}
-			if asn := parseASNNumber(rule.Value); asn > 0 {
-				b.skip[asn] = "asn_allow"
+			switch strings.ToLower(strings.TrimSpace(rule.RuleType)) {
+			case "ip_whitelist":
+				b.addAllowIP(rule.Value)
+			case "asn":
+				if asn := parseASNNumber(rule.Value); asn > 0 {
+					b.skip[asn] = "asn_allow"
+				}
 			}
 		}
 	}

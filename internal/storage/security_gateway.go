@@ -99,12 +99,15 @@ func (r *Repository) ReplaceSecurityRules(ctx context.Context, rules []SecurityR
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM security_rules`); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM security_rules WHERE rule_type <> 'ip_whitelist'`); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
 	for idx, it := range rules {
 		ruleType := strings.ToLower(strings.TrimSpace(it.RuleType))
+		if ruleType == "ip_whitelist" {
+			continue
+		}
 		action := strings.ToLower(strings.TrimSpace(it.Action))
 		value := strings.TrimSpace(it.Value)
 		scope := strings.TrimSpace(it.Scope)
@@ -125,6 +128,77 @@ INSERT INTO security_rules (
 		}
 	}
 	return tx.Commit()
+}
+
+func (r *Repository) ListIPWhitelist(ctx context.Context) ([]SecurityRule, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id, rule_type, action, target, value, scope, threshold, window_seconds, ban_seconds, enabled, position, created_at, updated_at
+FROM security_rules
+WHERE rule_type = 'ip_whitelist' AND action = 'allow' AND enabled = TRUE
+ORDER BY created_at ASC, id ASC
+`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]SecurityRule, 0)
+	for rows.Next() {
+		var it SecurityRule
+		if err := rows.Scan(
+			&it.ID, &it.RuleType, &it.Action, &it.Target, &it.Value, &it.Scope,
+			&it.Threshold, &it.WindowSeconds, &it.BanSeconds, &it.Enabled, &it.Position,
+			&it.CreatedAt, &it.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+func (r *Repository) AddIPWhitelist(ctx context.Context, ips []string) ([]string, error) {
+	added := make([]string, 0, len(ips))
+	for _, raw := range ips {
+		ip := strings.TrimSpace(raw)
+		if ip == "" {
+			continue
+		}
+		res, err := r.db.ExecContext(ctx, `
+INSERT INTO security_rules (
+    rule_type, action, target, value, scope, threshold, window_seconds, ban_seconds, enabled, position, created_at, updated_at
+)
+SELECT 'ip_whitelist', 'allow', 'both', $1, 'global', 0, 0, 0, TRUE,
+       COALESCE((SELECT MAX(position) + 1 FROM security_rules), 0), NOW(), NOW()
+WHERE NOT EXISTS (
+    SELECT 1 FROM security_rules WHERE rule_type = 'ip_whitelist' AND value = $1
+)
+`, ip)
+		if err != nil {
+			return added, err
+		}
+		n, _ := res.RowsAffected()
+		if n > 0 {
+			added = append(added, ip)
+		}
+	}
+	return added, nil
+}
+
+func (r *Repository) DeleteIPWhitelist(ctx context.Context, ip string) error {
+	_, err := r.db.ExecContext(ctx, `
+DELETE FROM security_rules
+WHERE rule_type = 'ip_whitelist' AND value = $1
+`, strings.TrimSpace(ip))
+	return err
+}
+
+func (r *Repository) LiftActiveSecurityBansByIP(ctx context.Context, ip string) error {
+	_, err := r.db.ExecContext(ctx, `
+UPDATE security_bans
+SET active = FALSE, lifted_at = NOW()
+WHERE ip = $1 AND active = TRUE AND lifted_at IS NULL
+`, strings.TrimSpace(ip))
+	return err
 }
 
 func (r *Repository) InsertSecurityBan(ctx context.Context, in SecurityBan) (int64, error) {

@@ -164,7 +164,15 @@ type DatacenterASNState = {
   items: DatacenterASNItem[];
 };
 
-type GatewaySecurityTab = "countries" | "asnIsp" | "datacenterAsn" | "userAgents" | "rateLimits" | "activeBans" | "pathRedirect";
+type GatewaySecurityTab = "countries" | "asnIsp" | "datacenterAsn" | "userAgents" | "whitelist" | "rateLimits" | "activeBans" | "pathRedirect";
+
+type GatewayWhitelistItem = {
+  ip: string;
+  asn?: number;
+  isp?: string;
+  country?: string;
+  created_at?: string;
+};
 
 export default function GatewaySecurityPage({ embedded = false }: GatewaySecurityPageProps = {}) {
   const { t } = useI18n();
@@ -211,6 +219,8 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     unblocked_count: 0,
     items: []
   });
+  const [whitelistItems, setWhitelistItems] = useState<GatewayWhitelistItem[]>([]);
+  const [whitelistInput, setWhitelistInput] = useState("");
   const [datacenterASNSearch, setDatacenterASNSearch] = useState("");
   const [datacenterASNFilter, setDatacenterASNFilter] = useState<"blocked" | "unblocked" | "all">("blocked");
 
@@ -350,13 +360,18 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
     });
   };
 
+  const loadWhitelist = async () => {
+    const resp = await apiGet<{ items?: GatewayWhitelistItem[] }>("/api/admin/security/gateway/whitelist");
+    setWhitelistItems(Array.isArray(resp.items) ? resp.items : []);
+  };
+
   const loadDatacenterASN = async () => {
     const resp = await apiGet<DatacenterASNState>("/api/admin/security/gateway/datacenter-asn");
     applyDatacenterASNState(resp);
   };
 
   useEffect(() => {
-    void Promise.all([load(), loadCountryCatalog(), loadPathRedirectSettings(), loadDatacenterASN().catch(() => undefined)]);
+    void Promise.all([load(), loadCountryCatalog(), loadPathRedirectSettings(), loadWhitelist().catch(() => undefined), loadDatacenterASN().catch(() => undefined)]);
   }, []);
 
   const rulesPayload = useMemo(() => {
@@ -484,6 +499,46 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       const message = err instanceof Error ? err.message : t("gatewaySecurity.errors.save");
       setError(message);
       appendExecLog(`ERROR: ${message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onAddWhitelist = async () => {
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{ items?: GatewayWhitelistItem[]; added?: string[]; invalid?: string[] }>(
+        "/api/admin/security/gateway/whitelist",
+        { ips: whitelistInput }
+      );
+      setWhitelistItems(Array.isArray(resp.items) ? resp.items : []);
+      setWhitelistInput("");
+      const added = Array.isArray(resp.added) ? resp.added : [];
+      const invalid = Array.isArray(resp.invalid) ? resp.invalid : [];
+      appendExecLog(`Whitelist added: ${added.join(", ") || "-"}`);
+      if (invalid.length > 0) {
+        appendExecLog(`Whitelist ignored: ${invalid.join(", ")}`);
+        setError(t("gatewaySecurity.whitelist.invalid", { value: invalid.join(", ") }));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.whitelistSave"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onRemoveWhitelist = async (ip: string) => {
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiDelete<{ items?: GatewayWhitelistItem[] }>(
+        `/api/admin/security/gateway/whitelist?ip=${encodeURIComponent(ip)}`
+      );
+      setWhitelistItems(Array.isArray(resp.items) ? resp.items : []);
+      appendExecLog(`Whitelist removed: ${ip}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("gatewaySecurity.errors.whitelistDelete"));
     } finally {
       setBusy(false);
     }
@@ -787,6 +842,9 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
           </button>
           <button className={`btn ${activeTab === "userAgents" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("userAgents")}>
             {t("gatewaySecurity.sections.userAgents")}
+          </button>
+          <button className={`btn ${activeTab === "whitelist" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("whitelist")}>
+            {t("gatewaySecurity.sections.whitelist")}
           </button>
           <button className={`btn ${activeTab === "rateLimits" ? "btn-primary" : "btn-secondary"}`} type="button" onClick={() => setActiveTab("rateLimits")}>
             {t("gatewaySecurity.sections.rateLimits")}
@@ -1395,6 +1453,60 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       </section>
       ) : null}
 
+      {activeTab === "whitelist" ? (
+      <section className="card">
+        <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.whitelist")}</h3>
+        <p className="page-note">{t("gatewaySecurity.whitelist.hint")}</p>
+        <div className="inline-form">
+          <label className="field" style={{ minWidth: 420, flex: 1 }}>
+            <span>{t("gatewaySecurity.whitelist.ips")}</span>
+            <input
+              value={whitelistInput}
+              onChange={(e) => setWhitelistInput(e.target.value)}
+              placeholder={t("gatewaySecurity.whitelist.placeholder")}
+            />
+          </label>
+          <button className="btn btn-primary" type="button" onClick={() => void onAddWhitelist()} disabled={busy || !whitelistInput.trim()}>
+            {t("gatewaySecurity.whitelist.add")}
+          </button>
+        </div>
+        <div className="table-wrap" style={{ marginTop: 12 }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>{t("gatewaySecurity.columns.ip")}</th>
+                <th>{t("gatewaySecurity.columns.asn")}</th>
+                <th>{t("gatewaySecurity.columns.isp")}</th>
+                <th>{t("gatewaySecurity.columns.country")}</th>
+                <th>{t("gatewaySecurity.columns.time")}</th>
+                <th>{t("gatewaySecurity.columns.action")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {whitelistItems.length > 0 ? whitelistItems.map((item) => (
+                <tr key={item.ip}>
+                  <td>{item.ip}</td>
+                  <td>{item.asn ? `AS${item.asn}` : "-"}</td>
+                  <td>{item.isp || "-"}</td>
+                  <td>{item.country || "-"}</td>
+                  <td>{item.created_at ? formatDateTimeUniversal(item.created_at) : "-"}</td>
+                  <td>
+                    <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => void onRemoveWhitelist(item.ip)}>
+                      {t("gatewaySecurity.actions.remove")}
+                    </button>
+                  </td>
+                </tr>
+              )) : (
+                <tr>
+                  <td colSpan={6} className="muted-row">{t("gatewaySecurity.whitelist.empty")}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      ) : null}
+
       {activeTab === "rateLimits" ? (
       <section className="card">
         <h3 style={{ marginTop: 0 }}>{t("gatewaySecurity.sections.rateLimits")}</h3>
@@ -1608,7 +1720,7 @@ export default function GatewaySecurityPage({ embedded = false }: GatewaySecurit
       </section>
       ) : null}
 
-      {activeTab !== "datacenterAsn" ? (
+      {activeTab !== "datacenterAsn" && activeTab !== "whitelist" ? (
       <section className="card">
         <div className="actions">
           {activeTab === "countries" || activeTab === "pathRedirect" || activeTab === "userAgents" ? (
