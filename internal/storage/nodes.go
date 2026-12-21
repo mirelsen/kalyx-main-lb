@@ -283,7 +283,7 @@ func (r *Repository) EnsureMainDeliveryNode(ctx context.Context, publicIP, metad
 		publicIP = "127.0.0.1"
 	}
 	if strings.TrimSpace(metadataJSON) == "" {
-		metadataJSON = `{"is_main_delivery":true,"streams_on_demand":true}`
+		metadataJSON = `{"is_main_delivery":true,"streams_on_demand":false}`
 	}
 	existing, err := r.GetMainDeliveryNode(ctx)
 	if err == nil && existing.ID > 0 {

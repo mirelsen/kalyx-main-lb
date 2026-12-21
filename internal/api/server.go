@@ -3253,7 +3253,7 @@ func (s *Server) handleInternalNodeHeartbeat(w http.ResponseWriter, r *http.Requ
 		if node, nodeErr := s.repo.GetLBNodeByID(ctx, currentLBNodeID); nodeErr == nil && isMainDeliveryNode(node) {
 			_ = s.repo.MergeLBNodeMetadataByID(ctx, currentLBNodeID, map[string]any{
 				"is_main_delivery":  true,
-				"streams_on_demand": true,
+				"streams_on_demand": false,
 				"public_domain":     strings.TrimSpace(s.cfg.PublicDomain),
 			})
 		}

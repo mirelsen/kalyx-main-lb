@@ -41,6 +41,13 @@ func TestDefaultStreamNodesForMainKeepsExplicitNodes(t *testing.T) {
 	}
 }
 
+func TestMainDeliveryMetadataHonorsAlwaysOnStreams(t *testing.T) {
+	md := parseServerMetadata(`{"is_main_delivery":true,"streams_on_demand":false}`)
+	if md.StreamsOnDemand {
+		t.Fatal("MAIN must honor per-stream on_demand so always-on streams stay autostarted")
+	}
+}
+
 func TestDNSEntryIsMainScopeWithoutLB(t *testing.T) {
 	s := &Server{}
 	if !s.dnsEntryIsMainScope(nil, storage.DNSEntry{ID: 1, Hostname: "panel.example"}) {

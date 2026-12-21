@@ -47,7 +47,7 @@ func (s *Server) EnsureMainDeliveryNode(ctx context.Context) error {
 	httpsEnabled := s.cfg.EnableSSL && (strings.TrimSpace(s.cfg.StreamHTTPSBind) == "" || strings.TrimSpace(s.cfg.StreamHTTPSBind) == "0.0.0.0")
 	meta := map[string]any{
 		"is_main_delivery":     true,
-		"streams_on_demand":    true,
+		"streams_on_demand":    false,
 		"public_domain":        publicDomain,
 		"enable_ssl":           s.cfg.EnableSSL,
 		"stream_http_port":     strings.TrimSpace(s.cfg.StreamHTTPPort),
