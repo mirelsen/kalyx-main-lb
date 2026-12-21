@@ -4,7 +4,7 @@ import "testing"
 
 func TestNormalizeSourceProbeSettings(t *testing.T) {
 	legacy := normalizeStreamMonitorSettingsState(streamMonitorSettingsState{})
-	if !legacy.SourceProbeEnabled || legacy.SourceProbeEveryMin != 10 || legacy.SourceProbeTimeoutSec != 15 {
+	if !legacy.SourceProbeEnabled || legacy.SourceProbeEveryMin != 10 || legacy.SourceProbeTimeoutSec != 45 {
 		t.Fatalf("legacy settings = %+v", legacy)
 	}
 	off := normalizeStreamMonitorSettingsState(streamMonitorSettingsState{

@@ -40,3 +40,15 @@ func TestResolveDirectPlaybackSourceIgnoresFFmpegProfile(t *testing.T) {
 		t.Fatal("live stream must not be treated as direct file playback")
 	}
 }
+
+func TestNormalizeLivePlaybackAssetAddsTSForBareStreamID(t *testing.T) {
+	if got := normalizeLivePlaybackAsset("1", "1"); got != "1.ts" {
+		t.Fatalf("bare stream id = %q", got)
+	}
+	if got := normalizeLivePlaybackAsset("1.m3u8", "1"); got != "1.m3u8" {
+		t.Fatalf("m3u8 asset = %q", got)
+	}
+	if got := normalizeLivePlaybackAsset("00005.ts", "1"); got != "00005.ts" {
+		t.Fatalf("segment asset = %q", got)
+	}
+}

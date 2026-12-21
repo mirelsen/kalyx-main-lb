@@ -96,7 +96,7 @@ func defaultStreamMonitorSettingsState() streamMonitorSettingsState {
 		PlayabilityMaxAVSkewMs:   800,
 		SourceProbeEnabled:       true,
 		SourceProbeEveryMin:      10,
-		SourceProbeTimeoutSec:    15,
+		SourceProbeTimeoutSec:    45,
 		ApplyNonce:               time.Now().UTC().UnixNano(),
 	}
 }
@@ -157,7 +157,7 @@ func normalizeStreamMonitorSettingsState(in streamMonitorSettingsState) streamMo
 		out.SourceProbeEnabled = true
 	}
 	out.SourceProbeEveryMin = clamp(out.SourceProbeEveryMin, 1, 180, 10)
-	out.SourceProbeTimeoutSec = clamp(out.SourceProbeTimeoutSec, 5, 60, 15)
+	out.SourceProbeTimeoutSec = clamp(out.SourceProbeTimeoutSec, 5, 60, 45)
 	if out.BackoffStep2Sec < out.BackoffStep1Sec {
 		out.BackoffStep2Sec = out.BackoffStep1Sec
 	}
@@ -200,7 +200,7 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			PlayabilityMaxAVSkewMs:   800,
 			SourceProbeEnabled:       true,
 			SourceProbeEveryMin:      10,
-			SourceProbeTimeoutSec:    15,
+			SourceProbeTimeoutSec:    45,
 		},
 		{
 			ID:                       "profile_less_ok",
@@ -227,7 +227,7 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			PlayabilityMaxAVSkewMs:   800,
 			SourceProbeEnabled:       true,
 			SourceProbeEveryMin:      10,
-			SourceProbeTimeoutSec:    15,
+			SourceProbeTimeoutSec:    45,
 		},
 		{
 			ID:                       "profile_problematic",
@@ -254,7 +254,7 @@ func defaultStreamMonitorProfiles() []streamMonitorProfile {
 			PlayabilityMaxAVSkewMs:   700,
 			SourceProbeEnabled:       true,
 			SourceProbeEveryMin:      10,
-			SourceProbeTimeoutSec:    15,
+			SourceProbeTimeoutSec:    45,
 		},
 	}
 }

@@ -107,7 +107,7 @@ func TestRetargetSkipsDeadSource(t *testing.T) {
 
 func TestNormalizeSourceProbeDefaults(t *testing.T) {
 	legacy := normalizeWatchdogConfig(desiredWatchdogConfig{})
-	if !legacy.SourceProbeEnabled || legacy.SourceProbeEveryMin != 10 || legacy.SourceProbeTimeoutSec != 15 {
+	if !legacy.SourceProbeEnabled || legacy.SourceProbeEveryMin != 10 || legacy.SourceProbeTimeoutSec != 45 {
 		t.Fatalf("legacy config = %+v", legacy)
 	}
 	off := normalizeWatchdogConfig(desiredWatchdogConfig{

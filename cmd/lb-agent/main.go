@@ -129,7 +129,7 @@ func defaultWatchdogConfig() desiredWatchdogConfig {
 		PlayabilityMaxAVSkewMs:   800,
 		SourceProbeEnabled:       true,
 		SourceProbeEveryMin:      10,
-		SourceProbeTimeoutSec:    15,
+		SourceProbeTimeoutSec:    45,
 		ApplyNonce:               0,
 	}
 }
@@ -223,7 +223,7 @@ func normalizeWatchdogConfig(in desiredWatchdogConfig) desiredWatchdogConfig {
 		out.SourceProbeEnabled = true
 	}
 	out.SourceProbeEveryMin = clamp(out.SourceProbeEveryMin, 1, 180, 10)
-	out.SourceProbeTimeoutSec = clamp(out.SourceProbeTimeoutSec, 5, 60, 15)
+	out.SourceProbeTimeoutSec = clamp(out.SourceProbeTimeoutSec, 5, 60, 45)
 	return out
 }
 
@@ -829,6 +829,7 @@ func main() {
 			http.Error(w, "invalid asset", http.StatusBadRequest)
 			return
 		}
+		asset = normalizeLivePlaybackAsset(asset, streamIDClaim)
 		if directSource, ok := streams.ResolveDirectPlaybackSource(streamIDClaim); ok {
 			if strings.HasSuffix(strings.ToLower(asset), ".m3u8") {
 				ext := preferredDirectAssetExt(directSource)
@@ -1566,6 +1567,15 @@ func extractPlaybackPathParts(uri string) (string, string, string) {
 		}
 	}
 	return "", "", ""
+}
+
+func normalizeLivePlaybackAsset(asset, streamID string) string {
+	asset = strings.TrimSpace(asset)
+	streamID = strings.TrimSpace(streamID)
+	if streamID != "" && strings.EqualFold(asset, streamID) {
+		return streamID + ".ts"
+	}
+	return asset
 }
 
 func extractClusterLivePathParts(uri string) (string, string) {

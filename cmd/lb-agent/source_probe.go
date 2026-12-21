@@ -307,7 +307,7 @@ type sourceProbePayload struct {
 func probeSourceHealth(job sourceProbeJob) sourceHealth {
 	timeout := job.timeout
 	if timeout <= 0 {
-		timeout = 15 * time.Second
+		timeout = 45 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
