@@ -1299,6 +1299,50 @@ input[type="number"]::-webkit-inner-spin-button {
   min-width: 180px;
 }
 
+.stream-target-picker {
+  position: relative;
+  min-width: 220px;
+}
+
+.stream-target-picker input {
+  width: 100%;
+  min-width: 220px;
+}
+
+.stream-target-picker-list {
+  position: fixed;
+  z-index: 40;
+  overflow: auto;
+  background: #0c1423;
+  border: 1px solid #3a4d73;
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+}
+
+.stream-target-picker-list button {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #d7def3;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stream-target-picker-list button.active,
+.stream-target-picker-list button:hover {
+  background: #1b2b49;
+}
+
+.stream-target-picker-empty {
+  padding: 8px 10px;
+  color: #9bb0d4;
+}
+
 .gateway-security-list-editor {
   width: 100%;
   background: #0c1423;

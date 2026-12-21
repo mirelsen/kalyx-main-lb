@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import FilterBar from "../components/FilterBar";
 import PageHeader from "../components/PageHeader";
 import { apiDelete, apiGet, apiPost, apiPostForm, apiPut } from "../lib/api";
@@ -120,6 +120,153 @@ type StreamToolsPreviewItem = {
   import_mode?: "matched" | "new";
   target_stream_id?: number;
 };
+
+type StreamTargetOption = {
+  id: number;
+  name: string;
+  bouquet: string;
+};
+
+const foldStreamSearch = (value: string) =>
+  value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+function StreamTargetPicker({
+  disabled,
+  selectedId,
+  options,
+  showBouquet,
+  placeholder,
+  emptyLabel,
+  onSelect
+}: {
+  disabled: boolean;
+  selectedId: number;
+  options: StreamTargetOption[];
+  showBouquet: boolean;
+  placeholder: string;
+  emptyLabel: string;
+  onSelect: (id: number) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const [box, setBox] = useState({ top: 0, left: 0, width: 260, maxHeight: 240 });
+  const selected = options.find((opt) => opt.id === selectedId);
+  const selectedLabel = selected ? (showBouquet && selected.bouquet ? `${selected.name} [${selected.bouquet}]` : selected.name) : "";
+  const filtered = useMemo(() => {
+    const needle = foldStreamSearch(query.trim());
+    const matches = needle
+      ? options.filter((opt) => foldStreamSearch(`${opt.name} ${opt.bouquet || ""}`).includes(needle))
+      : options;
+    return matches.slice(0, 60);
+  }, [options, query]);
+
+  const place = () => {
+    const el = inputRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const roomBelow = window.innerHeight - rect.bottom - 12;
+    const roomAbove = rect.top - 12;
+    const maxHeight = Math.max(140, Math.min(280, Math.max(roomBelow, roomAbove)));
+    const openUp = roomBelow < 180 && roomAbove > roomBelow;
+    setBox({
+      top: openUp ? Math.max(8, rect.top - maxHeight - 4) : rect.bottom + 4,
+      left: rect.left,
+      width: Math.max(rect.width, 260),
+      maxHeight
+    });
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    place();
+    const onMove = () => place();
+    window.addEventListener("scroll", onMove, true);
+    window.addEventListener("resize", onMove);
+    return () => {
+      window.removeEventListener("scroll", onMove, true);
+      window.removeEventListener("resize", onMove);
+    };
+  }, [open, filtered.length]);
+
+  const choose = (id: number) => {
+    onSelect(id);
+    setQuery("");
+    setOpen(false);
+    inputRef.current?.blur();
+  };
+
+  const listStyle: CSSProperties = {
+    top: box.top,
+    left: box.left,
+    width: box.width,
+    maxHeight: box.maxHeight
+  };
+
+  return (
+    <div className="stream-target-picker">
+      <input
+        ref={inputRef}
+        value={open ? query : selectedLabel}
+        placeholder={placeholder}
+        disabled={disabled}
+        onFocus={() => {
+          if (disabled) return;
+          setQuery("");
+          setActive(0);
+          setOpen(true);
+        }}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setActive(0);
+          setOpen(true);
+        }}
+        onBlur={() => {
+          window.setTimeout(() => setOpen(false), 120);
+        }}
+        onKeyDown={(e) => {
+          if (disabled) return;
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setOpen(true);
+            setActive((idx) => Math.min(idx + 1, Math.max(filtered.length - 1, 0)));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActive((idx) => Math.max(idx - 1, 0));
+          } else if (e.key === "Enter") {
+            const pick = filtered[active];
+            if (pick) {
+              e.preventDefault();
+              choose(pick.id);
+            }
+          } else if (e.key === "Escape") {
+            setOpen(false);
+            setQuery("");
+          }
+        }}
+      />
+      {open && !disabled ? (
+        <div className="stream-target-picker-list" style={listStyle}>
+          {filtered.length > 0 ? filtered.map((opt, idx) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={idx === active ? "active" : ""}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                choose(opt.id);
+              }}
+              onMouseEnter={() => setActive(idx)}
+            >
+              {showBouquet && opt.bouquet ? `${opt.name} [${opt.bouquet}]` : opt.name}
+            </button>
+          )) : <div className="stream-target-picker-empty">{emptyLabel}</div>}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 type StreamToolsImportResponse = {
   created: number;
@@ -3110,24 +3257,19 @@ export default function ToolsPage() {
                       </select>
                     </td>
                     <td>
-                      <select
-                        value={Number(row.target_stream_id || row.matched_stream_id || 0)}
-                        onChange={(e) =>
+                      <StreamTargetPicker
+                        disabled={(row.import_mode || (row.matched_stream_id ? "matched" : "new")) !== "matched"}
+                        selectedId={Number(row.target_stream_id || row.matched_stream_id || 0)}
+                        options={streamToolsTargetOptions}
+                        showBouquet={showBouquetInTargetLabel}
+                        placeholder={t("tools.streamTools.placeholders.selectStream")}
+                        emptyLabel={t("tools.streamTools.empty.noStreamMatch")}
+                        onSelect={(id) =>
                           setStreamToolsItems((old) =>
-                            old.map((x) =>
-                              x.id === row.id ? { ...x, target_stream_id: Number(e.target.value || 0) } : x
-                            )
+                            old.map((x) => (x.id === row.id ? { ...x, target_stream_id: id, import_mode: "matched" } : x))
                           )
                         }
-                        disabled={(row.import_mode || (row.matched_stream_id ? "matched" : "new")) !== "matched"}
-                      >
-                        <option value={0}>{t("tools.streamTools.placeholders.selectStream")}</option>
-                        {streamToolsTargetOptions.map((opt) => (
-                          <option key={`st-target-${opt.id}`} value={opt.id}>
-                            {showBouquetInTargetLabel ? `${opt.name} [${opt.bouquet}]` : opt.name}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </td>
                   </tr>
                 ))}
