@@ -3407,8 +3407,8 @@ func (m *streamManager) WatchdogApplyNonce() int64 {
 }
 
 const (
-	onDemandProbeSizeCeiling = 5000000
-	onDemandAnalyzeCeiling   = 5000000
+	onDemandProbeSizeCeiling = 20000000
+	onDemandAnalyzeCeiling   = 20000000
 )
 
 func (m *streamManager) startFFmpegProcess(streamID string, claims jwt.MapClaims, sourceOverride string, userAgent string, httpReferrer string, customHeaders map[string]string, ffmpegProfileID string, dnsFallback bool, onDemand bool) (*streamProc, error) {
@@ -3732,8 +3732,8 @@ func defaultFFmpegProfileOptions() []ffmpegProfileOption {
 		{ID: "reconnect_streamed", Arg: "-reconnect_streamed", Value: "1", Enabled: true, Phase: "pre_input"},
 		{ID: "reconnect_delay_max", Arg: "-reconnect_delay_max", Value: "5", Enabled: true, Phase: "pre_input"},
 		{ID: "rw_timeout", Arg: "-rw_timeout", Value: "15000000", Enabled: true, Phase: "pre_input"},
-		{ID: "probesize", Arg: "-probesize", Value: "5000000", Enabled: true, Phase: "pre_input"},
-		{ID: "analyzeduration", Arg: "-analyzeduration", Value: "5000000", Enabled: true, Phase: "pre_input"},
+		{ID: "probesize", Arg: "-probesize", Value: "20000000", Enabled: true, Phase: "pre_input"},
+		{ID: "analyzeduration", Arg: "-analyzeduration", Value: "20000000", Enabled: true, Phase: "pre_input"},
 
 		{ID: "map_v", Arg: "-map", Value: "0:v?", Enabled: true, Phase: "post_input"},
 		{ID: "map_a", Arg: "-map", Value: "0:a?", Enabled: true, Phase: "post_input"},
@@ -4348,11 +4348,7 @@ func clampOnDemandProbeArgs(args []string) []string {
 			} else {
 				seenProbe = true
 			}
-			val := args[i+1]
-			if n, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64); err == nil && n > ceiling {
-				val = strconv.FormatInt(ceiling, 10)
-			}
-			out = append(out, arg, val)
+			out = append(out, arg, strconv.FormatInt(ceiling, 10))
 			i++
 			continue
 		}

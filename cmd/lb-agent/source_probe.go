@@ -321,8 +321,8 @@ func probeSourceHealth(job sourceProbeJob) sourceHealth {
 	args := []string{
 		"-v", "error",
 		"-rw_timeout", rwTimeout,
-		"-probesize", "5000000",
-		"-analyzeduration", "5000000",
+		"-probesize", "20000000",
+		"-analyzeduration", "20000000",
 	}
 	if httpSource {
 		ua := strings.TrimSpace(job.userAgent)

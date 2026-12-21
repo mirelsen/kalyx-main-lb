@@ -53,8 +53,8 @@ func defaultFFmpegProfileOptions() []ffmpegProfileOption {
 		{ID: "reconnect_streamed", Label: "-reconnect_streamed", Arg: "-reconnect_streamed", Value: "1", Enabled: true, Phase: "pre_input"},
 		{ID: "reconnect_delay_max", Label: "-reconnect_delay_max", Arg: "-reconnect_delay_max", Value: "5", Enabled: true, Phase: "pre_input"},
 		{ID: "rw_timeout", Label: "-rw_timeout", Arg: "-rw_timeout", Value: "15000000", Enabled: true, Phase: "pre_input"},
-		{ID: "probesize", Label: "-probesize", Arg: "-probesize", Value: "5000000", Enabled: true, Phase: "pre_input"},
-		{ID: "analyzeduration", Label: "-analyzeduration", Arg: "-analyzeduration", Value: "5000000", Enabled: true, Phase: "pre_input"},
+		{ID: "probesize", Label: "-probesize", Arg: "-probesize", Value: "20000000", Enabled: true, Phase: "pre_input"},
+		{ID: "analyzeduration", Label: "-analyzeduration", Arg: "-analyzeduration", Value: "20000000", Enabled: true, Phase: "pre_input"},
 
 		{ID: "map_v", Label: "-map 0:v?", Arg: "-map", Value: "0:v?", Enabled: true, Phase: "post_input"},
 		{ID: "map_a", Label: "-map 0:a?", Arg: "-map", Value: "0:a?", Enabled: true, Phase: "post_input"},
