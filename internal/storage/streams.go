@@ -856,6 +856,42 @@ ON CONFLICT (stream_id, node_id) DO UPDATE SET
 	return err
 }
 
+func (r *Repository) ListStreamNodeSourceOverrides(ctx context.Context, streamID int64) ([]StreamNodeSourceOverride, error) {
+	if streamID <= 0 {
+		return nil, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id, stream_id, node_id, source_url, source_type, is_active, created_at, updated_at
+FROM stream_node_source_overrides
+WHERE stream_id = $1
+ORDER BY node_id ASC, id ASC
+`, streamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StreamNodeSourceOverride{}
+	for rows.Next() {
+		var item StreamNodeSourceOverride
+		if err := rows.Scan(&item.ID, &item.StreamID, &item.NodeID, &item.SourceURL, &item.SourceType, &item.IsActive, &item.CreatedAt, &item.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) DeleteStreamNodeSourceOverride(ctx context.Context, streamID, nodeID int64) error {
+	if streamID <= 0 || nodeID <= 0 {
+		return fmt.Errorf("invalid node source override")
+	}
+	_, err := r.db.ExecContext(ctx, `
+DELETE FROM stream_node_source_overrides
+WHERE stream_id = $1 AND node_id = $2
+`, streamID, nodeID)
+	return err
+}
+
 func (r *Repository) GetActiveStreamNodeSourceOverride(ctx context.Context, streamID, nodeID int64) (StreamNodeSourceOverride, bool, error) {
 	if streamID <= 0 || nodeID <= 0 {
 		return StreamNodeSourceOverride{}, false, nil

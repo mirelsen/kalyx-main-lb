@@ -14458,6 +14458,7 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		SourceReplaceFind       string   `json:"source_replace_find"`
 		SourceReplaceWith       string   `json:"source_replace_with"`
 		SourceStripIndexM3U8    bool     `json:"source_strip_index_m3u8"`
+		SourceDeleteDNS         string   `json:"source_delete_dns"`
 		TargetLBID              int64    `json:"target_lb_id"`
 		TargetLBRole            string   `json:"target_lb_role"`    // primary | backup
 		SourceCloneMode         string   `json:"source_clone_mode"` // nochange | append_template | replace_template | append_primary_lb_template | replace_primary_lb_template
@@ -14616,7 +14617,13 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 	findText := req.SourceReplaceFind
 	hasReplace := findText != ""
 	hasStripIndexM3U8 := req.SourceStripIndexM3U8
-	hasSourceRewrite := hasReplace || hasStripIndexM3U8
+	deleteDNS := storage.NormalizeSourceDNS(req.SourceDeleteDNS)
+	if strings.TrimSpace(req.SourceDeleteDNS) != "" && deleteDNS == "" {
+		http.Error(w, "invalid source dns", http.StatusBadRequest)
+		return
+	}
+	hasDeleteDNS := deleteDNS != ""
+	hasSourceRewrite := hasReplace || hasStripIndexM3U8 || hasDeleteDNS
 	targetLBID := req.TargetLBID
 	targetLBRole := strings.ToLower(strings.TrimSpace(req.TargetLBRole))
 	if targetLBRole == "" {
@@ -14876,7 +14883,65 @@ func (s *Server) handleAdminStreamsBulk(w http.ResponseWriter, r *http.Request) 
 		}
 
 		sourcesTouched := false
-		if hasSourceRewrite {
+		if hasDeleteDNS {
+			sources, err := s.repo.ListStreamSources(r.Context(), streamID)
+			if err != nil {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to load stream sources"})
+				continue
+			}
+			kept := make([]storage.StreamSource, 0, len(sources))
+			removed := 0
+			for _, src := range sources {
+				if storage.SourceURLMatchesDNS(src.SourceURL, deleteDNS) {
+					removed++
+					continue
+				}
+				kept = append(kept, src)
+			}
+			if removed > 0 && len(kept) == 0 {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "stream would be left without a source"})
+				continue
+			}
+			overrides, overrideErr := s.repo.ListStreamNodeSourceOverrides(r.Context(), streamID)
+			if overrideErr != nil {
+				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to load stream source overrides"})
+				continue
+			}
+			removedOverrides := 0
+			for _, override := range overrides {
+				if !storage.SourceURLMatchesDNS(override.SourceURL, deleteDNS) {
+					continue
+				}
+				if err := s.repo.DeleteStreamNodeSourceOverride(r.Context(), streamID, override.NodeID); err != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to delete stream source override"})
+					removedOverrides = -1
+					break
+				}
+				removedOverrides++
+			}
+			if removedOverrides < 0 {
+				continue
+			}
+			if removed > 0 {
+				for i := range kept {
+					kept[i].Priority = i + 1
+				}
+				normalized, normErr := normalizeStreamSourcesPayload(kept)
+				if normErr != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: normErr.Error()})
+					continue
+				}
+				if err := s.repo.ReplaceStreamSources(r.Context(), streamID, normalized); err != nil {
+					resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to update stream sources"})
+					continue
+				}
+			}
+			if removed > 0 || removedOverrides > 0 {
+				resp.UpdatedSources++
+				sourcesTouched = true
+			}
+		}
+		if hasSourceRewrite && !hasDeleteDNS {
 			sources, err := s.repo.ListStreamSources(r.Context(), streamID)
 			if err != nil {
 				resp.Errors = append(resp.Errors, bulkErr{StreamID: streamID, Error: "failed to load stream sources"})

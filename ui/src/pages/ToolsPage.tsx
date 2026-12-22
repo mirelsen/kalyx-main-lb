@@ -2761,6 +2761,41 @@ export default function ToolsPage() {
     }
   };
 
+  const onBulkDeleteSourcesByDNS = async () => {
+    if (bulkSelectedIDs.length <= 0) {
+      setError(t("tools.errors.selectAtLeastOneStream"));
+      return;
+    }
+    const dns = String(bulkReplaceFind || "").trim();
+    if (!dns) {
+      setError(t("tools.errors.bulkSourceDnsRequired"));
+      return;
+    }
+    if (!(await showConfirmDialog(t("tools.bulk.confirm.deleteSourcesByDns", { count: bulkSelectedIDs.length, dns })))) return;
+    try {
+      setBusy(true);
+      setError("");
+      const resp = await apiPost<{
+        matched: number;
+        deleted: number;
+        updated_settings: number;
+        updated_sources: number;
+        updated_nodes: number;
+        errors: Array<{ stream_id: number; error: string }>;
+      }>("/api/admin/streams/bulk", {
+        action: "update",
+        stream_ids: bulkSelectedIDs,
+        source_delete_dns: dns
+      });
+      setBulkResult(resp);
+      await loadBulkStreams();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tools.errors.applyBulkUpdate"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onBulkStripIndexM3U8 = async () => {
     if (bulkSelectedIDs.length <= 0) {
       setError(t("tools.errors.selectAtLeastOneStream"));
@@ -3650,6 +3685,9 @@ export default function ToolsPage() {
             <button className="btn btn-secondary" onClick={() => void onBulkStripIndexM3U8()} disabled={busy || bulkSelectedIDs.length <= 0}>
               {t("tools.bulk.actions.stripIndexM3u8", { count: bulkSelectedIDs.length })}
             </button>
+            <button className="btn btn-danger" onClick={() => void onBulkDeleteSourcesByDNS()} disabled={busy || bulkSelectedIDs.length <= 0 || !String(bulkReplaceFind || "").trim()}>
+              {t("tools.bulk.actions.deleteSourcesByDns", { count: bulkSelectedIDs.length })}
+            </button>
           </div>
           <div className="inline-form" style={{ marginTop: 8 }}>
             <label className="field" style={{ minWidth: 240 }}>
@@ -3855,6 +3893,15 @@ export default function ToolsPage() {
               <p className="page-note" style={{ margin: 0 }}>
                 {t("tools.bulk.summary", { matched: bulkResult.matched, deleted: bulkResult.deleted, orphanDeleted: bulkResult.deleted_orphaned || 0, ffmpegUpdated: bulkResult.updated_settings, sourcesUpdated: bulkResult.updated_sources, nodesUpdated: bulkResult.updated_nodes, errors: bulkResult.errors.length })}
               </p>
+              {bulkResult.errors.length ? (
+                <ul className="page-note" style={{ margin: "8px 0 0 18px" }}>
+                  {bulkResult.errors.map((item) => (
+                    <li key={`bulk-err-${item.stream_id}-${item.error}`}>
+                      #{item.stream_id}: {item.error}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </div>
           ) : null}
         </section>
