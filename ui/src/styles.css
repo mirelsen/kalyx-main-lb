@@ -1153,6 +1153,15 @@ input[type="number"]::-webkit-inner-spin-button {
   font-size: 11px;
 }
 
+.main-update-btn {
+  white-space: nowrap;
+}
+
+.main-update-btn.needed {
+  border-color: #f0b429;
+  color: #f0b429;
+}
+
 .timer-field {
   display: inline-flex;
   align-items: center;

@@ -218,6 +218,7 @@ func NewServer(cfg config.Config, repo *storage.Repository) *Server {
 	if ver := buildinfo.CodeVersion(); ver != "" {
 		buildinfo.PersistVersionFile("/app/VERSION", ver)
 	}
+	_ = buildinfo.CaptureRunningCommit()
 	s.routes()
 	go s.runDNSRotateScheduler()
 	go s.runLBLiveMirrorScheduler()
@@ -363,6 +364,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/admin/migrations", s.authMiddleware(http.HandlerFunc(s.handleAdminMigrations)))
 	s.mux.Handle("/api/admin/nodes", s.authMiddleware(http.HandlerFunc(s.handleAdminNodes)))
 	s.mux.Handle("/api/admin/servers", s.authMiddleware(http.HandlerFunc(s.handleAdminServers)))
+	s.mux.Handle("/api/admin/main/update", s.authMiddleware(http.HandlerFunc(s.handleAdminMainUpdate)))
 	s.mux.Handle("/api/admin/servers/ffmpeg/update", s.authMiddleware(http.HandlerFunc(s.handleAdminServerFFmpegUpdate)))
 	s.mux.Handle("/api/admin/servers/ffmpeg/update/", s.authMiddleware(http.HandlerFunc(s.handleAdminServerFFmpegUpdateByID)))
 	s.mux.Handle("/api/admin/servers/reboot", s.authMiddleware(http.HandlerFunc(s.handleAdminServerReboot)))

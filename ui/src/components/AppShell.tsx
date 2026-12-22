@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { usePanelDialogs } from "../hooks/usePanelDialogs";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { apiGet, apiPost } from "../lib/api";
 import { clearSession, getAdminIconDataURL, getAdminLogoutNever, getAdminLogoutTimeoutMinutes, getRole, getSession, setAdminIconDataURL, setAdminLogoutNever, setAdminLogoutTimeoutMinutes } from "../lib/auth";
@@ -33,6 +34,16 @@ export default function AppShell({ children }: AppShellProps) {
   const [adminLogoutNever, setAdminLogoutNeverState] = useState(getAdminLogoutNever());
   const [adminLogoutMinutes, setAdminLogoutMinutesState] = useState(getAdminLogoutTimeoutMinutes());
   const [creditBalance, setCreditBalance] = useState<number | null>(null);
+  const { showConfirmDialog, dialogElement } = usePanelDialogs();
+  const [mainUpdate, setMainUpdate] = useState<{
+    running_version?: string;
+    remote_version?: string;
+    update_needed?: boolean;
+    updating?: boolean;
+    last_error?: string;
+    check_error?: string;
+  } | null>(null);
+  const [mainUpdateBusy, setMainUpdateBusy] = useState(false);
   const isCreditRole = role === "RESELLER" || role === "SUBRESELLER";
   const creditLabel =
     creditBalance == null || !Number.isFinite(creditBalance) ? t("common.credits", { value: "-" }) : t("common.credits", { value: creditBalance.toFixed(2) });
@@ -169,6 +180,91 @@ export default function AppShell({ children }: AppShellProps) {
     endSession();
   };
 
+  useEffect(() => {
+    if (role !== "ADMIN") return;
+    let cancelled = false;
+    const loadMainUpdate = async () => {
+      try {
+        const resp = await apiGet<{
+          running_version?: string;
+          remote_version?: string;
+          update_needed?: boolean;
+          updating?: boolean;
+          last_error?: string;
+          check_error?: string;
+        }>("/api/admin/main/update");
+        if (!cancelled) setMainUpdate(resp);
+      } catch {
+        // The panel can be briefly unavailable while MAIN restarts.
+      }
+    };
+    void loadMainUpdate();
+    const timer = window.setInterval(() => {
+      void loadMainUpdate();
+    }, mainUpdateBusy || mainUpdate?.updating ? 3000 : 30000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [role, mainUpdateBusy, mainUpdate?.updating]);
+
+  const onMainUpdate = async () => {
+    if (role !== "ADMIN" || mainUpdateBusy || mainUpdate?.updating || !mainUpdate?.update_needed) return;
+    const version = String(mainUpdate.remote_version || mainUpdate.running_version || "").trim();
+    if (!(await showConfirmDialog(t("app.mainUpdate.confirm", { version })))) return;
+    try {
+      setMainUpdateBusy(true);
+      await apiPost("/api/admin/main/update", {});
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 3000));
+        try {
+          const resp = await apiGet<{
+            running_version?: string;
+            remote_version?: string;
+            update_needed?: boolean;
+            updating?: boolean;
+            last_error?: string;
+          }>("/api/admin/main/update");
+          setMainUpdate(resp);
+          if (!resp.updating && !resp.update_needed) {
+            window.location.reload();
+            return;
+          }
+          if (!resp.updating && resp.last_error) {
+            window.alert(resp.last_error);
+            return;
+          }
+        } catch {
+          // Reconcile restarts the API and UI.
+        }
+      }
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : t("app.mainUpdate.failed"));
+    } finally {
+      setMainUpdateBusy(false);
+    }
+  };
+
+  const mainUpdateLabel = (() => {
+    if (mainUpdateBusy || mainUpdate?.updating) return t("app.mainUpdate.updating");
+    const version = String((mainUpdate?.update_needed ? mainUpdate.remote_version : mainUpdate?.running_version) || mainUpdate?.running_version || "").trim();
+    const state = mainUpdate?.update_needed ? t("app.mainUpdate.needed") : t("app.mainUpdate.current");
+    return version ? `${version} · ${state}` : state;
+  })();
+
+  const mainUpdateButton =
+    role === "ADMIN" ? (
+      <button
+        className={`btn btn-secondary btn-mini main-update-btn${mainUpdate?.update_needed ? " needed" : ""}`}
+        type="button"
+        disabled={mainUpdateBusy || Boolean(mainUpdate?.updating) || !mainUpdate?.update_needed}
+        title={mainUpdate?.last_error || mainUpdate?.check_error || mainUpdate?.running_version || ""}
+        onClick={() => void onMainUpdate()}
+      >
+        {mainUpdateLabel}
+      </button>
+    ) : null;
+
   if (isMobileUI) {
     return (
       <div className="app-root mobile-ui">
@@ -178,6 +274,7 @@ export default function AppShell({ children }: AppShellProps) {
           </div>
           <NewsTicker compact />
           <div className="mobile-topbar-actions">
+            {mainUpdateButton}
             {isCreditRole ? <span className="role-badge">{creditLabel}</span> : null}
             <button className="btn btn-secondary btn-mini" type="button" onClick={() => forceDesktop()}>
               {t("app.switchToDesktop")}
@@ -188,6 +285,7 @@ export default function AppShell({ children }: AppShellProps) {
           </div>
         </header>
         <main className="content mobile-content"><AccountTelegramCard />{children}</main>
+        {dialogElement}
         <nav className="mobile-bottom-nav" aria-label={t("app.mobileNav")}>
           {mobilePrimaryItems.map((item) => (
             <NavLink
@@ -268,6 +366,7 @@ export default function AppShell({ children }: AppShellProps) {
         <div className="nav-main">
           <NewsTicker />
           <div className="nav-actions">
+            {mainUpdateButton}
             <button className="btn btn-secondary btn-mini" type="button" onClick={() => forceMobile()}>
               {t("app.switchToMobile")}
             </button>
@@ -340,6 +439,7 @@ export default function AppShell({ children }: AppShellProps) {
         </div>
       </aside>
       <main className="content"><AccountTelegramCard />{children}</main>
+      {dialogElement}
     </div>
   );
 }
