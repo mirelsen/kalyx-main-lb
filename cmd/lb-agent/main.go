@@ -270,13 +270,13 @@ type heartbeatDesired struct {
 }
 
 type liveSessionEntry struct {
-	SessionID    string `json:"session_id"`
-	JWTSessionID string `json:"jwt_session_id,omitempty"`
-	LineID       int64  `json:"line_id"`
-	StreamID     string `json:"stream_id"`
-	ClientIP     string `json:"client_ip"`
-	UserAgent    string `json:"user_agent"`
-	ServedByLB   string `json:"served_by_lb"`
+	SessionID     string    `json:"session_id"`
+	JWTSessionID  string    `json:"jwt_session_id,omitempty"`
+	LineID        int64     `json:"line_id"`
+	StreamID      string    `json:"stream_id"`
+	ClientIP      string    `json:"client_ip"`
+	UserAgent     string    `json:"user_agent"`
+	ServedByLB    string    `json:"served_by_lb"`
 	LastSeenAt    string    `json:"last_seen_at"`
 	LastRequestAt time.Time `json:"-"`
 	MaxConn       int       `json:"max_connections,omitempty"`
@@ -1862,10 +1862,43 @@ func listSegmentSnapshots(dir string) []segmentSnapshot {
 	return out
 }
 
+const mpegTSPacketSize = 188
+
+var errLiveTSDiscontinuity = errors.New("live ts discontinuity")
+
+func alignedTSBytes(remain int64) int64 {
+	if remain < mpegTSPacketSize {
+		return 0
+	}
+	return remain - (remain % mpegTSPacketSize)
+}
+
+func liveSegmentLost(files []segmentSnapshot, current string, offset int64) bool {
+	if strings.TrimSpace(current) == "" {
+		return false
+	}
+	for _, file := range files {
+		if file.path == current {
+			return file.size < offset
+		}
+	}
+	return true
+}
+
+func newerSegmentReady(files []segmentSnapshot, currentIdx int) bool {
+	for i := currentIdx + 1; i < len(files); i++ {
+		if files[i].size > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // chooseSegmentToRead follows the segment ffmpeg is writing.
 // A new viewer starts at the newest file that already has bytes, so the first
 // packet leaves without waiting for the segment to close. A file already being
 // read is finished before the reader moves to a newer one.
+// Mid-stream, a missing or rewritten segment is not restarted from byte 0.
 func chooseSegmentToRead(files []segmentSnapshot, current string, offset int64) (string, int64, bool) {
 	if len(files) == 0 {
 		return "", 0, true
@@ -1891,22 +1924,25 @@ func chooseSegmentToRead(files []segmentSnapshot, current string, offset int64) 
 		}
 	}
 	if currentIdx < 0 {
-		if newestReady == "" {
-			return "", 0, true
-		}
-		return newestReady, 0, false
+		return "", 0, true
 	}
 	currentFile := files[currentIdx]
 	if currentFile.size < offset {
-		return current, 0, false
+		return current, offset, true
 	}
-	if currentFile.size > offset {
+	remain := currentFile.size - offset
+	if remain >= mpegTSPacketSize {
 		return current, offset, false
 	}
-	for i := currentIdx + 1; i < len(files); i++ {
-		if files[i].size > 0 {
-			return files[i].path, 0, false
+	if newerSegmentReady(files, currentIdx) {
+		for i := currentIdx + 1; i < len(files); i++ {
+			if files[i].size > 0 {
+				return files[i].path, 0, false
+			}
 		}
+	}
+	if remain > 0 {
+		return current, offset, true
 	}
 	return current, offset, true
 }
@@ -1929,7 +1965,8 @@ func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir 
 	current := ""
 	offset := int64(0)
 	nextAccessCheck := time.Time{}
-	buf := make([]byte, 64*1024)
+	buf := make([]byte, mpegTSPacketSize*348)
+	carry := make([]byte, 0, mpegTSPacketSize)
 	for {
 		select {
 		case <-r.Context().Done():
@@ -1943,7 +1980,11 @@ func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir 
 			}
 			nextAccessCheck = now.Add(2 * time.Second)
 		}
-		nextPath, nextOffset, wait := chooseSegmentToRead(listSegmentSnapshots(streamDir), current, offset)
+		files := listSegmentSnapshots(streamDir)
+		if liveSegmentLost(files, current, offset) {
+			return errLiveTSDiscontinuity
+		}
+		nextPath, nextOffset, wait := chooseSegmentToRead(files, current, offset)
 		if wait || nextPath == "" {
 			if !sentAny && time.Since(started) > 20*time.Second {
 				return fmt.Errorf("stream not ready")
@@ -1958,12 +1999,14 @@ func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir 
 		if nextPath != current {
 			current = nextPath
 			offset = nextOffset
+			carry = carry[:0]
 		}
-		wrote, nextOff, err := writeSegmentGrowth(r.Context(), w, flusher, current, offset, buf)
+		wrote, nextOff, nextCarry, err := writeSegmentGrowth(r.Context(), w, flusher, current, offset, buf, carry)
 		if err != nil {
 			return err
 		}
 		offset = nextOff
+		carry = nextCarry
 		if wrote > 0 {
 			sentAny = true
 			continue
@@ -1976,34 +2019,36 @@ func serveContinuousTSFromHLS(w http.ResponseWriter, r *http.Request, streamDir 
 	}
 }
 
-func writeSegmentGrowth(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, path string, offset int64, buf []byte) (int64, int64, error) {
+func writeSegmentGrowth(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, path string, offset int64, buf []byte, carry []byte) (int64, int64, []byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return 0, 0, nil
+			return 0, offset, carry, errLiveTSDiscontinuity
 		}
-		return 0, offset, err
+		return 0, offset, carry, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return 0, offset, err
+		return 0, offset, carry, err
 	}
 	if info.Size() < offset {
-		return 0, 0, nil
+		return 0, offset, carry, errLiveTSDiscontinuity
 	}
-	if info.Size() == offset {
-		return 0, offset, nil
+	if info.Size() == offset && len(carry) < mpegTSPacketSize {
+		return 0, offset, carry, nil
 	}
-	if _, err := file.Seek(offset, io.SeekStart); err != nil {
-		return 0, offset, err
+	if info.Size() > offset {
+		if _, err := file.Seek(offset, io.SeekStart); err != nil {
+			return 0, offset, carry, err
+		}
 	}
 	remain := info.Size() - offset
 	var wrote int64
 	for remain > 0 {
 		select {
 		case <-ctx.Done():
-			return wrote, offset, ctx.Err()
+			return wrote, offset, carry, ctx.Err()
 		default:
 		}
 		chunk := buf
@@ -2012,24 +2057,29 @@ func writeSegmentGrowth(ctx context.Context, w http.ResponseWriter, flusher http
 		}
 		n, readErr := file.Read(chunk)
 		if n > 0 {
-			if _, writeErr := w.Write(chunk[:n]); writeErr != nil {
-				return wrote, offset, writeErr
-			}
+			carry = append(carry, chunk[:n]...)
 			offset += int64(n)
 			remain -= int64(n)
-			wrote += int64(n)
-			if flusher != nil {
-				flusher.Flush()
+			ready := alignedTSBytes(int64(len(carry)))
+			if ready > 0 {
+				if _, writeErr := w.Write(carry[:ready]); writeErr != nil {
+					return wrote, offset, carry, writeErr
+				}
+				carry = append([]byte(nil), carry[ready:]...)
+				wrote += ready
+				if flusher != nil {
+					flusher.Flush()
+				}
 			}
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			return wrote, offset, readErr
+			return wrote, offset, carry, readErr
 		}
 	}
-	return wrote, offset, nil
+	return wrote, offset, carry, nil
 }
 
 func extractJWTFromURI(uri string) string {
@@ -5597,13 +5647,13 @@ func (t *liveSessionTracker) Snapshot(now time.Time) []liveSessionEntry {
 	out := make([]liveSessionEntry, 0, len(t.items))
 	for _, item := range t.items {
 		out = append(out, liveSessionEntry{
-			SessionID:    item.SessionID,
-			JWTSessionID: item.JWTSessionID,
-			LineID:       item.LineID,
-			StreamID:     item.StreamID,
-			ClientIP:     item.ClientIP,
-			UserAgent:    item.UserAgent,
-			ServedByLB:   t.lbName,
+			SessionID:     item.SessionID,
+			JWTSessionID:  item.JWTSessionID,
+			LineID:        item.LineID,
+			StreamID:      item.StreamID,
+			ClientIP:      item.ClientIP,
+			UserAgent:     item.UserAgent,
+			ServedByLB:    t.lbName,
 			LastSeenAt:    item.LastSeen.Format(time.RFC3339),
 			LastRequestAt: item.LastRequest,
 			MaxConn:       item.MaxConn,

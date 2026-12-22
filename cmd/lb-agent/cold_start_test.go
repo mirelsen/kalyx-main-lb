@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +65,72 @@ func TestChooseSegmentWaitsUntilFirstByte(t *testing.T) {
 	_, _, wait := chooseSegmentToRead(files, "", 0)
 	if !wait {
 		t.Fatalf("empty first segment should wait")
+	}
+}
+
+func TestChooseSegmentDoesNotRewindOrJump(t *testing.T) {
+	now := time.Now()
+	files := []segmentSnapshot{
+		{path: "00000.ts", size: 200, modTime: now},
+		{path: "00001.ts", size: 400, modTime: now.Add(time.Second)},
+	}
+	path, offset, wait := chooseSegmentToRead(files, "00000.ts", 300)
+	if !wait || path != "00000.ts" || offset != 300 {
+		t.Fatalf("shrunk segment was restarted: %s %d wait=%v", path, offset, wait)
+	}
+	if !liveSegmentLost(files, "00000.ts", 300) {
+		t.Fatalf("shrunk segment should close the viewer")
+	}
+	path, offset, wait = chooseSegmentToRead(files, "missing.ts", 188)
+	if !wait || path != "" {
+		t.Fatalf("missing segment jumped to newest: %s %d wait=%v", path, offset, wait)
+	}
+	if !liveSegmentLost(files, "missing.ts", 188) {
+		t.Fatalf("missing segment should close the viewer")
+	}
+}
+
+func TestChooseSegmentAdvancesPastIncompleteTail(t *testing.T) {
+	now := time.Now()
+	files := []segmentSnapshot{
+		{path: "00000.ts", size: 1000, modTime: now},
+		{path: "00001.ts", size: 188, modTime: now.Add(time.Second)},
+	}
+	path, offset, wait := chooseSegmentToRead(files, "00000.ts", 900)
+	if wait || path != "00001.ts" || offset != 0 {
+		t.Fatalf("incomplete tail blocked next segment: %s %d wait=%v", path, offset, wait)
+	}
+}
+
+func TestAlignedTSBytesKeepsPartialPacket(t *testing.T) {
+	if got := alignedTSBytes(187); got != 0 {
+		t.Fatalf("partial packet sent: %d", got)
+	}
+	if got := alignedTSBytes(188); got != 188 {
+		t.Fatalf("one packet = %d", got)
+	}
+	if got := alignedTSBytes(400); got != 376 {
+		t.Fatalf("aligned 400 = %d", got)
+	}
+}
+
+func TestWriteSegmentGrowthHoldsPartialPacket(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "00000.ts")
+	payload := make([]byte, 200)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	if err := os.WriteFile(path, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	wrote, offset, carry, err := writeSegmentGrowth(context.Background(), rec, nil, path, 0, make([]byte, 64), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrote != 188 || offset != 200 || len(carry) != 12 || rec.Body.Len() != 188 {
+		t.Fatalf("wrote=%d offset=%d carry=%d body=%d", wrote, offset, len(carry), rec.Body.Len())
 	}
 }
 
