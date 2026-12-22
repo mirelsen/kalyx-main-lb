@@ -337,15 +337,19 @@ func (s *Server) handleAdminLogsSystem(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(kind, "lb_") {
 		lbRaw := strings.TrimSpace(r.URL.Query().Get("lb_id"))
 		if lbRaw == "" {
-			http.Error(w, "lb_id is required for lb log kind", http.StatusBadRequest)
-			return
+			lbID = s.mainDeliveryNodeID(r.Context())
+			if lbID <= 0 {
+				http.Error(w, "lb_id is required for lb log kind", http.StatusBadRequest)
+				return
+			}
+		} else {
+			parsed, err := strconv.ParseInt(lbRaw, 10, 64)
+			if err != nil || parsed <= 0 {
+				http.Error(w, "invalid lb_id", http.StatusBadRequest)
+				return
+			}
+			lbID = parsed
 		}
-		parsed, err := strconv.ParseInt(lbRaw, 10, 64)
-		if err != nil || parsed <= 0 {
-			http.Error(w, "invalid lb_id", http.StatusBadRequest)
-			return
-		}
-		lbID = parsed
 	}
 
 	out, err := s.fetchSystemLogs(r.Context(), kind, lbID, tail)
@@ -522,11 +526,16 @@ func (s *Server) fetchMainDeliverySystemLogs(ctx context.Context, kind string, t
 	default:
 		return "", fmt.Errorf("unsupported kind")
 	}
-	cmd := fmt.Sprintf(`cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx; n=%d; docker compose -f docker-compose.yml logs --tail "$n" %s 2>&1 || docker logs --tail "$n" %s 2>&1 || true`, tail, service, container)
+	cmd := mainDeliveryLogCommand(kind, service, container, tail)
+	return s.runMainLocalApply(ctx, cmd, 20*time.Second)
+}
+
+func mainDeliveryLogCommand(kind, service, container string, tail int) string {
+	cmd := fmt.Sprintf(`cd /app 2>/dev/null || cd "$HOME/kalyx" 2>/dev/null || cd /root/kalyx; n=%d; out="$(docker compose -f docker-compose.yml -p kalyx logs --tail "$n" %s 2>&1 || true)"; if [ -z "$(printf '%%s' "$out" | tr -d '[:space:]')" ]; then out="$(docker logs --tail "$n" %s 2>&1 || true)"; fi; printf '%%s\n' "$out"`, tail, service, container)
 	if kind == "lb_nginx" {
 		cmd += fmt.Sprintf(`; docker exec kalyx-nginx sh -lc "echo '=== /var/log/nginx/error.log ==='; tail -n %d /var/log/nginx/error.log 2>/dev/null || true; echo; echo '=== /var/log/nginx/access.log ==='; tail -n %d /var/log/nginx/access.log 2>/dev/null || true" 2>/dev/null || true`, tail, tail)
 	}
-	return s.runMainLocalApply(ctx, cmd, 20*time.Second)
+	return cmd
 }
 
 func formatSecurityLogsForSystemOutput(items []storage.SecurityLog) string {

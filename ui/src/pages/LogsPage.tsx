@@ -53,7 +53,7 @@ export default function LogsPage() {
   const [neverDelete, setNeverDelete] = useState(false);
   const [lbNodes, setLBNodes] = useState<Array<{ id: string; name: string }>>([]);
   const [systemLBID, setSystemLBID] = useState("");
-  const [systemKind, setSystemKind] = useState<SystemLogKind>("main_api");
+  const [systemKind, setSystemKind] = useState<SystemLogKind>("lb_ffmpeg");
   const [systemTail, setSystemTail] = useState(250);
   const [systemErrorsOnly, setSystemErrorsOnly] = useState(true);
   const [systemOutput, setSystemOutput] = useState("");
@@ -73,7 +73,7 @@ export default function LogsPage() {
       const params = new URLSearchParams();
       params.set("kind", systemKind);
       params.set("tail", String(Math.min(5000, Math.max(50, Number(systemTail || 250)))));
-      if (systemKind.startsWith("lb_")) {
+      if (systemKind.startsWith("lb_") && systemLBID.trim()) {
         params.set("lb_id", systemLBID.trim());
       }
       if (systemKind === "lb_ffmpeg") {
@@ -184,9 +184,17 @@ export default function LogsPage() {
       try {
         const resp = await apiGet<{ items: ServerNodeItem[] }>("/api/admin/servers");
         const items = Array.isArray(resp.items)
-          ? resp.items.filter((x) => isDeliveryServer(x)).map((x) => ({ id: String(deliveryNodeNumericId(x)), name: String(x.name || x.id) }))
+          ? resp.items
+              .filter((x) => isDeliveryServer(x))
+              .map((x) => ({
+                id: String(deliveryNodeNumericId(x)),
+                name: String(x.role || "").toUpperCase() === "MAIN" ? "Main Server" : String(x.name || x.id),
+                main: String(x.role || "").toUpperCase() === "MAIN"
+              }))
+              .filter((x) => Number(x.id) > 0)
+              .sort((a, b) => Number(b.main) - Number(a.main))
           : [];
-        setLBNodes(items);
+        setLBNodes(items.map(({ id, name }) => ({ id, name })));
         if (!systemLBID && items.length > 0) {
           setSystemLBID(items[0].id);
         }
@@ -299,10 +307,6 @@ export default function LogsPage() {
   };
 
   const onLoadSystemLogs = async () => {
-    if (systemKind.startsWith("lb_") && !systemLBID.trim()) {
-      setError(t("logs.errors.selectLbNode"));
-      return;
-    }
     try {
       await fetchSystemLogs(false);
     } catch {
