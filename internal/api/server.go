@@ -2195,6 +2195,13 @@ func streamSingleHLSSegment(ctx context.Context, client *http.Client, w http.Res
 }
 
 func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
+	// Xtream username/password must win over the JWT shape check. A username
+	// with two dots, such as Coco.Santander.Pers, otherwise looks like a token
+	// and movie playback returns 503 before credentials are read.
+	if xtreamMediaPathHasPriority(r.URL.Path, "movie") {
+		s.handleXtreamMediaRedirectByPath(w, r, "movie", "playback:xtream-movie-path")
+		return
+	}
 	if token, streamID, _ := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "movie"); token != "" && streamID != "" {
 		if s.redirectJWTMediaTokenPath(w, r, token, streamID, "movie") {
 			return
@@ -2206,6 +2213,10 @@ func (s *Server) handleMovieRedirect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSeriesRedirect(w http.ResponseWriter, r *http.Request) {
+	if xtreamMediaPathHasPriority(r.URL.Path, "series") {
+		s.handleXtreamMediaRedirectByPath(w, r, "series", "playback:xtream-series-path")
+		return
+	}
 	if token, streamID, _ := extractJWTAndStreamIDFromPrefixedMediaPath(r.URL.Path, "series"); token != "" && streamID != "" {
 		if s.redirectJWTMediaTokenPath(w, r, token, streamID, "series") {
 			return
@@ -2214,6 +2225,22 @@ func (s *Server) handleSeriesRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.handleXtreamMediaRedirectByPath(w, r, "series", "playback:xtream-series-path")
+}
+
+// xtreamMediaPathHasPriority keeps /movie/user/pass/123.mp4 on the credential
+// path. JWT marker paths such as /movie/{jwt}/{id}/film stay on the token path
+// because the last segment is not a numeric stream id.
+func xtreamMediaPathHasPriority(path string, prefix string) bool {
+	username, password, streamID := extractXtreamCredentialsAndStreamIDFromPath(path, prefix)
+	if username == "" || password == "" || streamID == "" {
+		return false
+	}
+	for _, ch := range streamID {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) redirectJWTMediaTokenPath(w http.ResponseWriter, r *http.Request, token string, streamID string, pathPrefix string) bool {
